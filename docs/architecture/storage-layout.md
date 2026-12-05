@@ -584,11 +584,14 @@ deletions](#merges-and-deletions)). Requirements:
 
 ### Cursors
 
-Mirrored source retirement requests use dedicated `knowledge_source_retire:<source id>`
-keys under the mirror in `code_index_state`. These are durable queued work, rather than
-rebuildable cursors: a replacement registry row must not lose its predecessor's deletion
-request. They share the table's namespace erasure and backup; source sync never rewrites
-these keys. Their worker's public resume cursor contains registration metadata only.
+Source retirement requests use dedicated `knowledge_source_retire:<source id>` keys in
+`code_index_state`: under the mirror for a mirrored source, and under the namespace
+itself for a source assigned to a worker subject, whose copies live there
+([removing an assigned source](document-sources.md#removing-an-assigned-source)). These
+are durable queued work, rather than rebuildable cursors: a replacement registry row
+must not lose its predecessor's deletion request. They share the table's namespace
+erasure and backup; source sync never rewrites these keys. Their worker's public resume
+cursor contains registration metadata only.
 
 `cursors (org, consumer, scope)` holds where a consumer stands whose output is not in
 ClickHouse: the task webhook's delivery cursor per inbox, with its retry state as typed
@@ -1165,6 +1168,7 @@ it holds no provider identity or credential.
 | `policy_decisions`               | MT `(org, namespace, ts)`, by `toYYYYMM(ts)`, TTL                                                     | stays  | Log                                      | no content                                                             | —    | policy gate decisions, 90-day TTL; named in `server/identity/store/policy.py`                                                                                                                                                                                                         |
 | `memory_exposures`               | MT `(org, namespace, actor, ts)`, by `toYYYYMM(ts)`, TTL                                              | stays  | Log                                      | census, `memory_exposures.delete`, user scope too                      | —    | which actor was shown which memory, 180-day TTL; named in `server/identity/domain/policy_rules.py`, `server/memory/app/exposure_ledger.py`                                                                                                                                            |
 | `memory_exposure_breadth_hourly` | AMT `(org, namespace, actor, agent, hour)`, by `toYYYYMM(hour)`, TTL                                  | stays  | Derived                                  | no content                                                             | —    | hourly `uniq` rollup of exposures; named in `server/memory/app/exposure_ledger.py`                                                                                                                                                                                                    |
+| `read_receipts`                  | MT `(org, namespace, kind, item_key, ts)`, by `toYYYYMM(ts)`, TTL                                     | stays  | Log                                      | census, `read_receipts.delete`, user scope too                         | —    | which revision of an item a read's answer carried (version and hash, no content), 190-day TTL; named in `server/memory/store/read_receipts.py`, `server/erasure/store/steps_ledgers.py`                                                                                               |
 | `memory_usage_events`            | MT `(org, namespace, memory_id, ts)`, by `toYYYYMM(ts)`                                               | stays  | Log                                      | census, `memory_usage_events.delete`, user `memory_usage_events.scrub` | —    | usage events per memory, an agent's label with its run id and principal; wave 4 puts the pair digest on each `acted` event; named in `server/memory/store/usage.py`, `server/memory/store/usage_credit.py`                                                                            |
 | `memory_usage_totals`            | SMT `(org, namespace, memory_id)`                                                                     | stays  | Derived                                  | no content                                                             | —    | `SummingMergeTree` totals per memory fed by `memory_usage_totals_mv` from `memory_usage_events`; named in `server/memory/store/reads.py`, `server/memory/workers/usage_fold.py`                                                                                                       |
 | `memory_served_daily`            | SMT `(org, namespace, memory_id, agent, day)`, by `toYYYYMM(day)`                                     | stays  | Log                                      | no content                                                             | —    | served counts per memory, agent and day, inserted directly by the agent read ops (`server/memory/app/served_reads.py`) and summed by `SummingMergeTree`; a log on `SummingMergeTree`, which keeps its layout; named in `server/memory/store/served.py`, `server/memory/app/health.py` |

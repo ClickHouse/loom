@@ -30,11 +30,12 @@ _MAX_ENROLLMENT_BODY = 8192 + 64
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
 # Access checks have slots apart from live reads, so neither refuses the other here: one
-# selection proof reserves its share for its whole run, and stored-copy checks have theirs.
+# selection proof reserves its share for its whole run. A process's sync turns run one after
+# another, each with at most `copy_slots` copies and checks in flight together, so the sync
+# share holds that many slots and never takes a live read's.
 _PROOF_SLOTS = SELECTION_PARALLELISM  # not a setting: the checks one proof runs at once
-_STORED_CHECK_SLOTS = SELECTION_PARALLELISM  # not a setting: a share proofs never take
 # The request slots each share holds on one channel.
-type _Share = Literal["live", "proof", "stored", "enroll"]
+type _Share = Literal["live", "proof", "sync", "enroll"]
 # not a setting: the fixed check-access answer (ids, a digest, a time), with margin
 _MAX_CHECK_BODY = 1024
 # not a setting: worker and Loom clocks count whole seconds and may differ by one.
@@ -61,9 +62,25 @@ _STATUSES: dict[int, WorkerFailure] = {
 
 
 class WorkerReadRefused(Exception):
-    def __init__(self, reason: WorkerFailure) -> None:
+    def __init__(self, reason: WorkerFailure, *, upstream_access: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        # The worker said the upstream refused the account's access to the resource; any
+        # other `denied`, the worker's refusal of the grant or Loom's own, says nothing of it.
+        self.upstream_access = upstream_access
+
+
+class _UpstreamDenial(BaseModel):
+    """The worker's 403 body when the upstream refused the account's access."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    status: Literal["denied"]
+    reason: Literal["upstream_access"]
+
+
+# not a setting: the worker's fixed upstream-denial body, with margin
+_MAX_DENIAL_BODY = 256
 
 
 @dataclass(frozen=True, repr=False)
@@ -169,6 +186,26 @@ class ProofCheck(Protocol):
     ) -> WorkerAccess: ...
 
 
+async def _upstream_denial(response: httpx.Response) -> bool:
+    """Whether a 403 carries the worker's upstream-denial body, read whole and bounded; a
+    worker that sends none, or anything else, answers a plain denial."""
+    if (
+        response.headers.get("content-encoding", "identity") != "identity"
+        or response.headers.get("content-type", "").partition(";")[0] != "application/json"
+    ):
+        return False
+    data = bytearray()
+    async for chunk in response.aiter_raw():
+        if len(data) + len(chunk) > _MAX_DENIAL_BODY:
+            return False
+        data.extend(chunk)
+    try:
+        _UpstreamDenial.model_validate_json(data)
+    except ValidationError:
+        return False
+    return True
+
+
 def _answers(reading: WorkerReading | WorkerAccess, issued: _Issued) -> None:
     if reading.request_id != issued.request_id or not (
         issued.issued_at - _CLOCK_SKEW_S <= reading.fetched_at < issued.expires_at
@@ -214,6 +251,7 @@ class WorkerReadChannel:
         grant_seconds: int,
         max_response_bytes: int,
         max_inflight: int = 8,
+        copy_slots: int = 1,
         tls: ssl.SSLContext | None = None,
         _transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -238,7 +276,7 @@ class WorkerReadChannel:
         self._slots: dict[_Share, int] = {
             "live": max_inflight,
             "proof": _PROOF_SLOTS,
-            "stored": _STORED_CHECK_SLOTS,
+            "sync": copy_slots,
             "enroll": _ENROLLMENT_CAPACITY,
         }
         self._busy: dict[_Share, int] = dict.fromkeys(self._slots, 0)
@@ -250,9 +288,7 @@ class WorkerReadChannel:
             timeout=grant_seconds,
             verify=tls or True,
             limits=httpx.Limits(
-                max_connections=(
-                    max_inflight + _PROOF_SLOTS + _STORED_CHECK_SLOTS + _ENROLLMENT_CAPACITY
-                ),
+                max_connections=sum(self._slots.values()),
                 max_keepalive_connections=max_inflight,
             ),
         )
@@ -270,6 +306,8 @@ class WorkerReadChannel:
             headers["Content-Type"] = "application/json"
         data = bytearray()
         async with self._client.stream("POST", url, headers=headers, content=body) as response:
+            if response.status_code == 403:
+                raise WorkerReadRefused("denied", upstream_access=await _upstream_denial(response))
             if response.status_code != 200:
                 # A server error is the worker or its proxy failing, not a refusal.
                 other: WorkerFailure = "unavailable" if response.status_code >= 500 else "denied"
@@ -324,13 +362,26 @@ class WorkerReadChannel:
             lambda payload, issued: _validate_reading(payload, scope, issued),
         )
 
+    async def copy(
+        self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
+    ) -> WorkerReading:
+        """Read `scope`'s resource for its stored copy, in the sync share. The caller resolved
+        `scope` just before this call; `require_current` checks it again after the reply."""
+        return await self._exchange(
+            scope,
+            "live",
+            "sync",
+            require_current,
+            lambda payload, issued: _validate_reading(payload, scope, issued),
+        )
+
     async def check_access(
         self, scope: WorkerReadScope, *, require_current: Callable[[], Awaitable[WorkerReadScope]]
     ) -> WorkerAccess:
         """Confirm the requester's current upstream access to `scope`'s stored copy, without
         its content. `require_current` checks `scope` before the request and after the reply."""
         return await self._exchange(
-            scope, "check_access", "stored", require_current, _validate_access, check_first=True
+            scope, "check_access", "sync", require_current, _validate_access, check_first=True
         )
 
     @asynccontextmanager

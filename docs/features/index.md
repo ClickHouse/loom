@@ -18,6 +18,8 @@ Loom gives agents memory, source material, and records of prior work in a namesp
   Ingest files and document sources, then retrieve cited passages.
 - [Index repositories](code-index/overview.md)
   Find definitions, callers, and code revisions. Link memory to the source it describes.
+- [List and read skills](skills.md)
+  See the skills a server holds, read one, and check a skill folder.
 
 ## Track work across sessions
 

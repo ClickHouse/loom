@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from server.code.app.index.instructions_lint import lint_text
+from server.identity.domain.skill_format import code_spans, operation_mentions
 from tests.unit.tracked_files import tracked
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,10 +66,18 @@ def _frontmatter(path: Path) -> tuple[dict, str]:
 
 def _code(path: Path) -> list[str]:
     """Inline code spans from prose lines, and every line inside a fenced block."""
-    code = []
-    for _, line, in_code in check_prose.split_fences(path.read_text()):
-        code += [line] if in_code else re.findall(r"`([^`\n]+)`", line)
-    return code
+    return [span for _, span in code_spans(path.read_text())]
+
+
+def test_the_server_and_the_prose_checker_read_the_same_code_spans() -> None:
+    """The prose checker is a script a skill ships and imports nothing of the server, so
+    the fence rule is written twice; a drift would change which names a text gives."""
+    for doc in [*INSTRUCTIONS, *BUNDLES]:
+        text = doc.read_text()
+        spans = []
+        for _, line, in_code in check_prose.split_fences(text):
+            spans += [line] if in_code else re.findall(r"`([^`\n]+)`", line)
+        assert spans == [span for _, span in code_spans(text)], doc.relative_to(ROOT)
 
 
 def test_claude_md_imports_agents_md() -> None:
@@ -209,11 +218,10 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
     from server.transport.mcp_op import LOOM_OP_TOOL_NAME, is_hidden
 
-    code = " ".join(_code(doc))
+    # The names `skill.check` reports for the same text: one function takes them.
     groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
-    # A dotted name, not the tail of a path or a file name (`…-agent-memory.md`).
-    dotted = set(re.findall(r"(?<![\w./-])[a-z_]+(?:\.[a-z_]+)+\b", code))
-    ops = {name for name in dotted if name.split(".")[0] in groups}
+    mentions = operation_mentions(doc.read_text(), groups)
+    ops = {m.name for m in mentions if m.kind == "op"}
     assert ops, f"{doc.relative_to(ROOT)} names no op"
     assert ops <= OPERATIONS_BY_NAME.keys(), (
         f"no such op: {sorted(ops - OPERATIONS_BY_NAME.keys())}"
@@ -221,7 +229,9 @@ def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
     # An op kept off MCP is named only where the text says it is not served there.
     assert {op for op in ops if is_hidden(op)} <= {"conflicts.resolve"}
     tools = {op.mcp_tool_name for op in ALL_OPERATIONS if not is_hidden(op.name)}
-    named = set(re.findall(r"\bloom_[a-z_]+\b", code)) - {"loom_deploy_window"}  # an example key
+    named = {m.name for m in mentions if m.kind == "tool"} - {
+        "loom_deploy_window"
+    }  # an example key
     unknown = named - tools - {LOOM_OP_TOOL_NAME}
     assert not unknown, f"no such MCP tool: {sorted(unknown)}"
 

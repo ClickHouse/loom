@@ -364,7 +364,7 @@ class Transport:
         self._rate_state: dict[str, RateLimit] = {}
         # An optional `async (op_path, payload) -> headers`
         # hook run before every POST; the ambient run uses it to stamp writes
-        # and to label reads with `X-Loom-Run-Id`. None = no hook.
+        # and to label calls with `X-Loom-Run-Id`. None = no hook.
         self.before_post: Callable[[str, dict[str, Any]], Awaitable[dict[str, str]]] | None = None
 
     async def _before_dispatch(self, request: httpx.Request) -> None:
@@ -677,7 +677,7 @@ class Transport:
                 Transport's policy for this call (`{"max_attempts": 1}`
                 disables retries).
             extra_headers: More request headers for this call, for example
-                `X-Loom-Run-Id`, which labels a read with a run.
+                `X-Loom-Run-Id`, which labels the call with a run.
 
         Returns:
             A `CallResult`: the decoded JSON body plus the request id, the
@@ -700,14 +700,16 @@ class Transport:
         if self.before_post is not None:
             with automatic_for(automatic), observation_scope(roots):
                 extra = await self.before_post(op_path, payload)
-            if extra:
-                headers.update(extra)
-        # A RunScope injects its run_id into every body; on a recall read that is
-        # a filter that empties the result, so move it to the label header
-        # (works with or without an ambient run). Import here to avoid a cycle.
-        from loom.run import scope_read_label
+            # A header the caller passed for this call wins over the hook's.
+            for _k, _v in (extra or {}).items():
+                headers.setdefault(_k, _v)
+        # A RunScope labels every call with its run through the header, and
+        # takes the run_id it injects off a recall read's body, where it would
+        # be a filter that empties the result (works with or without an
+        # ambient run). Import here to avoid a cycle.
+        from loom.run import scope_label
 
-        for _k, _v in scope_read_label(op_path, payload).items():
+        for _k, _v in scope_label(op_path, payload).items():
             headers.setdefault(_k, _v)
 
         if self._pacing:

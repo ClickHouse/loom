@@ -41,7 +41,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                           |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                              |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                             |
-| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                                                | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                           |
+| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                               | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                           |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                            | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                             |
 | Erasure                      | `erasure_requests`, `erasure_reversals`                                                                                                                                                                                                                                                                | `erasure.request`, `erasure_recovery`, `memory.restore`                                                                |
 | Provider caches              | `embedding_cache`, `llm_response_cache`                                                                                                                                                                                                                                                                | The embedder and LLM client wrappers                                                                                   |
@@ -140,8 +140,11 @@ two groups:
   `memory_projection_failures`, the graph Undo markers, the `namespace_write_marks`
   flush, the usage-event flush, the carry-acknowledgement publish and withdraw, every
   waited entity-graph insert (`memory.set`, `memory.bulk_set`; `graph_insert_settings`
-  with `wait=True`), and a follow plan's successor inserts (`entity_triple_memories`,
-  `entity_triple_rows`, `entity_triples`).
+  with `wait=True`), a follow plan's successor inserts (`entity_triple_memories`,
+  `entity_triple_rows`, `entity_triples`), and the `read_receipts` sender, which sends
+  one insert each half second per process and so holds one connection whatever the read
+  rate
+  ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
 answers each once those parts are written. On return the row is as durable and as
@@ -160,9 +163,9 @@ when a buffer fills before the wait ends, at most one per insert when writes are
 The insert also sends `async_insert_max_query_number = 10000`, so at high rates the
 window, not ClickHouse's default of 450 statements, decides the flush.
 
-Two windows: the usage-event flusher and shutdown drain and the write-mark flush wait up
-to `ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
-collect more rows per part. Every other batched or waited async insert waits at most
+Two windows: the usage-event flusher and shutdown drain, the write-mark flush and the
+`read_receipts` sender wait up to `ch_batched_insert_background_wait_max_ms` (200 ms,
+ClickHouse's own default), so they collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
 (`flush_now` waits for a flush in flight), and so does a usage-event flush a request
 makes because the buffer is full. The two windows are two insert shapes, so they fill
@@ -358,6 +361,7 @@ writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 | 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`      |
 | 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                      |
 | 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome` |
+| 190 days   | `read_receipts`                                                                                                                            |
 | 400 days   | `loom_telemetry.sli_minute`                                                                                                                |
 | 5 years    | `erasure_reversals`                                                                                                                        |
 | other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                   |
@@ -705,8 +709,9 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   remain authoritative; the counters on `memory` are a derived projection.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
-  chunk, summary and evidence tables) a purge uses lightweight `DELETE FROM`, which writes
-  only the row mask: rows vanish from every read at once and bytes leave at the next merge.
+  chunk, summary and evidence tables, and read receipts) a purge uses lightweight
+  `DELETE FROM`, which writes only the row mask: rows vanish from every read at once and
+  bytes leave at the next merge.
   Narrow tables keep `ALTER TABLE … DELETE`. The
   saga polls each mutation by an embedded tag, and a residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write

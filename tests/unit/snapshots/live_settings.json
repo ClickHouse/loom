@@ -364,6 +364,7 @@
  "pg_payload_restore_horizon_minutes",
  "pg_publish_interval_ms",
  "provider_check_timeout_s",
+ "read_receipts_enabled",
  "readiness_check_timeout_s",
  "schema_status_ttl_s",
  "search_trace_log_enabled",

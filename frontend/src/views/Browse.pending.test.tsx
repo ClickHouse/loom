@@ -17,7 +17,7 @@ vi.mock("../api", async (importOriginal) => {
     joinNamespace: (...args: unknown[]) => joinNamespace(...args),
   };
 });
-vi.mock("../lib/sharedReads", () => ({ sharedMine: () => Promise.resolve([]) }));
+vi.mock("../lib/sharedReads", () => ({ sharedMine: () => Promise.resolve([]), invalidateShared: () => {} }));
 
 async function requestWriter() {
   render(<Browse />);

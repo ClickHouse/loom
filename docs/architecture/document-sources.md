@@ -42,24 +42,27 @@ its source lease, clearing their credentials, as `code.repo.remove` does today, 
 source outlives its namespace with a sealed credential or writes back what an erasure
 took. A worker source registration goes inactive with its config and items unchanged,
 its credentials cleared, as are a crawl row's selected addresses, approval and
-registrant, and no queued cleanup. Native mirror retirement finds a source's copies by
-the sync worker's actor and the source's `source-id` tag, which a worker's copies need
-not carry, so it cannot find them. A namespace erasure still purges every mirror the
-namespace has had, worker copies included; after `namespace.delete`, `collection.delete`
-or `code.repo.remove`, which retire sources without erasing, copies a later build wrote
-for a worker source stay until a build with worker cleanup removes them.
+registrant, and its copies queued for retirement like a mirrored source's: they carry
+the sync worker's actor and the source's `source-id` tag, which mirror retirement finds
+them by ([stored copies](mcp-source-worker-boundary.md#stored-copies-and-refresh)). A
+namespace erasure purges every mirror the namespace has had, worker copies included. A
+source assigned to a worker subject is queued too, under the namespace its copies live
+in ([removing an assigned source](#removing-an-assigned-source)).
 
 `knowledge.source.remove` removes a worker source as namespace retirement does: its
 owner, with the writer role, or the namespace's administrator writes it inactive, its
-credentials cleared, its stored registration kept and nothing queued, and answers
-`documents_pending` 0 even with `delete_documents`: this build writes no worker copy,
-and copies a later build wrote stay until that build's cleanup removes them.
+credentials cleared, its stored registration kept and its copies queued for retirement,
+and answers `documents_pending` 0, as for any mirrored source. An assigned source has
+its own rule for who removes it and what the answer counts.
 `knowledge.source.check`, `update`, `rotate`, `sync_now`, `push_configure`,
 `push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
-which does not clear on retry, and `add` refuses the name of a removed one the same way.
+which does not clear on retry, and `add` refuses the name of a removed one the same way,
+except a removed assignment's, which is free once its retirement entry is cleared.
 `knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
 marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `config`,
-`sync` and documents, with `owned_by_caller` false even for its owner.
+`sync` and documents, with `owned_by_caller` false even for its owner. A source assigned
+to a worker subject shows its items and who syncs and manages it
+([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
@@ -69,6 +72,110 @@ Postgres `cursors` from wave 3).
 
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
+
+## A source a worker syncs for an agent
+
+An agent that runs beside an account host has no person to own a source and no
+credential Loom may hold: the host's tool channel adds the credential to each call. So a
+namespace administrator assigns the source instead, with
+`knowledge.source.worker_assign`: the row names the worker subject whose own token syncs
+the source (`worker_subject`, an agent's subject `sa:<trust>:<agent>`), the reader that
+subject runs (`reader`), the host's id of the connection (`ref`) with its `generation`,
+the digest of the reader profile the administrator approved (`profile_digest`), and the
+documents: 1 to 1,000 ids (`selection: selected`) or one container the worker lists on
+each pass (`selection: listed`). The registration's own fields (`reader`, `ref`,
+`profile_digest`, `selection`) each have a closed alphabet, so none holds an address, a
+tool name or a credential. An item id is the host's opaque id: free text, stored as sent
+and shown to every reader of the namespace by `list` and `inspect`, so a host never puts
+a secret in one. The assignment writes no document and starts no sync.
+
+The row is a worker row (`kind` `mcp`, `credential_mode` `worker`) with `access`
+`namespace`, no owner and no credential; its registration is stored under the config key
+`worker_assignment`, beside the sealed registration's `worker_registration`
+([source registration](mcp-source-worker-boundary.md#source-registration)), and only
+`insert_assigned_source` writes it active. Its copies live in the namespace itself, so
+every reader of the namespace reads them: `access_rule` answers `collection_wide`,
+`stores_copy` true, and `later_matches` true only for a `listed` source. Because the
+audience is the namespace's, the assignment fixes it where it is made:
+
+| Case                                                                           | Answer                                                                         |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| The caller is not the namespace's administrator                                | 403, the op's role refusal                                                     |
+| The caller is the worker subject                                               | 403 `SOURCE_WORKER_SELF_ASSIGNED`                                              |
+| `worker_subject` is not an agent's subject, or the namespace is not its own    | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                           |
+| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
+| No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
+| A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                            |
+| A removed worker source of that name that was not an assignment                | 422 `SOURCE_WORKER_OWNED`: that removed source keeps its name                  |
+| A removed assignment of that name whose retirement entry is pending            | 409 `SOURCE_RETIRING`: retry once it is cleared, or use another name           |
+| A removed assignment of that name whose retirement entry is cleared            | as for no source of that name: one row with a new `source_id`; `created: true` |
+| An assignment another subject made                                             | 403 `SOURCE_MANAGED_BY_REGISTRANT`                                             |
+| The same assignment again                                                      | no row; `changed: false`                                                       |
+| Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay            |
+| Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source, then assign the new one              |
+
+The namespace's own is the directory row the agent's trust made: active, tagged for the
+trust and owned by the agent. A share is a live grant the agent made to another subject:
+the admin grant the agent's namespace starts with is none, and a grant an administrator
+made on the namespace is that administrator's decision and refuses nothing. The other
+way round, `grants.share_agent` answers 409 `NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the
+namespace holds an active assignment, and both run under the namespace's source lease,
+so neither lands beside the other. An assigned source counts against the namespace's
+source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+
+Only the subject that assigned a source changes it, an org administrator included: the
+source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
+to every reader of the namespace, since it holds no private detail: its `kind`,
+`credential_mode`, `access`, `items`, `worker_subject`, `reader` and `managed_by` (the
+subject that assigned it). `add`, `update`, `check`, `rotate`, `sync_now`, the push ops
+and the sealed registration's ops refuse it as they refuse any worker source. The
+restore checks that refuse a deployment holding worker rows refuse one holding an
+assignment too.
+
+### Removing an assigned source
+
+`knowledge.source.remove` of an assigned source is accepted from the subject that
+assigned it and from a platform administrator on its own token. Any other caller, the
+namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
+copies always go: `delete_documents` is implied.
+
+A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
+the sync worker's actor. So what a source owns is one key range of `loom.documents`,
+found by the source's id: ownership, counts and retirement read that range and that
+actor, never the `source:<name>` tag. A document a member wrote at an address of that
+form carries the member's actor and is never retired. A source assigned again under a
+name takes a new id, so it owns none of the earlier source's addresses.
+
+Under the namespace's source lease the request writes the row inactive and queues one
+retirement entry with `reason` `removed`, filed under the namespace itself. It then
+takes the source's turn lease and retires the copies in pages of up to 500, the bound of
+`knowledge.bulk_delete`, for at most 20 seconds. Each page is one commit and one
+`knowledge.delete` audit row that carries the source id, the count and the reason. The
+answer's `documents_pending` is the number of copies still live. A sync turn in flight
+holds the turn lease, so the request retires nothing and the worker finishes. A lease or
+a page that fails in the request is logged and the request still answers the count: the
+row is already inactive and the entry queued, so the removal stands and the worker
+finishes. The op's latency budget prices this request as its `assigned` shape, apart
+from every other removal.
+
+The `knowledge_source_retire` worker retires the rest the same way, under the turn lease
+and inside its pass bound. It clears the entry only when a scan of the range finds no
+live copy and the entry is older than a sync turn's bound plus 60 seconds
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` + 60 s), so a turn that began before the
+removal cannot write a copy after the entry is gone. While the entry is pending, a
+source of that name is refused with 409 `SOURCE_RETIRING`, by `worker_assign`, `add` and
+the sealed registration alike. Once it is cleared the name is free. Retiring a
+namespace's sources queues the same entry for each assigned source, and the namespace's
+erasure removes the entry with the namespace's other state.
+
+No search hit and no read of a copy remains when `remove` returns, for a source of up to
+about 5,000 copies with no sync turn in flight. Otherwise none remains within one turn's
+bound plus one retirement pass: `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` plus
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, 600 s plus 900 s at their defaults. A
+retirement worker that found its queue empty sleeps its idle interval before its next
+pass, so the bound is that interval when it is the longer one:
+`LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS`, 1800 s at its default.
 
 ## Items and links
 
@@ -461,6 +568,15 @@ A source's `access`:
 - `mirrored`: a document is shown only to a reader the store says may read it. Required
   for every `crawl` and every `connected` source.
 
+`knowledge.source.list`, `inspect` and `add` state who reads a source's copies in
+`access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)).
+Its policy, reason, limits and `stores_copy` are a function of the source's kind,
+credential mode and `access`, which every reader of the namespace is shown, and of the
+two deployment switches named below; `later_matches` follows from the items and goes
+only to a caller who is shown them. The rule reads nothing a mirror holds. One
+function computes it (`access_rule` in `server/knowledge/domain/sources.py`), and the
+sync writer asks the same predicate (`owner_only`) when it stores a document's list.
+
 The model has four parts: mirrored documents live in a companion namespace no grant
 opens; each document carries its permission list; every read through that namespace
 checks the list and fails closed; and every complete listing reads the lists again. One
@@ -639,9 +755,11 @@ the public fallback. No reranking provider receives the provisional pools.
   source's status, a worker's pass notes, logs, spans and metrics, the extractor
   service's logs and traces) carries codes only (exceptions 3 and 4 apart).
   Worker pass summaries exclude mirrored turns' completed-source counts, document
-  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED`, for
-  every cause; returned turn details remain private. Mirrored per-file failures emit
-  no log record, since the number of records would disclose a document figure.
+  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
+  counts as failed in the pass's per-org tally of turns, for every cause, a refused
+  credential included; returned turn details remain private. `ops.incidents`'
+  `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
+  since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
   listing files; retirement enters it before reading its queue. That scope suppresses
   client and provider instrumentation, database
@@ -754,21 +872,26 @@ content. In a mirror, ownership and every per-source document read go by the
 `source-id:<id>` tag, not by name. The retention overrides give each mirror its
 namespace's `retention_days` and `warm_days`.
 
-Stopped-source deletion has a durable source-id queue in `code_index_state` under the
-mirror, with keys `knowledge_source_retire:<source id>`. A queue row contains only the
-original namespace, source name, kind and registration id. The request writes it under
-the sources lease before inactivating the source. A replacement registration can reuse
-the name while the old queue row and copies remain; cleanup uses the row's mirror and
-source-id ownership, independently of the current mirror registry.
+Stopped-source deletion has a durable source-id queue in `code_index_state`, with keys
+`knowledge_source_retire:<source id>`. An entry is filed under the source's home: its
+mirror, or the namespace itself for a source assigned to a worker subject, whose copies
+live there. A queue row contains only the original namespace, source name, kind and
+registration id, the reason and the time it was queued. The request writes it under
+the sources lease before inactivating the source. A replacement registration of a
+mirrored source can reuse the name while the old queue row and copies remain; cleanup
+uses the row's mirror and source-id ownership, independently of the current mirror
+registry.
 
 The `knowledge_source_retire` worker runs even with authentication or syncing off. It
 shares the sync cadence, with its own deadline, cursor and
 `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` bound. Its cursor contains registration
 metadata only. A queued source still active under the same id is left alone, so a crash
 between enqueue and inactivation deletes nothing. Completion requires both no live owned
-documents and no pending or parked publication while holding the source's turn lease.
-Clearing the queue writes an empty version row; erasure removes it with the mirror's
-other state. Cleanup exports no document counts or cut flags.
+documents and no pending or parked publication while holding the source's turn lease;
+an assigned source's entry completes by its own rule
+([removing an assigned source](#removing-an-assigned-source)). Clearing the queue writes
+an empty version row; erasure removes it with its home's other state. Cleanup exports no
+document counts or cut flags.
 
 A namespace source and a mirrored source that reach the same file own two documents, one
 in the namespace and one in its mirror. The namespace copy is readable by every reader,
@@ -1202,9 +1325,14 @@ requests. That design has to answer what this page found:
   verified owner; a namespace admin sees neither but can still check, sync and remove
   it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
   as "a connected account", not its items, `config` or `created_by`; its error text
-  carries codes only, for every viewer. Python and TypeScript SDKs are regenerated.
+  carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
+  the codes for who reads the source's copies. `knowledge.source.worker_assign` assigns
+  a source to a worker subject
+  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
+  SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
-  (`--credential-file`, `--connected`), `loom connect gdrive|notion|linear`,
+  (`--credential-file`, `--connected`), `loom knowledge source assign`,
+  `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner sees fresh or stale).
@@ -1356,20 +1484,34 @@ statements and census keys against these, and its tests pin each one:
   `worker`): such a row belongs to a worker connection, not to the native account.
   Owner erasure, which SCIM user deletion runs, erases worker rows apart: after it stops
   and revokes every account it covers, it takes each owner whose worker rows it covers
-  (an owner it names, one whose native account it found, or one a verified alias ties
-  to it in that owner's org, including an owner with no native account), deletes the
+  (an owner it names, one whose native account it found, or one a verified alias ties to
+  it in that owner's org, including an owner with no native account), deletes the
   owner's Postgres worker accounts, challenges and reader links, then every raw version
   of the owner's worker rows, active or not, in each namespace of the org under that
   namespace's source lease, and counts what is left in every namespace with sequential
-  consistency; a row left answers 503 and a retry runs it again. The native rows go
-  last. As for the Postgres rows, a source registered at or after the owner's
+  consistency; a row left answers 503 and a retry runs it again. A registration holds
+  the owner's account row, under the namespace's knowledge lock taken shared, until its
+  registry write has landed or can no longer land, so the account delete, which takes
+  that lock exclusively, either comes first and the registration is refused, or waits
+  and the registry scan after it finds the row. A registration whose write went
+  unanswered holds the row until the write can no longer land, at most the source
+  lease's TTL and its send bound; an owner erasure meanwhile may answer 503 having
+  deleted nothing, and succeeds on retry. The collection's enrollment and approval
+  writers and its live reads can stall or be refused in that time too
+  ([source registration](mcp-source-worker-boundary.md#source-registration)). The native
+  rows go last. As for the Postgres rows, a source registered at or after the owner's
   revocation cutoff is kept (its `created_at`, carried to every version, decides), and
-  an owner with no revocation keeps every row. A team reader's link to an erased
-  source is the reader's row: it names only the opaque source id and stays until the
-  reader's own deletion or the namespace's erasure. The source has no sync state to
-  erase, since no build syncs a worker source. A build that writes a worker row
-  inactive clears its credentials, since namespace retirement rewrites active rows
-  only.
+  an owner with no revocation keeps every row. A registration's `created_at` is taken
+  before its last caller check, so a cutoff that lands after that check reaches its row.
+  A team reader's link to an erased source is the reader's row: it names only the opaque
+  source id and stays until the reader's own deletion or the namespace's erasure. Before
+  it deletes a namespace's worker rows, owner erasure queues each registration's copies
+  for the mirror retirement worker, as it does for a connected source; a copied source's
+  sync state lives under the mirror, which the namespace's erasure takes.
+  `knowledge.source.worker_register` creates active worker rows
+  ([source registration](mcp-source-worker-boundary.md#source-registration)), which hold
+  no credential; every other writer writes a worker row only inactive, clearing its
+  credentials, since namespace retirement rewrites active rows only.
 - A person SCIM deactivates or deletes is left out of every later crawl turn and cannot
   authenticate as a mirrored reader. The copies only they presented drop out of the
   union, so the next complete turn writes an empty permission list for them and they stop
@@ -1450,8 +1592,8 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                        |
 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 50000   | a source's stored documents plus the new ones a turn writes, at most 200,000; at it a turn tries no new file |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected sources in one namespace                                                                |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected sources                                                                              |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                     |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |
@@ -1574,6 +1716,12 @@ Each implementing pull request lists its own; these pin the model:
     - An erased namespace's name registered again with a new mirror.
     - N reporting a below-schema heartbeat while a mirror holds rows.
   - The list and who may read:
+    - The access rule of each kind, mode and `access` under both switches, a worker row
+      and an `access` this build does not write stating no rule, and no rule naming a
+      reader the access check refuses (`tests/unit/test_source_access_rule.py`).
+    - A reader who is not a connected source's owner getting the rule without
+      `later_matches`, and two sources that differ only in hidden fields answering that
+      reader one rule.
     - The access check on fresh and stale listings, `unread`, group, stale group,
       domain, link-only, anyone and unknown permissions, and for a delegated token, a
       bot and an end-user token.

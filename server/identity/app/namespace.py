@@ -49,9 +49,13 @@ from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
-from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
+from server.knowledge.app.sources import (
+    deactivate_namespace_sources,
+    is_personal_namespace,
+    sources_lease,
+)
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.domain import code_change
+from server.memory.domain import code_change, curator
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -253,6 +257,8 @@ def registry_row(
         "code_change_policy": _set_or_stored(
             input.code_change_policy, existing, "code_change_policy", ""
         ),
+        # Preserved unless the form set it, a mode this build does not know included.
+        "curator_mode": _set_or_stored(input.curator_mode, existing, "curator_mode", ""),
         # Preserve auth fields written by self_signup, else a
         # settings-only update wipes the user's login silently.
         "contact_email": ((existing or {}).get("contact_email") or ""),
@@ -293,6 +299,33 @@ def _parse_proposal_policy(raw: Any) -> Any:
     from server.memory.domain.proposal_policy import parse_policy
 
     return parse_policy(raw)
+
+
+def refuse_curator_mode(row: dict[str, Any]) -> None:
+    """Refuse the registry row `row` when it holds a curator mode other than `off` where
+    no pass may read: a namespace of another kind holds no memory, and a person's own
+    namespace is never read by one. `off` is taken everywhere. `row` is the row the call
+    writes: a mode the call omits is kept from the stored row, so it is judged with the
+    kind and the owner the same call gives the namespace."""
+    mode = curator.stored_mode(row["curator_mode"])
+    if mode == curator.MODE_OFF:
+        return
+    namespace, kind = row["namespace"], row["kind"]
+    turn_off = f"send curator_mode {curator.MODE_OFF!r}"
+    if kind != "memory":
+        raise ValidationError(
+            f"only a memory namespace takes curator_mode {mode!r}, and this call leaves "
+            f"{namespace!r} a {kind} namespace holding it; {turn_off}"
+        )
+    # Claimed at signup whether the row is active or soft-deleted: a restore reactivates
+    # a soft-deleted row with every column it holds.
+    if is_personal_namespace(namespace, claimed_at_signup=row["owner_email"] == namespace):
+        raise ValidationError(
+            f"{namespace!r} is a person's own namespace and takes no curator mode but "
+            f"{curator.MODE_OFF!r}, and this call leaves it holding {mode!r}; {turn_off}, "
+            "or set the mode on a shared namespace",
+            code="PERSONAL_NAMESPACE",
+        )
 
 
 def _is_auto_registered_owner(existing: dict[str, Any], caller: str) -> bool:
@@ -411,6 +444,7 @@ async def handle_namespace_register(
                 )
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
+        refuse_curator_mode(row)
         with identity_write():
             await ch.insert("loom.namespaces", [row])
     # The claim cap reads which accounts tie a person's spellings from this table.
@@ -506,6 +540,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                conflict_threshold,
                retention_days, warm_days,
                toString(visibility) AS visibility,
+               curator_mode,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -533,6 +568,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 retention_days=int(r.get("retention_days") or 0),
                 warm_days=int(r.get("warm_days") or 0),
                 visibility=r.get("visibility") or "private",
+                curator_mode=curator.stored_mode(r.get("curator_mode")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -562,6 +598,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                ifNull(default_conflict_policy, '') AS default_conflict_policy,
                proposal_policy,
                code_change_policy,
+               curator_mode,
                toString(classification) AS classification,
                created_at, updated_at
         FROM loom.namespaces FINAL
@@ -626,6 +663,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         default_conflict_policy=row.get("default_conflict_policy") or "auto_reinforce",
         proposal_policy=_parse_proposal_policy(row.get("proposal_policy")),
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
+        curator_mode=curator.stored_mode(row.get("curator_mode")),
         tag_registry=tag_registry,
         # Only on the found branch: the transport's restricted gate has already admitted the
         # caller to this row, so the word says nothing the caller could not read.
@@ -791,86 +829,92 @@ async def handle_namespace_browse(
         "lim": input.limit,
         "col_prefix": COLLECTION_PREFIX,
     }
-    hidden = await _restricted_names(input.org)
-    if input.query:
-        match = [
-            "positionCaseInsensitive(n.namespace, {q:String}) > 0",
-            "positionCaseInsensitive(n.description, {q:String}) > 0",
-        ]
-        # A guide summary matches only where the row shows it, in SQL, before the
-        # LIMIT: whether a row (or a page's other rows) comes back must not spell out
-        # a summary the caller may not see. Unknown restrictions match none.
-        if hidden is not None:
-            match.append(
-                "(toString(n.visibility) = 'public' AND n.namespace NOT IN {hidden:Array(String)} "
-                f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
-            )
-            params["hidden"] = sorted(hidden)
-        where.append("(" + " OR ".join(match) + ")")
-        params["q"] = input.query
-    if input.kinds:
-        where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
-        params["kinds"] = list(input.kinds)
-    rows = await get_client().query_all(
-        f"""
-        SELECT
-            n.namespace AS namespace,
-            n.description AS description,
-            n.kind AS kind,
-            n.owner_email AS owner_email,
-            n.requires_approval AS requires_approval,
-            toString(n.visibility) AS visibility,
-            toString(n.join_policy) AS join_policy,
-            n.created_at AS created_at,
-            ifNull(g.member_count, 0) AS member_count
-        FROM (SELECT * FROM loom.namespaces FINAL) AS n
-        LEFT JOIN (
-            SELECT org, namespace, count(DISTINCT subject) AS member_count
-            FROM loom.namespace_grants FINAL
-            WHERE revoked_at IS NULL
-            GROUP BY org, namespace
-        ) AS g
-        ON g.org = n.org AND g.namespace = n.namespace
-        WHERE {" AND ".join(where)}
-        ORDER BY member_count DESC, namespace
-        LIMIT {{lim:UInt32}}
-        """,
-        params=params,
-    )
-    guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
-    caller = resolve_subject(None)
-    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, caller) if caller else {}
-    from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
+    from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
-    out: list[_BrowseEntry] = []
-    for r in rows:
-        policy = _jp.effective_join_policy(r)
-        if policy == _jp.CLOSED and not input.include_closed:
-            continue
-        standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
-        is_code = str(r.get("kind") or "memory") == "code"
-        try:  # a label: none until the registry is read and skipped entries are known
-            cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
-        except RegistryUnread:
-            cfg = None
-        guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
-        out.append(
-            _BrowseEntry(
-                kind=str(r.get("kind") or "memory"),
-                namespace=r["namespace"],
-                description=r["description"],
-                owner_email=r["owner_email"],
-                member_count=int(r["member_count"]),
-                requires_approval=bool(r.get("requires_approval", False)),
-                created_at=r["created_at"],
-                join_policy=policy,
-                visibility=str(r.get("visibility") or "public"),
-                my_status=standing[0],
-                my_role=standing[1],
-                repo=str(getattr(cfg, "repo", "") or ""),
-                branch=str(getattr(cfg, "git_branch", "") or ""),
-                guide_revision=int(guide["revision"]) if guide else 0,
-                guide_summary=str(guide["summary"]) if guide else "",
-            )
+    # the restricted names, then each code row is asked for its entry
+    with derived_once():
+        hidden = await _restricted_names(input.org)
+        if input.query:
+            match = [
+                "positionCaseInsensitive(n.namespace, {q:String}) > 0",
+                "positionCaseInsensitive(n.description, {q:String}) > 0",
+            ]
+            # A guide summary matches only where the row shows it, in SQL, before the
+            # LIMIT: whether a row (or a page's other rows) comes back must not spell out
+            # a summary the caller may not see. Unknown restrictions match none.
+            if hidden is not None:
+                match.append(
+                    "(toString(n.visibility) = 'public' "
+                    "AND n.namespace NOT IN {hidden:Array(String)} "
+                    f"AND n.namespace IN ({namespace_guides.SUMMARY_MATCH_SQL}))"
+                )
+                params["hidden"] = sorted(hidden)
+            where.append("(" + " OR ".join(match) + ")")
+            params["q"] = input.query
+        if input.kinds:
+            where.append("ifNull(n.kind, 'memory') IN {kinds:Array(String)}")
+            params["kinds"] = list(input.kinds)
+        rows = await get_client().query_all(
+            f"""
+            SELECT
+                n.namespace AS namespace,
+                n.description AS description,
+                n.kind AS kind,
+                n.owner_email AS owner_email,
+                n.requires_approval AS requires_approval,
+                toString(n.visibility) AS visibility,
+                toString(n.join_policy) AS join_policy,
+                n.created_at AS created_at,
+                ifNull(g.member_count, 0) AS member_count
+            FROM (SELECT * FROM loom.namespaces FINAL) AS n
+            LEFT JOIN (
+                SELECT org, namespace, count(DISTINCT subject) AS member_count
+                FROM loom.namespace_grants FINAL
+                WHERE revoked_at IS NULL
+                GROUP BY org, namespace
+            ) AS g
+            ON g.org = n.org AND g.namespace = n.namespace
+            WHERE {" AND ".join(where)}
+            ORDER BY member_count DESC, namespace
+            LIMIT {{lim:UInt32}}
+            """,
+            params=params,
         )
+        guides = await namespace_guides.summaries(input.org, [str(r["namespace"]) for r in rows])
+        caller = resolve_subject(None)
+        mine: dict[str, tuple[_Standing, str]] = (
+            await _my_standing(input.org, caller) if caller else {}
+        )
+
+        out: list[_BrowseEntry] = []
+        for r in rows:
+            policy = _jp.effective_join_policy(r)
+            if policy == _jp.CLOSED and not input.include_closed:
+                continue
+            standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
+            is_code = str(r.get("kind") or "memory") == "code"
+            try:  # a label: none until the registry is read and skipped entries are known
+                cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
+            except RegistryUnread:
+                cfg = None
+            guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
+            out.append(
+                _BrowseEntry(
+                    kind=str(r.get("kind") or "memory"),
+                    namespace=r["namespace"],
+                    description=r["description"],
+                    owner_email=r["owner_email"],
+                    member_count=int(r["member_count"]),
+                    requires_approval=bool(r.get("requires_approval", False)),
+                    created_at=r["created_at"],
+                    join_policy=policy,
+                    visibility=str(r.get("visibility") or "public"),
+                    my_status=standing[0],
+                    my_role=standing[1],
+                    repo=str(getattr(cfg, "repo", "") or ""),
+                    branch=str(getattr(cfg, "git_branch", "") or ""),
+                    guide_revision=int(guide["revision"]) if guide else 0,
+                    guide_summary=str(guide["summary"]) if guide else "",
+                )
+            )
     return NamespaceBrowseOutput(rows=out)

@@ -156,48 +156,74 @@ export async function retireDocumentDuplicate(id: Scope, canonicalUri: string, d
 
 // ===== Proposals (facts on trial) =====
 
+/** One reason for a proposal's advice: the server's code, and the words every client shows. */
+export interface ProposalAdviceReason {
+  code: string;
+  title: string;
+}
+
 /** The fields of `server/memory/api/models_proposals.py::MemoryProposal` the tab reads. */
 export interface MemoryProposal {
   content_sha256: string;
   memory_key: string;
   memory_id: string;
   agent: string;
+  /** Who proposed it (`human:<subject>`, `process:<subject>` or a pipeline's actor); absent
+   *  from a server a release behind. */
+  actor?: string;
   /** "" for a high row: its value is read by key. */
   value_preview: string;
   sensitivity: "" | "low" | "medium" | "high";
   created_at: string;
   graded_passes: number;
   graded_fails: number;
-  /** What the namespace's policy would decide now; "" when it would not yet. */
+  /** By the policy thresholds: `accept` = enough passes for a person to review, `reject` = at the fail limit. */
   ready: "" | "accept" | "reject";
+  /** `ready` with `accept` emptied by a blocker: advice, not a decision. Absent from a
+   *  server a release behind. */
+  advice?: "" | "accept" | "reject";
+  /** Why, in the server's order and words; absent from a server a release behind. */
+  advice_reasons?: ProposalAdviceReason[];
 }
 
 /** How many proposals the Review queue asks for, newest first. */
 export const PROPOSAL_LIST_LIMIT = 100;
 
+/** POST /v1/memory.proposals: the newest pending proposals, or with `keys` only those under
+ *  these keys. A server a release behind lists every proposal and names `memory_keys` in
+ *  `ignored_args`. */
 export async function listProposals(
   id: Scope,
-  opts: RequestOpts = {},
-): Promise<{ proposals: MemoryProposal[]; total: number }> {
+  opts: RequestOpts & { keys?: string[] } = {},
+): Promise<{ proposals: MemoryProposal[]; total: number; ignored_args?: string[] }> {
   return post(
     "/v1/memory.proposals",
-    { org: id.org, namespace: id.namespace, limit: PROPOSAL_LIST_LIMIT },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      limit: PROPOSAL_LIST_LIMIT,
+      ...(opts.keys ? { memory_keys: opts.keys } : {}),
+    },
     opts.signal,
   );
 }
 
+/** POST /v1/memory.proposal_decide. `approvedSha256` names, per key, the hash served with
+ *  the text the reviewer read, on either decision; `reason` is kept on a rejected fact. */
 export async function decideProposals(
   id: Scope,
   keys: string[],
   decision: "accept" | "reject",
   approvedSha256: Record<string, string> = {},
+  reason = "",
 ): Promise<{ decided: number; results: { memory_key: string; decided: boolean; status: string; reason: string }[] }> {
   return post("/v1/memory.proposal_decide", {
     org: id.org,
     namespace: id.namespace,
     memory_keys: keys,
     decision,
-    ...(decision === "accept" ? { approved_sha256: approvedSha256 } : {}),
+    ...(Object.keys(approvedSha256).length > 0 ? { approved_sha256: approvedSha256 } : {}),
+    ...(decision === "reject" && reason ? { reason } : {}),
   });
 }
 

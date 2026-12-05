@@ -199,6 +199,12 @@ the token and the URL to `~/.loom/config.json`, with mode 0600, for the header h
 saved token is never replaced, so a runner that keeps its home directory between bots
 keeps sending the first bot's token from the tools ([the MCP entry and its header
 helper](../features/integrations/claude-code.md#the-mcp-entry-and-its-header-helper)).
+To give each bot its own token on such a runner, set `LOOM_CONFIG_FILE` in the job's
+environment to a file that holds it (`{"token": "<token>", "url": "https://<loom>"}`,
+mode 0600): the hooks and the header helper read that file in place of
+`~/.loom/config.json`. Or pass `--strict-mcp-config` and mount
+[the MCP entry](#the-mcp-entry-alone) beside the plugin, as `mcp__loom__*`: its
+`Authorization` header carries the job's token, and the hooks read `LOOM_API_KEY`.
 
 **The plugin's options.** A path-loaded plugin has no install dialog. To override a
 default, pass `pluginConfigs` under the plugin's ID, `loom@inline`, in `--settings`

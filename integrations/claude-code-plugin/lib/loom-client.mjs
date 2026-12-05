@@ -596,7 +596,7 @@ export function realPath(p) {
   }
 }
 
-function isDirectory(p) {
+export function isDirectory(p) {
   try {
     return statSync(p).isDirectory();
   } catch {

@@ -24,12 +24,14 @@ _QUEUE_PAGES = 10
 
 async def run_pass() -> dict[str, Any]:
     from server.code.app import memory_links as code
+    from server.code.domain.index.repos import derived_once
     from server.memory.app import code_link_pass, code_link_recheck, code_links
     from server.settings import settings
 
     batch = int(settings.memory_code_links_batch)
     result = code_link_pass.PassResult()
-    with record_pass("memory_code_links") as rec:
+    # each queued memory is asked for its trunk, and each link's repository for its entry
+    with record_pass("memory_code_links") as rec, derived_once():
         try:
             await code.refresh_repos()
             # one host reads the queue at a time: two would link the same writes twice

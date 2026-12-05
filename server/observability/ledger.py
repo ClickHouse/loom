@@ -11,7 +11,7 @@ way.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -44,19 +44,23 @@ def current_hint_code() -> str:
     return _hint_code_var.get()
 
 
-def run_id_of(raw_args: dict[str, Any] | None) -> str:
+def run_id_of(raw_args: dict[str, Any] | None, declared: Container[str]) -> str:
     """The run a request names, as the ledger column stores it.
 
     Identity-class, so project_args strips it from `args`; it rides its own
     column instead. Only a string or int is accepted, bounded, '-' (the
     SDK's "no run" sentinel) and whitespace count as no run.
 
+    `declared` is the fields of the op's input. A `run_id` the input has no
+    field for names no run: the request's receipts read the input
+    (`ledger_run_for`), and the row names the run they name.
+
     A request that names no run of its own takes the transport-bound ledger
     run (the MCP session's implicit run, or the SDK's ambient
     run sent as `X-Loom-Run-Id`) — a label for the row, never a filter."""
     from server.observability.run_context import clean_run_id, current_ledger_run
 
-    raw = (raw_args or {}).get("run_id")
+    raw = (raw_args or {}).get("run_id") if "run_id" in declared else None
     if raw is None or isinstance(raw, bool) or not isinstance(raw, (str, int)):
         return current_ledger_run()
     return clean_run_id(str(raw)) or current_ledger_run()
@@ -212,7 +216,7 @@ def emit_agent_event(
         project_result,
         response_tokens_of,
     )
-    from server.operations.registry import retains_no_payload
+    from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
     # the status class.
@@ -222,7 +226,9 @@ def emit_agent_event(
         private_status = _private_status(result)
         raw_args = result = None
     acc = cost_accumulator.current()
-    run_id = run_id_of(raw_args)
+    # A name no op has declares no `run_id`: its row takes the run bound to the request.
+    op = OPERATIONS_BY_NAME.get(op_name)
+    run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
     # A request addressed at a restricted namespace
     # leaves no text in the ledger — identifiers and the digest stay.
     args = (

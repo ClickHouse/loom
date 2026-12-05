@@ -1,5 +1,6 @@
-"""Check a source worker setup caller, an administrator or a collection member, and apply
-an administrator's approval within the deployment's worker provision."""
+"""Check a source worker setup caller, an administrator, a collection writer or a
+collection member, and apply an administrator's approval within the deployment's worker
+provision."""
 
 from __future__ import annotations
 
@@ -79,12 +80,19 @@ async def require_worker_member(auth: AuthInfo, org: str, namespace: str) -> str
     return await _require_caller(auth, org, namespace, Role.VIEWER)
 
 
+async def require_worker_writer(auth: AuthInfo, org: str, namespace: str) -> str:
+    """The sign-in subject of a collection writer, the role `knowledge.source.add` needs
+    for a source on the caller's own account, who registers a worker source there."""
+    return await _require_caller(auth, org, namespace, Role.WRITER)
+
+
 async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) -> str:
     """The caller's subject when they hold `role` in the collection, in a protected session
     under their own sign-in; anyone else is refused the same way, whatever the collection
     holds."""
-    # Setup writes in the collection (an approval, an account link), and the profile list
-    # serves the approval, so a token whose write scope leaves it out is refused
+    # Setup writes in the collection (an approval, an account link), the profile list
+    # serves the approval and the member's list serves the link, so a token whose write
+    # scope leaves it out is refused
     # (`can_write` falls back to the read scope when the token names none).
     if (
         auth.org != org

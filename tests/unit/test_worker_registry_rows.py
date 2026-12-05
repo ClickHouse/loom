@@ -141,6 +141,39 @@ def test_a_workers_spec_takes_its_pass_deadline_from_its_setting(
     assert registry._spec_for(row).max_pass_seconds == 42.0
 
 
+# The clang tier's budget is `None` here because it is not a number in the row: it
+# is the checkout move's attempt count, derived from the step list the move runs
+# (`compiler_tier.checkout_move_attempts`). The other three run the fetch and the
+# forced checkout, no retry, so their two commands are two attempts.
+@pytest.mark.parametrize(
+    ("name", "harness_setting", "attempts"),
+    [
+        ("code_scip_delta", "code_scip_delta_timeout_seconds", None),
+        ("code_scip_ts_delta", "code_scip_ts_delta_timeout_seconds", 2),
+        ("code_scip_py_delta", "code_scip_py_delta_timeout_seconds", 2),
+        ("code_scip_go_delta", "code_scip_go_delta_timeout_seconds", 2),
+    ],
+)
+def test_a_compiler_tiers_pass_deadline_covers_its_checkout_move(
+    name: str, harness_setting: str, attempts: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checkout steps run under `code_git_fetch_timeout_s`; the pass outlives
+    the harness timeout by the headroom plus every attempt's budget, so a slow first
+    fetch is not cut by the supervisor before the harness runs. Every attempt of the
+    move is budgeted: a row that counts commands rather than attempts (six for a
+    twelve-attempt move) leaves the last commands outside the deadline."""
+    from server.code.app.index import compiler_tier
+    from server.settings import settings
+
+    if attempts is None:
+        attempts = compiler_tier.checkout_move_attempts()
+    monkeypatch.setattr(settings, harness_setting, 3500.0)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 3600.0)
+    spec = registry._spec_for(_row(name))
+    assert spec.git_fetch_budgets == attempts
+    assert spec.deadline_seconds() == 3500.0 + registry._TIER_HEADROOM_S + attempts * 3600.0
+
+
 def test_the_extraction_queue_keeps_four_intervals_while_its_deadline_is_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
