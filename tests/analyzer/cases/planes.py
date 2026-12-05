@@ -444,6 +444,8 @@ _HANDLER_ROWS = rows_by_substring(
                 "source_class": "asserted",
                 "sensitivity": "",
                 "updated_at": _DT,
+                "verified_by": "",
+                "verified_at": None,
                 "served_count": 0,
                 "served_agents": 0,
                 "last_served_at": None,

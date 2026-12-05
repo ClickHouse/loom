@@ -19124,6 +19124,8 @@ class WorklistItem(TypedDict, total=False):
     last_served_at: Required[Optional[str]]
     used_count: Required[int]
     harm_count: Required[int]
+    verified_by: NotRequired[str]
+    verified_at: NotRequired[Optional[str]]
 
 
 class ObserveCrystallizeInput(TypedDict, total=False):

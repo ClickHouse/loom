@@ -13894,21 +13894,23 @@ type WorkingMemorySetOutput = WorkingMemoryMutationOutput
 
 // WorklistItem is a model used by Loom operations.
 type WorklistItem struct {
-	Kind         string  `json:"kind"`
-	MemoryKey    string  `json:"memory_key"`
-	MemoryID     string  `json:"memory_id"`
-	Version      int64   `json:"version"`
-	Agent        string  `json:"agent"`
-	UserID       string  `json:"user_id"`
-	SessionID    string  `json:"session_id"`
-	SourceClass  string  `json:"source_class"`
-	Sensitivity  string  `json:"sensitivity"`
-	UpdatedAt    string  `json:"updated_at"`
-	ServedCount  int64   `json:"served_count"`
-	ServedAgents int64   `json:"served_agents"`
-	LastServedAt *string `json:"last_served_at"`
-	UsedCount    int64   `json:"used_count"`
-	HarmCount    int64   `json:"harm_count"`
+	Kind         string           `json:"kind"`
+	MemoryKey    string           `json:"memory_key"`
+	MemoryID     string           `json:"memory_id"`
+	Version      int64            `json:"version"`
+	Agent        string           `json:"agent"`
+	UserID       string           `json:"user_id"`
+	SessionID    string           `json:"session_id"`
+	SourceClass  string           `json:"source_class"`
+	Sensitivity  string           `json:"sensitivity"`
+	UpdatedAt    string           `json:"updated_at"`
+	ServedCount  int64            `json:"served_count"`
+	ServedAgents int64            `json:"served_agents"`
+	LastServedAt *string          `json:"last_served_at"`
+	UsedCount    int64            `json:"used_count"`
+	HarmCount    int64            `json:"harm_count"`
+	VerifiedBy   *string          `json:"verified_by,omitempty"`
+	VerifiedAt   Optional[string] `json:"verified_at,omitempty"`
 }
 
 // WorklistKind is a model used by Loom operations.
