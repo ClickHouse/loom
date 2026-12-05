@@ -176,6 +176,83 @@ async fn download_rejects_retry_and_write_keys_before_dispatch() {
 }
 
 #[tokio::test]
+async fn download_rejects_redirects_with_response_metadata() {
+    let server = Server::new(vec![response(307, "redirect body", ECHO)]);
+    let failure = server
+        .client()
+        .knowledge_download_with_options(URI, CallOptions::default().request_id("redirect"))
+        .await
+        .unwrap_err();
+    let Error::Api(api) = &failure.error else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(api.status, 307);
+    let metadata = failure.metadata.unwrap();
+    assert_eq!(metadata.sent_request_id, "redirect");
+    assert_eq!(metadata.request_id, "final-attempt");
+    assert_eq!(metadata.attempts, 1);
+    assert_download_request(&server.request().await, "ns");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retarget_during_read_keeps_bytes_and_uri_on_the_resolved_target() {
+    use std::{
+        ffi::CString,
+        io::Write,
+        os::unix::{
+            ffi::OsStrExt,
+            fs::{symlink, OpenOptionsExt},
+        },
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("first.fifo");
+    let second = file(&dir, "second.pdf");
+    let link = dir.path().join("input.multi.pdf");
+    let native = CString::new(target.as_os_str().as_bytes()).unwrap();
+    // The native string lives through mkfifo and belongs to this fixture.
+    assert_eq!(unsafe { libc::mkfifo(native.as_ptr(), 0o600) }, 0);
+    symlink(&target, &link).unwrap();
+    let uri = raw_uri(&link);
+    let server = Server::new(vec![
+        response(201, upload("up", "ns"), ""),
+        response(200, job("job", &uri, "ns"), ""),
+    ]);
+    let input = link.clone();
+    let writer = tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut output = loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&target)
+            {
+                Ok(output) => break output,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "FIFO reader did not open"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("open FIFO writer: {error}"),
+            }
+        };
+        std::fs::remove_file(input.clone()).unwrap();
+        symlink(second, input).unwrap();
+        output.write_all(BYTES).unwrap();
+    });
+    server
+        .client()
+        .knowledge_start_file_ingest(&link)
+        .await
+        .unwrap();
+    writer.await.unwrap();
+    assert_upload_request(&server.request().await, "ns", "input.multi.pdf", "");
+    assert_defaults(&server.request().await, &uri, "input.multi");
+}
+
+#[tokio::test]
 async fn all_file_methods_preserve_defaults_options_and_generated_identity() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "notes.multi.pdf");

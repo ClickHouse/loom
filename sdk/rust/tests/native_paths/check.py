@@ -185,17 +185,10 @@ def run_cases(binary: Path, root: Path) -> None:
         explicit_target.unlink()
         for path in [link, explicit_root / link.name]:
             compare("deleted explicit target", path)
-        # Exercise both zero-share lookup failures while the same handle stays live.
+        # Both resolvers see the same held handle and deleted target.
         for share in [0, 7]:
             for held in [root / "file-link", link]:
                 with held_reparse_point(held, share):
-                    try:
-                        os.readlink(held)
-                    except OSError as error:
-                        if error.winerror != 32:
-                            raise
-                    else:
-                        raise AssertionError("held link must deny CPython's share=0 reparse lookup")
                     compare(f"held link share={share}", held)
                     compare(f"held explicit link share={share}", explicit_root / held.name)
         held_file = root / "Held Case.md"

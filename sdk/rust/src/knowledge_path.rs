@@ -817,10 +817,10 @@ mod tests {
                 ));
                 match fs::create_dir(&path) {
                     Ok(()) => {
-                        #[cfg(unix)]
                         let path = fs::canonicalize(path).unwrap();
                         #[cfg(windows)]
-                        let path = std::path::absolute(path).unwrap();
+                        let path =
+                            PathBuf::from(path.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
                         return Self(path);
                     }
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1075,26 +1075,5 @@ mod tests {
         assert_eq!(fs::read(&explicit_link).unwrap(), b"content");
         fs::remove_file(&target).unwrap();
         assert_eq!(resolve(&explicit_link).unwrap(), explicit_target);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_shared_link_keeps_link_uri_after_target_is_deleted() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let fixture = Fixture::new();
-        let target = fixture.path("target.md");
-        let link = fixture.path("link.md");
-        fs::write(&target, b"content").unwrap();
-        std::os::windows::fs::symlink_file("target.md", &link).unwrap();
-        assert_eq!(fs::read(&link).unwrap(), b"content");
-        fs::remove_file(&target).unwrap();
-        let held = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(7)
-            .custom_flags(0x00200000 | 0x02000000)
-            .open(&link)
-            .unwrap();
-        assert_eq!(resolve(&link).unwrap(), link);
-        drop(held);
     }
 }

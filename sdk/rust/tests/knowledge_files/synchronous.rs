@@ -604,6 +604,24 @@ fn blocking_upload_paces_identical_bytes_and_download_keeps_server_errors() {
     quiet(&server);
 }
 
+#[test]
+fn blocking_download_rejects_redirects_with_response_metadata() {
+    let server = Server::new(vec![response(307, "redirect body", ECHO)]);
+    let failure = client(&server)
+        .knowledge_download_with_options(URI, CallOptions::default().request_id("redirect"))
+        .unwrap_err();
+    let Error::Api(api) = &failure.error else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(api.status, 307);
+    let metadata = failure.metadata.unwrap();
+    assert_eq!(metadata.status, Some(307));
+    assert_eq!(metadata.sent_request_id, "redirect");
+    assert_eq!(metadata.request_id, "final-attempt");
+    assert_eq!(metadata.attempts, 1);
+    assert_download_request(&request(&server), "ns");
+}
+
 #[tokio::test]
 async fn blocking_file_methods_reject_calls_inside_a_tokio_runtime() {
     let server = Server::new(vec![routes::unused_response()]);

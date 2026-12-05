@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    CallFailure, CallOptions, CallResult, Client, Error, Integer, KnowledgeIngestInput,
+    ApiError, CallFailure, CallOptions, CallResult, Client, Error, Integer, KnowledgeIngestInput,
     KnowledgeIngestOptions, KnowledgeIngestOutput, KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput, RouteRequest,
 };
@@ -244,21 +244,19 @@ fn prepare(
     path: PathBuf,
     source_uri: Option<String>,
     title: Option<String>,
-) -> Result<(String, String), Error> {
+) -> Result<(PathBuf, String, String), Error> {
     utf8(&path)?;
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| Error::Input("file path must have a UTF-8 stem".into()))?;
     let title = title.unwrap_or_else(|| stem.to_owned());
+    let resolved = crate::knowledge_path::resolve(&path).map_err(Error::FileIo)?;
     let source_uri = match source_uri {
         Some(uri) if !uri.is_empty() => uri,
-        _ => {
-            let resolved = crate::knowledge_path::resolve(&path).map_err(Error::FileIo)?;
-            format!("file://{}", utf8(&resolved)?)
-        }
+        _ => format!("file://{}", utf8(&resolved)?),
     };
-    Ok((source_uri, title))
+    Ok((resolved, source_uri, title))
 }
 
 impl Client {
@@ -332,6 +330,16 @@ impl Client {
                 options,
             )
             .await?;
+        if !(200..300).contains(&result.data.status) {
+            return Err(CallFailure {
+                error: Error::Api(Box::new(ApiError::from_response(
+                    result.data.status,
+                    &result.data.headers,
+                    &result.data.bytes,
+                ))),
+                metadata: Some(Box::new(result.metadata)),
+            });
+        }
         Ok(CallResult {
             data: result.data.bytes,
             metadata: result.metadata,
@@ -409,22 +417,20 @@ impl Client {
             filename(&path)
         })();
         let filename = checked.map_err(|error| context.fail(error.into()))?;
-        context.phase = "read_file".into();
-        let read_path = path.clone();
-        let data = tokio::task::spawn_blocking(move || std::fs::read(read_path))
-            .await
-            .map_err(Error::FileTask)
-            .and_then(|result| result.map_err(Error::FileIo))
-            .map_err(|error| context.fail(error.into()))?;
-        context.phase = "prepare".into();
         let source_uri = options.source_uri.clone();
         let title = options.title.clone();
-        let (source_uri, title) =
+        let (read_path, source_uri, title) =
             tokio::task::spawn_blocking(move || prepare(path, source_uri, title))
                 .await
                 .map_err(Error::FileTask)
                 .and_then(|result| result)
                 .map_err(|error| context.fail(error.into()))?;
+        context.phase = "read_file".into();
+        let data = tokio::task::spawn_blocking(move || std::fs::read(read_path))
+            .await
+            .map_err(Error::FileTask)
+            .and_then(|result| result.map_err(Error::FileIo))
+            .map_err(|error| context.fail(error.into()))?;
         context.phase = "upload".into();
         let upload = self
             .knowledge_upload_with_options(data, filename, KnowledgeUploadOptions::default())
