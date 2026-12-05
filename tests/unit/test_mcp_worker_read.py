@@ -486,6 +486,76 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                 await asyncio.gather(*again, return_exceptions=True)
 
+    async def test_a_copy_reads_live_content_in_its_own_share(self) -> None:
+        reading = await self._channel().copy(self.scope, require_current=self._authorized)
+        self.assertEqual(reading.document.text, "alpha")
+        transport, arrived, paths = self._blocking()
+        channel = self._channel(transport, max_inflight=1)
+
+        def copy():
+            return channel.copy(self.scope, require_current=self._authorized)
+
+        # One copy in flight fills the share: the sync sends no second.
+        held = [asyncio.create_task(copy())]
+        await self._until(arrived, paths, 1)
+        try:
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await copy()
+            # Copies never take a live read's slot.
+            live = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
+            await self._until(arrived, paths, 2)
+            live.cancel()
+            await asyncio.gather(live, return_exceptions=True)
+        finally:
+            for task in held:
+                task.cancel()
+            await asyncio.gather(*held, return_exceptions=True)
+        self.assertEqual(paths, ["/v1/live"] * 2)
+
+    async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
+        # The caller resolved the scope just before; the channel checks it again only
+        # after the worker's reply.
+        checks = 0
+
+        async def changed() -> WorkerReadScope:
+            nonlocal checks
+            checks += 1
+            return replace(self.scope, approval_generation=5)
+
+        sent = Mock(side_effect=self._wire_fixture)
+        channel = self._channel(httpx.MockTransport(sent))
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await channel.copy(self.scope, require_current=changed)
+        sent.assert_called_once()
+        self.assertEqual(checks, 1)
+
+    async def test_only_the_workers_named_upstream_denial_is_marked(self) -> None:
+        marker = {"status": "denied", "reason": "upstream_access"}
+        as_json = {"Content-Type": "application/json"}
+        cases = [
+            (403, as_json, marker, True),
+            (403, as_json, {"status": "denied"}, False),
+            (403, {}, None, False),
+            (403, as_json, marker | {"extra": 1}, False),
+            (403, as_json, marker | {"reason": "x" * 300}, False),
+            (403, {"Content-Type": "text/plain"}, marker, False),
+            (200, {"Content-Type": "text/html"}, {}, False),
+        ]
+        for status, headers, body, named in cases:
+            with self.subTest(status=status, body=body, named=named):
+
+                def answer(
+                    request: httpx.Request, status=status, headers=headers, body=body
+                ) -> httpx.Response:
+                    content = b"" if body is None else json.dumps(body).encode()
+                    return httpx.Response(status, headers=headers, stream=httpx.ByteStream(content))
+
+                channel = self._channel(httpx.MockTransport(answer))
+                with self.assertRaises(WorkerReadRefused) as refused:
+                    await channel.copy(self.scope, require_current=self._authorized)
+                self.assertEqual(refused.exception.reason, "denied")
+                self.assertIs(refused.exception.upstream_access, named)
+
     async def test_a_failed_check_frees_its_slot(self) -> None:
         for status, reason in ((503, "unavailable"), (403, "denied")):
             with self.subTest(reason=reason):

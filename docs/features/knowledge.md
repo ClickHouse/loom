@@ -98,6 +98,7 @@ the operations reference.
 | `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
 | `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
 | `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
+| `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
 | `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                            |
 | `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                           |
 | `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                          |
@@ -331,11 +332,10 @@ A removed source's row stays, inactive and with its credential cleared. With
 document is counted yet (a sync turn running at that moment may still write one); the
 worker clears it once none is left. A worker source's owner, with the writer role, or
 the namespace's administrator removes it the same way; it keeps its stored registration,
-and `delete_documents` queues nothing and counts no documents: this build writes no
-worker copy, and copies a later build wrote stay until that build's cleanup removes
-them. Removing a repository (`code.repo.remove`) retires the sources registered on its
-namespace the same way and names them in `sources_deactivated`; the purge of the
-repository's code index that follows deletes their sync state (it lives in
+and its copies are queued for retirement whatever `delete_documents` says, uncounted, as
+for any mirrored source. Removing a repository (`code.repo.remove`) retires the sources
+registered on its namespace the same way and names them in `sources_deactivated`; the
+purge of the repository's code index that follows deletes their sync state (it lives in
 `loom.code_index_state`) and the namespace's documents, and leaves the inactive source
 rows. An `add` that probed while the repository was being removed answers
 `NAMESPACE_INACTIVE`, or, when it lands before the namespace is deleted, is retired with
@@ -413,7 +413,8 @@ removed item's documents and a dropped kind's are retired, unless a recursive wa
 cut at its bound (see above). `loom knowledge source list`, `add` and `update` call
 these ops on a running server as the token's principal, with repeatable `--link` and
 `--item-json` (and `--remove-link`, `--remove-item-json` for `update`); `add` reads the
-credential from a file (`--credential-file`).
+credential from a file (`--credential-file`). The `worker-*` commands call the source
+worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
 
 | Code                    | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -683,6 +684,73 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: pinned, attested, or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                                                |
+
+### Source failures and the worker's health
+
+A failed turn belongs to its source: its `status` and `error` here, and, for a source
+every reader of its namespace sees, the org's failing sources an org admin reads in
+[`ops.incidents`](../operations/monitoring.md#opsincidents)' `sources`. It counts toward
+the worker's failure streak only as part of an outage of most orgs:
+
+- A leg of a pass (the sync turns, the mining, the retirement of removed sources) fails
+  the pass when most of the orgs it serves had most of their units fail: sources, or
+  for the mining the documents it tried. The worker's status row then reads
+  `SourcesFailed`, with an error that names the leg, such as
+  `sync: failed for most sources in 3 of 4 orgs (most often failed)`.
+- The sync turns and the mining serve the orgs with a source the pass syncs and those
+  they ran for. An org a leg had nothing to do for, or that the pass bound left for the
+  next pass, has not failed.
+- The retirement serves only the orgs whose removed sources it retired: nothing a
+  tenant does fails a retirement, which deletes Loom's own copies with no credential, so
+  one org's failing retirement fails the pass when it fails for most of the orgs it
+  retired for, as when that org is the only one retiring.
+- So what most orgs' sources rely on counts: the store, a provider most of them use, the
+  model, or the deployment's secret, when it no longer opens the stored credentials. So
+  does a failure of most of an org's sources, or of the documents it tried, where that
+  org is the only one the pass serves: it holds every source the pass syncs, or every
+  other org's turns were refused. So does the failing retirement above. Otherwise one
+  org's failing sources, however many they are, never degrade the worker or
+  `ops.incidents` for the other orgs, and neither does an outage of a provider no more
+  than half the orgs use.
+- A source another copy holds counts neither way.
+- A credential the provider refuses (`credential_invalid`) on a namespace's source is
+  its org's to rotate, so the turn is left out. An org whose every turn was refused
+  counts only in a leg that ran for it, such as mining the documents it stored before,
+  so dormant orgs never hide an outage of the active ones. A refusal every org's
+  credentials share, such as a provider refusing every token exchange of a host whose
+  clock is off, is not counted either.
+- A folder or shared drive the account no longer sees ends its turn `failed`, as a
+  provider's error does, and counts: Loom asking for an item by a wrong id gets the same
+  answer. The cost: a lost folder fails every turn of its source until it is shared
+  again or the source is removed, so on a deployment where, in most orgs, most sources
+  each lost a folder or shared drive, at once or one by one, the sync leg fails every
+  pass.
+- The mining leg is judged from two documents tried in the pass, or from one source that
+  failed whole: its documents unread, its record unwritten, or its mining raised. The
+  only document a pass tries failing to mine is that document's. An org with nothing to
+  mine has not failed, nor has one whose documents the pass's document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, which the retirement and the sync's
+  fetches spend first) left waiting. So a model outage is not counted while the pass
+  tries documents for no more than half the orgs it serves: while no more than half
+  have changed documents, while one org's backlog takes the bound and leaves the others
+  waiting, and always when the pass serves at least twice as many orgs as the bound.
+- A pass that runs any mirrored turn is private: the worker's streak stays as it was,
+  and a pass with a failed leg reads `SYNC_FAILED` in its status row. A pass that runs
+  none counts as any other: a mirrored turn starts only in the first quarter of
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` (a third of the time the pass starts
+  sources in), so a pass whose earlier steps take that long runs none.
+
+Counted or not, a source whose last sync turn failed shows in its `status`, one every
+reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
+a person's connected source never does), and a document that failed to mine shows in
+its source's `extract_error`. A removed source whose documents could not be retired shows
+in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
+documents are retired; the next pass tries again.
+
+The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) follows the
+same count: where the sync interval is longer than that setting, a pass that counted no
+failure waits the whole interval, so the worker tries a failing source that is not part
+of an outage again at its next pass on the interval.
 
 ### A recording source
 
@@ -955,6 +1023,200 @@ namespace and appends the passages as a citable block (per request `knowledge=fa
 opts out), and routes a summary-shaped question to `knowledge.synthesize` when the
 knowledge search concentrates on a few documents. See
 [search and ask](./memory/search-and-ask.md).
+
+## Checking a quote
+
+`knowledge.citations.check` takes up to 50 citations, each a reference to a document and
+the words quoted from it, and answers for each one whether those words are in the
+revision it cites. It calls no model and no embedder, stores nothing and returns no
+document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
+over MCP through `loom_op`. In the dashboard, a document's preview in the Library has
+**Check a quote**, which sends one quote for the document shown and shows the sentence
+of the extracted text a found quote stands in. Citations of code go to
+`code.verify_citations`.
+
+A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
+`version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
+and to a second check that needs no quote (Python SDK, stock stack):
+
+```python
+from loom import Agent
+
+async with Agent("dev", "local", "docs-bot", base_url="http://localhost:7777") as agent:
+    found = await agent.client.knowledge.search({"query": "what does the retention sweep keep"})
+    hit = found["results"][0]
+    ref = {"namespace": hit["namespace"], "key": hit["source_uri"], "version": hit["revision"]}
+    out = await agent.client.knowledge.citations_check(
+        {"citations": [{"ref": ref, "quote": "keeps every pinned row"}]}
+    )
+    answer = out["citations"][0]
+    # {"verdict": "found", "reason": "", "recheck": "29:22:6707…", "text_sha256": "c052…"}
+
+    # Later: the token and the text hash stand in for the quote and the revision.
+    kept = {"namespace": ref["namespace"], "key": ref["key"], "sha256": answer["text_sha256"]}
+    again = await agent.client.knowledge.citations_check(
+        {"citations": [{"ref": kept, "recheck": answer["recheck"]}]}
+    )
+```
+
+The same check from a terminal:
+
+```bash
+loom call knowledge.citations.check --namespace local \
+  citations:='[{"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": "keeps every pinned row"}]'
+```
+
+Each citation is answered at its own position:
+
+| `verdict`               | Meaning                                                                            |
+| ----------------------- | ---------------------------------------------------------------------------------- |
+| `found`                 | The words are in the cited text. The answer carries `recheck` and `text_sha256`.   |
+| `not_in_cited_revision` | The cited text was compared and does not hold the words.                           |
+| `unchecked`             | No comparison was made; `reason` says why ([below](#why-a-citation-is-unchecked)). |
+
+A `not_in_cited_revision` answer carries the reason `partial_word` when the quote's
+characters are in the cited text and every place they stand starts or ends inside a
+longer word: the quote was cut inside a word, and the same quote in whole words may be
+found. Its reason is empty when the characters are not there at all.
+
+`verdict_counts` holds the three verdicts as keys, a verdict that no citation got at 0,
+and sums to the number of citations. `reason_counts` counts each reason that occurred.
+`note` repeats in words what the verdicts do and do not mean.
+
+**The match is exact, on whole words.** Both the quote and the document go through one
+compared form, and the quote must then stand in the document, starting and ending on
+whole words.
+
+- **What is folded.** Each run of whitespace becomes one space, so line breaks and
+  indentation do not matter. Unicode compatibility forms are folded (NFKC): a ligature
+  reads as its letters, a full-width or half-width form as the plain character, a
+  no-break space as a space. Superscripts and subscripts are the exception and stay as
+  written, because folding one changes a number: `10⁶ rows` is not `106 rows`.
+- **Whole words at the quote's edges.** Where a quote starts or ends on a letter, a digit
+  or an underscore, the character beside it in the document is none of those: "active
+  namespaces" is not found in "inactive namespaces", and "supported in" is not found in
+  "unsupported in". An edge on punctuation or a symbol needs no word edge. In text of a
+  script written without spaces between words (Han ideographs, hiragana, katakana, Thai,
+  Lao, Khmer, Myanmar) every character is a word by itself, so a quote may start and end
+  anywhere in it. Hangul is matched on whole words, as Korean is written with spaces: a
+  noun quoted without the particle joined to it is not found.
+- **Everything else matters.** A quote whose case, quote marks or dashes were changed,
+  whose Markdown markup was dropped, or whose middle was replaced by an ellipsis reads
+  `not_in_cited_revision`.
+
+Copy the quote from the hit's `content`, in whole words. A chunk of a long passage is cut
+at a number of characters, so its first or last word can be a piece of a word: a quote
+that takes in that piece is not found, with the reason `partial_word`, and the same
+quote without it is. The comparison is made on the whole document, so a quote that
+crosses two chunks is found. A quote must be at least 12 characters in its compared form
+and at most 2,000 as sent.
+
+**`found` is not support.** It says the words are in the document. A runbook that reads
+"Never run the sweep while a backup is in progress" answers `found` for the quote "run
+the sweep while a backup is in progress", whatever claim the quote was attached to.
+Whether a passage supports a claim is for the reader of both to judge; the verdict tells
+them which cited sources still hold the quoted words.
+
+**What a reference names.** With `sha256` set, the reference names the text with that
+hash, and the revision number is not consulted. Without it, the reference names the
+revision in `version`. A reference with neither is not checked: a revision is never
+filled in from the live document. Only the live document is read, so a revision that is
+no longer live is not compared.
+
+| Since the reference was taken                                                   | Revision only                                | With `text_sha256` |
+| ------------------------------------------------------------------------------- | -------------------------------------------- | ------------------ |
+| The text was edited                                                             | `superseded`                                 | `superseded`       |
+| `loom rechunk`, `update_metadata` with `reindex=true`, the same text sent again | `superseded`                                 | compared           |
+| Title, description or tags edited                                               | compared; `superseded` if the edit reindexed | compared           |
+| Deleted                                                                         | `missing`                                    | `missing`          |
+| Deleted, then restored                                                          | compared                                     | compared           |
+| Deleted, then added again with the same text                                    | `superseded`                                 | compared           |
+
+A rechunk and a reindex give every document they touch a new revision without changing
+its text, so they supersede every reference that carries a revision only. Keep
+`text_sha256` of a `found` answer and send it as `ref.sha256`: such a reference still
+reads `found` afterwards. `text_sha256` covers the document's text alone, in its
+compared form; it is not the `content_sha256` the document row stores, which covers the
+title too. `recheck` is a value to send back, not a place in any text an op serves: to
+show a reviewer the passage, use the hit's `content` and, for an ingested file, its
+`locator`.
+
+### Why a citation is unchecked
+
+| `reason`                | What Loom knows                                                                                                                                                                                          | Next step                                                                                                                                                   |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `superseded`            | The live text is not known to be the cited text. With a hash, the text changed. With a revision only, the revision moved, which a rechunk or a reindex also does.                                        | Read the document again and cite the live revision. To survive a rechunk, keep `text_sha256` of a `found` answer.                                           |
+| `missing`               | Loom stores no live document at that address in the namespace: it was never written, was deleted or erased, or it is a document of a [connected source](#document-sources), which Loom does not compare. | Check the key and the namespace. A connected source's document stays unchecked.                                                                             |
+| `unreadable`            | The caller has no viewer access to the namespace the reference names.                                                                                                                                    | Ask for access, or have a reader with access run the check.                                                                                                 |
+| `revision_not_recorded` | The reference carries revision 0 and no hash.                                                                                                                                                            | Take the reference from a hit that carries a revision. A live document whose own revision is 0 gets a number when it is written again (`knowledge.upsert`). |
+| `quote_too_short`       | The quote is under 12 characters in its compared form; a match would say nothing.                                                                                                                        | Quote a longer passage.                                                                                                                                     |
+| `too_large`             | The document's stored text is over 512 KiB, and the check does not read it.                                                                                                                              | None in this op. Show the citation as unchecked.                                                                                                            |
+| `over_budget`           | The request already read 2 MiB of text, named 4 namespaces, or filled one namespace's list of keys, which holds 100,000 bytes.                                                                           | Send this citation again in another call. A key that does not fit the list by itself stays unchecked.                                                       |
+| `kind_not_checked`      | The reference's `kind` is not `document`.                                                                                                                                                                | None. The citation is counted, so the counts cover every citation sent.                                                                                     |
+
+A request is refused whole only for its own shape or its own namespace: a citation that
+carries both `quote` and `recheck`, or neither, is a 422, and a request namespace the
+caller cannot read is a 403. A reference may name another namespace than the request's
+(`ref.namespace`; `@me` is the caller's personal namespace). Each namespace a request
+names is checked as a viewer read by the caller, and a citation into one the caller
+cannot read answers `unreadable` with no token and no text hash, whether the document
+exists or not. A check leaves one `namespace.restricted_access` audit row for each
+[restricted](../architecture/security.md#restricted-namespaces) namespace it reads: the
+row of the request's own namespace is the one every request to it leaves, and the check
+writes the row of any other namespace its references name.
+
+### Running the check
+
+There is nothing to turn on and no setting. The op is
+[experimental](../reference/status.md): no MCP toolset lists it, and `loom_op` calls it
+by name. One call reads at most 2 MiB of document text, from at most 4 namespaces, and
+skips any document whose stored text is over 512 KiB; a citation past a bound answers
+`unchecked` with `too_large` or `over_budget`.
+
+The op has a [rate-limit class](../reference/http-api.md#rate-limits) of its own,
+`knowledge.citations.check`: a burst of 10 calls and one call a second for a namespace.
+The bucket is the request's namespace's, whatever its references name. The class is
+sized by the time a call at its bounds holds the server's interpreter, so send the
+citations of one answer in one call, up to 50, not one call a citation.
+
+Both reads of a call see the caller's own acknowledged write, as `knowledge.get` does: a
+document written a moment ago is checked at the revision that write returned. For each
+namespace it reads, a call runs two statements under the ClickHouse authority, an
+identifier read and a text read, and four under the
+[Postgres authority](../architecture/storage-authority.md), where each read also reads
+the namespace's document heads. The text read is the one `knowledge.get` uses: under the
+Postgres authority, when it meets a head whose document row ClickHouse does not hold, it
+confirms that with one more read and removes the head, as it does for every caller.
+Beyond that, a call leaves only its ledger row and the audit rows above. It leaves no
+[read receipt](../architecture/read-receipts.md): its answer carries a verdict and no
+part of the document.
+
+Those bounds are on the text Loom compares. ClickHouse reads a cited document together
+with the granule that holds its key, up to 64 documents, in each data part that covers
+its key, as it does for `knowledge.get`. A call that cites 50 documents scattered over a
+large namespace therefore reads many times the text it compares; a call that cites one
+document, or neighbours, does not.
+
+Each call's row in `loom.agent_events` carries `out_verdict_counts` and
+`out_reason_counts` in `args`, as `name=count` pairs, and a digest of the citations in
+place of the quotes. No quote and no document text is stored. The share of
+`not_in_cited_revision` and of each reason shows whether the check is useful or noisy
+in a deployment:
+
+```sql
+SELECT verdict, sum(toUInt64(n)) AS citations
+FROM loom.agent_events
+ARRAY JOIN
+    mapKeys(extractKeyValuePairs(args['out_verdict_counts'], '=', ',')) AS verdict,
+    mapValues(extractKeyValuePairs(args['out_verdict_counts'], '=', ',')) AS n
+WHERE operation = 'knowledge.citations.check' AND ts > now() - INTERVAL 7 DAY
+GROUP BY verdict
+ORDER BY citations DESC
+```
+
+After `loom rechunk` or a reindex, a citation that was checked before and kept with its
+text hash still reads `found`. One kept with a revision only reads `superseded`; check
+it again from the live document.
 
 ## Inspecting a namespace's documents
 
@@ -1799,6 +2061,10 @@ The reporter, the read checks, the states and their erasure are in
   `stale_dropped`. A document written before its namespace had heads serves every
   version ClickHouse holds, one hit per chunk
   ([knowledge search](../architecture/storage-authority.md#knowledge-search)).
+- **The citation check reads the live document only.** A quote of a revision that is no
+  longer live, of a document over 512 KiB or of a connected source's passage answers
+  `unchecked`, and `found` does not say the passage supports a claim
+  ([checking a quote](#checking-a-quote)).
 - **Knowledge is not belief-revised.** Two documents can contradict each other; Loom
   flags identical content, not conflicting content. Claims that must be judged against
   each other belong in memory.

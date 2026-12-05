@@ -17,20 +17,18 @@ from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
 from server.erasure.store import census as erasure_census
-from server.erasure.store import ledger
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope
+from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.sources import retire_sources_of
 from server.memory.app import run_feedback
@@ -91,18 +89,11 @@ async def _step_verify_residue(
     return 0
 
 
-async def _recorded_at() -> datetime:
-    """When the running saga's erasure was recorded (now outside a saga)."""
-    erasure_id, _ = current_saga()
-    row = await ledger.fetch_request_status(erasure_id) if erasure_id else None
-    return as_aware_utc(row["requested_at"] if row else None) or datetime.now(UTC)
-
-
 async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     """A code namespace's repository index — every
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
-    await erasing.refuse_while_in_use(org, namespaces_of(namespace), _recorded_at)
+    await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
     return await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
@@ -147,6 +138,14 @@ async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
 async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     """The reports the user filed, and the user's name on the reports they took."""
     return await ledger_steps.delete_knowledge_reports_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
+    """The receipts of the user's reads: as the end user, or as the token's subject under
+    any spelling the directory ties to the user."""
+    return await ledger_steps.delete_read_receipts_by_user(
         org, await folded_spellings(org, user_id)
     )
 
@@ -316,6 +315,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_namespace),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_namespace),
+    ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -342,6 +342,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
+    ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),

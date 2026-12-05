@@ -105,7 +105,7 @@ describe("needsLine", () => {
 });
 
 describe("PAGE_OP_MIN_ROLE", () => {
-  // The page writes' roles, mirrored from the registry the transport gates on, as canCall.ts's are.
+  // The page ops' roles, mirrored from the registry the transport gates on, as canCall.ts's are.
   const generated = new URL("../../../sdk/typescript/src/generated/ops.ts", import.meta.url).pathname;
 
   it("every entry matches sdk/typescript/src/generated/ops.ts", async () => {

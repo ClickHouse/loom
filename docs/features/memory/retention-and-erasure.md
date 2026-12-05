@@ -27,8 +27,18 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
-Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.search_trace_log`,
-`loom.memory_exposures`, `loom.code_search_trace` and `loom.code_search_outcome` 180 days;
+`run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
+rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
+that expiry passes until the sweep clears it and lowers its confidence
+([writer-set expiry](#writer-set-expiry)). Pinned, verified, promoted, locked, `episodic`
+and `reflection` rows are left as they are. It acts once, on the rows the run had written
+when `run.complete` ran: a fact a deferred extraction writes under the run afterwards, as
+a coding plugin's SessionEnd capture does, is not touched
+([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
+
+Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
+days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
+`loom.code_search_outcome` 180 days;
 `loom.erasure_requests` and
 `loom.policy_decisions` 90 days; `loom.memory_drops`, `loom.memory_extraction_queue`,
 `loom.events` and `loom.embedding_cache` 30 days; `loom.llm_response_cache` 7 days. The
@@ -149,6 +159,29 @@ A `user_id` erasure removes the verbatim chunks stamped with the user, and the c
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
 those as the writer's too. Chunks stamped with another user stay.
+
+A `user_id` erasure deletes the read receipts of reads the user made, and a `namespace`
+erasure those of the namespace's items
+([read receipts](../../architecture/read-receipts.md#erasure)). Three things stay until
+the table's 190-day TTL:
+
+- another reader's receipt of a row the user wrote, with the row's key, version and
+  content hash (no hash is stored for a row that was labelled high-sensitivity when it
+  was read);
+- a receipt that lands after the erasure's census: one is written within about half a
+  second of its answer, and later when its process stalls or the store is slow.
+  The erasure reports `completed`. The receipt stays until the TTL, the next erasure of
+  the same scope, or a run of
+  `loom erasure-re-verify --completed-since <ISO timestamp> --resume`, which deletes it
+  while the ledger lists the erasure, for 89 days after its request
+  ([abandoned sagas](#abandoned-sagas));
+- after a `namespace` erasure, receipts of reads its agents made of other namespaces'
+  items: a receipt is filed under the namespace that holds the item.
+
+A user who keeps reading after asking to be erased writes new receipts. The erasure
+deletes the receipts it finds, and its census counts those stamped up to the second the
+erasure was requested in, so reads after that second do not fail it; their receipts
+expire with the table or leave with the user's next erasure.
 
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them
@@ -412,9 +445,10 @@ another erasure's step is not counted; one that found it held by a credit retrac
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
-sagas verified since then instead of the failed ones, for the erasures a previous build
-ran during an upgrade; with `--resume` it deletes only their orphan row links
-([maintenance](../../operations/maintenance.md#erasure)). See
+sagas verified since then instead of the failed ones: the erasures a previous build ran
+during an upgrade, and any erasure whose census a read receipt landed after. With
+`--resume` it deletes only their orphan row links and the read receipts that landed
+after their census ([maintenance](../../operations/maintenance.md#erasure)). See
 [troubleshooting](../../operations/troubleshooting.md).
 
 ### A mutation that keeps failing

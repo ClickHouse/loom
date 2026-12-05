@@ -141,7 +141,9 @@ async function main() {
   }
 
   const scope = resolveScope(payload.cwd);
-  const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 100 }));
+  // The range `context.pack` takes: it refuses a budget outside it, and a
+  // refused pack is a session with no primer.
+  const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 200, max: 12000 }));
 
   // One GET /v1/health beside the primer: its round trip sets later hooks' bound,
   // its `version` feeds the minimum server version line.

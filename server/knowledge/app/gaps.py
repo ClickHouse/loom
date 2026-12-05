@@ -209,13 +209,11 @@ def _invoked(op: str) -> bool:
 
 
 def every_replica_erases_gaps() -> bool:
-    """Whether every live replica runs a build whose erasure knows the gap tables: a row
-    written while an older one serves could outlive an erasure it runs. Unknown (no
-    recent heartbeat read) counts as no."""
+    """Whether every live replica runs a build whose erasure knows the gap tables
+    (`instances.every_live_replica_at`)."""
     from server.core import instances
 
-    live = instances.live_rows()
-    return bool(live) and all(int(r["schema_version"] or 0) >= GAPS_MIGRATION for r in live)
+    return instances.every_live_replica_at(GAPS_MIGRATION)
 
 
 async def handle_knowledge_gaps_list(input: KnowledgeGapsListInput) -> KnowledgeGapsListOutput:

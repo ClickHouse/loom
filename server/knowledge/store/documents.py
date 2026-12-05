@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence, Set
 from datetime import UTC, datetime
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, NamedTuple, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -312,6 +312,66 @@ async def live_versions(
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
     return {str(r["source_uri"]): int(r["version"]) for r in rows}
+
+
+class RevisionHead(NamedTuple):
+    """A live document's identifiers: its revision, its row version and the UTF-8 bytes
+    of its stored text."""
+
+    revision: int
+    version: int
+    text_bytes: int
+
+
+async def revision_heads(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, RevisionHead]:
+    """Each source's live document as a `RevisionHead`, read without its text; a source
+    with no live document is absent.
+
+    Under the Postgres authority the newer of the source's head and its latest
+    ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
+    have yet counts. A head whose text Postgres keeps in base64 is measured larger than
+    it is. A head that ClickHouse no longer backs is not dropped here: the text read
+    drops it."""
+    from server.core import pg
+
+    if not source_uris:
+        return {}
+    ch = ch or _default_client()
+    authority = pg.enabled()
+    # `content.size` is length(content) read from the size stream; FINAL skips that
+    # rewrite of length() and would read every document's text.
+    rows = await ch.query_all(
+        "SELECT source_uri, version, revision, content.size AS text_bytes,"
+        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)}"
+        + ("" if authority else " AND superseded_at IS NULL")
+        + " LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
+    )
+    newest = {
+        str(r["source_uri"]): (
+            RevisionHead(int(r["revision"]), int(r["version"]), int(r["text_bytes"])),
+            bool(r["deleted"]),
+        )
+        for r in rows
+    }
+    if authority:
+        from server.knowledge.store import pg_documents
+
+        heads = await pg_documents.head_revisions(
+            org, namespace, {u: newest[u][0].version if u in newest else 0 for u in source_uris}
+        )
+        for uri, head in heads.items():
+            # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
+            if uri not in newest or newest[uri][0].version < head.version:
+                newest[uri] = (
+                    RevisionHead(head.revision, head.version, head.text_bytes),
+                    head.deleted,
+                )
+    return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
 
 
 async def committed_lists(org: str, namespace: str, source_uris: list[str]) -> dict[str, str]:

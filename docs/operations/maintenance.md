@@ -154,12 +154,28 @@ census found rows in runs again even if the checkpoint lists it as done.
 `--completed-since`) finishes the Loom tables when an external backend keeps failing.
 `--completed-since <ISO timestamp>` takes the completed sagas whose census ran at or
 after that time instead of the failed ones (UTC unless the timestamp names an offset):
-after a rollout, the erasures the previous build ran. For those it counts, and with
-`--resume` deletes, only the orphan row links in the saga's scope (rows of
-`entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-written since the saga's census); it runs no saga step again, so data written after the
-erasure stays, even once `memory.delete` has tombstoned it. If a saga cannot be
-recovered, issue the same `erasure.request` again; the operation is idempotent.
+after a rollout, the erasures the previous build ran, and any erasure whose census a
+read receipt landed after. For those it counts, and with `--resume` deletes, two things
+in the saga's scope: the orphan row links (rows of `entity_triple_rows` and
+`entity_edge_rows` whose memory has no live row and no row written since the saga's
+census), and the read receipts that landed after the census: a namespace's stamped
+before the second its census finished in, a user's stamped up to the second the erasure
+was recorded in ([read receipts](../architecture/read-receipts.md#erasure)). The
+receipts leave through the saga's `read_receipts.delete` step, bounded to that time; no
+other step runs again, so data written after the erasure stays, even once
+`memory.delete` has tombstoned it. A user saga's receipt count reads every receipt of
+the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
+`--resume`, when it finds rows, the step's delete and a recount read them again:
+`--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
+and skipped, and the run exits 1. With `--completed-since`, a count that exceeds its
+deadline, or a delete still running after `LOOM_ERASURE_MUTATION_WAIT_S`
+(`MutationStillRunning`), ends the run with that error at that saga: sagas are taken
+oldest request first, and those after it are not checked. Run the command again: it
+finds a receipt delete that is still running and waits for it. When a user saga's
+receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `--org`
+and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
+cannot be recovered, issue the same `erasure.request` again; the operation is
+idempotent.
 
 ### ClickStack erasure index
 

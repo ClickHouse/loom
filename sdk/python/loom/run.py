@@ -362,6 +362,15 @@ class RunClient:
             {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
         )
 
+    async def reliance(self, run_id: str) -> dict[str, Any]:
+        """What the run was served, at which revisions, and what its client
+        reported relying on: `found`, `items` (each with `kind`, `key`, `state`,
+        `revisions` and `last_served_at`) and `truncated`."""
+        return await self._agent.transport.post(
+            "/v1/run.reliance",
+            {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
+        )
+
     async def list(
         self,
         *,
@@ -423,8 +432,10 @@ class RunClient:
         usually once the verdict arrives: a maintainer confirmed the finding,
         CI passed, a reviewer rejected it. Pass `run_id` for one run or
         `session_id` for every closed run of a session. Each memory the runs
-        relied on (`memories_used`) is counted against the grade; under an
-        owner-set proposal policy, proposals among them are decided."""
+        relied on (`memories_used`) is counted against the grade. Under an
+        owner-set `auto` proposal policy, the grade rejects a proposal among
+        them once its failed graded runs reach `reject_after_fails`; no
+        policy accepts one."""
         return await self._agent.transport.post(
             "/v1/run.grade",
             {

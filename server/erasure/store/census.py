@@ -11,17 +11,22 @@ re-opens `documents.tombstone`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
 from server.core import object_store, pg
-from server.core.ch import sequential_reads
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
-from server.erasure.store.mutations import namespaces_of, ns_list_predicate, purge_mode
+from server.erasure.store.mutations import (
+    namespaces_of,
+    ns_list_predicate,
+    purge_mode,
+    recorded_at,
+)
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
     LABEL_ACTOR,
@@ -30,6 +35,7 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     UID,
     USER_CHUNKS,
@@ -334,6 +340,16 @@ _CENSUS: tuple[Substrate, ...] = (
         UID,
         "memory_exposures.delete",
         "memory_exposures.delete",
+    ),
+    # Which revision of an item a read's answer carried: the namespace's items, and in
+    # the user scope the reads the user made (as the end user or the token's subject)
+    # up to the second the erasure was recorded in. The user's later calls keep adding rows.
+    Substrate(
+        "loom.read_receipts",
+        "1",
+        RECEIPT_READER_UP_TO,
+        "read_receipts.delete",
+        "read_receipts.delete",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
@@ -1027,6 +1043,8 @@ async def table_residue(
         # and the principals the user's usage labels carry (`LABEL_ACTOR`).
         params["spellings"] = list(spellings)
         params["label_actors"] = label_actors(spellings)
+        # Where the count of the user's read receipts stops (`RECEIPT_READER_UP_TO`).
+        params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
     # A purge leaves nothing behind, so its census counts every row, not the
     # live ones.
@@ -1044,7 +1062,10 @@ async def table_residue(
         if purge:
             live = "1"
         final = " FINAL" if live != "1" and sub.final else ""
-        with sequential_reads() if sub.sequential else nullcontext():
+        with (
+            _count_deadline(scope_type),
+            sequential_reads() if sub.sequential else contextlib.nullcontext(),
+        ):
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {table}{final} "
                 f"WHERE org = {{org:String}} AND {pred} AND {live}",
@@ -1053,6 +1074,18 @@ async def table_residue(
         out[table] = int((row or {}).get("n") or 0)
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
+
+
+def _count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
+    """The deadline one table's count runs under. Few sort keys order a user's rows, so a
+    user-scope count can read every row the org has in a table, and `loom.read_receipts`
+    has one for each item a read served: it takes the DDL class's deadline, as a step's
+    delete does, where the read deadline would fail the census of a large org. With
+    `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
+    namespace's count keeps the read deadline."""
+    if scope_type == "namespace":
+        return contextlib.nullcontext()
+    return statement_timeout(class_timeout_s("ddl"))
 
 
 async def evidence_census(
