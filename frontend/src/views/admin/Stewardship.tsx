@@ -1,0 +1,312 @@
+import { lazy, Suspense, useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
+import { Table } from "@clickhouse/click-ui/Table";
+import {
+  assignStewardship,
+  listStewardship,
+  type StewardTarget,
+  type StewardshipItem,
+  type StewardshipList,
+} from "../../api/stewardship";
+import { AgentBadge } from "../../components/AgentBadge";
+import { confirmAction } from "../../components/ConfirmDialog";
+import { TableSkeleton } from "../../components/Skeleton";
+import { toast, toastError } from "../../components/Toast";
+import { Chip, TipTarget, Unavailable } from "../../components/ui";
+import { ListState } from "../../components/ui/ListState";
+import { RowMenu } from "../../components/ui/RowMenu";
+import { fmtInt } from "../../lib/format";
+import { useAbortableEffect } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
+import { useIdentity, useStore } from "../../lib/state";
+import { ABSENT, problemLabel, stateLabel, stewardName, UNAVAILABLE_WHY } from "../../lib/stewardship";
+import { useOpReason } from "../../lib/useOpReason";
+import { useRowNav } from "../../lib/useRowNav";
+import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
+
+// The item dialog opens on a click: its chunk loads on the first open, here and in the
+// memory drawer.
+const StewardshipDialog = lazy(() =>
+  import("../../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
+);
+
+/** The most items one read lists, which is also the most a namespace holds. */
+const LISTED = 500;
+
+const HEADERS = [
+  { label: "Item" },
+  { label: "Steward" },
+  { label: "State" },
+  { label: "Problems" },
+  { label: <span className="sr-only">Actions</span>, width: "56px" },
+];
+
+// One empty list for every render before the first answer.
+const NONE: StewardshipItem[] = [];
+
+const rowKey = (i: StewardshipItem) => `${i.agent ?? "-"}/${i.target_key}`;
+const ROWS = {
+  key: rowKey,
+  rows: (box: HTMLDivElement | null): Array<[string, HTMLElement]> =>
+    [...(box?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [el.dataset.key ?? "", el]),
+};
+
+const targetOf = (i: StewardshipItem): StewardTarget => ({ kind: "memory", key: i.target_key, agent: i.agent ?? "-" });
+
+/** The counts over every item of the namespace, whatever the filters: the total, then each
+ *  state and each problem that holds an item. */
+function countsLine(list: StewardshipList): string {
+  const counts = list.counts ?? {};
+  const parts = [
+    ...Object.entries(counts.by_state ?? {}).map(([state, n]) => `${stateLabel(state)} ${fmtInt(n)}`),
+    ...Object.entries(counts.by_problem ?? {}).map(([problem, n]) => `${problemLabel(problem)} ${fmtInt(n)}`),
+  ];
+  const total = counts.total ?? 0;
+  const lead = `In this namespace: ${fmtInt(total)} ${total === 1 ? "item" : "items"} under stewardship`;
+  return parts.length ? `${lead}. ${parts.join(" · ")}` : lead;
+}
+
+/**
+ * Stewardship: who answers for each shared memory of the namespace, as a register. Each row
+ * is an item, its steward, whether its review is current and what keeps the steward from
+ * acting. An admin changes or removes a steward and ends stewardship from the row's menu, and
+ * names the fallback steward; a first assignment is made from the memory's own menu. Every
+ * other role sees the rows, and each control says the role it needs.
+ *
+ * It reads when the tab opens, for a role that reaches the list, and again when a filter
+ * changes: both filters run on the server. A deployment that does not serve stewardship
+ * says so in one line.
+ */
+export function StewardshipPanel() {
+  const identity = useIdentity();
+  const inspectedMemoryKey = useStore((s) => s.inspectedMemoryKey);
+  const listReason = useOpReason("stewardship.list", identity.namespace);
+  const assignReason = useOpReason("stewardship.assign", identity.namespace);
+  const [mine, setMine] = useState(false);
+  const [problemsOnly, setProblemsOnly] = useState(false);
+  const [list, setList] = useState<StewardshipList | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
+  const asked = `${mine}/${problemsOnly}/${reload}`;
+  const [answered, setAnswered] = useState<string | null>(null);
+  const [editing, setEditing] = useState<StewardTarget | null>(null);
+  const scope = { org: identity.org, namespace: identity.namespace };
+
+  useAbortableEffect(
+    (signal, live) => {
+      setError(null);
+      if (listReason) {
+        // What is held may be another role's answer.
+        setList(null);
+        return;
+      }
+      listStewardship(scope, { mine, problemsOnly, limit: LISTED, signal })
+        .then((r) => live() && setList(r))
+        .catch((e: unknown) => live() && setError(e))
+        .finally(() => live() && setAnswered(asked));
+    },
+    [identity.org, identity.namespace, mine, problemsOnly, reload, listReason],
+  );
+
+  const items = list?.items ?? NONE;
+  const {
+    shown,
+    list: box,
+    moreLabel,
+    showMore,
+  } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
+  // The keys are one tab stop, as every row list (lib/useRowNav).
+  const nav = useRowNav({ enabled: !inspectedMemoryKey && editing === null && shown.length > 0 });
+
+  if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
+  if (error)
+    return isOpAbsent(error) ? (
+      <p className="m-0 text-sm text-text-muted">{ABSENT}</p>
+    ) : (
+      <ListState kind="error" things="stewardship" error={error} onRetry={() => setReload((n) => n + 1)} />
+    );
+  if (list === null) return <TableSkeleton label="Loading stewardship" />;
+
+  const change = async (item: StewardshipItem, to: { steward?: string; review_every_days?: number }, done: string) => {
+    try {
+      await assignStewardship(scope, targetOf(item), to);
+      toast(done, "ok");
+      setReload((n) => n + 1);
+    } catch (e) {
+      toastError(`Couldn't change stewardship of ${item.target_key}`, e);
+    }
+  };
+  const end = async (item: StewardshipItem) => {
+    const sure = await confirmAction({
+      title: `End stewardship of ${item.target_key}?`,
+      message: "The memory stays as it is. It leaves this list, and its steward and review interval are removed.",
+      confirmLabel: "End stewardship",
+      danger: true,
+    });
+    if (sure) await change(item, { review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
+  };
+  const filtered = mine || problemsOnly;
+  const fallback = list.fallback_steward ?? "";
+
+  return (
+    <div className="space-y-3">
+      <p className="m-0 text-sm text-text-muted">{countsLine(list)}</p>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span>Fallback steward: {fallback ? stewardName(fallback) : "none"}</span>
+        {list.fallback_problem && <Badge text={problemLabel(list.fallback_problem)} state="warning" size="sm" />}
+        <Unavailable reason={assignReason}>
+          <Button type="secondary" htmlType="button" onClick={() => setEditing({ kind: "namespace" })}>
+            Change
+          </Button>
+        </Unavailable>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
+        <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
+      </div>
+      {items.length === 0 && filtered ? (
+        <ListState
+          kind="filtered"
+          things="items"
+          onClear={() => {
+            setMine(false);
+            setProblemsOnly(false);
+          }}
+        />
+      ) : items.length === 0 ? (
+        <ListState
+          kind="empty"
+          icon="users"
+          title="No stewards yet"
+          description={
+            assignReason
+              ? "A namespace admin names a steward for a shared memory."
+              : "Name who answers for a shared memory and how often it is reviewed: open a memory and choose Stewardship from its More menu."
+          }
+        />
+      ) : (
+        <>
+          <div ref={nav}>
+            <div ref={box}>
+              <Table
+                aria-label="Stewardship"
+                aria-busy={answered !== asked || undefined}
+                size="sm"
+                headers={HEADERS}
+                rows={shown.map((item) => ({
+                  id: rowKey(item),
+                  items: [
+                    {
+                      label: (
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <Link
+                            component="button"
+                            type="button"
+                            data-row-open=""
+                            data-key={rowKey(item)}
+                            size="sm"
+                            weight="mono"
+                            className="min-w-0 max-w-full truncate text-left"
+                            onClick={() => setEditing(targetOf(item))}
+                          >
+                            {item.target_key}
+                          </Link>
+                          {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
+                          {item.state === "missing" && (
+                            <TipTarget tip={UNAVAILABLE_WHY}>
+                              <Badge text={stateLabel("missing")} state="neutral" size="sm" />
+                            </TipTarget>
+                          )}
+                        </div>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    {
+                      label: (
+                        <div className="min-w-0">
+                          <div className="break-all">
+                            {item.steward ? stewardName(item.steward) : <span className="text-text-muted">—</span>}
+                          </div>
+                          {!!item.responsible && item.responsible !== item.steward && (
+                            <div className="text-xs text-text-muted">falls to {stewardName(item.responsible)}</div>
+                          )}
+                        </div>
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    {
+                      label:
+                        item.state && item.state !== "missing" ? (
+                          stateLabel(item.state)
+                        ) : (
+                          <span className="text-text-muted">—</span>
+                        ),
+                    },
+                    {
+                      label: item.problem ? (
+                        <Badge text={problemLabel(item.problem)} state="warning" size="sm" />
+                      ) : (
+                        <span className="text-text-muted">—</span>
+                      ),
+                    },
+                    {
+                      label: (
+                        <RowMenu
+                          name={item.target_key}
+                          items={[
+                            {
+                              label: "Change steward…",
+                              reason: assignReason,
+                              onSelect: () => setEditing(targetOf(item)),
+                            },
+                            ...(item.steward
+                              ? [
+                                  {
+                                    label: "Remove steward",
+                                    reason: assignReason,
+                                    onSelect: () =>
+                                      void change(item, { steward: "" }, `Removed the steward of ${item.target_key}`),
+                                  },
+                                ]
+                              : []),
+                            {
+                              label: "End stewardship",
+                              danger: true,
+                              reason: assignReason,
+                              onSelect: () => void end(item),
+                            },
+                          ]}
+                        />
+                      ),
+                    },
+                  ],
+                }))}
+              />
+            </div>
+          </div>
+          {moreLabel && (
+            <Button type="secondary" htmlType="button" onClick={showMore}>
+              {moreLabel}
+            </Button>
+          )}
+          {list.truncated && <p className="m-0 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>}
+        </>
+      )}
+      {editing && (
+        <Suspense fallback={null}>
+          <StewardshipDialog
+            key={editing.kind === "memory" ? `${editing.agent}/${editing.key}` : "namespace"}
+            org={identity.org}
+            namespace={identity.namespace}
+            target={editing}
+            onClose={() => setEditing(null)}
+            onChanged={() => setReload((n) => n + 1)}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}

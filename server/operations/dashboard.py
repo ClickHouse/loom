@@ -283,8 +283,5 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
         "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
-        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
-        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
-        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
 )

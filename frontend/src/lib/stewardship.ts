@@ -1,0 +1,91 @@
+import { ApiError } from "./errors";
+import { errorLine } from "./errorWords";
+import { isOpAbsent } from "./opAbsent";
+
+// The words of stewardship, one place for the Review queue's tab and the item dialog.
+
+/** One label per state the server sends (`views/admin/Stewardship.test.tsx` checks them
+ *  against the generated SDK's values). */
+export const STATE_LABEL: Record<string, string> = {
+  missing: "Item unavailable",
+  never_reviewed: "No review recorded",
+  out_of_date: "Changed since review",
+  correction_requested: "Correction requested",
+  needs_evidence: "Needs evidence",
+  overdue: "Overdue",
+  due: "Due soon",
+  current: "Up to date",
+};
+
+/** One label per problem the server sends: what keeps the named steward from acting. */
+export const PROBLEM_LABEL: Record<string, string> = {
+  unassigned: "No steward",
+  steward_revoked: "Steward's sign-in is revoked",
+  steward_no_grant: "Steward has no writer grant",
+  group_inactive: "Group inactive",
+};
+
+/** A value this build has no words for is shown as the server sends it. */
+export const stateLabel = (state: string) => STATE_LABEL[state] ?? state;
+export const problemLabel = (problem: string) => PROBLEM_LABEL[problem] ?? problem;
+
+/** Why an item reads as unavailable: the server names no single cause. */
+export const UNAVAILABLE_WHY =
+  "The memory was deleted, renamed, replaced by another, marked sensitive, or grew past 16 KiB.";
+
+export const ABSENT = "Stewardship is not available on this deployment yet.";
+
+/** The days between reviews the server accepts for an item under stewardship. */
+export const MIN_DAYS = 30;
+export const MAX_DAYS = 730;
+export const DAYS_RANGE = `Enter a whole number from ${MIN_DAYS} to ${MAX_DAYS}.`;
+
+/** A steward or an assigner as a person reads it: a group as `group <id>`, as a grant shows
+ *  it, and an account an erasure removed without its name. A steward is an account or a
+ *  group, so these are the only two spellings. */
+export function stewardName(subject: string): string {
+  if (subject === "<erased>") return "a removed account";
+  return subject.startsWith("group:") ? `group ${subject.slice(6)}` : subject;
+}
+
+const sentence = (text: string) => {
+  const said = text.trim().replace(/\.$/, "");
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}.`;
+};
+
+/** Where a refused assignment is said: beside the field it is about, or over the form. */
+export interface AssignRefusal {
+  field: "steward" | "interval" | null;
+  text: string;
+}
+
+/** A refused assignment in the dashboard's words. A 422 about the steward or the interval
+ *  goes beside that field; a memory that is not live, a deployment without stewardship and
+ *  every other refusal (a sensitive or oversized memory, the namespace's ceiling, a rollout
+ *  in progress, a role the server refuses) go over the form. `groups` is false for the
+ *  fallback steward, which is a person: its line does not suggest a group. */
+export function assignRefusal(e: unknown, groups = true): AssignRefusal {
+  if (!(e instanceof ApiError)) return { field: null, text: errorLine(e) };
+  if (e.code === "RESOURCE_NOT_FOUND")
+    return {
+      field: null,
+      text: "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
+    };
+  if (isOpAbsent(e)) return { field: null, text: ABSENT };
+  if (e.status !== 422) return { field: null, text: errorLine(e) };
+  const said = e.serverMessage;
+  const named = /^(steward|review_every_days): (.+)$/s.exec(said);
+  if (named) return { field: named[1] === "steward" ? "steward" : "interval", text: sentence(named[2]) };
+  // The server's line names the call that grants; the dashboard names the place.
+  const ungranted = /^(.+) holds no writer or admin grant on /.exec(said);
+  if (ungranted)
+    return {
+      field: "steward",
+      text: `${ungranted[1]} holds no writer or admin grant on this namespace. Grant one under Members${groups ? ", or name a group" : ""}.`,
+    };
+  const revoked = /^(.+) cannot sign in; name another steward$/.exec(said);
+  if (revoked) return { field: "steward", text: `${revoked[1]} cannot sign in. Name another steward.` };
+  if (/^a steward is a Loom account or a group; |^group .+ is not a live group/.test(said))
+    return { field: "steward", text: sentence(said) };
+  return { field: null, text: errorLine(e) };
+}
