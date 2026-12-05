@@ -433,8 +433,11 @@ async def handle_knowledge_source_worker_commit(
         interval = source_ops.assigned_interval(turn.config)
         if turn.claimed_at is None:
             # The turn's last commit landed and this is its retry: the release is too,
-            # and the answer names the next turn as the first one did.
-            await _release(lease_name, turn.holder)
+            # and the answer names the next turn as the first one did. A turn that ended
+            # revoked keeps its lease: the commit that ended it may still retire the
+            # copies under it, and releases it when it is done.
+            if not (state.status == schedule.REVOKED and state.decided_version == src.version):
+                await _release(lease_name, turn.holder)
             answer.next_due_s = _next_due_s(detail, src.version, interval, now)
             return answer
         if state.turn == turn_id and input.seq <= state.turn_seq:
@@ -658,7 +661,7 @@ async def handle_knowledge_source_worker_put(
     except observations.PayloadTooLarge:
         return KnowledgeSourceWorkerPutOutput(status="too_large")
     except observations.PayloadRefused as e:
-        raise ValidationError(str(e)) from None
+        raise ValidationError(e.rule) from None
     if sha256_text(text) != input.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
     link, title = _checked_upload(input)

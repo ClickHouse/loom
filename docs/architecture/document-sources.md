@@ -276,7 +276,8 @@ and the source's `sync.removed` is the total its turn's commits retired.
 `error: access_revoked` queues a retirement entry with `reason` `revoked` and writes
 the status `revoked`. Outside that lease, so that no other write of the namespace's
 sources waits for it, it then retires the source's copies for at most 10 seconds under
-the turn's lease and releases the lease. The `knowledge_source_retire` worker retires
+the turn's lease and releases the lease. A retry of that commit is answered and leaves
+the lease to the request that retires. The `knowledge_source_retire` worker retires
 what is left, as for a removal. `sync.removed` counts every copy the source held when
 the entry was queued. The row stays active and keeps its name; `reconnect_required`
 retires nothing.

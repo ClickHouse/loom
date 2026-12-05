@@ -1942,6 +1942,47 @@ def test_a_revocation_retires_outside_the_sources_lease(
     assert world.leases == {}
 
 
+def test_a_retry_of_a_revoked_last_commit_keeps_the_turn_lease_while_the_copies_retire(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retry of the commit that ended a turn on revoked access, sent while
+    that commit still retires the source's copies, gives the turn's lease back: the
+    retirement worker would take it and retire the same page beside the request."""
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(2):
+        library.seed(src.source_id, f"page-{n}")
+    turn_lease = domain.turn_lease_name(ORG, HOME, "notes")
+    last = KnowledgeSourceWorkerCommitInput(
+        org=ORG,
+        namespace=HOME,
+        name="notes",
+        claim=claim,
+        seq=1,
+        done=True,
+        listing="partial",
+        error="access_revoked",
+    )
+    seen: list[tuple[str, int, bool]] = []
+
+    async def retried(input: Any) -> None:
+        retry = await turns.handle_knowledge_source_worker_commit(last)
+        seen.append((retry.status, retry.retired, turn_lease in world.leases))
+        await library.bulk_delete(input)
+
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", retried)
+    answer = _done(claim, error="access_revoked", listing="partial")
+    assert seen == [("ok", 0, True)]
+    assert answer.retired == 2 and library.copies(src.source_id) == []
+    assert len(world.queued) == 1 and len(library.audits) == 1
+    # The request that ended the turn gives the lease back, and a later retry is
+    # still answered.
+    assert world.leases == {}
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", library.bulk_delete)
+    assert _done(claim, error="access_revoked", listing="partial").status == "ok"
+    assert world.leases == {} and len(world.queued) == 1
+
+
 def test_a_finished_turn_lists_and_uploads_nothing_while_its_lease_row_remains(
     world: _World, library: _Library
 ) -> None:

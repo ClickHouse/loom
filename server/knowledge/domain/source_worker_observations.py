@@ -30,8 +30,12 @@ MIME_TYPES = {"text/plain": "text", "text/markdown": "markdown"}
 
 
 class PayloadRefused(ValueError):
-    """An upload's payload is not what its encoding declares. The message names the
-    rule, never a byte of the payload."""
+    """An upload's payload is not what its encoding declares. `rule` names the rule the
+    payload broke, never a byte of the payload."""
+
+    def __init__(self, rule: str) -> None:
+        super().__init__(rule)
+        self.rule = rule
 
 
 class PayloadTooLarge(Exception):

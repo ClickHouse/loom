@@ -1279,7 +1279,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     which N-1 answers as unknown. A copy a turn uploads is a document row and chunk
     rows of the shape N-1 already reads, and a copy a turn retires is a tombstone N-1
     honours. A retirement entry with `reason` `revoked` is filed as a removal's is, so
-    N-1's queue scan never reads it.
+    N-1's queue scan never reads it. A commit N-1 serves keeps the `retired` key of the
+    sync state it read, so `sync.removed` can include an earlier turn's count until N
+    serves the first commit of a turn.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
