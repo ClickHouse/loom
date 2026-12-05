@@ -628,11 +628,9 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
         if d.approval:
             new["join_policy"] = "approval"
-        if not d.account:
-            # Only an account's email names its owner; a hash on anything else signs nobody in.
-            new.update(password_hash="", contact_email="")
-        elif d.source.lower() in run.revoked:
-            # Revoked on the source: no password, email or link signs anyone in to it.
+        if not d.account or d.source.lower() in run.revoked:
+            # Only an account the source did not revoke keeps a hash and an email: another
+            # row's email would name its owner, and a revoked one's would sign someone in.
             new.update(password_hash="", contact_email="")
         with _identity():
             await run.ch.insert("loom.namespaces", await _typed(run, "namespaces", [new]))
