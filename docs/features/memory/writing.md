@@ -390,10 +390,11 @@ filters on `ready`, so a proposal whose advice a blocker emptied stays in that l
 its blocker. A `high` row blocks because the listing serves neither its text nor its hash.
 When the usage counters cannot be read, `used_count` and `harm_count` show 0, the row
 carries `usage_unread`, and it is not called `stale`. `stale` counts from `created_at`, the
-date of the key's first proposal: a key proposed again under the same identity, also after a
-rejection, keeps that date. The reasons come from the fields the answer serves its caller: a
-token narrowed below the namespace reads no `contradicts_fact` for a conflict outside its
-read scope. `count_only` computes no advice.
+date the row under the key was first written: a key proposed again under the same identity,
+also after a rejection, keeps that date, and a key deleted and proposed again starts a new
+one. The reasons come from the fields the answer serves its caller: a token narrowed below
+the namespace reads no `contradicts_fact` for a conflict outside its read scope.
+`count_only` computes no advice.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
