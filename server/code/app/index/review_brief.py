@@ -655,8 +655,8 @@ def brief_verdict(
       payload `version`, which records no cap or failed read (`brief:v<n>`);
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
-    - `unsettled`, when a check did not run in full or rests on a co-change alone: a
-      read of `tests`, `history` or `settings` that raised or was cut
+    - `unsettled`, when a check did not run in full, did not decide or rests on a
+      co-change alone: a read of `tests`, `history` or `settings` that raised or was cut
       (`<section>:<cause>`), `rationale` not served on this call
       (`rationale:not_requested`) or `unknown`, a claim, record or setting that did not
       decide (`<section>:<verdict>`), or a `covered_by` claim whose strongest evidence is

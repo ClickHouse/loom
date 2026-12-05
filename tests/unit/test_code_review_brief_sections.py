@@ -210,7 +210,7 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
     ]
     # the test home's row is advice, never a claim
     home = {"kind": "home", "verdict": "add_case_to", "home": "02994_parts.sql"}
-    brief = secs()
+    brief = secs(settings="known")
     brief["tests"]["rows"] = [*claims, home]
     assert rb.brief_verdict(brief) == ("unsettled", ["tests:cooccurrence_only:2"])
     # a claim that did not decide keeps its tier, and its section verdict names it instead
