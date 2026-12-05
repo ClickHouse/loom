@@ -24,6 +24,8 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+import idna
+
 from server.auth.attempts import Attempts
 from server.auth.authz import subject_grant_role
 from server.auth.delegation import creator_account_active
@@ -135,7 +137,7 @@ async def _held(org: str, person: str) -> str | None:
     (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
     refuses such a name (`self_signup._refuse_empowered`), so no later account takes
     a grant meant for it."""
-    from server.auth.aliases import verified_tie
+    from server.auth.aliases import verified_owner, verified_tie
 
     if "@" in person:
         spellings, tied = await verified_tie(org, person)
@@ -144,10 +146,7 @@ async def _held(org: str, person: str) -> str | None:
             return handle
         # An account whose login handle is itself an email: that handle as stored, whether
         # it or the account's verified contact email was typed.
-        for spelling in spellings:
-            if owner := await namespaces_repo.account_handle(org, spelling):
-                return owner
-        return person.lower()
+        return await verified_owner(org, person) or person.lower()
     handle = await namespaces_repo.account_handle(org, person)
     return handle or await grants_repo.granted_spelling(org, person)
 
@@ -265,7 +264,8 @@ def _mailbox(email: str) -> str:
     """The mailbox an address reaches, its `+tag` dropped, so tagged spellings share one
     limit."""
     local, _, domain = email.lower().rpartition("@")
-    return f"{local.split('+', 1)[0]}@{domain}"
+    # In IDNA's ASCII form, as the email is sent: a domain's two spellings are one mailbox.
+    return f"{local.split('+', 1)[0]}@{idna.encode(domain).decode('ascii')}"
 
 
 async def _may_mail(org: str, inviter: str, email: str) -> bool:

@@ -114,8 +114,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def is_active(org: str, namespace: str, **_: Any) -> bool:
         return w.active
 
+    def canonical_of(subject: str) -> str:
+        # As canonical_subject: an email moves only onto a handle that is no email.
+        alias = w.verified.get(subject.lower())
+        return alias if alias and "@" in subject and "@" not in alias else subject
+
     async def canonical(org: str, subject: str, **_: Any) -> str:
-        return w.verified.get(subject.lower(), subject)
+        return canonical_of(subject)
+
+    async def verified_owner(org: str, subject: str, **_: Any) -> str | None:
+        if alias := w.verified.get(subject.lower()):
+            return alias
+        if subject.lower() not in w.email_handles:
+            return None
+        return next(a for a in w.accounts if a.lower() == subject.lower())
 
     async def verified_tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
         alias = w.verified.get(subject.lower())
@@ -124,7 +136,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
         # Written under the handle a verified email ties to, as the real one writes it.
-        input = input.model_copy(update={"subject": w.verified.get(input.subject, input.subject)})
+        input = input.model_copy(update={"subject": canonical_of(input.subject)})
         if w.cancel is not None:
             w.cancel.cancel()
             await anyio.lowlevel.checkpoint()
@@ -181,6 +193,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_tie", verified_tie)
+    monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "create_grant", create_grant)
     monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
@@ -346,6 +359,8 @@ async def test_a_verified_contact_email_is_granted_under_the_email_its_account_s
     world: World,
 ) -> None:
     world.verified["robin.home@x.example"] = "Robin@Corp.Example"
+    # A namespace someone registered naming that contact address as its owner.
+    world.accounts.add("Robin.Home@X.Example")
     out = await invite("Robin.Home@X.Example")
     assert (out.outcome, out.subject, out.link_path) == ("granted", "Robin@Corp.Example", "")
     assert [g.subject for g, _ in world.grants] == ["Robin@Corp.Example"]
@@ -388,7 +403,7 @@ async def test_past_the_mail_limits_the_link_is_still_made_and_not_emailed(world
 
 
 @pytest.mark.asyncio
-async def test_mail_waits_for_the_settings_then_counts_inviter_and_address(
+async def test_mail_waits_for_the_settings_checks_mailbox_and_org_then_counts_all_three(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[tuple[str, str]] = []
@@ -435,6 +450,16 @@ async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_addr
     tagged = [await mod._may_mail("o", "cid", f"m+{i}@example.com") for i in range(20)]
     assert tagged == [False] * 20
     assert await mod._may_mail("o", "cid", "fresh@example.com") is True
+    # A domain's Unicode and ASCII spellings are one mailbox.
+    spelled = ["jo@bücher.example", "jo@xn--bcher-kva.example", "jo@BÜCHER.example"] * 2
+    assert [await mod._may_mail("o", f"dan-{i}", a) for i, a in enumerate(spelled)] == [
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
 
 
 @pytest.mark.asyncio

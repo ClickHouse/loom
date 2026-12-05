@@ -229,9 +229,10 @@ off infers it too, and there a grant by email would reach nobody.
 
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
 at most 100 invitations an hour per org, which more sign-ups do not multiply, 20 an hour
-per inviter and 3 a day per mailbox (an address with its `+tag` dropped), counted in
-`loom.auth_attempts` across the deployment (`server.auth.attempts`). Past any limit the
-invitation is still made, and its link is the inviter's to pass on.
+per inviter and 3 a day per mailbox (an address with its `+tag` dropped and its domain in
+IDNA's ASCII form), counted in `loom.auth_attempts` across the deployment
+(`server.auth.attempts`). Past any limit the invitation is still made, and its link is the
+inviter's to pass on.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's

@@ -1295,6 +1295,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     once it runs N with the switch set. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
     retention. `tests/unit/test_curator_worker.py` checks N's side, and the
+    mixed-version gate does not check this rule.
 
 84. **Namespace invitations** (`loom.namespace_invites`, migration
     `125_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
