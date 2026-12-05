@@ -10323,6 +10323,47 @@ export interface SessionBriefSaveOutput {
   stats?: SessionBriefStats;
 }
 
+export interface SkillFile {
+  path: string;
+  text: string;
+}
+
+export interface SkillCheckInput {
+  org: string;
+  namespace: string;
+  files: SkillFile[];
+}
+
+export interface SkillNote {
+  code: string;
+  path?: string;
+  line?: number;
+  message: string;
+}
+
+export interface SkillOperation {
+  name: string;
+  kind: "op" | "tool";
+  known: boolean;
+  required_role?: string;
+  mcp?: "" | "tool" | "loom_op" | "none";
+  toolsets?: string[];
+  path: string;
+  line: number;
+}
+
+export interface SkillCheckOutput {
+  ok: boolean;
+  refusals?: SkillNote[];
+  findings?: SkillNote[];
+  name?: string;
+  description?: string;
+  content_sha256?: string;
+  bytes?: number;
+  file_count?: number;
+  operations?: SkillOperation[];
+}
+
 export interface TaskAcceptInput {
   org: string;
   namespace: string;
@@ -11575,6 +11616,7 @@ export type OpName =
   | "session.brief_get"
   | "session.brief_list"
   | "session.brief_save"
+  | "skill.check"
   | "task.accept"
   | "task.block"
   | "task.cancel"
@@ -11969,6 +12011,7 @@ export interface OpMap {
   "session.brief_get": { input: SessionBriefGetInput; output: SessionBriefGetOutput };
   "session.brief_list": { input: SessionBriefListInput; output: SessionBriefListOutput };
   "session.brief_save": { input: SessionBriefSaveInput; output: SessionBriefSaveOutput };
+  "skill.check": { input: SkillCheckInput; output: SkillCheckOutput };
   "task.accept": { input: TaskAcceptInput; output: TaskOutput };
   "task.block": { input: TaskBlockInput; output: TaskOutput };
   "task.cancel": { input: TaskReasonInput; output: TaskOutput };
@@ -12363,6 +12406,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_list", group: "session", method: "briefList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "session.brief_save", group: "session", method: "briefSave", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "skill.check", group: "skill", method: "check", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -12420,4 +12464,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 391;
+export const GENERATED_OP_COUNT = 392;

@@ -65,6 +65,7 @@ _SHAPED_HINTS: dict[str, tuple[type, Any]] = {
     "fields": (list, [{"name": "canary"}]),
     "actions": (list, ["memory.set"]),
     "condition": (dict, {"op": "formerly", "within": "1h", "operation": "memory.set"}),
+    "files": (list, [{"path": "SKILL.md", "text": "canary"}]),
 }
 
 
