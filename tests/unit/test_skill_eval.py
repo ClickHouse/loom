@@ -652,8 +652,8 @@ def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
         assert any(g["tool"].endswith("loom_memory_set") for g in absent)
     # A plugin session writes working memory through `loom_op`, answered per op.
     mocks = PLUGIN / "evals" / "mocks" / "loom"
-    assert (mocks / "loom_memory_set.md").is_file() and (mocks / "loom_op.md").is_file()
-    assert (mocks / "fixtures" / "working_memory.set.json").is_file()
+    assert (mocks / "loom_memory_set.md").is_file()
+    assert "### `working_memory.set`" in (mocks / "loom_op.md").read_text(encoding="utf-8")
 
 
 def test_plugin_manifests_bumped_and_codex_copy_in_sync() -> None:

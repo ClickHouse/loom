@@ -130,22 +130,27 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
   --tag loom-memory --runs 3 --threshold 1.0 --json evals-result.json
 ```
 
-This grades each run from the tool trace, offline: the Loom MCP server is a mock with
-fixed replies (`evals/mocks/loom/`), so nothing is written. A case runs in the session a
-plugin user has:
+This grades each run from the tool trace, offline: the Loom MCP server is a mock
+(`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user
+has:
 
 - The mocked tools are tools the plugin's connection lists, each with the description and
   input schema of that listing (`_tools.json` there, written by
-  `python scripts/codegen/plugin_eval_tools.py`). An op that connection does not list is
-  called through `loom_op`, which answers with the fixture named for the op
-  (`evals/mocks/loom/fixtures/<op>.json`).
+  `python scripts/codegen/plugin_eval_tools.py`). Five of them answer a fixed reply.
+- An op that connection does not list is called through `loom_op`, an agent mock: the
+  judge model answers each call from the instructions in `evals/mocks/loom/loom_op.md`,
+  which give each op's reply fields, and from the session's earlier `loom_op` calls. A
+  `working_memory.get` answers the block a `working_memory.set` wrote. Its answers vary
+  between runs and with `--judge-model`, each call adds a model call to the run's cost and
+  time, and a run's `loom_op` calls share a budget of four times the case's `max_turns`.
 - `--scaffold` runs each case's scaffold script. It saves a placeholder credential in the
   run's temporary home, so the plugin's session-start hook attempts no sign-up and prints
   no notice, and the alert case's script copies the file its prompt names into the
   workspace.
 - The script refuses to start a run while a server answers on port 7777 of the machine: the
   plugin's hooks would send the session to it.
-- A reply does not reflect an earlier write: a search after a `memory.set` still abstains.
+- A fixed reply does not reflect an earlier write: a search after a `memory.set` still
+  abstains.
 
 Graders use only documented grader types:
 

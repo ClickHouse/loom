@@ -40,7 +40,7 @@ def test_every_mock_is_for_a_tool_the_plugin_connection_lists() -> None:
     unlisted = sorted(set(gen.mocked_tools()) - listed)
     assert not unlisted, (
         f"mocks for tools the plugin's connection does not list: {unlisted}; "
-        "answer the op through loom_op, with a reply under mocks/loom/fixtures/"
+        "answer the op through loom_op, with a section in mocks/loom/loom_op.md"
     )
 
 

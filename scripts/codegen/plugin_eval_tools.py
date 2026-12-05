@@ -49,7 +49,7 @@ def definitions(mocked: Iterable[str], listing: Sequence[dict[str, Any]]) -> lis
     if unlisted:
         raise SystemExit(
             f"mocks for tools the plugin's connection does not list: {unlisted}. "
-            f"Answer the op through loom_op, with a reply under {MOCKS.name}/fixtures/."
+            f"Answer the op through loom_op, with a section in {MOCKS.name}/loom_op.md."
         )
     return [
         {key: listed[name][key] for key in ("name", "description", "inputSchema")} for name in names

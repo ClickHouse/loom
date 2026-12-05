@@ -36,33 +36,55 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   No `llm` graders: a judge reading the prose is not a gate.
 - **Graders are pure.** Each is a regex over the tool input; none reads
   prose or depends on wording.
-- **Fixtures.** `mocks/loom/<tool>.md` are fixed replies for the loom MCP
-  server, so no server answers a tool call and nothing is written. There is
-  one for each loom tool a case's session has: `loom_memory_delete`,
-  `loom_memory_get`, `loom_memory_set`, `loom_memory_update`, `loom_op` and
-  `loom_search`, all of which the plugin's connection
+- **Mocks.** `mocks/loom/<tool>.md` answer for the loom MCP server, so no
+  server answers a tool call and nothing is written. There is one for each
+  loom tool a case's session has: `loom_memory_delete`, `loom_memory_get`,
+  `loom_memory_set`, `loom_memory_update`, `loom_op` and `loom_search`, all
+  of which the plugin's connection
   (`?toolset=coding&schema_profile=plugin`) lists. A tool with no mock is not
   available to the model
   ([mock MCP servers](https://code.claude.com/docs/en/plugin-evals#mock-mcp-servers)),
   so an op that connection does not list is reached as a plugin session
   reaches it, through `loom_op {op, arguments}`.
-  - `loom_op` answers with `mocks/loom/fixtures/<op>.json`, the file named
-    for the call's `op`: `help`, `working_memory.set`,
-    `working_memory.append`, `knowledge.upsert`, `knowledge.add`,
-    `memory.pin`, `memory.list`, `context.pack`, `namespace.validate`, and
-    the three reads the `help` reply lists, `memory.record.query`,
-    `task.list` and `task.get`, which answer as an empty namespace does. A
-    call for an op with no file answers an error that ends in
-    `no such fixture`.
-  - Each reply is a valid instance of its op's output model
-    (`server/<domain>/api/models_*.py`, named by the op in
-    `server/operations/registry.py`; for `loom_search`, the synthetic tool's
-    structured content in `server/transport/`; for `help`, the catalog of
-    `server/transport/mcp_op.py`). `tests/unit/test_plugin_eval_mocks.py`
-    validates every one.
-  - A fixture is served as written: it holds no `{{input.…}}` and cannot
-    repeat an argument of the call. A working-memory reply names the op's
-    default block, `scratchpad`, whatever `block_key` the call gave.
+  - Five tools answer a fixed reply, served as written: `loom_memory_delete`,
+    `loom_memory_get`, `loom_memory_set`, `loom_memory_update` and
+    `loom_search`.
+  - `loom_op` is an agent mock
+    ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files)):
+    the judge model answers each call from the instructions in
+    `mocks/loom/loom_op.md` and sees the session's earlier `loom_op` calls.
+    A read therefore answers from an earlier write: `working_memory.get`
+    returns the block a `working_memory.set` wrote, under the `block_key`
+    the call gave.
+  - The instructions have a section per op, with the op's rules and its
+    sample replies: `help`, `working_memory.set`, `working_memory.append`,
+    `working_memory.get`, `memory_schema.register`, `memory.record.write`,
+    `memory.record.query`, `namespace.guide_get`, `namespace.guide_set`,
+    `knowledge.upsert`, `knowledge.add`, `memory.pin`, `memory.list`,
+    `task.list`, `task.get`, `context.pack` and `namespace.validate`.
+    `help`, `task.list`, `task.get`, `context.pack` and `namespace.validate`
+    have one answer each. A call for an op with no section answers an error
+    that names the op, `no op '<name>' reachable here`.
+  - The instructions tell the judge model to check no argument, so a call
+    the server refuses for a misnamed argument gets the reply of a valid
+    one. Its answers vary between runs and with `--judge-model`
+    ([replay agent mock answers](https://code.claude.com/docs/en/plugin-evals#replay-agent-mock-answers)).
+    No recording is kept under `mocks/.replay/`: a recording answers the
+    identical call only, and the model under test words its calls
+    differently in each run.
+  - The `loom_op` calls of a run share one budget of four times the case's
+    `max_turns`: 160 calls for a memory case and 40 for the mentor case. A
+    call past it ends the run with score 0
+    ([mock call budget exceeded](https://code.claude.com/docs/en/plugin-evals#mock-call-budget-exceeded)).
+  - Each fixed reply, and each sample reply of the instructions, is a valid
+    instance of its op's output model (`server/<domain>/api/models_*.py`,
+    named by the op in `server/operations/registry.py`; for `loom_search`,
+    the synthetic tool's structured content in `server/transport/`; for
+    `help`, the catalog of `server/transport/mcp_op.py`).
+    `tests/unit/test_plugin_eval_mocks.py` validates every one, and reads
+    the instructions by one format: a heading that is `###` and the op's
+    name in backticks opens a section, and each `json` block in it is a
+    sample reply.
   - `mocks/loom/_tools.json` is a saved `tools/list` response
     ([mock files](https://code.claude.com/docs/en/plugin-evals#mock-files)):
     it gives each mocked tool the name, description and input schema the
@@ -72,7 +94,7 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     for a tool that connection does not list; `make lint` and
     `tests/unit/test_plugin_eval_tools.py` fail on a stale one.
 - **What a run's session is.** A case runs in the session a plugin user has,
-  with fixed replies in place of the server.
+  with the mocks in place of the server.
   - Its loom tools are the six above. The `loom_code_*` tools of the plugin's
     connection have no mock, so the session does not have them.
   - The plugin's hooks run in it. Each case's `scaffold.sh`, named in its
@@ -92,10 +114,13 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   - The alert case's script also copies
     `bench/skill_eval/tasks/fixtures/sre_case_4711_model.json` to the same
     path in the run's workspace, where its prompt tells the model to read it.
-  - A reply does not reflect an earlier write. After a `memory.set`,
-    `loom_search` still abstains and `loom_memory_get` still answers
-    `found: false`; `working_memory.get` has no fixture for that reason.
-- **Determinism.** Mocks and graders are fixed; the model is not, so a run
+  - A `loom_op` answer reflects the session's earlier `loom_op` calls and
+    nothing else. A fixed reply reflects no earlier call: after a
+    `memory.set`, `loom_search` still abstains and `loom_memory_get` still
+    answers `found: false`, and `memory.list` through `loom_op` lists no row
+    that `loom_memory_set` wrote.
+- **Determinism.** The graders and five of the mocks are fixed; the model
+  under test and the judge model that answers `loom_op` are not, so a run
   takes `--runs 3 --threshold 1.0`.
 - **Owner.** The plugin's maintainers; a change to a skill's write guidance
   runs this suite.
@@ -116,6 +141,13 @@ The first command runs the `loom-memory` cases and the second the
 without it a session starts with no saved credential and the alert case's
 file is not in the workspace. With it a run refuses to start while a server
 answers on port 7777 of this machine.
+
+The judge model answers every `loom_op` call, so a run makes one more model
+call for each, costs more and takes longer than its session alone, and two
+runs of a case can differ in a `loom_op` answer. `--judge-model` names that
+model; without the option it is the model Claude Code uses for background
+tasks
+([command options](https://code.claude.com/docs/en/plugin-evals#command-options)).
 
 `--tag` keeps the cases that carry the tag and `--case`
 filters by name glob (`--case sre_alert_investigation`), as
