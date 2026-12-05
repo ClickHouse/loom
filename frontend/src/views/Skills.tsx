@@ -357,7 +357,7 @@ function SkillList() {
             kind="empty"
             icon="puzzle-piece"
             title="No skills yet"
-            description="A skill is a folder of instructions an agent loads by its description. The skills of the namespaces you can write to are listed here, with their drafts."
+            description="A skill is a folder of instructions an agent loads by its description. The skills of your namespaces are listed here: the published ones, and the drafts where you can write."
             action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
           />
         </div>

@@ -30,11 +30,13 @@ export interface SkillRow {
   state?: SkillState;
   /** The served revision's number; 0 when none is served, and for a built-in. */
   published_revision?: number;
-  /** The highest revision the skill holds; 0 for a built-in. */
+  /** The highest revision the skill holds; 0 for a built-in. For a caller who may not write to
+   *  the namespace, the served revision's number. */
   latest_revision?: number;
   /** Answered only where the caller may read the draft. */
   open_draft?: SkillOpenDraft | null;
-  /** When the last act on the skill was recorded. */
+  /** When the last act on the skill was recorded. For a caller who may not write to the
+   *  namespace, when the served revision was published. */
   updated_at?: string | null;
 }
 
