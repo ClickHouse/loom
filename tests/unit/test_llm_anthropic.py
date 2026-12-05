@@ -16,6 +16,7 @@ from server.llm import traits
 from server.llm.anthropic import AnthropicLLMClient
 from server.llm.client import _build_llm_client
 from server.llm.fake import FakeLLMClient
+from server.observability import cost_accumulator
 
 
 class _Response:
@@ -336,6 +337,8 @@ def _cache_controls(stub: _StubHTTP) -> list[dict]:
         # A gateway that names the field in `param` and not in its message.
         {"message": "Extra inputs are not permitted", "param": "system.0.cache_control.ttl"},
         {"type": "invalid_request_error", "message": "unknown field `ttl`"},
+        # Prose that capitalises the field.
+        {"message": "1-hour cache TTL is not supported for this model"},
     ],
 )
 async def test_a_refused_cache_lifetime_is_dropped_and_never_sent_again(
@@ -416,6 +419,25 @@ async def test_a_lifetime_refusal_is_re_sent_once(monkeypatch: pytest.MonkeyPatc
         await AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
 
     assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}, {"type": "ephemeral"}]
+
+
+@pytest.mark.asyncio
+async def test_a_write_after_a_refused_lifetime_is_billed_as_a_five_minute_write(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """The re-send asked for no lifetime, so a reply without the per-lifetime split is
+    a five-minute write, $2.50 per million tokens here, though the scope says one hour."""
+    written = _canned(tokens=(0, 0))
+    written["usage"]["cache_creation_input_tokens"] = 1_000_000
+    stub = _SeqHTTP([(_TTL_REFUSAL, 400), written])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    acc = cost_accumulator.begin_op()
+
+    with anthropic_mod.cache_ttl("1h"):
+        await AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}, {"type": "ephemeral"}]
+    assert acc.cost_usd == pytest.approx(2.5)
 
 
 @pytest.mark.asyncio
