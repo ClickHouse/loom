@@ -80,6 +80,9 @@ from server.tasks.store.rows import RunLedgerRow
 log = logging.getLogger(__name__)
 
 _METADATA_LIMIT = 8_000
+# The metadata key a close writes the retain mode it applied under. Only the server's
+# value stands on a closed run: a close writes it over one a client sent.
+RETAIN = "retain"
 
 # One idle-sweep pass: how many runs each of its two legs closes at most, how many at
 # once, and how long the pass starts new closes for (the worker's deadline is twice this).
@@ -106,7 +109,7 @@ def _metadata_json(meta: dict[str, Any]) -> str:
     text = _dumps(meta)
     keys = meta.get("recalled_keys")
     if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys first: the marker below keeps three keys only
+        # Drop the last recalled keys first: the marker below keeps four keys only
         # (`_kept_when_cut`).
         over = len(text) - _METADATA_LIMIT
         kept = list(keys)
@@ -119,11 +122,12 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 
 
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
-    """The three keys a cut metadata keeps: `implicit` and `subject`, by which a
-    session's run is found and closed, and `session_run` in its session-run form, which
+    """The four keys a cut metadata keeps: `implicit` and `subject`, by which a
+    session's run is found and closed, `retain`, the mode a close applied, which a row
+    written under the run later takes, and `session_run` in its session-run form, which
     ties a run to the reads of the session it was opened in. Every other key goes,
     `role` and `recalled_keys` included, which the server also reads from the row."""
-    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
+    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject", RETAIN) if k in meta}
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
     return kept
@@ -317,7 +321,7 @@ async def begin_session_run(input: RunBeginInput, *, started_at: datetime) -> No
     """Open, or re-open, an MCP session's implicit run under the transport's id,
     with no claim (run.begin cannot name that id); a re-opened run keeps its start,
     owner and metadata (an earlier close's `recalled_keys`), less the `closed_by`
-    of the close it reopens from."""
+    and `retain` of the close it reopens from."""
     ch = get_client()
     with sequential_reads():
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
@@ -328,6 +332,7 @@ async def begin_session_run(input: RunBeginInput, *, started_at: datetime) -> No
     else:
         metadata = _parse_metadata(existing.get("metadata"))
         metadata.pop("closed_by", None)
+        metadata.pop(RETAIN, None)
         input = input.model_copy(
             update={
                 "user_id": str(existing.get("user_id") or input.user_id),
@@ -801,6 +806,9 @@ async def _complete(
     meta.pop("closed_by", None)
     # `session_run` is the server's, written at the begin: a close cannot set or change it.
     meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
+    # The mode this close applied, over a caller's own key: a row written under the run
+    # after the close takes it (`closed_retain`).
+    meta[RETAIN] = retain_mode
     if input.recalled_keys:
         # What the session's tools served, kept beside the run for run.get's `recalled`;
         # never a usage event.
@@ -847,7 +855,9 @@ async def _complete(
     )
 
 
-async def _retain_run_rows(ch: Any, input: RunCompleteInput, now: datetime) -> tuple[str, Any]:
+async def _retain_run_rows(
+    ch: Any, input: RunCompleteInput, now: datetime
+) -> tuple[str, run_retention.Counts]:
     """Apply the call's `retain` (else the server default) to the run's live rows;
     fail-open."""
     from server.settings import settings
@@ -855,18 +865,62 @@ async def _retain_run_rows(ch: Any, input: RunCompleteInput, now: datetime) -> t
     mode = input.retain or str(settings.memory_run_complete_retain)
     if mode not in run_retention.RETAIN_MODES:
         mode = "keep"
-    counts = await run_retention.apply(
-        org=input.org,
-        namespace=input.namespace,
-        run_id=input.run_id,
+    return mode, await _retain(ch, input.org, input.namespace, input.run_id, mode, now)
+
+
+async def _retain(
+    ch: Any,
+    org: str,
+    namespace: str,
+    run_id: str,
+    mode: str,
+    now: datetime,
+    *,
+    memory_ids: list[str] | None = None,
+) -> run_retention.Counts:
+    """`run_retention.apply` with the deployment's demote factor, floor and expiry
+    grace, on the run's rows or on those of `memory_ids` alone."""
+    from server.settings import settings
+
+    return await run_retention.apply(
+        org=org,
+        namespace=namespace,
+        run_id=run_id,
         mode=mode,
         ch=ch,
         now=now,
         demote_factor=float(settings.memory_expiry_demote_factor),
         demote_floor=float(settings.memory_expiry_demote_floor),
         expire_days=int(settings.memory_run_complete_expire_days),
+        memory_ids=memory_ids,
     )
-    return mode, counts
+
+
+async def closed_retain(org: str, namespace: str, run_id: str) -> str:
+    """The mode a row written under `run_id` now takes: `demote` or `expire` when the
+    run is closed and its close recorded that mode, else ''. '' for no run id, a run
+    that is missing, outside the caller's read scope or still active (its own close
+    reads every row it holds), a close with `keep`, and a close that recorded no mode."""
+    if named(run_id) is None:
+        return ""
+    # Sequential: a close another process wrote a moment ago is read.
+    with sequential_reads():
+        existing = await runs_store.fetch_run(get_client(), org, namespace, run_id)
+    if existing is None or existing.get("status") == "active" or not _run_in_scope(existing):
+        return ""
+    mode = _parse_metadata(existing.get("metadata")).get(RETAIN)
+    return str(mode) if mode in run_retention.ACTING_MODES else ""
+
+
+async def retain_late_rows(
+    org: str, namespace: str, run_id: str, mode: str, memory_ids: list[str]
+) -> None:
+    """Apply `mode`, the one `closed_retain` answered before the rows were written, to
+    the rows `memory_ids` written under the closed run since, and to no other row of the
+    run: the close revised those. Fail-open, as the close's own retention is."""
+    # Sequential: the rows and their embeddings rows were written a moment ago.
+    with sequential_reads():
+        await _retain(get_client(), org, namespace, run_id, mode, _now(), memory_ids=memory_ids)
 
 
 async def _record_procedure_runs(

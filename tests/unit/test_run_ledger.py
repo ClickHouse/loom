@@ -220,7 +220,101 @@ def test_a_client_cannot_set_session_run(env) -> None:
             )
         )
     )
-    assert _stored_metadata(fake) == {"session_run": SESSION_RUN, "note": "x"}
+    assert _stored_metadata(fake) == {"session_run": SESSION_RUN, "note": "x", "retain": "keep"}
+
+
+def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
+    """The metadata a `run.complete` of `row` with `fields` stores."""
+    fake, _, h = env
+    fake.one.append(row)
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", **fields)
+        )
+    )
+    return _stored_metadata(fake)
+
+
+def test_a_close_records_the_retain_mode_it_applied(env, monkeypatch) -> None:
+    """Fails when a close stores no `retain`, so a row written under the run later cannot
+    take the mode, or when a caller's own `retain` key stands in for the mode applied."""
+    from server.settings import settings
+
+    assert _closed_with(env, _run_row(), retain="demote") == {"k": 1, "retain": "demote"}
+    # The mode applied, not the key the caller sent on the close or stored at the begin.
+    theirs = {"metadata": {"retain": "demote"}}
+    assert _closed_with(env, _run_row(metadata='{"retain":"expire"}'), **theirs) == {
+        "retain": "keep"
+    }
+    # With no `retain` on the call, the deployment's default is the mode applied.
+    monkeypatch.setattr(settings, "memory_run_complete_retain", "expire")
+    assert _closed_with(env, _run_row()) == {"k": 1, "retain": "expire"}
+    # A close that replaces an earlier one records its own mode.
+    closed = _run_row(status="completed", completed_at=T0, metadata='{"retain":"expire"}')
+    assert _closed_with(env, closed, retain="keep") == {"retain": "keep"}
+
+
+def test_a_cut_metadata_keeps_the_mode_the_close_applied(env) -> None:
+    """Fails when metadata past the limit drops `retain`: rows written under the run
+    after the close would then keep full standing whatever the closer asked."""
+    notes = {"notes": "x" * env[2]._METADATA_LIMIT}
+    cut = _closed_with(env, _run_row(), retain="demote", metadata=notes)
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > env[2]._METADATA_LIMIT
+    assert cut == {"retain": "demote"}
+
+
+def _closed_retain(env, row: dict[str, Any] | None, run_id: str = "r1") -> str:
+    fake, _, h = env
+    fake.one.append(row)
+    try:
+        mode: str = asyncio.run(h.closed_retain("o", "n", run_id))
+    finally:
+        fake.one.clear()
+    return mode
+
+
+@pytest.mark.parametrize("mode", ["demote", "expire"])
+def test_a_closed_run_answers_the_mode_its_close_recorded(env, mode: str) -> None:
+    """Fails when the mode a close recorded is not read back for a later write."""
+    fake, _, _ = env
+    closed = _run_row(status="completed", completed_at=T0, metadata=json.dumps({"retain": mode}))
+    assert _closed_retain(env, closed) == mode
+    assert fake.calls[-1][2] == {"org": "o", "ns": "n", "rid": "r1"}
+
+
+def test_a_run_that_recorded_no_acting_mode_answers_none(env) -> None:
+    """Fails when a later write is revised under a run nobody closed with `demote` or
+    `expire`: one still active (whatever its metadata says), closed with `keep`, closed
+    with no mode recorded, closed with a value that is no mode, or missing."""
+    fake, _, _ = env
+    done = {"status": "completed", "completed_at": T0}
+    assert _closed_retain(env, _run_row(metadata='{"retain":"demote"}')) == ""
+    assert _closed_retain(env, _run_row(**done, metadata='{"retain":"keep"}')) == ""
+    assert _closed_retain(env, _run_row(**done)) == ""
+    assert _closed_retain(env, _run_row(**done, metadata='{"retain":["demote"]}')) == ""
+    assert _closed_retain(env, None) == ""
+    # A request that names no run reads none.
+    fake.calls.clear()
+    assert _closed_retain(env, None, run_id="-") == "" and fake.calls == []
+
+
+def test_another_users_closed_run_answers_no_mode() -> None:
+    """Fails when a narrowed caller's rows are revised by the close of a run outside its
+    read scope: that run answers as a missing one does."""
+    from server.identity.domain.read_scope import read_filters_bound
+    from server.tasks.app import run as h
+
+    fake = _FakeCH()
+    closed = _run_row(
+        user_id="u2", status="completed", completed_at=T0, metadata='{"retain":"demote"}'
+    )
+    fake.one += [closed, closed]
+    own = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    with patch.object(h, "get_client", return_value=fake):
+        with read_filters_bound(None, own):
+            assert asyncio.run(h.closed_retain("o", "n", "r1")) == ""
+        with read_filters_bound(None, WHOLE_NAMESPACE):
+            assert asyncio.run(h.closed_retain("o", "n", "r1")) == "demote"
 
 
 def test_a_client_in_an_mcp_session_gets_the_sessions_run_not_the_one_it_sent(
@@ -349,7 +443,7 @@ def test_complete_credits_used_memories_and_positive_evidence(env, monkeypatch) 
     assert r["memories_used"] == ["ci:flaky", "runner:image"]
     assert r["memories_written"] == ["ci:fix:2026-09-11"]
     assert r["final_response"] == "Pinned the runner image." and r["confidence"] == 0.9
-    assert r["completed_at"] is not None and r["metadata"] == '{"k":1}'
+    assert r["completed_at"] is not None and r["metadata"] == '{"k":1,"retain":"keep"}'
 
 
 def test_failed_run_records_used_and_harm_but_no_evidence(env) -> None:
@@ -899,7 +993,7 @@ def test_the_sweep_closes_a_client_run_no_request_named(env, monkeypatch) -> Non
     ((table, (written,)),) = fake.inserted
     assert table == "loom.agent_runs"
     assert (written["status"], written["completed_at"]) == ("completed", NOW)
-    assert json.loads(written["metadata"]) == {"k": 1, "closed_by": "idle"}
+    assert json.loads(written["metadata"]) == {"k": 1, "closed_by": "idle", "retain": "keep"}
     # One above the version the sweep read: a begin or complete that landed since stands.
     assert written["version"] == PICKED_VERSION + 1
     assert events == []  # no outcome: nothing credited
@@ -1002,4 +1096,4 @@ def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
     assert out.status == "failed"
     written = fake.inserted[-1][1][0]
     assert written["status"] == "failed" and "version" not in written  # the clock's version
-    assert json.loads(written["metadata"]) == {"k": 1, "pr": 7}
+    assert json.loads(written["metadata"]) == {"k": 1, "pr": 7, "retain": "keep"}

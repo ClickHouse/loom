@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import run_retention as rr
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_rows import memory_head
 
 T0 = datetime(2026, 9, 12, 18, 0, 0)
@@ -217,6 +218,68 @@ def test_apply_is_fail_open() -> None:
         )
     )
     assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 0}
+
+
+# ------------------------------------------------- the rows one write added to the run
+
+
+def _uuid(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_read_narrowed_to_ids_returns_those_rows_of_the_run_alone() -> None:
+    """The retention read on the production table. Fails when a read that names ids
+    returns another row of the run (the close revised that one), a row of another run
+    that carries a named id, or a tombstoned row."""
+    rows = [
+        # memory_key, run_id, tombstoned_at
+        ("early", "r1", "NULL"),
+        ("late", "r1", "NULL"),
+        ("elsewhere", "r2", "NULL"),
+        ("gone", "r1", "now()"),
+    ]
+    ids = {key: _uuid(n) for n, (key, _, _) in enumerate(rows, 1)}
+    values = ", ".join(
+        f"('o', 'n', 'a', '{key}', 'semantic', 'v', 1, '{ids[key]}', '{run}', {gone})"
+        for key, run, gone in rows
+    )
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, memory_key, memory_type, value, "
+        f"version, memory_id, run_id, tombstoned_at) VALUES {values}",
+    )
+
+    def keys(memory_ids: list[str] | None) -> list[str]:
+        read = rr.load_run_rows(
+            ch, org="o", namespace="n", run_id="r1", limit=10, memory_ids=memory_ids
+        )
+        return [r["memory_key"] for r in _run(read)]
+
+    assert keys(None) == ["early", "late"]
+    assert keys([ids["late"], ids["elsewhere"], ids["gone"]]) == ["late"]
+    assert keys([]) == []
+
+
+def test_apply_with_no_ids_reads_nothing() -> None:
+    """Fails when a write that inserted no row costs the run's read, or falls through
+    to every row of the run."""
+    ch = _FakeCH([_row()], [])
+    counts = _run(
+        rr.apply(
+            org="o",
+            namespace="n",
+            run_id="r1",
+            mode="demote",
+            ch=ch,
+            demote_factor=0.5,
+            demote_floor=0.05,
+            expire_days=7,
+            memory_ids=[],
+        )
+    )
+    assert counts.as_dict() == {"retained": 0, "demoted": 0, "expiring": 0}
+    assert ch.calls == []
 
 
 # ---------------------------------------------------------------- the embeddings mirror

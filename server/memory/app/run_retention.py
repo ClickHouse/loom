@@ -15,6 +15,10 @@ durable memory. Three retentions:
 Each row acted on is announced to the namespace's webhooks as `memory.revised`.
 Never a tombstone. Rows that are pinned, verified, promoted to the shared
 tier, locked, episodic or reflection are retained whatever the mode.
+
+A row written under the run after its close takes the close's mode once, when it
+is written (`apply` with `memory_ids`): a deferred extraction of a session's turns
+lands after the `run.complete` its session end sent.
 """
 
 from __future__ import annotations
@@ -31,6 +35,8 @@ from server.memory.domain.webhook_events import memory_change
 log = logging.getLogger(__name__)
 
 RETAIN_MODES: tuple[str, ...] = ("keep", "demote", "expire")
+# The modes that revise a row; `keep` writes nothing.
+ACTING_MODES: tuple[str, ...] = ("demote", "expire")
 
 # Rows the run wrote but that are not the run's facts: an observation is the
 # trace, a reflection is the run's own lesson (already scoped).
@@ -76,11 +82,17 @@ def demoted_confidence(conf: float, *, factor: float, floor: float) -> float:
 
 
 async def load_run_rows(
-    ch: Any, *, org: str, namespace: str, run_id: str, limit: int
+    ch: Any,
+    *,
+    org: str,
+    namespace: str,
+    run_id: str,
+    limit: int,
+    memory_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The run's live rows with the columns `select` needs. A locked row is
-    marked `locked` (the lock refuses the value / expiry write) and counts as
-    retained by the caller."""
+    """The run's live rows with the columns `select` needs, only those of
+    `memory_ids` when it is given. A locked row is marked `locked` (the lock
+    refuses the value / expiry write) and counts as retained by the caller."""
 
     from server.identity.app.request_scope import request_scope
     from server.identity.domain.read_scope import scope_and
@@ -89,13 +101,19 @@ async def load_run_rows(
     params: dict[str, Any] = {"org": org, "ns": namespace, "rid": run_id, "lim": int(limit)}
     # A run id is the caller's word: only rows inside its read scope are retained.
     in_scope = scope_and(request_scope(), params)
+    only = ""
+    if memory_ids is not None:
+        params["ids"] = sorted(set(memory_ids))
+        # As text: the select list aliases `memory_id` to its text, and a filter on
+        # that name reads the alias, which matches no UUID.
+        only = " AND toString(memory_id) IN {ids:Array(String)}"
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT toString(memory_id) AS memory_id, memory_key, memory_type, pinned,
                verified_at, status, {locked_predicate()} AS locked
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND run_id = {{rid:String}} AND tombstoned_at IS NULL{in_scope}
+          AND run_id = {{rid:String}} AND tombstoned_at IS NULL{only}{in_scope}
         ORDER BY memory_key
         LIMIT {{lim:UInt32}}
         """,
@@ -130,19 +148,25 @@ async def apply(
     demote_floor: float,
     expire_days: int,
     limit: int = 1000,
+    memory_ids: list[str] | None = None,
 ) -> Counts:
-    """Apply the retention to the run's rows. Fail-open per run: an error
+    """Apply the retention to the run's rows, or to those of `memory_ids` alone
+    (the rows one write added after the close). Fail-open per run: an error
     logs and returns what was counted so far; run.complete never fails on it."""
 
     counts = Counts()
-    if mode not in ("demote", "expire") or not run_id or run_id == "-":
+    if mode not in ACTING_MODES or not run_id or run_id == "-":
+        return counts
+    if memory_ids is not None and not memory_ids:
         return counts
     import server.memory.store as memory_repo
     from server.memory.app.apply import _mirror
 
     now = now or naive_utc_now()
     try:
-        rows = await load_run_rows(ch, org=org, namespace=namespace, run_id=run_id, limit=limit)
+        rows = await load_run_rows(
+            ch, org=org, namespace=namespace, run_id=run_id, limit=limit, memory_ids=memory_ids
+        )
         unlocked = [r for r in rows if not bool(r.get("locked"))]
         counts.retained += len(rows) - len(unlocked)
         promoted = await promoted_keys_of(
