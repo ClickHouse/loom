@@ -181,6 +181,8 @@ async def test_promote_carries_the_source_provenance_onto_the_shared_embedding(
     written: list[dict[str, Any]] = []
     ch = StubCH()
     insert_shared_embedding = shared_repo.insert_shared_embedding
+    insert_shared_row = shared_repo.insert_shared_row
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(_memory_promote, "get_client", lambda: ch)
 
     class _Emb:
@@ -194,7 +196,7 @@ async def test_promote_carries_the_source_provenance_onto_the_shared_embedding(
         return []
 
     async def _shared_row(row: dict[str, Any], **kw: Any) -> None:
-        return None
+        await insert_shared_row(row, ch=ch)
 
     async def _shared_emb(row: dict[str, Any], **kw: Any) -> None:
         await insert_shared_embedding(row, ch=ch)
@@ -233,11 +235,17 @@ async def test_promote_carries_the_source_provenance_onto_the_shared_embedding(
         monkeypatch.setattr(memory_repo, "get_by_key", _get)
         ch.source = src
         written.clear()
+        ch.insert_calls.clear()
         await _memory_promote.handle_memory_promote(
             MemoryPromoteInput(org="o", namespace="n", agent="a", memory_key="k")
         )
         assert written[0]["source_class"] == "external"
         assert written[0]["verified"] == want
+        canonical, vector = [rows[0] for _, rows, _ in ch.insert_calls]
+        assert canonical["value"] == '{"v": "external fact"}'
+        assert canonical["promoted_from"] == ["o/n/a/-/-/k"]
+        assert canonical["version"] == vector["version"]
+        assert vector["content_sha256"] == sha256_value(src.value)
 
 
 @pytest.mark.asyncio

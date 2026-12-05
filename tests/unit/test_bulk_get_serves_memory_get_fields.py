@@ -10,6 +10,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core.ch_writes import batched_insert_settings
+from server.core.hashing import served_content_sha256
 from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.app import query
@@ -92,6 +93,35 @@ async def test_bulk_get_serves_sensitivity_and_usage_and_audits_high_rows(served
     assert out.results["plain"].recall_count == 4
     assert served["audits"] == [("memory.sensitive_read", ["secret"])]  # one insert per call
     assert served["actor"] == "a"  # the token's principal; with no token, the request's agent
+
+
+@pytest.mark.asyncio
+async def test_bulk_get_returns_the_point_read_token_and_full_attested_value(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    value = {"keep": 1, "clear": None, "nested": {}}
+    row = _row(
+        "plain",
+        value=json.dumps(value),
+        value_json='{"keep":1}',
+        content_sha256=served_content_sha256(value),
+        verified_by="human:reviewer",
+        verified_sha256=served_content_sha256(value),
+    )
+
+    async def rows(*_a: Any, **_k: Any) -> list[MemoryRow]:
+        return [row]
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", rows)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["plain"])
+    )
+    got = out.results["plain"]
+    assert got.value == value
+    assert got.content_sha256 == served_content_sha256({"keep": 1})
+    assert got.verification == "human"
 
 
 @pytest.mark.asyncio

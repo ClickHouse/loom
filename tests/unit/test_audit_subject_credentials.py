@@ -178,6 +178,7 @@ def test_the_audit_row_of_a_real_op_carries_its_subject(monkeypatch: pytest.Monk
             input_obj=_source_add_input(),
             elapsed_ms=1,
             response_body={"name": "ci", "host": "ch.example.com"},
+            cache_body={"name": "ci", "host": "ch.example.com"},
             idem=(None, None),
             replay_headers={},
         )

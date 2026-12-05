@@ -934,6 +934,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `tags` | `list[str]` | Surfaced so an in-place tag edit can preserve existing tags/entities rather than clobbering them. |
 | `entities` | `list[str]` | Entity names stored on the row (lowercased), internal sentinels left out. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 for a no-clobber update against the value THIS read saw. |
+| `canonical_content_sha256` | `str` | SHA-256 of the full returned value (canonical JSON); pass to memory.verify as if_match_sha256; '' when no value is served. |
 | `char_limit` | `int \| None` | Server-enforced char cap on `value` (NULL = no cap). |
 | `recall_count` | `int` | Recall credits: reads by a credited reader (memory.search with auto_touch, from a client that posts outcomes), folded from loom.memory_usage_* into the ranking signal. |
 | `last_recalled_at` | `datetime \| None` | When a credited read last returned the row; None = no credit yet. |
@@ -981,6 +982,7 @@ Fetch a memory by its UUID (not memory_key).
 | `valid_to` | `datetime \| None` | End of the fact's stated validity; None = open interval. |
 | `pinned` | `bool` | True when the row was saved with `memory.pin`. |
 | `content_sha256` | `str` | SHA-256 of the live value (canonical JSON); pass back as if_match_sha256 on the next memory.update_by_id for a no-clobber update. |
+| `canonical_content_sha256` | `str` | SHA-256 of the full returned value (canonical JSON); pass to memory.verify as if_match_sha256; '' when missing or the high value is omitted. |
 | `verified_by` | `str` | Who attested the row (`human:<subject>` / `process:<subject>`); '' = none. |
 | `verified_at` | `datetime \| None` | When that attestation was made; None = none. |
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
@@ -1041,6 +1043,7 @@ Enumerate the version history of one memory_key.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The key whose versions are listed. |
+| `memory_id` | `str` | `''` | Limit the key's history to this memory UUID; empty lists every matching identity. |
 | `limit` | `int` | `50` | At most this many versions, newest first. |
 
 | Output field | Type | Meaning |
@@ -1524,7 +1527,7 @@ Promote a single source memory to the namespace's shared layer.
 | `approver` | `str \| None` | `None` | Stored as the shared row's `promoted_by` (None records `explicit`); ignored for a definition, whose promoter is the token's actor, and named in `ignored_args`. |
 | `reversible_for_days` | `int` | `7` | Days (0–90) the promotion counts as reversible; memory.demote reports it. |
 | `promoted_from_candidate_id` | `str \| None` | `None` | On learnings.review-driven promotions (not for a definition, where it is named in `ignored_args`), written to loom.shared.promoted_from_candidate_id so memory.lineage resolves via an FK-style lookup. |
-| `approved_sha256` | `str \| None` | `None` | For a definition, the content hash it approves (the row's `content_sha256` as memory.get serves it), required and checked; for any other row it is ignored and named in `ignored_args`. |
+| `approved_sha256` | `str \| None` | `None` | For a definition, the full content hash it approves (`canonical_content_sha256` as memory.get serves it), required and checked; for any other row it is ignored and named in `ignored_args`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2506,7 +2509,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `memory_key` | `str` | `''` | With `namespace` and the writer identity, the row to attest when no `memory_id` is sent. |
 | `revoke` | `bool` | `False` | True clears the attestation instead of making one. |
-| `if_match_sha256` | `str` | `''` | The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED` and writes nothing; '' checks nothing. |
+| `if_match_sha256` | `str` | `''` | The `canonical_content_sha256` `memory.get` or `memory.get_by_id` returned for the content being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED` and writes nothing; '' checks nothing. |
 | `actor` | `str` | `''` | Attester recorded when the server runs without auth (`human:` / `process:` + subject); under auth the token decides. |
 
 | Output field | Type | Meaning |

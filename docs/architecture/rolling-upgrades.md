@@ -194,7 +194,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     field. A build without this meaning refuses it as a hash mismatch, including on a
     missing key, instead of storing an unconditional write. First creation may therefore
     answer 409 while such a build serves; clients must not retry without the condition.
-    Ordinary content hashes still work across builds, and rollback needs no data change.
+    Read precondition tokens work across builds, and rollback needs no data change.
+    N returns the full stored JSON value; N-1 can omit null and empty-object members.
+    Both builds accept the read's `content_sha256`, which hashes the native JSON
+    projection when populated, else the stored text. This token cannot distinguish
+    changes limited to omitted members. N also accepts the full content hash a write
+    returns; N-1 can reject that hash when its projection differs. Clients writing
+    across builds use the token from a read. Attestation hashes cover the full value.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -1387,6 +1393,14 @@ bit or treat a passing grade as approval. Consolidation excludes pending sources
 Legacy rejected native rows and snapshots without the review field conservatively require
 review; an explicit false field on an ordinary rejected fact preserves its correction path.
 
-Clients accepting proposals must send `approved_sha256` for each key and use an
+Clients accepting proposals must send the full canonical content hash from
+`memory.history` as `approved_sha256` for each key and use an
 authenticated human administrator independent of the proposer. Automatic policies continue
 to reject failed proposals and leave passing proposals pending human review.
+
+The dashboard reads the proposal's full identity by id before reading its history;
+this also scopes a history read on a build that ignores the `memory_id` filter.
+Either build can supply the complete reviewed value and hash. Approval writes must
+reach an upgraded server: a server that compares the native JSON projection rejects
+a full hash when null or empty-object members were omitted. Sending its projected
+hash would allow an omitted-member replacement to pass review.

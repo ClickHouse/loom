@@ -346,8 +346,8 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (158, 307, 159)
+# Row, byte and time caps, including TOO_MANY_ROWS_OR_BYTES for result ceilings.
+_CALLER_CAP_CODES = (158, 307, 159, 396)
 _MEMORY_LIMIT_EXCEEDED = 241
 
 
@@ -1401,6 +1401,7 @@ class CHClient:
         try:
             return await self._attempts(op_name, fn, cls=cls)
         except Exception as e:
+            _raise_if_caller_cap(e)
             if is_shared_memory_limit(e):
                 raise _short_of_memory(op_name, e) from e
             raise
@@ -1429,7 +1430,6 @@ class CHClient:
                         "then restart it with `loom up`.",
                         operation=op_name,
                     ) from retry_error
-            _raise_if_caller_cap(e)
             if not is_replica_bound_error(e):
                 raise
             last: BaseException = e

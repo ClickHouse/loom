@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import { toast, toastError } from "../../components/Toast";
-import type { MemoryById, MemoryProposal } from "../../api";
+import type { MemoryById, MemoryHistoryEntry, MemoryProposal } from "../../api";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
@@ -15,6 +15,7 @@ vi.mock("../../api", async (importOriginal) => {
   return {
     ...actual,
     getMemoryById: vi.fn(),
+    memoryHistory: vi.fn(),
     listProposals: vi.fn(),
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
   };
@@ -55,6 +56,9 @@ beforeEach(() => {
   vi.mocked(api.getMemoryById).mockImplementation(async (_org, id) =>
     whole(listed.find((p) => p.memory_id === id) ?? P),
   );
+  vi.mocked(api.memoryHistory).mockImplementation(async (_id, _key, _limit, memoryId) => ({
+    rows: [revision(listed.find((p) => p.memory_id === memoryId) ?? P)],
+  }));
 });
 afterEach(() => {
   cleanup();
@@ -68,18 +72,37 @@ type Listed = Awaited<ReturnType<typeof api.listProposals>>;
 /** The proposals the panel was shown, which the read by id answers from. */
 let listed: MemoryProposal[] = [];
 
-/** The complete row of proposal `p`, as the read by id answers it. */
+/** The identity and read precondition token of proposal `p`, as the read by id answers it. */
 function whole(p: MemoryProposal, over: Partial<MemoryById> = {}): MemoryById {
   return {
     found: true,
     memory_id: p.memory_id,
     namespace: "team",
     memory_key: p.memory_key,
-    content_sha256: p.content_sha256,
-    value: "The complete proposal text",
+    agent: p.agent,
+    user_id: "proposal-user",
+    session_id: "proposal-session",
+    content_sha256: "d".repeat(64),
+    value: null,
     version: 1,
     pinned: false,
     created_at: null,
+    ...over,
+  };
+}
+
+/** The complete value and canonical approval hash of the selected historical revision. */
+function revision(p: MemoryProposal, over: Partial<MemoryHistoryEntry> = {}): MemoryHistoryEntry {
+  return {
+    memory_id: p.memory_id,
+    content_sha256: p.content_sha256,
+    value: "The complete proposal text",
+    version: 1,
+    status: "proposed",
+    tombstoned_at: null,
+    redacted_at: null,
+    source_trace: "",
+    created_at: "2000-01-01 00:00:00",
     ...over,
   };
 }
@@ -148,6 +171,85 @@ async function open(key = P.memory_key, text = "The complete proposal text") {
 }
 
 describe("ProposalsPanel", () => {
+  it.each([{ found: false }, { memory_id: "other" }, { namespace: "other" }, { memory_key: "other" }, { agent: "" }])(
+    "refuses review when the id lookup cannot identify the proposal: %j",
+    async (changed) => {
+      vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, changed));
+      await show([P]);
+      await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("This proposal is no longer available");
+      expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+      expect(api.memoryHistory).not.toHaveBeenCalled();
+    },
+  );
+
+  it("finds the proposal when a preceding server ignores the memory id filter", async () => {
+    const target = {
+      memory_id: P.memory_id,
+      content_sha256: P.content_sha256,
+      value: "The complete proposal text",
+      version: 1,
+      status: "proposed",
+      tombstoned_at: null,
+      redacted_at: null,
+      source_trace: "",
+      created_at: "2000-01-01 00:00:00",
+    };
+    const other = { ...target, memory_id: "other", version: 2, tombstoned_at: "2000-01-02 00:00:00" };
+    vi.mocked(api.memoryHistory).mockImplementation(async (id, _key, limit) => ({
+      rows: (id.agent === P.agent && id.user_id === "proposal-user" && id.session_id === "proposal-session"
+        ? [target]
+        : [...Array.from({ length: 501 }, () => other), target]
+      ).slice(0, limit),
+    }));
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    expect(await screen.findByText("The complete proposal text")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", P.memory_id, { omit_high_value: true });
+  });
+
+  it("reads the selected proposal when another identity has a newer deleted revision", async () => {
+    const target = {
+      memory_id: P.memory_id,
+      content_sha256: P.content_sha256,
+      value: "The complete proposal text",
+      version: 1,
+      status: "proposed",
+      tombstoned_at: null,
+      redacted_at: null,
+      source_trace: "",
+      created_at: "2000-01-01 00:00:00",
+    };
+    const other = { ...target, memory_id: "other", version: 2, tombstoned_at: "2000-01-02 00:00:00" };
+    vi.mocked(api.memoryHistory).mockImplementation(async (_id, _key, limit, memoryId) => ({
+      rows: (memoryId === P.memory_id ? [target] : [other, target]).slice(0, limit),
+    }));
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    expect(await screen.findByText("The complete proposal text")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
+    expect(api.memoryHistory).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team", agent: P.agent, user_id: "proposal-user", session_id: "proposal-session" },
+      P.memory_key,
+      1,
+      P.memory_id,
+    );
+  });
+
+  it("scopes history to the unset user and session when the id lookup sends neither", async () => {
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { user_id: "", session_id: undefined }));
+    await show([P]);
+    await open();
+    expect(api.memoryHistory).toHaveBeenCalledWith(
+      { ...SCOPE, agent: P.agent, user_id: "-", session_id: "-" },
+      P.memory_key,
+      1,
+      P.memory_id,
+    );
+  });
+
   it("reads the proposals when it opens, and accepts one", async () => {
     await show([{ ...P, advice: "accept", advice_reasons: [READY] }]);
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
@@ -157,6 +259,12 @@ describe("ProposalsPanel", () => {
     expect(api.getMemoryById).not.toHaveBeenCalled();
     await open();
     expect(api.decideProposals).not.toHaveBeenCalled();
+    expect(api.memoryHistory).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team", agent: P.agent, user_id: "proposal-user", session_id: "proposal-session" },
+      P.memory_key,
+      1,
+      P.memory_id,
+    );
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
       expect(api.decideProposals).toHaveBeenCalledWith(
@@ -190,15 +298,29 @@ describe("ProposalsPanel", () => {
 
   it("accepts only the hash returned with the complete displayed value", async () => {
     const currentHash = "b".repeat(64);
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce(
-      whole(P, { content_sha256: currentHash, value: "Updated complete proposal text", version: 2 }),
-    );
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({
+      rows: [
+        {
+          memory_id: P.memory_id,
+          content_sha256: currentHash,
+          value: { keep: 1, second: null, empty: {} },
+          version: 2,
+          status: "proposed",
+          tombstoned_at: null,
+          redacted_at: null,
+          source_trace: "",
+          created_at: "2000-01-01 00:00:00",
+        },
+      ],
+    });
     vi.mocked(api.decideProposals).mockResolvedValueOnce({
       decided: 1,
       results: [{ memory_key: P.memory_key, decided: true, status: "active", reason: "" }],
     });
     await show([P]);
-    await open(P.memory_key, "Updated complete proposal text");
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    const text = await screen.findByText(/"second": null/);
+    expect(text).toHaveTextContent('"empty": {}');
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
       expect(api.decideProposals).toHaveBeenCalledWith(
@@ -209,6 +331,61 @@ describe("ProposalsPanel", () => {
         "",
       ),
     );
+  });
+
+  it.each([
+    { memory_id: "another-memory" },
+    { status: "active" },
+    { tombstoned_at: "2000-01-01 00:00:00" },
+    { redacted_at: "2000-01-01 00:00:00" },
+    { content_sha256: "" },
+  ])("refuses an unavailable reviewed revision: %j", async (changed) => {
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({
+      rows: [
+        {
+          memory_id: P.memory_id,
+          content_sha256: P.content_sha256,
+          value: "The complete proposal text",
+          version: 1,
+          status: "proposed",
+          tombstoned_at: null,
+          redacted_at: null,
+          source_trace: "",
+          created_at: "2000-01-01 00:00:00",
+          ...changed,
+        },
+      ],
+    });
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This proposal is no longer available");
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    expect(api.decideProposals).not.toHaveBeenCalled();
+  });
+
+  it("refuses review when the proposal has no matching history", async () => {
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({ rows: [] });
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This proposal is no longer available");
+    expect(screen.getByRole("button", { name: "Accept reviewed fact" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    expect(api.decideProposals).not.toHaveBeenCalled();
+  });
+
+  it("a failed full-history read leaves both decisions unavailable", async () => {
+    vi.mocked(api.memoryHistory).mockRejectedValueOnce(new Error("no history answer"));
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the full proposal");
+    for (const name of ["Reject", "Accept reviewed fact"]) {
+      const decision = screen.getByRole("button", { name });
+      expect(decision).toBeDisabled();
+      await userEvent.click(decision);
+    }
+    expect(api.decideProposals).not.toHaveBeenCalled();
+    expect(api.getMemoryById).toHaveBeenCalledTimes(1);
   });
 
   it("the key opens the review for a viewer, with both decisions unavailable and the role they need", async () => {
@@ -427,7 +604,9 @@ describe("ProposalsPanel", () => {
 
   it("Reject sends the hash of the text shown and the reason", async () => {
     const shown = "c".repeat(64);
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: shown, version: 2 }));
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({
+      rows: [revision(P, { content_sha256: shown, version: 2 })],
+    });
     await show([P]);
     vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
     await open();
@@ -552,13 +731,50 @@ describe("ProposalsPanel", () => {
     expect(api.listProposals).toHaveBeenCalledWith(SCOPE, expect.objectContaining({ keys: ["deploy_window"] }));
     // One read beside the list's.
     expect(api.listProposals).toHaveBeenCalledTimes(2);
-    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m1");
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m1", { omit_high_value: true });
     expect(address()).toBe(`${HOME}&key=deploy_window`);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(address()).toBe(HOME);
     // No row opened it: the focus goes to the panel.
     expect(screen.getByRole("table", { name: "Proposals" }).closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("a high proposal linked beyond the list uses the complete history value and approval hash", async () => {
+    const high = {
+      ...P,
+      memory_id: "m2",
+      memory_key: "door_code",
+      sensitivity: "high" as const,
+      value_preview: "",
+      content_sha256: "",
+    };
+    const fullHash = "e".repeat(64);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(high, { content_sha256: "", sensitivity: "high" }));
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({
+      rows: [revision(high, { content_sha256: fullHash, value: { code: "1234", second: null, empty: {} } })],
+    });
+    showLinked(high.memory_key, [P], { proposals: [high], total: 1 });
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    const text = await within(dialog).findByText(/"second": null/);
+    expect(text).toHaveTextContent('"empty": {}');
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", high.memory_id, { omit_high_value: true });
+    expect(api.memoryHistory).toHaveBeenCalledWith(
+      { ...SCOPE, agent: high.agent, user_id: "proposal-user", session_id: "proposal-session" },
+      high.memory_key,
+      1,
+      high.memory_id,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        [high.memory_key],
+        "accept",
+        { [high.memory_key]: fullHash },
+        "",
+      ),
+    );
   });
 
   it("Back to an address that names a key opens it, and to one that names none closes it", async () => {
@@ -600,7 +816,7 @@ describe("ProposalsPanel", () => {
       ignored_args: ["memory_keys"],
     });
     await screen.findByRole("dialog", { name: "Review proposal" });
-    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m2");
+    expect(api.getMemoryById).toHaveBeenCalledWith("acme", "m2", { omit_high_value: true });
   });
 
   it("a server that ignores the key filter says the proposal is not among the newest listed", async () => {
@@ -652,7 +868,9 @@ describe("ProposalsPanel", () => {
     await userEvent.keyboard("{ArrowDown}");
     expect(keys[1]).toHaveFocus();
     expect(keys.map((k) => k.tabIndex)).toEqual([-1, 0]);
-    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(second, { value: "Standup is at ten" }));
+    vi.mocked(api.memoryHistory).mockResolvedValueOnce({
+      rows: [revision(second, { value: "Standup is at ten" })],
+    });
     await userEvent.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
     expect(await within(dialog).findByText("Standup is at ten")).toBeInTheDocument();

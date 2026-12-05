@@ -13,9 +13,9 @@ CAP = 2048
 
 def test_short_values_pass_through_unchanged() -> None:
     assert _truncate_value_for_list("hello", CAP) == "hello"
-    assert _truncate_value_for_list(json.dumps({"a": 1}), CAP) == {"a": 1}
-    assert _truncate_value_for_list(json.dumps([1, 2, 3]), CAP) == [1, 2, 3]
-    assert _truncate_value_for_list(json.dumps(True), CAP) is True
+    assert _truncate_value_for_list({"a": 1}, CAP) == {"a": 1}
+    assert _truncate_value_for_list([1, 2, 3], CAP) == [1, 2, 3]
+    assert _truncate_value_for_list(True, CAP) is True
     assert _truncate_value_for_list(None, CAP) is None
 
 
@@ -27,15 +27,14 @@ def test_long_string_is_cut_with_an_ellipsis() -> None:
 
 def test_large_object_comes_back_as_a_cut_json_preview() -> None:
     big = {"alert": "y" * (CAP * 20), "severity": "high"}
-    raw = json.dumps(big)
-    out = _truncate_value_for_list(raw, CAP)
+    out = _truncate_value_for_list(big, CAP)
     assert isinstance(out, str), "an oversize object must not ship whole"
     assert len(out) == CAP + 1 and out.endswith("…")
     assert out.startswith('{"alert": "yyy')
 
 
 def test_large_list_and_already_decoded_object_are_capped_too() -> None:
-    out = _truncate_value_for_list(json.dumps(["z" * 100] * 100), CAP)
+    out = _truncate_value_for_list(["z" * 100] * 100, CAP)
     assert isinstance(out, str) and len(out) == CAP + 1
     # a row whose value arrived already parsed (no raw text to reuse)
     out2 = _truncate_value_for_list({"k": "w" * (CAP * 2)}, CAP)
@@ -43,6 +42,6 @@ def test_large_list_and_already_decoded_object_are_capped_too() -> None:
 
 
 def test_page_of_large_objects_stays_under_the_budget() -> None:
-    rows = [json.dumps({"i": i, "body": "b" * 100_000}) for i in range(100)]
+    rows = [{"i": i, "body": "b" * 100_000} for i in range(100)]
     total = sum(len(json.dumps(_truncate_value_for_list(r, CAP))) for r in rows)
     assert total < 100 * (CAP + 64)

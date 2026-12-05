@@ -130,6 +130,7 @@ async def list_history(
     *,
     scope: ReadFilters,
     limit: int = 100,
+    memory_id: str = "",
     ch: _CHClient | None = None,
 ) -> list[HistoryVersion]:
     """Version history of one memory_key, newest-first, including
@@ -168,6 +169,9 @@ async def list_history(
         "k": memory_key,
         "limit": limit,
     }
+    if memory_id:
+        ident_where += " AND memory_id = {mid:UUID}"
+        params["mid"] = memory_id
     # A wildcard-agent history spans writers, never users outside the read scope.
     ident_where += scope_and(scope, params)
     # A version that reads like the one before it, `entities` aside, is the entity

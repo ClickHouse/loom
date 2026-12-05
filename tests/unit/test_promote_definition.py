@@ -22,6 +22,7 @@ from server.memory.app import promote
 from server.memory.domain.definitions import definition_names, fold_name
 from server.memory.store import MemoryRow, shared
 from server.memory.store.rows import identity_key
+from server.memory.store.shared_target import _name
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -51,7 +52,9 @@ def _row(**over: Any) -> MemoryRow:
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None) -> dict[str, Any]:
+def store(
+    monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None, memory_insert_keeper
+) -> dict[str, Any]:
     """The source row, the live shared definitions (key -> value) and what was written,
     with the claim: `free` (False: another holds it; None: the lease store does not
     answer), `claims` (the names taken) and `held` (inside it); `heads` and
@@ -70,8 +73,13 @@ def store(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None) -> dict[
     async def get_by_key(*_a: Any, **_k: Any) -> MemoryRow:
         return state["row"]
 
-    async def sources(*args, **kwargs):
+    def target_held(key: str) -> None:
+        assert memory_insert_keeper.holder(_name("o", "n", key)) is not None
+
+    async def sources(keys, *, sequential, include_tombstoned, ch):
         row = state["row"]
+        assert keys == [identity_key(row)]
+        assert sequential and include_tombstoned
         return {identity_key(row): row}
 
     async def definitions(org: str, namespace: str, limit: int, **_k: Any) -> list[dict]:
@@ -81,14 +89,18 @@ def store(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None) -> dict[
         return rows[:limit]
 
     async def head(_org: str, _ns: str, key: str, *, strong: bool = False) -> Any:
-        assert strong == state["held"], "a definition's head is read strongly under the claim"
+        target_held(key)
+        assert strong, "every shared head is read strongly under the target fence"
+        assert state["held"] == key.startswith("definition/")
         return state["heads"].get(key)
 
     async def vector_head(_org: str, _ns: str, key: str) -> int:
-        assert state["held"], "the vector's head is read under the claim"
+        target_held(key)
+        assert state["held"] == key.startswith("definition/")
         return state["vector_heads"].get(key, 0)
 
     async def write(row: dict[str, Any]) -> None:
+        target_held(row["memory_key"])
         assert state["held"] or row["memory_type"] != "definition", "written under the claim"
         state["written"].append(row)
 
@@ -106,6 +118,7 @@ def store(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None) -> dict[
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr("server.memory.store.reads.memory_rows_by_identity_keys", sources)
     monkeypatch.setattr(promote, "get_embedder", lambda: None)
+    monkeypatch.setattr(promote, "get_client", lambda: memory_insert_keeper)
     monkeypatch.setattr(promote, "writer_actor", lambda fallback="": "user:admin")
     monkeypatch.setattr(promote, "naive_utc_now", lambda: NOW)
     monkeypatch.setattr(promote.leases, "holding", holding)
@@ -136,6 +149,27 @@ def _input(**over: Any) -> MemoryPromoteInput:
         "approved_sha256": served_content_sha256(VALUE),
     }
     return MemoryPromoteInput(**{**base, **over})
+
+
+@pytest.mark.asyncio
+async def test_definition_approval_binds_full_value(store: dict[str, Any]) -> None:
+    value = {**VALUE, "clear": None, "nested": {}}
+    store["row"] = _row(value=value, value_json=json.dumps(VALUE))
+    token = served_content_sha256(value)
+    await promote.handle_memory_promote(_input(approved_sha256=token))
+    assert json.loads(store["written"][0]["value"]) == value
+    changed = _row(value={**value, "clear": {}}, value_json=json.dumps(VALUE))
+    with pytest.raises(PreconditionFailedError):
+        await promote._approved_definition_names(changed, KEY, token)
+
+
+async def test_definition_projection_cannot_approve_omitted_content(store: dict[str, Any]) -> None:
+    value = {**VALUE, "clear": None}
+    store["row"] = _row(value=value, value_json=json.dumps(VALUE))
+    with pytest.raises(PreconditionFailedError) as refused:
+        await promote.handle_memory_promote(_input(approved_sha256=served_content_sha256(VALUE)))
+    assert refused.value.extra["current_sha256"] == served_content_sha256(value)
+    assert store["written"] == []
 
 
 async def _refusal(store: dict[str, Any], **over: Any) -> str:
@@ -405,13 +439,14 @@ async def test_a_definition_is_checked_and_written_under_the_namespaces_claim(
 
 
 async def test_a_definitions_demote_takes_the_claim_and_reads_strongly(
-    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, memory_insert_keeper
 ) -> None:
     from server.memory.api.models_lifecycle import MemoryDemoteInput
 
     seen: list[tuple[str, bool, bool]] = []
 
     async def fetch(_org: str, _ns: str, key: str, *, strong: bool = False) -> None:
+        assert memory_insert_keeper.holder(_name("o", "n", key)) is not None
         seen.append((key, strong, store["held"]))
 
     monkeypatch.setattr(shared, "fetch_shared", fetch)
@@ -419,7 +454,7 @@ async def test_a_definitions_demote_takes_the_claim_and_reads_strongly(
         await promote.handle_memory_demote(
             MemoryDemoteInput(org="o", namespace="n", memory_key=key)
         )
-    assert seen == [(KEY, True, True), ("arr_note", False, False)]
+    assert seen == [(KEY, True, True), ("arr_note", True, False)]
     assert store["claims"] == ["definition.promote/o/n"]
 
 
@@ -442,7 +477,7 @@ def _shared_row(key: str, memory_type: str, version: int) -> dict[str, Any]:
 
 
 async def test_a_cut_off_demote_sent_again_retires_the_vector_and_the_row(
-    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, memory_insert_keeper
 ) -> None:
     from server.memory.api.models_lifecycle import MemoryDemoteInput
 
@@ -465,6 +500,14 @@ async def test_a_cut_off_demote_sent_again_retires_the_vector_and_the_row(
     demote = MemoryDemoteInput(org="o", namespace="n", memory_key=KEY)
     with pytest.raises(ClaimExpired):
         await promote.handle_memory_demote(demote)
+    from server.core.lease_writes import FenceUnavailableError, lease_ttl_s
+    from server.core.rmt_carry import send_bound_s
+
+    assert memory_insert_keeper.holder(_name("o", "n", KEY)) is not None
+    with pytest.raises(FenceUnavailableError):
+        await promote.handle_memory_demote(demote)
+    assert len(steps) == 1
+    memory_insert_keeper.advance(lease_ttl_s(send_bound_s()) + 1)
     # The row is still live, so the demote sent again does both, above the row and above
     # the vector the first one retired.
     out = await promote.handle_memory_demote(demote)
@@ -472,6 +515,7 @@ async def test_a_cut_off_demote_sent_again_retires_the_vector_and_the_row(
     (_, first), (_, second), (_, row) = steps
     assert [s for s, _ in steps] == ["vector", "vector", "row"]
     assert first >= ahead + 2 and second >= first + 2 and row == second
+    assert memory_insert_keeper.keys == {}
 
 
 async def test_another_rows_demote_retires_its_vector_first_above_its_row(
@@ -481,10 +525,11 @@ async def test_another_rows_demote_retires_its_vector_first_above_its_row(
 
     ahead = promote.next_version() + 10**12
     store["heads"] = {"arr_note": _shared_row("arr_note", "semantic", ahead)}
+    store["vector_heads"] = {"arr_note": ahead + 100}
     steps: list[tuple[str, int]] = []
 
     async def retire(*_a: Any, version: int, strong: bool, **_k: Any) -> None:
-        assert not strong
+        assert strong
         steps.append(("vector", version))
 
     async def tombstone(row: dict[str, Any]) -> None:
@@ -496,7 +541,8 @@ async def test_another_rows_demote_retires_its_vector_first_above_its_row(
         MemoryDemoteInput(org="o", namespace="n", memory_key="arr_note")
     )
     assert [s for s, _ in steps] == ["vector", "row"]
-    assert all(v >= ahead + 2 for _, v in steps) and store["claims"] == []
+    assert [v for _, v in steps] == [ahead + 102, ahead + 102]
+    assert store["claims"] == []
 
 
 async def test_another_rows_vector_shares_its_rows_version(
@@ -516,9 +562,13 @@ async def test_another_rows_vector_shares_its_rows_version(
     monkeypatch.setattr(conflicts, "check_against_shared", no_peers)
     monkeypatch.setattr(shared, "insert_shared_embedding", vector)
     store["row"] = _row(memory_type="semantic", memory_key="arr_note", agent="bot")
+    ahead = promote.next_version() + 10**12
+    store["heads"] = {"arr_note": {"version": ahead}}
+    store["vector_heads"] = {"arr_note": ahead + 100}
     await promote.handle_memory_promote(_input(memory_key="arr_note", agent="bot"))
     (row,) = store["written"]
     assert [v["version"] for v in vectors] == [row["version"]]
+    assert row["version"] == ahead + 102
 
 
 async def test_another_row_keeps_the_old_promotion_rules(store: dict[str, Any]) -> None:

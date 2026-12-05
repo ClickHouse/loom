@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.payloads import Payload
+
 LearningStatus = Literal["pending", "promoted", "rejected"]
 ReviewDecision = Literal["promote", "reject"]
 
@@ -25,7 +27,7 @@ class _LearningEntry(BaseModel):
     candidate_id: str
     memory_key: str
     memory_type: str
-    proposed_value: Any
+    proposed_value: Payload[Any]
     # Supporters behind the candidate; for `assistant_turn`, the distinct end users.
     supporter_count: int
     # `assistant_turn` only (0 otherwise): distinct (user, session) pairs that

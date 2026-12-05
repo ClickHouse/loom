@@ -25,6 +25,7 @@ from server.core.datetimes import utc_now
 from server.embedding import get_embedder
 from server.llm import customer, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
+from server.memory.store.shared import SharedProofs
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
@@ -286,21 +287,41 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
 
 
 async def _stubs_still_served(
-    rows: list[dict[str, Any]], stub_embedding: list[float], now: datetime
+    rows: list[dict[str, Any]],
+    stub_embedding: list[float],
+    now: datetime,
+    proofs: SharedProofs | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The stubs whose head may still keep a vector, and tombstones (two above the
     stub, its excerpt cleared) for the rest. Shared stubs require their promoted
     source proof before any provider work; an unbacked cache row is withheld."""
     from server.core.ch import get_client
+    from server.core.errors import LoomServerError
     from server.memory.store import read_your_writes_enabled
+    from server.memory.store.refusals import source_publication
     from server.memory.store.shared import shared_embedding_source
 
-    shared = {
-        id(row)
-        for row in rows
-        if row.get("scope") == "shared"
-        and await shared_embedding_source(row, ch=get_client()) is not None
-    }
+    shared = set()
+    for row in rows:
+        if row.get("scope") != "shared":
+            continue
+        try:
+            proof = await shared_embedding_source(row, ch=get_client())
+            if proof is None:
+                continue
+            async with source_publication(
+                get_client(),
+                proof.source,
+                row["memory_key"],
+                refusal_users=proof.users,
+                shared_copy=proof.shared,
+                candidate_heads=proof.heads,
+            ):
+                shared.add(id(row))
+                if proofs is not None:
+                    proofs[(row["org"], row["namespace"], row["memory_key"])] = proof
+        except LoomServerError:
+            continue
     own = [r for r in rows if str(r.get("scope") or "") != "shared"]
     sequential = read_your_writes_enabled()
     heads = await memory_repo.head_sensitivities(
@@ -520,7 +541,8 @@ async def run_pass(
         now = datetime.now(UTC)
         # A stub whose head is now 'high' (or gone, on a sequential read) is never sent
         # to the embedding provider: its excerpt may hold the high text. It is retired.
-        rows, dropped = await _stubs_still_served(rows, stub_embedding, now)
+        shared_proofs: SharedProofs = {}
+        rows, dropped = await _stubs_still_served(rows, stub_embedding, now, shared_proofs)
         if dropped:
             dropped = await memory_repo.insert_embedding_rows(dropped)
         writers = await memory_writers(rows) if rows and identity.reads_writer() else {}
@@ -583,10 +605,12 @@ async def run_pass(
                 replacements.extend(_replacement_rows(r, vec, embedder, stub_embedding, now))
             # Refresh mutable facets, then report only acknowledged publications.
             await _refresh_entities(replacements + retries)
-            replacements = await memory_repo.insert_embedding_rows(replacements)
+            replacements = await memory_repo.insert_embedding_rows(
+                replacements, shared_proofs=shared_proofs
+            )
             await memory_repo.retire_copies_under_unembedded_heads(replacements)
             await memory_repo.index_late_rows(replacements)
-            retries = await memory_repo.insert_embedding_rows(retries)
+            retries = await memory_repo.insert_embedding_rows(retries, shared_proofs=shared_proofs)
             _record_fill_outcomes(replacements, retries, result)
 
         rec.outcome = _outcome(

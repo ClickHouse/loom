@@ -4,7 +4,14 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { decideProposals, getMemoryById, listProposals, type MemoryProposal, type MemoryById } from "../../api";
+import {
+  decideProposals,
+  getMemoryById,
+  memoryHistory,
+  listProposals,
+  type MemoryProposal,
+  type MemoryHistoryEntry,
+} from "../../api";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -41,7 +48,7 @@ const ADVICE_TEXT = { accept: "Ready to accept", reject: "Suggest rejecting" } a
 /** The proposal under review, the complete row once it is read, and why it cannot be shown. */
 interface Review {
   proposal: MemoryProposal;
-  row?: MemoryById;
+  row?: MemoryHistoryEntry;
   error?: string;
 }
 
@@ -87,16 +94,34 @@ export function ProposalsPanel() {
     setReview({ proposal });
     setViewParam("key", proposal.memory_key);
     try {
-      const row = await getMemoryById(identity.org, proposal.memory_id);
+      const head = await getMemoryById(scope.org, proposal.memory_id, { omit_high_value: true });
+      // History serves the complete value and approval hash, not the read precondition token.
+      // The identity scopes history even on a build that ignores memory_id.
+      const { rows } =
+        head.found &&
+        head.memory_id === proposal.memory_id &&
+        head.namespace === scope.namespace &&
+        head.memory_key === proposal.memory_key &&
+        head.agent
+          ? await memoryHistory(
+              { ...scope, agent: head.agent, user_id: head.user_id || "-", session_id: head.session_id || "-" },
+              proposal.memory_key,
+              1,
+              proposal.memory_id,
+            )
+          : { rows: [] };
+      const row = rows.find((r) => r.memory_id === proposal.memory_id);
       setReview((current) =>
         current?.proposal === proposal
           ? {
               proposal,
               row,
               error:
-                !row.found ||
-                row.namespace !== identity.namespace ||
-                row.memory_key !== proposal.memory_key ||
+                !row ||
+                row.memory_id !== proposal.memory_id ||
+                row.status !== "proposed" ||
+                row.tombstoned_at ||
+                row.redacted_at ||
                 !row.content_sha256
                   ? "This proposal is no longer available. Refresh the list."
                   : undefined,

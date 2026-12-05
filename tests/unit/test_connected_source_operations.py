@@ -29,7 +29,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import connected_accounts as accounts
-from server.knowledge.app import source_access, source_titles, sources
+from server.knowledge.app import connected_sources, source_access, source_titles, sources
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import mirrors, source_push, source_retirements
@@ -83,6 +83,7 @@ class _World(_AuthorityWorld):
         monkeypatch.setattr(source_retirements, "_default_client", lambda: self)
         monkeypatch.setattr(source_push, "get", self.no_push)
         monkeypatch.setattr(gdrive, "get_client", lambda: http)
+        monkeypatch.setattr(connected_sources, "get_client", lambda: self)
 
     @staticmethod
     def row_owner(subject: str) -> str:

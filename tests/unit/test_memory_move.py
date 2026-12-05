@@ -416,6 +416,17 @@ def test_hash_precondition_is_409_on_mismatch_and_passes_on_the_current_hash(
     assert out.redirected is True and len(h.set_inputs) == 1
 
 
+@pytest.mark.parametrize("full_token", [False, True])
+def test_move_accepts_read_and_write_tokens_and_keeps_full_json(
+    monkeypatch: pytest.MonkeyPatch, full_token: bool
+) -> None:
+    value = {"keep": 1, "clear": None, "nested": {}}
+    h = _Harness(monkeypatch, source=_source(value=value, value_json='{"keep":1}'))
+    token = sha256_value(value if full_token else {"keep": 1})
+    assert _move(_inp(if_match_sha256=token)).redirected
+    assert h.set_inputs[0].value == value
+
+
 def test_a_read_only_lock_refuses_the_move_and_a_no_delete_lock_permits_a_redirect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

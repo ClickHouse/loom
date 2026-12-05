@@ -16,7 +16,7 @@ from server.core import pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, served_row_value
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -89,7 +89,16 @@ _WRITE_OUTCOME_UNMAPPED = "error"
 
 def served_sha256(row: Any) -> str:
     """The hash `if_match_sha256` is checked against: the one memory.get serves for the row."""
-    return "" if row is None else served_content_sha256(row.value)
+    if row is None:
+        return ""
+    # N-1 hashes the native JSON projection; the response value keeps the stored text.
+    value = served_row_value(
+        {
+            "value": json.dumps(row.value, default=str),
+            "value_json": getattr(row, "value_json", "{}"),
+        }
+    )
+    return served_content_sha256(value)
 
 
 def _guard_existing_row(
@@ -108,7 +117,7 @@ def _guard_existing_row(
     assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
         return False, None
-    existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
+    existing_sha = getattr(existing, "content_sha256", "") or served_content_sha256(existing.value)
     restated = _content_sha256(input.value) == existing_sha
     if not restated:
         _lock.assert_unlocked(existing, "value", op="memory.set")
@@ -499,7 +508,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     else:
         return
     current_sha = served_sha256(existing)
-    if current_sha != input.if_match_sha256:
+    full_sha = "" if existing is None else served_content_sha256(existing.value)
+    if input.if_match_sha256 not in (current_sha, full_sha):
         raise HTTPException(
             status_code=409,
             detail={

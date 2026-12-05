@@ -46,6 +46,7 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
+from server.memory.app.write import served_sha256
 from server.memory.domain import lock as _lock
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
@@ -446,8 +447,8 @@ def _check_update_precondition(input: Any, existing: MemoryRow) -> None:
     """Optimistic concurrency: the live row's hash must match before accepting."""
     if not input.if_match_sha256:
         return
-    current_sha = served_content_sha256(existing.value)
-    if current_sha != input.if_match_sha256:
+    current_sha = served_sha256(existing)
+    if input.if_match_sha256 not in (current_sha, served_content_sha256(existing.value)):
         raise HTTPException(
             status_code=409,
             detail={

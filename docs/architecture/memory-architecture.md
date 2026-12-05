@@ -82,8 +82,23 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    retention. A retention window that would move a `read_only` row's expiry is refused
    (423, `refused_action` `expire`), as in `memory.bulk_set`.
 6. **Proposals and preconditions.** `proposed=true` may not overwrite an established
-   fact (`_refuse_proposal_over_fact`). `if_match_sha256` must match the live hash (409
-   `PRECONDITION_FAILED`). `if_match_sha256='absent'` instead requires no unexpired
+   fact (`_refuse_proposal_over_fact`). `if_match_sha256` must match the live value's
+   canonical hash or the read's precondition token (409 `PRECONDITION_FAILED`).
+   `memory.get`, `memory.get_by_id` and `memory.bulk_get` return the full stored value,
+   but their `content_sha256` token hashes the native JSON projection when populated,
+   else the stored text. The projection can omit null and empty-object members, so
+   its token cannot detect changes limited to those members. Stored content hashes,
+   attestation checks and write responses cover the full value.
+   `memory.list` checks attestations against complete stored previews. For selected
+   attested rows whose stored preview is truncated, one scoped batch reads the full
+   value at the page's exact version and writer identity to compute its canonical hash.
+   High rows and projections omitting verification make no such read. Returned values
+   remain previews; missing full content cannot confirm an attestation, and the stored
+   digest cannot substitute for the canonical hash. The extra read has a 32 MiB aggregate
+   result ceiling, 256 MiB ClickHouse memory ceiling and caller-shaped work ceilings.
+   Exceeding a ceiling fails the request instead of marking unchanged content stale;
+   callers reduce the page limit. The preview cap does not bound internal decode memory.
+   `if_match_sha256='absent'` instead requires no unexpired
    row at the exact identity and key; a concrete agent is required. It uses the strong
    head already checked by the guards under the key's write lock. An expired physical
    row stays attached to the write, so its locks and pin still hold and Postgres
@@ -93,7 +108,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
    source and destination revisions, after an independent authenticated human
-   administrator supplies the hash of the content reviewed. Linked subjects count as
+   administrator supplies the full canonical hash of the content reviewed. The dashboard
+   reads the proposal's identity with `memory.get_by_id`, then scopes `memory.history`
+   to that identity and `memory_id` before the version limit. Both builds can read
+   the complete value and its hash from that revision; projected
+   read tokens cannot approve a different full value. Linked subjects count as
    the same reviewer. Unknown proposer identity and failed alias reads refuse approval.
    Automatic grading can reject or mark a proposal ready, but never accepts one.
 7. **Build the version row** (`_set_build_memory_row`). Over a live row,
@@ -192,6 +211,33 @@ embedding row at all. `embedding_worker` fills both at the stub's version plus o
 later real write still wins. A row that keeps failing accrues `embed_attempts` and is
 marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
 `embedding_dim > 0`.
+
+Shared stub recovery embeds the text saved in `loom.shared`, with the source key's
+excerpt suffix. The copy must match either the complete source value or a populated
+native object actually present on its authority head. Recovery enumerates every identity
+the promotion's lineage may name before checking approval and sensitivity; multiple
+matching heads refuse recovery. It carries the shared row and every candidate head,
+including missing candidates, from before the provider call into publication admission.
+Admission checks both the complete value and the saved copy against refusal policy for
+every possible source user. A policy read failure withholds the provider call.
+The preflight releases its fences before that call; a concurrent refusal can still arrive
+before the send, and the final admission prevents publication of the refused vector.
+
+The copy's hash, excerpt and vector describe the saved content. Verification requires a
+current attestation of the complete source and a copy with the same complete-value hash.
+Lineage records an identity and key, without the source version or complete-value hash
+at promotion time. Recovery cannot detect a change confined to fields its saved native
+projection omitted, or prove a unique historical source from one matching current head.
+It publishes no omitted fields and transfers no attestation to a different copy.
+
+Promotion, shared recovery and demotion acquire one target lease for
+`(org, namespace, memory_key)` across embedding models before source and consent fences.
+A definition's namespace claim precedes that lease. Demotion holds it through vector
+enumeration and canonical retirement; publication and retirement retain it while a send's
+outcome is unknown. Postgres admission locks every candidate's user scope before checking
+source heads, so an absent ambiguous candidate cannot be inserted during publication.
+The target lease serializes builds that acquire it. A rolling build that does not acquire
+that lease retains its concurrency boundary even when its saved stub can be recovered.
 
 ## The conflict resolver
 

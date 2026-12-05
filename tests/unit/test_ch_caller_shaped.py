@@ -72,6 +72,7 @@ def test_reads_outside_the_scope_and_writes_inside_it_are_untouched() -> None:
     "err",
     [
         RuntimeError("Code: 158. DB::Exception: Limit for rows exceeded"),
+        RuntimeError("Code: 396. DB::Exception: Limit for result exceeded"),
         # captured from ClickHouse 26.5.1.882 with max_memory_usage=5000000
         RuntimeError(
             "Code: 241. DB::Exception: Query memory limit exceeded: would use 7.61 MiB "
@@ -94,6 +95,34 @@ def test_a_cap_hit_says_how_the_caller_narrows_its_own_request() -> None:
     assert str(e.value).endswith("narrow it (fewer datasets)")
     with ch.caller_shaped(), pytest.raises(ValidationError, match=r"\(a path prefix or globs"):
         ch._raise_if_caller_cap(err)  # the hint does not outlive its scope
+
+
+@pytest.mark.parametrize("first", ["network", "replica"])
+@pytest.mark.parametrize("code", [158, 307, 159, 396, 241])
+async def test_retried_caller_cap_retains_validation(
+    monkeypatch: pytest.MonkeyPatch, first: str, code: int
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    client = ch.CHClient()
+    initial = (
+        ConnectionResetError("peer reset")
+        if first == "network"
+        else DatabaseError("Code: 10. Replica schema is behind")
+    )
+    cap = DatabaseError(f"Code: {code}. DB::Exception: Query memory limit exceeded")
+    bounded = AsyncMock(side_effect=[initial, cap])
+    reconnect = AsyncMock()
+    monkeypatch.setattr(client, "_bounded", bounded)
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    with ch.caller_shaped("a smaller memory.list limit"):
+        with pytest.raises(ValidationError, match="smaller memory.list limit"):
+            await client._retry_ladder("query_all", lambda: None, cls="read")
+    assert bounded.await_count == 2
+    reconnect.assert_awaited_once()
+    assert not ch.caller_shaped_var.get()
 
 
 @pytest.mark.parametrize(

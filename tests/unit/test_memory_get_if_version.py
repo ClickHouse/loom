@@ -11,6 +11,7 @@ import pytest
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError
+from server.core.hashing import served_content_sha256
 from server.memory.api.models_crud import MemoryGetInput
 from server.memory.app import handlers as mem
 from server.memory.store.rows import MemoryRow
@@ -91,6 +92,105 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 def _input(**kw: Any) -> MemoryGetInput:
     return MemoryGetInput(org="o", namespace="n", agent="a", memory_key="deploy_window", **kw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "projected"),
+    [
+        ({"keep": 1, "clear": None, "nested": {}}, {"keep": 1}),
+        ({"keep": 1, "nested": {"clear": None, "n": 2}}, {"keep": 1, "nested": {"n": 2}}),
+        ({"clear": None, "nested": {}}, {}),
+    ],
+)
+async def test_get_hash_passes_the_preceding_build_precondition(env, value, projected) -> None:
+    import json
+
+    env.row = env.row.model_copy(
+        update={
+            "value": value,
+            "value_json": json.dumps(projected, separators=(",", ":")),
+            "verified_by": "human:reviewer",
+            "verified_sha256": served_content_sha256(value),
+        }
+    )
+    out = await mem.handle_memory_get(_input())
+    # An empty native projection uses the stored text on both builds.
+    preceding_value = projected if projected else value
+    assert out.value == value
+    assert out.content_sha256 == served_content_sha256(preceding_value)
+    assert out.verification == "human"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full_token", [False, True])
+async def test_set_accepts_read_and_write_hashes(env, full_token) -> None:
+    from server.memory.app.write import _set_check_if_match
+
+    value = {"keep": 1, "clear": None, "nested": {}}
+    env.row = _row().model_copy(update={"value": value, "value_json": '{"keep":1}'})
+    token = served_content_sha256(value if full_token else {"keep": 1})
+    inp = SimpleNamespace(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        if_match_sha256=token,
+    )
+    write = SimpleNamespace(input=inp, existing=env.row)
+    await _set_check_if_match(write)
+    assert write.existing.value == value
+    env.row = env.row.model_copy(update={"value": {**value, "keep": 2}, "value_json": '{"keep":2}'})
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        await _set_check_if_match(write)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "PRECONDITION_FAILED"
+
+
+@pytest.mark.parametrize("full_token", [False, True])
+def test_update_accepts_read_and_write_hashes_without_losing_payload(full_token) -> None:
+    import json
+
+    from server.memory.app.update import _check_update_precondition
+
+    value = {"keep": 1, "clear": None, "nested": {}}
+    row = _row().model_copy(update={"value": value, "value_json": '{"keep":1}'})
+    token = served_content_sha256(value if full_token else {"keep": 1})
+    _check_update_precondition(SimpleNamespace(if_match_sha256=token), row)
+    assert row.value == value
+    changed = row.model_copy(
+        update={"value": {**value, "keep": 2}, "value_json": json.dumps({"keep": 2})}
+    )
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        _check_update_precondition(SimpleNamespace(if_match_sha256=token), changed)
+    assert exc.value.status_code == 409
+    assert exc.value.detail["code"] == "PRECONDITION_FAILED"
+
+
+def test_full_write_hash_detects_a_change_only_to_a_null_member() -> None:
+    from fastapi import HTTPException
+
+    from server.memory.app.update import _check_update_precondition
+
+    value = {"keep": 1, "clear": None}
+    token = served_content_sha256(value)
+    row = _row().model_copy(update={"value": {"keep": 1}, "value_json": '{"keep":1}'})
+    with pytest.raises(HTTPException) as exc:
+        _check_update_precondition(SimpleNamespace(if_match_sha256=token), row)
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.parametrize("value", [None, "", False, 0, [], [None, {}], {"clear": None}, {}])
+def test_precondition_hash_preserves_values_without_a_native_projection(value) -> None:
+    from server.memory.app.write import served_sha256
+
+    assert served_sha256(_row().model_copy(update={"value": value})) == served_content_sha256(value)
 
 
 @pytest.mark.asyncio

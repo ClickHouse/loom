@@ -1123,11 +1123,13 @@ class MemoryClient:
         by a dev-mode server with no auth context.
 
         Address by `memory_key` (with this Agent's identity) or `memory_id`.
-        Pass `if_match_sha256`, the `content_sha256` that `get()` or `get_by_id()`
+        Pass `if_match_sha256`, the `canonical_content_sha256` that `get()` or `get_by_id()`
         returned for the content being attested or revoked, and the server raises
         `PreconditionFailed` (409) when the row holds other content. On
         `PreconditionFailed` read the row again and attest what it says; never
         resend `.current_sha256` unread.
+        If the read supplies no full hash, do not attest or revoke without a
+        precondition; read from a server that supplies it.
         Returns the server's `MemoryVerifyOutput` dict: `found`, `changed`,
         `verified_by`, `verified_at`, `verification`
         (human | process | stale | none), `content_sha256`.
@@ -1688,7 +1690,7 @@ class MemoryClient:
         Reversible within `reversible_for_days` (default 7) via demote.
         After the window, demote still works but requires admin role. A definition
         is promoted from its namespace-wide row (`agent_id="-"` and no `user_id` or
-        `session_id`) and names the `content_sha256` it approves in `approved_sha256`.
+        `session_id`) and names the `canonical_content_sha256` it approves in `approved_sha256`.
         """
         payload: dict[str, Any] = self._identity(user_id, session_id, agent_id=agent_id)
         payload["memory_key"] = memory_key
@@ -2016,7 +2018,7 @@ class MemoryClient:
 
         Reversible within `reversible_for_days` (default 7) via `demote()`. A
         definition is shared from its namespace-wide row (`agent_id="-"` and no
-        `user_id` or `session_id`) and names the `content_sha256` it approves in
+        `user_id` or `session_id`) and names the `canonical_content_sha256` it approves in
         `approved_sha256`.
         """
         return await self.promote(

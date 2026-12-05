@@ -24,6 +24,7 @@ def row_output(
 ) -> MemoryGetOutput:
     """`extra` carries what only memory.get computes (code links, `resolved_from`, recall
     breakdown, conflict verdict)."""
+    canonical_sha = _trust.canonical_content_sha256(row)
     return MemoryGetOutput(
         found=True,
         canonical_key=canonical_key,
@@ -51,6 +52,7 @@ def row_output(
         superseded_by=superseded_by,
         duplicate_of=duplicate_of,
         content_sha256=sha,
+        canonical_content_sha256=canonical_sha,
         tags=list(row.tags),
         entities=public_entities(row.entities),
         recall_count=row.recall_count,
@@ -62,7 +64,7 @@ def row_output(
         source_resource_id=row.source_resource_id,
         **_lock.lock_state(row),
         verified_at=row.verified_at,
-        verification=_trust.verification_state(row.verified_by, row.verified_sha256, sha),
+        verification=_trust.verification_state(row.verified_by, row.verified_sha256, canonical_sha),
         **extra,
     )
 

@@ -82,6 +82,89 @@ def _proposal_row(key: str, status: str, conflict_with: list[str] | None = None)
     )
 
 
+@pytest.mark.asyncio
+async def test_proposal_approval_requires_the_full_hash_and_attests_full_value(repo) -> None:
+    import json
+
+    value = {"keep": 1, "clear": None, "nested": {}}
+    row = _proposal_row("p1", "proposed").model_copy(
+        update={
+            "value": value,
+            "value_json": '{"keep":1}',
+            "content_sha256": sha256_value(value),
+        }
+    )
+    repo["rows"]["p1"] = row
+    token = sha256_value(value)
+    ch = _CH()
+    results = await p.decide(
+        "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": token}, ch=ch
+    )
+    assert results[0].decided
+    written = ch.inserts[0][0]
+    assert json.loads(written["value"]) == value
+    assert written["verified_sha256"] == sha256_value(value)
+    changed = row.model_copy(update={"value": {**value, "keep": 2}, "value_json": '{"keep":2}'})
+    assert p._approval_refusal(changed, "accept", {"t"}, token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reviewed", "replacement"),
+    [
+        ({"keep": 1, "first": None}, {"keep": 1, "second": None}),
+        ({"keep": 1, "first": {}}, {"keep": 1, "second": {}}),
+        (
+            {"keep": 1, "nested": {"first": None}},
+            {"keep": 1, "nested": {"second": None}},
+        ),
+        ({"keep": 1}, {"keep": 1, "added": None}),
+    ],
+)
+async def test_proposal_approval_refuses_replacement_with_the_same_projection(
+    repo, reviewed: dict[str, Any], replacement: dict[str, Any]
+) -> None:
+    import json
+
+    projection = {"keep": 1}
+    assert sha256_value(reviewed) != sha256_value(replacement)
+    row = _proposal_row("p1", "proposed").model_copy(
+        update={
+            "value": replacement,
+            "value_json": json.dumps(projection),
+            "content_sha256": sha256_value(replacement),
+        }
+    )
+    repo["rows"]["p1"] = row
+    ch = _CH()
+    for token in (sha256_value(projection), sha256_value(reviewed)):
+        results = await p.decide(
+            "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": token}, ch=ch
+        )
+        assert not results[0].decided
+        assert results[0].status == "proposed"
+        assert results[0].reason == "proposal content must match approved_sha256"
+        assert ch.inserts == []
+        assert repo["mirror"] == repo["audit"] == repo["announced"] == []
+
+    results = await p.decide(
+        "o",
+        "n",
+        ["p1"],
+        "accept",
+        actor="human:t",
+        approved_sha256={"p1": sha256_value(replacement)},
+        ch=ch,
+    )
+    assert results[0].decided
+    written = ch.inserts[0][0]
+    assert json.loads(written["value"]) == replacement
+    assert written["content_sha256"] == written["verified_sha256"] == sha256_value(replacement)
+    assert written["verified_by"] == "human:t"
+    assert written["status"] == "active"
+    assert written["requires_review"] == 0
+
+
 class _CH:
     async def query_all(self, *args, **kwargs):
         return []

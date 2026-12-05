@@ -154,6 +154,7 @@ async def test_a_cross_promote_over_the_transport_holds_the_rationale_in_neither
         input_obj=body,
         elapsed_ms=1,
         response_body=out.model_dump(mode="json"),
+        cache_body=out.model_dump(mode="json"),
         idem=(None, None),
         replay_headers={},
     )

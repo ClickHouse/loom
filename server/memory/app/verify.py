@@ -40,7 +40,6 @@ from server.auth.context import current_auth
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
-from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.domain import trust
@@ -117,12 +116,8 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
 
 
 def current_content_sha256(row: MemoryRow) -> str:
-    """The row's canonical content hash, computed from the value it carries.
-
-    The stored `content_sha256` can hold the column DEFAULT; the value
-    itself is always present, so derive from that.
-    """
-    return served_content_sha256(row.value)
+    """The canonical hash of complete content, not the stored column DEFAULT."""
+    return trust.canonical_content_sha256(row)
 
 
 async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
@@ -146,6 +141,11 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         return MemoryVerifyOutput(found=False)
 
     sha = current_content_sha256(row)
+    if not sha:
+        raise PreconditionFailedError(
+            "the memory content is unavailable; read it again before attesting or revoking",
+            current_sha256="",
+        )
     if input.if_match_sha256 and input.if_match_sha256 != sha:
         # The caller read other content than the row holds: an attestation or a revoke
         # would record a verdict on text the caller did not see.

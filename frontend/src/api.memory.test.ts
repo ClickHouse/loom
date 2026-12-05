@@ -112,7 +112,9 @@ describe("pinMemory", () => {
   });
 
   it("guards the write with the hash of the value it read", async () => {
-    expect((await pinBody({ ...row, content_sha256: "abc" })).if_match_sha256).toBe("abc");
+    expect((await pinBody({ ...row, content_sha256: "abc", canonical_content_sha256: "full" })).if_match_sha256).toBe(
+      "abc",
+    );
   });
 
   it("declares the row's source_class only when a caller may declare it", async () => {
@@ -133,7 +135,8 @@ describe("verifyMemory", () => {
     agent: "support-bot",
     user_id: "alice",
     session_id: "s1",
-    content_sha256: "abc",
+    content_sha256: "projected",
+    canonical_content_sha256: "abc",
   };
 
   async function verifyBody(detail: MemoryDetail, revoke = false): Promise<Record<string, unknown>> {
@@ -151,7 +154,7 @@ describe("verifyMemory", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const id = rowIdentity({ org: "dev", namespace: "local", agent: "loom-ui" }, detail);
-    await verifyMemory(id, "deploy/freeze", { revoke, ifMatchSha256: detail.content_sha256 });
+    await verifyMemory(id, "deploy/freeze", { revoke, ifMatchSha256: detail.canonical_content_sha256 });
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("/v1/memory.verify");
     return JSON.parse(String(init?.body));
@@ -174,7 +177,12 @@ describe("verifyMemory", () => {
   });
 
   it("sends no precondition when the read carried no hash", async () => {
-    const body = await verifyBody({ ...row, user_id: undefined, session_id: undefined, content_sha256: undefined });
+    const body = await verifyBody({
+      ...row,
+      user_id: undefined,
+      session_id: undefined,
+      canonical_content_sha256: undefined,
+    });
     expect(body).not.toHaveProperty("if_match_sha256");
     expect(body).toMatchObject({ agent: "support-bot", user_id: "-", session_id: "-" });
   });

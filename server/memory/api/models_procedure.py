@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.operations.payloads import Payload
+
 
 class ProcedureAddInput(BaseModel):
     org: str
@@ -103,7 +105,7 @@ class _ProcedureMatch(BaseModel):
     situation: str  # the stored situation that matched
     steps: list[str]
     tags: list[str] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Payload[dict[str, Any]] = Field(default_factory=dict)
     similarity: float  # cosine similarity vs query situation
     memory_key: str
     namespace: str

@@ -38,6 +38,7 @@ vi.mock("../../api", async (importOriginal) => {
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
     getMemoryById: vi.fn(),
+    memoryHistory: vi.fn(),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
     proposeRevision: vi.fn(),
     listMemoryDuplicates: vi.fn(async () => ({ clusters: [] })),
@@ -66,6 +67,7 @@ import { listDefinitions } from "../../api/definitions";
 import {
   countReview,
   getMemoryById,
+  memoryHistory,
   listAllowlist,
   listAutoResolved,
   listConflicts,
@@ -202,6 +204,8 @@ describe("ReviewQueue", () => {
     invalidateShared();
     vi.mocked(listUnsuperseded).mockResolvedValue(new Map());
     vi.mocked(getMemoryById).mockReset();
+    vi.mocked(memoryHistory).mockReset();
+    vi.mocked(memoryHistory).mockResolvedValue({ rows: [] });
     vi.mocked(getMemoryById).mockResolvedValue({
       found: false,
       memory_id: "",
@@ -337,11 +341,29 @@ describe("ReviewQueue", () => {
       memory_id: proposal.memory_id,
       namespace: "ns-a",
       memory_key: proposal.memory_key,
-      content_sha256: proposal.content_sha256,
-      value: "Deploys run on Tuesdays",
+      agent: proposal.agent,
+      user_id: "proposal-user",
+      session_id: "proposal-session",
+      content_sha256: "d".repeat(64),
+      value: "Read projection",
       version: 1,
       pinned: false,
       created_at: null,
+    });
+    vi.mocked(memoryHistory).mockResolvedValue({
+      rows: [
+        {
+          memory_id: proposal.memory_id,
+          content_sha256: proposal.content_sha256,
+          value: "Deploys run on Tuesdays",
+          version: 1,
+          status: "proposed",
+          tombstoned_at: null,
+          redacted_at: null,
+          source_trace: "",
+          created_at: "2000-01-01 00:00:00",
+        },
+      ],
     });
     window.history.replaceState(null, "", `${QUEUE}?key=deploy_window`);
     seed("ns-a", "admin");
@@ -349,6 +371,12 @@ describe("ReviewQueue", () => {
     selected(/Proposals/);
     const dialog = await screen.findByRole("dialog", { name: "Review proposal" }, WAIT);
     expect(await within(dialog).findByText("Deploys run on Tuesdays", {}, WAIT)).toBeInTheDocument();
+    expect(memoryHistory).toHaveBeenCalledWith(
+      { org: ORG, namespace: "ns-a", agent: proposal.agent, user_id: "proposal-user", session_id: "proposal-session" },
+      proposal.memory_key,
+      1,
+      proposal.memory_id,
+    );
     expect(address()).toBe(`${QUEUE}?key=deploy_window`);
   });
 

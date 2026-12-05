@@ -28,6 +28,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.operations.payloads import response_field
+
 # Fields that carry a caller's own payload verbatim (a memory value, a task
 # brief or outcome, observation input/output). What a caller stored is
 # returned as stored, even a key named `*_at` holding the zero date.
@@ -67,18 +69,24 @@ def _time_key(key: Any) -> bool:
     return isinstance(key, str) and (key.endswith("_at") or key == "ts")
 
 
-def _loose(data: Any, key: Any = None) -> Any:
+def _loose(data: Any, key: Any = None, *, model: Any = Any) -> Any:
     """Untyped content: map epoch values under time-named keys only, never
     inside a payload field."""
     if isinstance(data, dict):
-        return {
-            k: (
-                v if k in PAYLOAD_FIELDS else None if _time_key(k) and is_epoch(v) else _loose(v, k)
+        out = {}
+        for k, v in data.items():
+            child, opaque = response_field(model, data, k)
+            out[k] = (
+                v
+                if opaque or k in PAYLOAD_FIELDS
+                else None
+                if _time_key(k) and is_epoch(v)
+                else _loose(v, k, model=child)
             )
-            for k, v in data.items()
-        }
+        return out
     if isinstance(data, list):
-        return [_loose(v, key) for v in data]
+        child, opaque = response_field(model, data, 0)
+        return [v if opaque else _loose(v, key, model=child) for v in data]
     return data
 
 
@@ -137,7 +145,7 @@ def scrub(model: Any, data: Any) -> Any:
         return data
     out = dict(data)
     for key, nullable, nested, untyped in _plan(model):
-        if key not in out or key in PAYLOAD_FIELDS:
+        if key not in out or key in PAYLOAD_FIELDS or response_field(model, data, key)[1]:
             continue
         value = out[key]
         if nullable and is_epoch(value):
@@ -145,7 +153,8 @@ def scrub(model: Any, data: Any) -> Any:
         elif nested:
             out[key] = _into(nested, value)
         elif untyped:
-            out[key] = _loose(value, key)
+            child, _ = response_field(model, data, key)
+            out[key] = _loose(value, key, model=child)
     return out
 
 

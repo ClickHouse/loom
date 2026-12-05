@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
 from server.memory.store import Identity
 
@@ -186,6 +186,30 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
     assert "FINAL" not in values
 
 
+@pytest.mark.parametrize("agent", ["*", "a"])
+async def test_history_id_filter_keeps_scope_on_both_reads(agent: str) -> None:
+    ch = _CH([_located(mid=_MA)], [_full(mid=_MA)])
+    scope = ReadFilters(scope="own_session", user_id="u", session_id="s")
+    await memory_repo.list_history(
+        Identity(org="o", namespace="n", agent=agent, user_id="u", session_id="s"),
+        "k",
+        memory_id=_MA,
+        limit=1,
+        scope=scope,
+        ch=ch,
+    )
+    assert len(ch.sqls) == 2
+    for sql, params in zip(ch.sqls, ch.params, strict=True):
+        assert sql.count("memory_id = {mid:UUID}") == 2
+        assert sql.count("org = {org:String} AND namespace = {ns:String}") == 2
+        assert sql.count("memory_key = {k:String}") == 2
+        assert sql.count("user_id = {scope_uid:String}") == 2
+        assert sql.count("session_id = {scope_sid:String}") == 2
+        assert ("agent = {a:String}" in sql) == (agent != "*")
+        assert params is not None
+        assert (params["mid"], params["scope_uid"], params["scope_sid"]) == (_MA, "u", "s")
+
+
 @pytest.mark.asyncio
 async def test_a_client_answering_full_rows_short_circuits_the_fetch() -> None:
     """Older fakes and a future combined read answer the locate with the rows;
@@ -274,13 +298,28 @@ def _selected(sql: str) -> set[str]:
 
 
 @pytest.mark.asyncio
-async def test_bulk_get_answers_what_memory_get_answers_for_the_same_row() -> None:
+@pytest.mark.parametrize(
+    ("value", "projection"),
+    [
+        ('{"who":"ana","until":null}', '{"who":"ana"}'),
+        ('{"who":"ana","extra":{}}', '{"who":"ana"}'),
+        ('{"until":null}', "{}"),
+        ('"Tuesdays."', "{}"),
+        ("0", "{}"),
+    ],
+)
+async def test_bulk_get_answers_what_memory_get_answers_for_the_same_row(
+    value: str, projection: str
+) -> None:
     # A column the plain fetch leaves out reads as its default: an empty `sensitivity`
     # let export-okf publish high rows. Every column the answer reads is off its default.
     from server.memory.app.get_output import row_output
+    from server.memory.app.write import served_sha256
 
     row = {
         **_full(),
+        "value": value,
+        "value_json": projection,
         "pinned": True,
         "status": "duplicate",
         "expires_at": "2099-06-01 00:00:00",
@@ -330,7 +369,7 @@ async def test_bulk_get_answers_what_memory_get_answers_for_the_same_row() -> No
         r = got[0]
         out = row_output(
             r,
-            sha="s",
+            sha=served_sha256(r),
             canonical_key=None,
             duplicate_of=r.duplicate_of,
             superseded_by=r.superseded_by,

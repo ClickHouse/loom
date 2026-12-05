@@ -616,6 +616,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.brief": ("sdk_method",),
     "memory.bulk_get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.bulk_set": (
@@ -691,6 +692,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.get_by_id": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.health": (
@@ -744,14 +746,17 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.pin": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.promote": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.proposal_decide": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.proposals": (
@@ -839,6 +844,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.unpin": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.update": (
@@ -851,6 +857,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.verify": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory_schema.approve": (

@@ -470,6 +470,12 @@ export function MemoryInspector({
     namespaceWide &&
     (detail?.status ?? "active") === "active" &&
     detail?.sensitivity !== "medium";
+  // A definition is shared by approving its text's full hash; an old server returns only
+  // the stored projection, so the action stays in view, unavailable.
+  const shareApprovalReason =
+    isDefinition && !detail?.canonical_content_sha256
+      ? "This server did not supply a full content hash. Sharing is unavailable."
+      : null;
   const governed = isDefinition || underDefinitionKey;
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
@@ -488,7 +494,11 @@ export function MemoryInspector({
   const member = codeMember(roleRead, identity.namespace);
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
-  const verifyReason = why("memory.verify");
+  const verifyReason =
+    why("memory.verify") ||
+    (!detail?.canonical_content_sha256
+      ? "This server did not supply a full content hash. Verification is unavailable."
+      : null);
   const tagsWhyId = useId();
   const menuId = useId();
   // Both lock modes refuse a delete; read_only also refuses a value or expiry change. No
@@ -575,7 +585,7 @@ export function MemoryInspector({
       // name another row or none.
       const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
         revoke: live,
-        ifMatchSha256: detail.content_sha256,
+        ifMatchSha256: detail.canonical_content_sha256,
       });
       if (!r.found) {
         // The row went after the drawer read it: nothing was attested or revoked.
@@ -675,6 +685,7 @@ export function MemoryInspector({
   // demote removes that copy and leaves this row as it is.
   const onShare = async () => {
     if (!detail) return;
+    if (detail.memory_type === "definition" && !detail.canonical_content_sha256) return;
     const ok = await confirmAction({
       title: `Share ${memoryKey} with every agent in ${identity.namespace}?`,
       message: "This value becomes the namespace's shared memory under the key, replacing any shared there now.",
@@ -683,7 +694,7 @@ export function MemoryInspector({
     if (!ok) return;
     try {
       // A definition's promotion names the text it approves: the one shown.
-      const approved = detail.memory_type === "definition" ? detail.content_sha256 : undefined;
+      const approved = detail.memory_type === "definition" ? detail.canonical_content_sha256 : undefined;
       const r = await shareMemory(rowIdentity(identity, detail), memoryKey, approved);
       toast(`Shared as ${r.shared_memory_key}`, "ok");
       onChanged();
@@ -948,7 +959,7 @@ export function MemoryInspector({
         shareable && {
           label: "Share with every agent",
           icon: "users",
-          reason: shareReason,
+          reason: shareReason ?? shareApprovalReason,
           onSelect: () => void onShare(),
         },
         { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import SENTINEL, named, names_session
 from server.operations.base import MCP_HIDDEN
+from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
 from server.tasks.domain.reliance import RelianceState
@@ -305,7 +306,7 @@ class RunRow(ProjectedRow):
     graded_at: str = ""
     memories_used: list[str] = Field(default_factory=list)
     memories_written: list[str] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Payload[dict[str, Any]] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
     budget_seconds: int = 0

@@ -401,6 +401,5 @@ async def test_shared_repair_cannot_borrow_an_ambiguous_neighbors_point_consent(
             return await super().query_all(sql, params=params)
 
     ch = Shared(source, "identity")
-    with pytest.raises(ValidationError, match="previous deletion"):
-        await shared.repair_shared_embeddings([row], ch=ch)
+    assert await shared.repair_shared_embeddings([row], ch=ch) == []
     assert not ch.inserts

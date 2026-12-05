@@ -12,7 +12,7 @@ let the two go out of sync.
 
 from __future__ import annotations
 
-import json
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -20,8 +20,21 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.promotion_source import PromotionKey
 from server.memory.domain.search_types import SHARED_AGENT
+from server.memory.store.rows import MemoryRow
 from server.memory.store.sql import _SEQUENTIAL
+
+
+@dataclass(frozen=True)
+class SharedEmbeddingProof:
+    shared: dict[str, Any]
+    source: MemoryRow
+    heads: dict[PromotionKey, MemoryRow | None]
+    users: set[str]
+
+
+SharedProofs = dict[tuple[str, str, str], SharedEmbeddingProof]
 
 # Every persisted column of loom.shared, in DDL order. `ch.insert` takes its
 # column list from the row, and FINAL serves the DDL default of a column the
@@ -109,12 +122,16 @@ async def insert_shared_embedding(
 
 async def shared_embedding_source(
     row: dict[str, Any], *, ch: _CHClient
-) -> tuple[dict[str, Any], Any, set[str]] | None:
+) -> SharedEmbeddingProof | None:
     """The complete approved source behind this shared cache row, if it still agrees."""
     from server.core import pg
-    from server.core.hashing import served_row_value, sha256_value
+    from server.core.hashing import hash_text, served_row_value, sha256_value
     from server.memory.domain.excerpt import build_excerpt
-    from server.memory.domain.promotion_source import promotion_keys, promotion_users
+    from server.memory.domain.promotion_source import (
+        copy_matches_source,
+        promotion_keys,
+        promotion_users,
+    )
     from server.memory.domain.temporal_sql import SERVED_STATUSES
     from server.memory.store import pg_memory
     from server.memory.store.reads import memory_rows_by_identity_keys
@@ -138,61 +155,97 @@ async def shared_embedding_source(
             keys, include_tombstoned=True, sequential=True, ch=ch
         )
     digest = sha256_value(served_row_value(shared))
-    for key in keys:
-        source = heads.get(key)
-        if source is None or sha256_value(source.value) != digest:
-            continue
-        if (
-            source.status not in SERVED_STATUSES
-            or source.requires_review
-            or source.tombstoned_at
-            or source.sensitivity == "high"
-        ):
-            continue
-        if row.get("content_excerpt") == build_excerpt(
-            json.dumps(source.value, default=str), memory_key=source.memory_key
-        ):
-            return shared, source, users
-    return None
+    if hash_text(row.get("content_sha256")) != digest:
+        return None
+    candidates = [
+        source
+        for source in heads.values()
+        if copy_matches_source(
+            served_row_value(shared), {"value": source.value, "value_json": source.value_json}
+        )
+        and row.get("content_excerpt")
+        == build_excerpt(shared["value"], memory_key=source.memory_key)
+    ]
+    if len(candidates) != 1:
+        return None
+    source = candidates[0]
+    if (
+        source.status not in SERVED_STATUSES
+        or source.requires_review
+        or source.tombstoned_at
+        or source.sensitivity == "high"
+    ):
+        return None
+    return SharedEmbeddingProof(shared, source, {key: heads.get(key) for key in keys}, users)
 
 
 async def repair_shared_embeddings(
-    rows: list[dict[str, Any]], *, ch: _CHClient
+    rows: list[dict[str, Any]], *, ch: _CHClient, proofs: SharedProofs | None = None
 ) -> list[dict[str, Any]]:
     """Repair a shared mirror only while its full promoted source still qualifies."""
-    from server.core.hashing import sha256_value
-    from server.memory.domain.trust import verification_state
-    from server.memory.store.refusals import source_publication
+    from server.core.errors import ValidationError
+    from server.memory.store.pg_memory import AdmissionContendedError
 
     written = []
     for row in rows:
-        proof = await shared_embedding_source(row, ch=ch)
+        proof = (
+            proofs.get((row["org"], row["namespace"], row["memory_key"]))
+            if proofs is not None
+            else await shared_embedding_source(row, ch=ch)
+        )
         if proof is None:
             continue
-        shared, source, users = proof
-        digest = sha256_value(source.value)
-        async with source_publication(ch, source, row["memory_key"], refusal_users=users) as mark:
-            current = await fetch_shared(
-                row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch
-            )
-            if current != shared:
-                continue
-            mark(True)
-            await insert_shared_embedding(
-                {
-                    **row,
-                    "content_sha256": digest,
-                    "source_class": source.source_class,
-                    "verified": int(
-                        verification_state(source.verified_by, source.verified_sha256, digest)
-                        in ("human", "process")
-                    ),
-                },
-                ch=ch,
-            )
-            mark(False)
-            written.append(row)
+        try:
+            if await _repair_shared_embedding(row, proof, ch=ch):
+                written.append(row)
+        except (ValidationError, AdmissionContendedError):
+            continue
     return written
+
+
+async def _repair_shared_embedding(
+    row: dict[str, Any], proof: SharedEmbeddingProof, *, ch: _CHClient
+) -> bool:
+    from server.core.hashing import hash_text, served_row_value, sha256_value
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.domain.trust import verification_state
+    from server.memory.store.refusals import source_publication
+
+    shared, source = proof.shared, proof.source
+    digest = sha256_value(served_row_value(shared))
+    if hash_text(row.get("content_sha256")) != digest or row.get(
+        "content_excerpt"
+    ) != build_excerpt(shared["value"], memory_key=source.memory_key):
+        return False
+    async with source_publication(
+        ch,
+        source,
+        row["memory_key"],
+        refusal_users=proof.users,
+        shared_copy=shared,
+        candidate_heads=proof.heads,
+    ) as mark:
+        current = await fetch_shared(
+            row["org"], row["namespace"], row["memory_key"], strong=True, ch=ch
+        )
+        if current != shared:
+            return False
+        mark(True)
+        await insert_shared_embedding(
+            {
+                **row,
+                "content_sha256": digest,
+                "source_class": source.source_class,
+                "verified": int(
+                    digest == sha256_value(source.value)
+                    and verification_state(source.verified_by, source.verified_sha256, digest)
+                    in ("human", "process")
+                ),
+            },
+            ch=ch,
+        )
+        mark(False)
+    return True
 
 
 async def fetch_shared(

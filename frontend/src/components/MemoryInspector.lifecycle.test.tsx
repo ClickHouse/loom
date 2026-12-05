@@ -26,7 +26,12 @@ const LIVE: MemoryDetail = {
   status: "active",
   agent: "claude-desktop",
   user_id: "alice",
+  canonical_content_sha256: "abc",
 };
+
+// Omitting null and empty members makes these distinct values share a projection hash.
+const PROJECTED_SHA256 = "6675aa53127d6ad68fb4f47a8eeced07aebe9552f14b8d4795ca44de47eb56cd";
+const FULL_SHA256 = "2054722b2e61c21812b179e3adaa408e8c044512e77f8118aec4a9b2fad044cd";
 
 vi.mock("./Toast", () => ({
   toast: vi.fn(),
@@ -105,11 +110,16 @@ const person: WhoAmI = {
 const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
 const row = { ...identity, agent: "claude-desktop", user_id: "alice", session_id: "sess-7" };
 
-async function open(role: MyNamespaceEntry["role"], detail: MemoryDetail = LIVE, memoryKey = "coffee_pref") {
+async function open(
+  role: MyNamespaceEntry["role"],
+  detail: MemoryDetail = LIVE,
+  memoryKey = "coffee_pref",
+  shown: string | RegExp = "oat milk, no sugar",
+) {
   vi.mocked(api.getMemory).mockResolvedValue(detail);
   useStore.setState({ authed: true, whoami: person, myNamespaces: [grant(role)], identity });
   render(<MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />);
-  await screen.findByText("oat milk, no sugar");
+  await screen.findByText(shown);
 }
 
 const W = "Needs writer on team. An admin of it can grant that.";
@@ -368,7 +378,7 @@ describe("MemoryInspector lifecycle actions", () => {
       content_sha256: "abc",
     };
     vi.mocked(api.verifyMemory).mockResolvedValue(attested);
-    await open("writer", { ...LIVE, content_sha256: "abc" });
+    await open("writer", { ...LIVE, content_sha256: "projected", canonical_content_sha256: "abc" });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
       expect(api.verifyMemory).toHaveBeenCalledWith(row, "coffee_pref", { revoke: false, ifMatchSha256: "abc" }),
@@ -381,11 +391,33 @@ describe("MemoryInspector lifecycle actions", () => {
     );
   });
 
+  it.each(["none", "human"] as const)(
+    "withholds verification %s when the server supplied no full hash",
+    async (verification) => {
+      await open("writer", { ...LIVE, content_sha256: "projected", canonical_content_sha256: undefined, verification });
+      const list = await menu();
+      const action = within(list).getByRole("menuitem", {
+        name: verification === "human" ? "Remove verification" : "Verify",
+      });
+      expect(action).toHaveAttribute("aria-disabled", "true");
+      expect(
+        within(list).getByText("This server did not supply a full content hash. Verification is unavailable."),
+      ).toBeInTheDocument();
+      await userEvent.click(action);
+      expect(api.verifyMemory).not.toHaveBeenCalled();
+    },
+  );
+
   it("reads the memory again when a verify is refused because the content changed", async () => {
     const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", detail: { current_sha256: "def" } });
     vi.mocked(api.verifyMemory).mockRejectedValueOnce(refused);
     await open("writer", { ...LIVE, content_sha256: "abc" });
-    vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, value: "oat milk, one sugar", content_sha256: "ghi" });
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...LIVE,
+      value: "oat milk, one sugar",
+      content_sha256: "projected",
+      canonical_content_sha256: "ghi",
+    });
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() =>
       expect(toastWithId).toHaveBeenCalledWith(
@@ -673,16 +705,62 @@ describe("MemoryInspector lifecycle actions", () => {
 
   it("shares a definition with the hash of the text it shows", async () => {
     const shared = { agent: "-", user_id: "-", session_id: "-" };
-    await open("admin", { ...LIVE, ...shared, memory_type: "definition", content_sha256: "abc123" }, "definition/arr");
+    await open(
+      "admin",
+      {
+        ...LIVE,
+        ...shared,
+        value: { keep: 1, omitted: null, empty: {} },
+        memory_type: "definition",
+        content_sha256: PROJECTED_SHA256,
+        canonical_content_sha256: FULL_SHA256,
+      },
+      "definition/arr",
+      /"omitted": null/,
+    );
     await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Share with every agent" }));
     await waitFor(() =>
       expect(lc.shareMemory).toHaveBeenCalledWith(
         expect.objectContaining({ agent: "-", user_id: "-", session_id: "-" }),
         "definition/arr",
-        "abc123",
+        FULL_SHA256,
       ),
     );
   });
+
+  // Both complete and lossy values need an explicit canonical approval hash.
+  const oldServerValues: Array<[string, unknown, RegExp]> = [
+    ["lossless", { keep: 1 }, /"keep": 1/],
+    ["lossy", { keep: 1, omitted: null, empty: {} }, /"omitted": null/],
+  ];
+  it.each(oldServerValues)(
+    "offers no share for a definition when an old server returns only a %s content hash",
+    async (_kind, value, shown) => {
+      const shared = { agent: "-", user_id: "-", session_id: "-" };
+      await open(
+        "admin",
+        {
+          ...LIVE,
+          ...shared,
+          value,
+          memory_type: "definition",
+          content_sha256: PROJECTED_SHA256,
+          canonical_content_sha256: undefined,
+        },
+        "definition/arr",
+        shown,
+      );
+      const list = await menu();
+      const item = within(list).getByRole("menuitem", { name: "Share with every agent" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(
+        within(list).getByText("This server did not supply a full content hash. Sharing is unavailable."),
+      ).toBeInTheDocument();
+      await userEvent.click(item);
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(lc.shareMemory).not.toHaveBeenCalled();
+    },
+  );
 
   it("shares with every agent and stops sharing, for an admin, each after a confirmation", async () => {
     await open("admin");

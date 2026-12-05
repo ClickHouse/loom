@@ -10,8 +10,9 @@ from datetime import datetime
 from typing import Any
 
 from server.core import pg
+from server.core.ch import caller_shaped, statement_ceilings
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, served_row_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -33,13 +34,11 @@ from server.memory.store.rows import (
     MemoryRow,
     _hydrate,
     identity_key,
-    parse_memory_value,
 )
 from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
-    SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
 )
@@ -48,6 +47,47 @@ from server.observability import degradations
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
 _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
+_LIST_FULL_RESULT_BYTES = 32 * 1024 * 1024
+
+
+async def full_values_by_versions(
+    org: str,
+    namespace: str,
+    rows: list[tuple[str, int, str, str, str]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], Any]:
+    """Full content of selected page versions, never another identity or a high row."""
+    if not rows:
+        return {}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "rows": rows, "limit": len(rows)}
+    with (
+        caller_shaped("a smaller memory.list limit"),
+        statement_ceilings(
+            max_result_bytes=_LIST_FULL_RESULT_BYTES,
+            max_memory_usage=256 * 1024 * 1024,
+        ),
+    ):
+        fetched = await (ch or _default_client()).query_all(
+            f"""
+        SELECT memory_id, version, value
+        FROM loom.memory
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (memory_id, version, agent, user_id, session_id)
+              IN {{rows:Array(Tuple(UUID, UInt64, String, String, String))}}
+          AND sensitivity != 'high'{scope_and(scope, params)}
+        LIMIT 1 BY memory_id, version
+        LIMIT {{limit:UInt32}}
+        """,
+            params=params,
+        )
+    selected = {(mid, version) for mid, version, _, _, _ in rows}
+    return {
+        pair: r["value"]
+        for r in fetched
+        if (pair := (str(r["memory_id"]), int(r["version"]))) in selected
+    }
 
 
 # The strong bulk read's fetch — the whole row by its exact (memory_id,
@@ -907,7 +947,8 @@ _BULK_FETCH_SQL = """
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, confidence, version, pinned,
+            memory_key, memory_type, value, toString(value_json) AS value_json,
+            confidence, version, pinned,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
@@ -1787,23 +1828,21 @@ async def _served_hashes(
         # memory.get serves the authority's head, whose value keeps a null field; every
         # revision here is its head's version (`_served`).
         return {
-            _revision_key(r): served_content_sha256(
-                parse_memory_value(heads[_row_key(r)].get("value"))
-            )
+            _revision_key(r): served_content_sha256(served_row_value(heads[_row_key(r)]))
             for r in revisions
         }
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
-        f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
+        """
+        SELECT agent, user_id, session_id, memory_key, version, value,
+               toString(value_json) AS value_json
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
-              IN {{keys:Array(Tuple(String, String, String, String))}}
-          AND value_len <= {{max:UInt32}}
-        LIMIT {{cap:UInt32}}
+              IN {keys:Array(Tuple(String, String, String, String))}
+          AND value_len <= {max:UInt32}
+        LIMIT {cap:UInt32}
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
-    # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
-    return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}
+    return {_revision_key(r): served_content_sha256(served_row_value(r)) for r in rows}

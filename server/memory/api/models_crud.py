@@ -34,6 +34,7 @@ from server.memory.domain.graph_quality import (
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
+from server.operations.payloads import Payload
 from server.operations.read_projection import ProjectedRow
 from server.operations.read_projection import project as _project_fields
 
@@ -135,7 +136,7 @@ class MemoryGetOutput(ProjectedRow):
     # without a second lookup.
     memory_id: str = ""
     # The stored value as written (text, object, list or scalar).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     # The row's memory type; None when not found.
     memory_type: MemoryType | None = None
     # The writer's confidence in the fact, 0..1 (a `demote` expiry lowers it).
@@ -227,6 +228,9 @@ class MemoryGetOutput(ProjectedRow):
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # for a no-clobber update against the value THIS read saw.
     content_sha256: str = ""
+    # SHA-256 of the full returned value (canonical JSON); pass to memory.verify
+    # as if_match_sha256; '' when no value is served.
+    canonical_content_sha256: str = ""
     # Server-enforced char cap on `value` (NULL = no cap).
     char_limit: int | None = None
     # Recall credits: reads by a credited reader (memory.search with auto_touch, from a
@@ -893,7 +897,7 @@ class _MemoryListEntry(ProjectedRow):
     user_id: str = ""
     session_id: str = ""
     # Serialized value, for the header search bar's client-side substring filter.
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     # The row's value is longer than the `value`
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
@@ -995,7 +999,7 @@ class MemoryGetByIdOutput(BaseModel):
     # The row's memory type; None when not found.
     memory_type: MemoryType | None = None
     # The stored value as written (text, object, list or scalar).
-    value: dict[str, Any] | list[Any] | str | int | float | bool | None = None
+    value: Payload[dict[str, Any] | list[Any] | str | int | float | bool | None] = None
     # The writer's confidence in the fact, 0..1.
     confidence: float | None = None
     # Nanosecond version of the live row.
@@ -1013,6 +1017,9 @@ class MemoryGetByIdOutput(BaseModel):
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # on the next memory.update_by_id for a no-clobber update.
     content_sha256: str = ""
+    # SHA-256 of the full returned value (canonical JSON); pass to memory.verify
+    # as if_match_sha256; '' when missing or the high value is omitted.
+    canonical_content_sha256: str = ""
     # Who attested the row (`human:<subject>` / `process:<subject>`); '' = none.
     verified_by: str = ""
     # When that attestation was made; None = none.
@@ -1312,7 +1319,7 @@ class MemoryVerifyInput(BaseModel):
     memory_key: str = ""
     # True clears the attestation instead of making one.
     revoke: bool = False
-    # The `content_sha256` `memory.get` or `memory.get_by_id` returned for the content
+    # The `canonical_content_sha256` `memory.get` or `memory.get_by_id` returned for the content
     # being attested or revoked: another live hash answers 409 `PRECONDITION_FAILED`
     # and writes nothing; '' checks nothing.
     if_match_sha256: str = ""

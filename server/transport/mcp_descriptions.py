@@ -211,7 +211,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Copy a private memory to scope=shared so other agents in the same "
         "namespace can see it. Call on 'share this with the team' / 'make "
         "this visible to other bots'. A definition: promote its namespace-wide "
-        "row (agent='-') with approved_sha256 set to the content_sha256 "
+        "row (agent='-') with approved_sha256 set to the canonical_content_sha256 "
         "memory.get served."
     ),
     "memory.demote": (
@@ -504,9 +504,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Attest that a memory is TRUE, as the signed-in person (or revoke "
         "that attestation). Use only when the user explicitly confirms a "
         "fact ('yes, that's right', 'mark that as verified') — never on your "
-        "own judgement. Send if_match_sha256, the content_sha256 memory.get "
+        "own judgement. Send if_match_sha256, the canonical_content_sha256 memory.get "
         "returned with the text the user confirmed (a search hit carries none); "
-        "a 409 means the memory changed: show the current "
+        "without that full hash, do not attest or revoke. "
+        "A 409 means the memory changed: show the current "
         "text and ask again, never resend the returned hash unseen. "
         "The attestation binds to the memory's content: a "
         "later edit shows it as `stale` until re-verified. Address by "

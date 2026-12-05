@@ -26,6 +26,7 @@ jobs:
           python3 - <<'PY'
           import base64
           import binascii
+          import hashlib
           import http.client
           import json
           import os
@@ -44,6 +45,19 @@ jobs:
           # The Compare API returns at most 300 files, even with commit pagination.
           COMPARE_FILE_LIMIT = 300
           MAX_COMPARE_BYTES = 8 * 1024 * 1024
+          MAX_TREE_ENTRIES = 30000
+          MAX_PROOF_COMMITS = 4
+          # Cargo metadata and the converter tests do not read these file contents.
+          GENERATED_SOURCES = {
+              "sdk/rust/src/wire_models.rs",
+              "sdk/rust/tests/registry_contracts.rs",
+          }
+          # These instruction links are outside Cargo and the converter's read set.
+          INSTRUCTION_LINKS = {
+              "loom-address-review", "loom-bench", "loom-change", "loom-debug",
+              "loom-deploy", "loom-dev-setup", "loom-file-issue", "loom-investigate-ci",
+              "loom-pre-push", "loom-release", "loom-review", "loom-ship-pr", "loom-writing",
+          }
           SEVERITIES = {"low", "moderate", "high", "critical"}
           SNAPSHOT_WORKFLOWS = {
               ".github/workflows/maven-dependency-graph.yml",
@@ -198,7 +212,94 @@ jobs:
               return path.startswith(("sdk/rust/", ".github/scripts/"))
 
 
-          def check_snapshot_inputs(repository_url, base, head, token, opener):
+          def object_sha(value):
+              if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+                  raise ReviewError("Invalid Git object identity for dependency snapshot proof")
+              return value
+
+
+          def parse_tree(data, tree_sha):
+              if (
+                  not isinstance(data, dict)
+                  or data.get("sha") != tree_sha
+                  or data.get("truncated") is not False
+                  or not isinstance(data.get("tree"), list)
+                  or len(data["tree"]) > MAX_TREE_ENTRIES
+              ):
+                  raise ReviewError("Incomplete Git tree for dependency snapshot proof")
+              modes = {
+                  "040000": "tree", "100644": "blob", "100755": "blob",
+                  "120000": "blob", "160000": "commit",
+              }
+              entries = {}
+              for entry in data["tree"]:
+                  if not isinstance(entry, dict):
+                      raise ReviewError("Invalid Git tree entry")
+                  path, mode = entry.get("path"), entry.get("mode")
+                  if (
+                      not isinstance(path, str) or not 0 < len(path) <= 4096
+                      or any(part in {"", ".", ".."} for part in path.split("/"))
+                      or any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in path)
+                      or path in entries
+                      or not isinstance(mode, str) or mode not in modes
+                      or entry.get("type") != modes[mode]
+                  ):
+                      raise ReviewError("Malformed or duplicate Git tree path")
+                  object_sha(entry.get("sha"))
+                  entries[path] = entry
+              for path in entries:
+                  parent = path.rpartition("/")[0]
+                  if parent and (parent not in entries or entries[parent]["mode"] != "040000"):
+                      raise ReviewError("Missing or aliased Git tree ancestor")
+              return entries
+
+
+          def check_source_tree(entries):
+              for path in GENERATED_SOURCES:
+                  candidate = entries.get(path)
+                  if candidate is None or (candidate["mode"], candidate["type"]) != ("100644", "blob"):
+                      raise ReviewError("Generated source is not an existing regular file")
+              for path, entry in entries.items():
+                  if entry["mode"] not in {"120000", "160000"}:
+                      continue
+                  name = path.removeprefix(".agents/skills/")
+                  if (
+                      entry["mode"] == "120000" and name in INSTRUCTION_LINKS
+                      and path == ".agents/skills/" + name
+                  ):
+                      # Bind the exception to the exact instruction target, not just its name.
+                      target = ("../../.claude/skills/" + name).encode()
+                      blob = b"blob " + str(len(target)).encode() + b"\0" + target
+                      if entry["sha"] == hashlib.sha1(blob, usedforsecurity=False).hexdigest():
+                          continue
+                  raise ReviewError("Cannot exclude a Git alias from dependency snapshot inputs")
+
+
+          def source_tree_proof(repository_url, commit, token, opener, cache):
+              object_sha(commit)
+              if commit in cache:
+                  return
+              if len(cache) >= MAX_PROOF_COMMITS:
+                  raise ReviewError("Dependency snapshot tree proof exceeds its commit limit")
+              data, _ = read_response(
+                  opener, f"{repository_url}/git/commits/{commit}", token, MAX_COMPARE_BYTES
+              )
+              if (
+                  not isinstance(data, dict) or data.get("sha") != commit
+                  or not isinstance(data.get("tree"), dict)
+              ):
+                  raise ReviewError("Invalid commit for dependency snapshot tree proof")
+              tree_sha = object_sha(data["tree"].get("sha"))
+              data, _ = read_response(
+                  opener, f"{repository_url}/git/trees/{tree_sha}?recursive=1", token, MAX_COMPARE_BYTES
+              )
+              check_source_tree(parse_tree(data, tree_sha))
+              cache[commit] = True
+
+
+          def check_snapshot_inputs(repository_url, base, head, token, opener, tree_cache=None):
+              if tree_cache is None:
+                  tree_cache = {}
               data, _ = read_response(
                   opener, f"{repository_url}/compare/{base}...{head}?per_page=1", token, MAX_COMPARE_BYTES
               )
@@ -214,6 +315,13 @@ jobs:
                   if file["status"] == "renamed":
                       paths.append(file["previous_filename"])
                   if any(affects_snapshot(path, file) for path in paths):
+                      if (
+                          file["filename"] in GENERATED_SOURCES and file["status"] == "modified"
+                          and "previous_filename" not in file
+                      ):
+                          for commit in (merge_base, head):
+                              source_tree_proof(repository_url, commit, token, opener, tree_cache)
+                          continue
                       raise ReviewError("Dependency snapshots are incomplete and snapshot inputs changed")
               return merge_base
 
@@ -259,6 +367,7 @@ jobs:
               endpoint = repository_url + comparison
               canonical_endpoint = f"https://api.github.com/repositories/{repository_id}{comparison}"
               findings, blocked, total = [], 0, 0
+              tree_cache = {}
               head_snapshot_missing = False
               for page in range(1, MAX_PAGES + 1):
                   changes, link, missing = read_page(
@@ -277,9 +386,13 @@ jobs:
                   if not next_page(link, endpoint, canonical_endpoint, page):
                       result = {"changes": total, "blocked_advisories": blocked, "findings": findings}
                       if head_snapshot_missing:
-                          merge_base = check_snapshot_inputs(repository_url, base, head, token, opener)
+                          merge_base = check_snapshot_inputs(
+                              repository_url, base, head, token, opener, tree_cache
+                          )
                           if merge_base != base:
-                              check_snapshot_inputs(repository_url, merge_base, base, token, opener)
+                              check_snapshot_inputs(
+                                  repository_url, merge_base, base, token, opener, tree_cache
+                              )
                           result["snapshot_inputs"] = "unchanged"
                       return result
               raise ReviewError("Dependency changes exceed the page limit; review is incomplete")

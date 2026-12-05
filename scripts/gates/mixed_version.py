@@ -16,6 +16,9 @@ Then it writes from each build and reads from the other, and checks:
 - every asset a build's dashboard page names loads from a replica of the other
   build (needs npm);
 - after the cross-boot each build answers ready;
+- N repairs each build's hashed promotion stub without changing its saved copy or
+  borrowing an attestation for different content; the pinned base must save a
+  lossy native projection;
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
   (both skipped where N-1 has no analysis plane);
@@ -71,6 +74,86 @@ CARRY_ACK_WAIT_S = 120.0
 NEXT_BUNDLE_LINE = '\nconsole.debug("mixed-version gate: the N+1 bundle");\n'
 # How long a published asset or a settled lease may take to show.
 SETTLE_S = 90.0
+# This build promotes the native JSON projection, omitting null and empty fields.
+LOSSY_PROMOTION_BASE = "f189681c6b6c85f83737aa7da6a97c7880f9ad90"
+EVENT_VIEWS_BASE = "47b479dcdae4c089aef2690428fa4c9a8f54554c"
+
+# Only promote sees this provider. Other operations keep their ordinary fake
+# embedder; no production source file in the archived build is changed.
+INLINE_FAILURE_BOOT = """
+import sys
+import uvicorn
+from server.embedding.fake import FakeNGramEmbedder
+from server.memory.app import promote
+from server.settings import settings
+
+class InlineFailure(FakeNGramEmbedder):
+    async def embed_many(self, texts):
+        if any(text.endswith("(#" + key + ")") for text in texts
+               for key in ("shared-repair/legacy/source", "shared-repair/full/source")):
+            raise RuntimeError("controlled inline fake failure")
+        return await super().embed_many(texts)
+
+embedder = InlineFailure(dim=settings.embedding_dim)
+promote.get_embedder = lambda: embedder
+uvicorn.run("server.main:app", host="127.0.0.1", port=int(sys.argv[1]))
+"""
+
+SHARED_REPAIR_PASS = """
+import asyncio
+import json
+import sys
+from server.core.ch import get_client, set_query_tag
+from server.embedding.fake import FakeNGramEmbedder
+from server.memory.workers import embedding
+from server.settings import settings
+
+class Recording(FakeNGramEmbedder):
+    def __init__(self):
+        super().__init__(dim=settings.embedding_dim)
+        self.model_name = "fake-mixed-shared-repair"
+        self.texts = []
+    async def embed_many(self, texts):
+        self.texts.extend(texts)
+        return await super().embed_many(texts)
+
+async def main():
+    set_query_tag("gate.mixed_shared_repair")
+    ch = get_client()
+    await ch.connect()
+    try:
+        provider = Recording()
+        embedding.get_embedder = lambda: provider
+        cfg = embedding.EmbeddingWorkerConfig(org_filter=sys.argv[1], namespace_filter=sys.argv[2])
+        first = await embedding.run_pass(cfg)
+        first_texts = list(provider.texts)
+        before = await ch.query_all(
+            "SELECT * FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND scope = 'shared'"
+            " ORDER BY embedding_model, memory_key",
+            params={"org": sys.argv[1], "ns": sys.argv[2]},
+        )
+        second = await embedding.run_pass(cfg)
+        after = await ch.query_all(
+            "SELECT * FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND scope = 'shared'"
+            " ORDER BY embedding_model, memory_key",
+            params={"org": sys.argv[1], "ns": sys.argv[2]},
+        )
+        print(json.dumps({
+            "model": provider.model_name, "dim": provider.dim,
+            "first": first.embedded, "first_failed": first.failed_count,
+            "first_poisoned": first.poisoned_count, "reconciled": first.reconciled,
+            "texts": first_texts, "all_texts": provider.texts,
+            "vectors": [provider._embed_raw(t) for t in first_texts],
+            "second": second.embedded_count, "second_failed": second.failed_count,
+            "second_poisoned": second.poisoned_count, "unchanged": before == after,
+        }))
+    finally:
+        await ch.disconnect()
+
+asyncio.run(main())
+"""
 
 
 _PORTS: list[int] = []
@@ -127,7 +210,7 @@ def clickhouse(keep: bool) -> Iterator[int]:
         yield port
     finally:
         if not keep:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def sql(
@@ -228,6 +311,7 @@ class Server:
             LOOM_OAUTH_ENABLED="true",  # a sign-in on every build, so they answer each other's
             LOOM_JWT_SECRET=JWT_SECRET,
             LOOM_EMBEDDING_MODEL="fake-ngram-1024",
+            LOOM_EMBEDDING_PROVIDER="fake",
             LOOM_LLM_PROVIDER="fake",
             LOOM_BACKGROUND_WORKERS=self.workers,
             # The analysis probe's refused reads, which the gate searches the logs for.
@@ -243,16 +327,15 @@ class Server:
         return env
 
     def start(self) -> None:
-        out = self.log.open("ab")
-        self.proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "server.main:app"]
-            + ["--host", "127.0.0.1", "--port", str(self.port)],
-            cwd=self.tree,
-            env=self.env(),
-            stdout=out,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,  # its workers child stops with it
-        )
+        with self.log.open("ab") as out:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-c", INLINE_FAILURE_BOOT, str(self.port)],
+                cwd=self.tree,
+                env=self.env(),
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,  # its workers child stops with it
+            )
         deadline = time.monotonic() + 600  # an empty database replays the journal
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
@@ -319,19 +402,20 @@ class Server:
         return bool(lease.get("held")) and reason.startswith("holds "), reason
 
 
-def mint(org: str, ns: str) -> str:
+def mint(org: str, ns: str, *, human: bool = False) -> str:
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
     from server.auth.jwt import mint_token
 
     raw = mint_token(
-        subject="sa:mixed-version",
+        subject="mixed-reviewer" if human else "sa:mixed-version",
         org=org,
         namespaces=[ns],
         roles=["admin"],
         ttl_seconds=3600,
         secret=JWT_SECRET,
+        is_service_account=not human,
     )
     # Signed as kid `default` (the root secret), which every build verifies.
     claims = jwt.decode(raw, JWT_SECRET, algorithms=["HS256"], options={"verify_aud": False})
@@ -341,7 +425,16 @@ def mint(org: str, ns: str) -> str:
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
-    def __init__(self, old: Server, new: Server, nxt: Server, ch_port: int) -> None:
+    def __init__(
+        self,
+        old: Server,
+        new: Server,
+        nxt: Server,
+        ch_port: int,
+        *,
+        require_lossy_copy: bool = False,
+        repair_previous_promotions: bool = True,
+    ) -> None:
         self.builds = {"N-1": old, "N": new}
         self.new = new
         self.next = nxt
@@ -350,6 +443,8 @@ class Scenario:
         self.ident = {"org": self.org, "namespace": "mixed", "agent": "gate"}
         self.token = mint(self.org, "mixed")
         self.failures: list[str] = []
+        self.require_lossy_copy = require_lossy_copy
+        self.repair_previous_promotions = repair_previous_promotions
 
     def check(self, cond: bool, what: str) -> None:
         print(("  ok    " if cond else "  FAIL  ") + what)
@@ -366,7 +461,13 @@ class Scenario:
     def run_all(self) -> list[str]:
         self.all_ready()
         ids = self.memories_read_across()
+        self.idempotency_receipt_across()
         self.absence_precondition_across()
+        self.content_precondition_across()
+        self.full_attestation_reads()
+        self.definition_read_token()
+        self.proposal_review_across()
+        self.shared_embedding_repair()
         for a, b in (("N", "N-1"), ("N-1", "N")):
             self.run_completes_across(a, b)
             self.verdict_survives(a, b)
@@ -396,6 +497,47 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def idempotency_receipt_across(self) -> None:
+        """Each build replays the other's first receipt without another write."""
+        for writer, reader in (("N", "N-1"), ("N-1", "N")):
+            self._idempotency_receipt(writer, reader)
+
+    def _idempotency_receipt(self, writer: str, reader: str) -> None:
+        key = "receipt/" + uuid.uuid4().hex
+        self.call(writer, "memory.pin", {**self.ident, "memory_key": key, "value": "receipt"})
+        body = {
+            **self.ident,
+            "memory_key": key,
+            # Not a near miss of any field: served and reported, not refused.
+            "zzzz": 1,
+        }
+        headers = {"Authorization": f"Bearer {self.token}", "Idempotency-Key": key}
+        # Unpin's input is unchanged across the pinned builds; set's added defaults
+        # change its idempotency hash before a replay can be exercised.
+        stored = httpx.post(
+            f"{self.builds[writer].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
+        )
+        self.check(stored.status_code == 200, f"{writer} stores the first receipt")
+        if stored.status_code != 200:
+            return
+        replayed = httpx.post(
+            f"{self.builds[reader].url}/v1/memory.unpin", json=body, headers=headers, timeout=60
+        )
+        self.check(replayed.status_code == 200, f"{reader} replays the stored receipt")
+        self.check(
+            replayed.headers.get("X-Idempotent-Replay") == "true",
+            f"{reader} confirms an idempotency replay",
+        )
+        answer = replayed.json() if replayed.status_code == 200 else {}
+        self.check(
+            answer == stored.json(),
+            f"{reader} returns the identical first receipt including ignored arguments",
+        )
+        self.check(
+            int(answer.get("version") or 0) == int(stored.json().get("version") or 0),
+            "the replay runs no handler (the stored version answers)",
+        )
 
     def absence_precondition_across(self) -> None:
         for label in ("N", "N-1"):
@@ -453,6 +595,491 @@ class Scenario:
             self.check(
                 self.get(label, body["memory_key"]).get("value") == {"revised": True},
                 f"{label} reads the other build's hash-conditional revision",
+            )
+
+    def content_precondition_across(self) -> None:
+        value = {"keep": 1, "clear": None, "nested": {}}
+        for reader, writer in (("N", "N-1"), ("N-1", "N")):
+            read_ops = ["memory.get", "memory.get_by_id"]
+            if reader == "N":
+                read_ops.append("memory.bulk_get")
+            for read_op in read_ops:
+                for write_op in ("memory.set", "memory.update", "memory.update_by_id"):
+                    key = f"content-precondition/{reader}/{read_op}/{write_op}"
+                    body = {
+                        **self.ident,
+                        "memory_key": key,
+                        "memory_type": "episodic",
+                        "value": value,
+                        "clear_expiry": True,
+                    }
+                    mid = self.call("N", "memory.set", body)["memory_id"]
+                    read_body = (
+                        {"org": self.org, "memory_id": mid}
+                        if read_op.endswith("by_id")
+                        else {**self.ident, "memory_key": key}
+                    )
+                    if read_op == "memory.bulk_get":
+                        read_body = {**self.ident, "memory_keys": [key]}
+                    got = self.call(reader, read_op, read_body)
+                    if read_op == "memory.bulk_get":
+                        got = got["results"][key]
+                    self.check(
+                        self.get("N", key).get("value") == value,
+                        f"N preserves the full value before {reader} -> {writer} {write_op}",
+                    )
+                    revised = {**value, "keep": 2}
+                    write_body = (
+                        {"org": self.org, "memory_id": mid, "value": revised}
+                        if write_op.endswith("by_id")
+                        else {**self.ident, "memory_key": key, "value": revised}
+                    )
+                    if write_op == "memory.set":
+                        write_body.update(memory_type="episodic", clear_expiry=True)
+                    write_body["if_match_sha256"] = got["content_sha256"]
+                    srv = self.builds[writer]
+                    reply = httpx.post(
+                        f"{srv.url}/v1/{write_op}",
+                        json=write_body,
+                        headers={"Authorization": f"Bearer {self.token}"},
+                        timeout=60,
+                    )
+                    label = f"{reader} {read_op} -> {writer} {write_op}"
+                    self.check(reply.status_code == 200, f"{label} accepts the unchanged row")
+                    if reply.status_code != 200:
+                        continue
+                    self.check(
+                        self.get("N", key).get("value") == revised, f"{label} writes full JSON"
+                    )
+                    stale = httpx.post(
+                        f"{srv.url}/v1/{write_op}",
+                        json=write_body,
+                        headers={"Authorization": f"Bearer {self.token}"},
+                        timeout=60,
+                    )
+                    self.check(stale.status_code == 409, f"{label} refuses the stale token")
+
+    def definition_read_token(self) -> None:
+        for reader in ("N", "N-1"):
+            key = f"definition/rollout/{reader}"
+            value = {
+                "term": f"rollout-{reader}",
+                "body": "A rollout.",
+                "aliases": None,
+                "nested": {},
+            }
+            body = {
+                **self.ident,
+                "agent": "-",
+                "memory_key": key,
+                "memory_type": "definition",
+                "value": value,
+                "clear_expiry": True,
+            }
+            self.call("N", "memory.set", body)
+            identity = {**self.ident, "agent": "-", "memory_key": key}
+            got = self.call(reader, "memory.get", identity)
+            # Approval names the complete value reviewed in history, including members
+            # the native JSON projection omits.
+            history = self.call(reader, "memory.history", {**identity, "limit": 1})["rows"][0]
+            self.check(history["value"] == value, f"{reader} reviews the complete definition")
+            if got["content_sha256"] != history["content_sha256"]:
+                refused = httpx.post(
+                    f"{self.new.url}/v1/memory.promote",
+                    json={**identity, "approved_sha256": got["content_sha256"]},
+                    headers={"Authorization": f"Bearer {self.token}"},
+                    timeout=60,
+                )
+                self.check(
+                    refused.status_code == 409,
+                    f"N refuses {reader}'s projected definition approval",
+                )
+            self.call(
+                "N",
+                "memory.promote",
+                {
+                    **self.ident,
+                    "agent": "-",
+                    "memory_key": key,
+                    "approved_sha256": history["content_sha256"],
+                },
+            )
+            copied = sql(
+                self.ch_port,
+                "SELECT value FROM loom.shared FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND memory_key = {key:String} "
+                "LIMIT 1 FORMAT TabSeparatedRaw",
+                {"org": self.org, "ns": self.ident["namespace"], "key": key},
+            )
+            self.check(
+                json.loads(copied) == value, f"N promotes the full definition reviewed on {reader}"
+            )
+
+    def full_attestation_reads(self) -> None:
+        from server.core.hashing import served_content_sha256
+
+        value = {"keep": 1, "omitted": None, "nested": {}}
+        identity = {**self.ident, "memory_key": "attestation/full"}
+        wrote = self.call(
+            "N", "memory.set", {**identity, "value": value, "memory_type": "semantic"}
+        )
+        old = self.call("N-1", "memory.get", identity)
+        attested = self.call(
+            "N-1",
+            "memory.verify",
+            {**identity, "if_match_sha256": old["content_sha256"]},
+        )
+        # The native-projection build can also rewrite the raw column through its
+        # value alias. Keep the full bytes to exercise the attestation-only state.
+        sql(
+            self.ch_port,
+            "ALTER TABLE loom.memory UPDATE value = {value:String} "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}",
+            {
+                "value": json.dumps(value),
+                "org": self.org,
+                "ns": self.ident["namespace"],
+                "mid": wrote["memory_id"],
+            },
+            {"mutations_sync": 2},
+        )
+        full = served_content_sha256(value)
+        expected = "process" if attested["content_sha256"] == full else "stale"
+        point = self.call("N", "memory.get", identity)
+        by_id = self.call(
+            "N", "memory.get_by_id", {"org": self.org, "memory_id": wrote["memory_id"]}
+        )
+        bulk = self.call(
+            "N", "memory.bulk_get", {**self.ident, "memory_keys": [identity["memory_key"]]}
+        )["results"][identity["memory_key"]]
+        for name, output in (("point", point), ("by-ID", by_id), ("bulk", bulk)):
+            self.check(
+                output["value"] == value
+                and output["canonical_content_sha256"] == full
+                and output["verification"] == expected,
+                f"N's {name} read binds the preceding attestation to the complete value",
+            )
+        verified = self.call("N", "memory.verify", {**identity, "if_match_sha256": full})
+        again = self.call("N", "memory.verify", {**identity, "if_match_sha256": full})
+        self.check(
+            verified["verification"] == "process"
+            and not again["changed"]
+            and self.call("N", "memory.get", identity)["verification"] == "process",
+            "a full attestation remains confirmed after same-actor verification",
+        )
+
+    def proposal_review_across(self) -> None:
+        for reader in self.builds:
+            for kind, value in (
+                ("text", "A complete proposal."),
+                ("json", {"keep": 1, "clear": None, "nested": {}}),
+            ):
+                self.proposal_review_case(reader, kind, value)
+
+    def proposal_review_case(self, reader: str, kind: str, value: Any) -> None:
+        from server.core.hashing import sha256_value
+
+        ns = f"proposal-{reader}-{kind}"
+        author, reviewer = mint(self.org, ns), mint(self.org, ns, human=True)
+        ident = {**self.ident, "namespace": ns, "user_id": "author", "session_id": "trial"}
+        key = "proposal/fact"
+        body = {**ident, "memory_key": key}
+        wrote = self.new.call(
+            author,
+            "memory.set",
+            {
+                **body,
+                "value": value,
+                "memory_type": "semantic",
+                "proposed": True,
+                "classify": False,
+            },
+        )
+        other = {**body, "user_id": "other", "session_id": "other"}
+        self.new.call(
+            author, "memory.set", {**other, "value": "A retired fact.", "classify": False}
+        )
+        self.new.call(author, "memory.delete", other)
+        srv = self.builds[reader]
+        head = srv.call(
+            reviewer,
+            "memory.get_by_id",
+            {"org": self.org, "memory_id": wrote["memory_id"], "omit_high_value": True},
+        )
+        history = srv.call(
+            reviewer,
+            "memory.history",
+            {
+                **body,
+                **{axis: head[axis] for axis in ("agent", "user_id", "session_id")},
+                "memory_id": wrote["memory_id"],
+                "limit": 1,
+            },
+        )["rows"]
+        row = history[0] if history else {}
+        self.check(
+            row.get("memory_id") == wrote["memory_id"]
+            and row.get("status") == "proposed"
+            and row.get("value") == value
+            and row.get("content_sha256") == sha256_value(value),
+            f"{reader} reviews the full {kind} proposal beside another identity's tombstone",
+        )
+        if not row:
+            return
+        decision = {
+            "org": self.org,
+            "namespace": ns,
+            "memory_keys": [key],
+            "decision": "accept",
+            "approved_sha256": {key: row["content_sha256"]},
+        }
+        if kind == "json":
+            if self.require_lossy_copy:
+                legacy = self.builds["N-1"].call(reviewer, "memory.proposal_decide", decision)
+                self.check(
+                    legacy["decided"] == 0,
+                    f"the pinned build refuses {reader}'s full JSON approval without writing",
+                )
+            replacement = {"keep": 1, "second": None, "nested": {}}
+            self.new.call(
+                author,
+                "memory.set",
+                {
+                    **body,
+                    "value": replacement,
+                    "memory_type": "semantic",
+                    "proposed": True,
+                    "classify": False,
+                },
+            )
+            changed = self.new.call(
+                reviewer,
+                "memory.history",
+                {**body, "memory_id": wrote["memory_id"], "limit": 1},
+            )["rows"][0]
+            self.check(
+                changed["value"] == replacement and changed["status"] == "proposed",
+                "the omitted-member replacement remains a complete pending proposal",
+            )
+            refused = self.new.call(reviewer, "memory.proposal_decide", decision)
+            self.check(
+                refused["decided"] == 0,
+                f"N refuses {reader}'s approval after an omitted field changes",
+            )
+            current = self.new.call(
+                reviewer,
+                "memory.history",
+                {**body, "memory_id": wrote["memory_id"], "limit": 1},
+            )["rows"][0]
+            decision["approved_sha256"] = {key: current["content_sha256"]}
+            value = replacement
+        accepted = self.new.call(reviewer, "memory.proposal_decide", decision)
+        saved = self.new.call(author, "memory.get", body)
+        attestation = json.loads(
+            sql(
+                self.ch_port,
+                "SELECT value, status, verified_sha256 FROM loom.memory FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND memory_id = {mid:UUID} FORMAT JSONEachRow",
+                {"org": self.org, "ns": ns, "mid": wrote["memory_id"]},
+            )
+        )
+        self.check(
+            accepted["decided"] == 1
+            and saved["value"] == value
+            and attestation["status"] == "active"
+            and attestation["verified_sha256"] == sha256_value(value),
+            f"N accepts the complete {kind} proposal reviewed through {reader}",
+        )
+
+    def shared_embedding_repair(self) -> None:
+        """A real failed promotion on each build, repaired by N alone."""
+        from server.core.hashing import sha256_value
+        from server.memory.domain.excerpt import build_excerpt
+
+        self.check(
+            all(srv.workers == "off" for srv in (*self.builds.values(), self.next)),
+            "all background workers are off during the explicit N repair",
+        )
+        writers = [("N", "full")]
+        if self.repair_previous_promotions:
+            writers.insert(0, ("N-1", "legacy"))
+        for writer, kind in writers:
+            ns = f"shared-repair-{kind}"
+            token = mint(self.org, ns)
+            ident = {**self.ident, "namespace": ns}
+            source_key = f"shared-repair/{kind}/source"
+            target_key = f"shared-repair/{kind}/target"
+            value: dict[str, Any] = {
+                "keep": 1,
+                "clear": None,
+                "nested": {"ok": 2, "empty": {}, "clear": None},
+            }
+            self.new.call(
+                token,
+                "memory.set",
+                {
+                    **ident,
+                    "memory_key": source_key,
+                    "memory_type": "semantic",
+                    "value": value,
+                    "classify": False,
+                    "clear_expiry": True,
+                },
+            )
+            verified = self.new.call(token, "memory.verify", {**ident, "memory_key": source_key})
+            self.check(
+                verified["content_sha256"] == sha256_value(value),
+                f"N attests the full source before {writer}'s promotion",
+            )
+            visible = self.builds[writer].call(
+                token, "memory.get", {**ident, "memory_key": source_key}
+            )
+            copy = (visible.get("memory") or visible)["value"]
+            self.check(
+                copy == value or (writer == "N-1" and copy == {"keep": 1, "nested": {"ok": 2}}),
+                f"{writer} reads the full source or its native projection",
+            )
+            self.builds[writer].call(
+                token,
+                "memory.promote",
+                {
+                    **ident,
+                    "memory_key": source_key,
+                    "target_key": target_key,
+                },
+            )
+            params = {"org": self.org, "ns": ns, "key": target_key, "source": source_key}
+
+            def shared(params: dict[str, str] = params) -> list[dict[str, Any]]:
+                return [
+                    json.loads(line)
+                    for line in sql(
+                        self.ch_port,
+                        "SELECT value, promoted_from, promotion_event, version, tombstoned_at "
+                        "FROM loom.shared FINAL WHERE org = {org:String} "
+                        "AND namespace = {ns:String} "
+                        "AND memory_key = {key:String} FORMAT JSONEachRow",
+                        params,
+                    ).splitlines()
+                ]
+
+            def vectors(params: dict[str, str] = params) -> list[dict[str, Any]]:
+                return [
+                    json.loads(line)
+                    for line in sql(
+                        self.ch_port,
+                        "SELECT agent, user_id, session_id, scope, embedding_model, memory_key, "
+                        "embedding_dim, embedding, content_excerpt, content_sha256, verified, "
+                        "version, tombstoned_at FROM loom.memory_embeddings FINAL "
+                        "WHERE org = {org:String} AND namespace = {ns:String} "
+                        "AND scope = 'shared' AND memory_key = {key:String} "
+                        "ORDER BY agent, user_id, session_id, scope, embedding_model, memory_key "
+                        "FORMAT JSONEachRow",
+                        params,
+                    ).splitlines()
+                ]
+
+            saved, stubs = shared(), vectors()
+            source = json.loads(
+                sql(
+                    self.ch_port,
+                    "SELECT value, toJSONString(value_json) AS native FROM loom.memory FINAL "
+                    "WHERE org = {org:String} AND namespace = {ns:String} "
+                    "AND memory_key = {source:String} LIMIT 1 FORMAT JSONEachRow",
+                    params,
+                )
+            )
+            self.check(
+                json.loads(source["value"]) == value
+                and json.loads(source["native"])
+                == {
+                    "keep": 1,
+                    "nested": {"ok": 2},
+                },
+                f"{writer} repair uses a full source with an actual lossy native projection",
+            )
+            self.check(
+                len(saved) == 1 and json.loads(saved[0]["value"]) == copy,
+                f"{writer} promotion saves its visible source JSON",
+            )
+            if writer == "N-1" and self.require_lossy_copy:
+                self.check(
+                    len(saved) == 1
+                    and json.loads(saved[0]["value"]) == json.loads(source["native"])
+                    and copy != value,
+                    "the pinned build saves the lossy native projection",
+                )
+            self.check(
+                len(stubs) == 1
+                and stubs[0]["embedding_dim"] == 0
+                and stubs[0]["tombstoned_at"] is None,
+                f"{writer} inline fake failure creates a real live promotion stub",
+            )
+            if len(saved) != 1 or len(stubs) != 1:
+                continue
+            stub = stubs[0]
+            excerpt = build_excerpt(saved[0]["value"], memory_key=source_key)
+            self.check(
+                stub["content_excerpt"] == excerpt and stub["content_sha256"] == sha256_value(copy),
+                f"{writer} stub hash and excerpt describe its saved copy with the source key",
+            )
+            passed = subprocess.run(
+                [sys.executable, "-c", SHARED_REPAIR_PASS, self.org, ns],
+                cwd=self.new.tree,
+                env=self.new.env(),
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            report = json.loads(passed.stdout.strip().splitlines()[-1])
+            self.check(
+                report["first"] == [{"namespace": ns, "memory_key": target_key}]
+                and not report["first_failed"]
+                and not report["first_poisoned"]
+                and not report["reconciled"]
+                and report["texts"] == [excerpt],
+                f"N's explicit worker sends and publishes only {writer}'s saved excerpt",
+            )
+            rows = vectors()
+            live = [r for r in rows if r["tombstoned_at"] is None]
+            retired = [r for r in rows if r["embedding_model"] == stub["embedding_model"]]
+            self.check(
+                len(rows) == 1 and len(live) == 1 and not retired,
+                f"N retires {writer}'s model stub across all embedding sort keys",
+            )
+            if len(live) == 1 and report["vectors"]:
+                vector = live[0]
+                self.check(
+                    vector["embedding_model"] == report["model"]
+                    and vector["embedding_dim"] == report["dim"]
+                    and vector["content_sha256"] == stub["content_sha256"]
+                    and vector["content_excerpt"] == excerpt
+                    and int(vector["version"]) == int(stub["version"]) + 1
+                    and vector["verified"] == int(copy == value),
+                    f"N's vector metadata preserves {writer}'s content and exact attestation scope",
+                )
+                expected = report["vectors"][0]
+                self.check(
+                    len(vector["embedding"]) == len(expected)
+                    and all(
+                        abs(a - b) < 0.002
+                        for a, b in zip(vector["embedding"], expected, strict=True)
+                    ),
+                    f"N's stored vector is the fake provider's output for {writer}'s excerpt",
+                )
+            self.check(
+                shared() == saved, f"N repair leaves {writer}'s canonical saved copy unchanged"
+            )
+            self.check(
+                report["all_texts"] == [excerpt]
+                and report["second"] == 0
+                and not report["second_failed"]
+                and not report["second_poisoned"]
+                and report["unchanged"],
+                f"N's second pass makes no provider call or vector change for {writer}'s copy",
             )
 
     def analysis_across(self) -> None:
@@ -888,7 +1515,9 @@ class Scenario:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
-        "--base", default="", help="the N-1 revision (default: merge base with origin/main)"
+        "--base",
+        default="",
+        help="the N-1 revision (default: merge base with origin/main)",
     )
     ap.add_argument("--keep", action="store_true", help="keep ClickHouse and the logs")
     ap.add_argument(
@@ -917,22 +1546,30 @@ def main(argv: list[str] | None = None) -> int:
                 required=args.require,
             )
         base = mb.stdout.strip()
+    resolved = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{base}^{{commit}}"],
+        capture_output=True,
+        text=True,
+    )
+    if resolved.returncode != 0:
+        return _skip(f"the base revision {base} is unavailable", required=args.require)
+    base = resolved.stdout.strip()
     work = Path(tempfile.mkdtemp(prefix="loom-mixed-"))
     failures: list[str] = []
     servers: list[Server] = []
     try:
         with clickhouse(args.keep) as ch_port:
             old = Server("base", base_tree(base, work / "base"), ch_port, work)
-            new = Server("head", ROOT, ch_port, work)
+            new = Server("head", worktree_copy(work / "head"), ch_port, work)
             nxt = Server("next", worktree_copy(work / "next"), ch_port, work)
             servers += [old, new, nxt]
             print(f"next carries {add_noop_migration(nxt.tree)}")
-            if build_frontend(ROOT):
+            if build_frontend(new.tree, node_modules=ROOT / "frontend" / "node_modules"):
                 print("dashboard bundles: base, head, and head with one line more")
                 build_frontend(old.tree)
                 with (nxt.tree / "frontend" / "src" / "main.tsx").open("a") as f:
                     f.write(NEXT_BUNDLE_LINE)
-                build_frontend(nxt.tree, node_modules=ROOT / "frontend" / "node_modules")
+                build_frontend(nxt.tree, node_modules=new.tree / "frontend" / "node_modules")
             print(f"base {base[:12]} boots on an empty ClickHouse")
             old.start()
             print("head boots and applies its migrations")
@@ -940,7 +1577,15 @@ def main(argv: list[str] | None = None) -> int:
             print("base restarts on head's schema")
             old.restart()
             nxt.start()
-            failures = Scenario(old, new, nxt, ch_port).run_all()
+            failures = Scenario(
+                old,
+                new,
+                nxt,
+                ch_port,
+                require_lossy_copy=base == LOSSY_PROMOTION_BASE,
+                # The event-view build writes hashless stubs, outside the repair proof.
+                repair_previous_promotions=base != EVENT_VIEWS_BASE,
+            ).run_all()
     except Exception:
         for s in servers:
             print(f"--- {s.name} log tail ---\n{s.tail()}")
