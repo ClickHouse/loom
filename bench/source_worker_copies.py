@@ -24,15 +24,15 @@ profile when `i // 2` is even and the mapped-tool profile otherwise; each select
 `knowledge.source.worker_register` writes, through the same row encoder
 (`encode_worker_source`) and store writer (`sources.insert_worker_registration`), without
 the preview proof and the operation's other checks (caller, lease, quota and name); the
-selection check runs. Registration `j` lives in collection
-`j % collections` and copies the binding (worker, profile, account and generations) that
-source `j % collections` was registered with, so it needs at least as many sources as
-collections. Each is a `live` registration: active and counted against the collection's
-quotas, but one the sync keeps no copy of (`worker_copied`), so a pass reads it in its
-source scan and drops it before any lease, state read or worker request. A live source is
-one a person can register through the same setup operations, which a paused one is not.
-After seeding, the driver reads the registry back as a pass does and refuses a run whose
-registered and eligible counts are not the planned ones.
+selection check runs. Registration `j` lives in collection `j % collections` and copies the
+binding (worker, profile, account and generations) that source `j % collections` was
+registered with, so it needs at least as many sources as collections. Each is a `live`
+registration: active and counted against the collection's quotas, but one the sync keeps no
+copy of (`worker_copied`), so a pass reads it in its source scan and drops it before any
+lease, state read or worker request. A live source is one a person can register through the
+same setup operations, which a paused one is not. After seeding, the driver reads the
+registry back as a pass does and refuses a run whose registered and eligible counts are not
+the planned ones.
 
 After setup the driver runs `--passes` sync passes in this process, each the pass the
 `knowledge_source_sync` worker runs (`run_sync()` over every source), `--pass-interval`
@@ -47,12 +47,13 @@ the faults never went on.
 
 `passes * pass_interval` plus `--setup-allowance` (setup and seeding together) may be at
 most `STEP_BUDGET_SECONDS`, the workflow step's time, and the allowance plus one pass bound
-(`knowledge_source_sync_max_pass_seconds`) at most that time less `END_MARGIN_SECONDS`, so
-a setup that uses its whole allowance still leaves one pass room to run. Setup that runs
-past its allowance, or past the time that leaves one pass bound, stops the run.
-A pass that runs past `knowledge_source_sync_max_pass_seconds` is cancelled and recorded as
-timed out, and no pass starts when one more such bound would end past the step, less
-`END_MARGIN_SECONDS`; the document says why the run stopped early. Per pass it records:
+(`knowledge_source_sync_max_pass_seconds`) and `PASS_START_MARGIN_SECONDS` at most that time
+less `END_MARGIN_SECONDS`, so a setup that uses its whole allowance still leaves the first
+pass room to start and run. Setup that runs past its allowance, or past the time that leaves
+that room, stops the run. A pass that runs past `knowledge_source_sync_max_pass_seconds` is
+cancelled and recorded as timed out, and no pass starts when one more such bound would end
+past the step, less `END_MARGIN_SECONDS`; the document says why the run stopped early. Per
+pass it records:
 
 - every worker request a turn makes, timed from its authority read to its last check
   (`copy` reads content, `check` confirms access), and its answer: confirmed, or the
@@ -124,10 +125,13 @@ STEP_BUDGET_SECONDS = 75 * 60
 SETUP_ALLOWANCE_SECONDS = 15 * 60
 # The mode of every registration beyond `--sources`: active, and never copied by the sync.
 INELIGIBLE_MODE: Final = "live"
-# Registrations written at once while seeding.
+# Writers that seed registrations at once.
 _SEED_CONCURRENCY = 8
 # Kept back from the step for the final document and the process's exit.
 END_MARGIN_SECONDS = 60
+# Kept between setup's end and the first pass's start: the setup document, the sync hooks,
+# the worker runtime and the first stats read.
+PASS_START_MARGIN_SECONDS = 30
 
 
 # --- pure parts ------------------------------------------------------------------------
@@ -199,7 +203,8 @@ def parse_config(argv: list[str] | None = None) -> Config:
         "--setup-allowance",
         type=float,
         default=float(SETUP_ALLOWANCE_SECONDS),
-        help="Seconds for setup and seeding, 60 to 4440 less the sync max pass seconds",
+        help="Seconds for setup and seeding, at least 60 and at most 4410 less the sync"
+        " max pass seconds (checked once the settings are read)",
     )
     args = parser.parse_args(argv)
     try:
@@ -213,10 +218,7 @@ def parse_config(argv: list[str] | None = None) -> Config:
         (0 <= args.pass_interval <= 3600, "--pass-interval must be 0 to 3600"),
         (300 <= args.refresh_interval <= 86_400, "--refresh-interval must be 300 to 86400"),
         (0 <= args.registered <= 20_000, "--registered must be 0 to 20000"),
-        (
-            60 <= args.setup_allowance <= STEP_BUDGET_SECONDS,
-            f"--setup-allowance must be 60 to {STEP_BUDGET_SECONDS}",
-        ),
+        (60 <= args.setup_allowance, "--setup-allowance must be at least 60"),
         (
             sum(faults.values()) <= args.sources * args.resources,
             "--faults names more resources than the sources select",
@@ -887,7 +889,7 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
             ),
             INELIGIBLE_MODE,
         )
-        row = encode_worker_source(
+        yield encode_worker_source(
             org=source.org,
             namespace=source.namespace,
             name=registration_name(j),
@@ -896,7 +898,6 @@ def seed_rows(config: Config, plans: list[SourcePlan], templates: dict[int, Any]
             config=settled,
             selection=selection,
         )
-        yield row
 
 
 async def seed_registrations(
@@ -918,15 +919,16 @@ async def seed_registrations(
             if found is None:
                 raise HarnessError(f"{plans[c].name}: not registered, so nothing to copy")
             templates[c] = found
-    slots = asyncio.Semaphore(_SEED_CONCURRENCY)
+    # Each row is built only when a writer takes it, never all of them up front.
+    rows = iter(seed_rows(config, plans, templates))
 
-    async def write(row: Any) -> None:
-        async with slots:
+    async def writer() -> None:
+        for row in rows:
             await store.insert_worker_registration(row)
 
-    await asyncio.gather(*(write(row) for row in seed_rows(config, plans, templates)))
-    seconds = time.monotonic() - started
+    await asyncio.gather(*(writer() for _ in range(_SEED_CONCURRENCY)))
     mine = [s for s in await store.all_active_sources() if s.org == org]
+    seconds = time.monotonic() - started
     counts = {
         "registered": len(mine),
         "eligible": sum(worker_copied(s) for s in mine),
@@ -1214,9 +1216,10 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
 
 
 def require_setup_room(setup_allowance: float, max_pass_seconds: float) -> None:
-    """Refuse a setup allowance that would leave no room for one pass bound before the step
-    ends: such a run could never start a pass, and its allowance could outlast the step."""
-    room = STEP_BUDGET_SECONDS - END_MARGIN_SECONDS - max_pass_seconds
+    """Refuse a setup allowance that would leave no room for the first pass's start margin
+    and one pass bound before the step ends: such a run could start no pass, and its
+    allowance could outlast the step."""
+    room = STEP_BUDGET_SECONDS - END_MARGIN_SECONDS - max_pass_seconds - PASS_START_MARGIN_SECONDS
     if setup_allowance > room:
         raise HarnessError(
             f"--setup-allowance {setup_allowance} s leaves no {max_pass_seconds} s pass"
@@ -1225,9 +1228,9 @@ def require_setup_room(setup_allowance: float, max_pass_seconds: float) -> None:
 
 
 def setup_limit(allowance: float, deadline: float, now: float, max_pass_seconds: float) -> float:
-    """Seconds setup may run from `now`: its allowance, and no later than leaves one pass
-    bound before `deadline`."""
-    return min(allowance, deadline - now - max_pass_seconds)
+    """Seconds setup may run from `now`: its allowance, and no later than leaves the first
+    pass its start margin and one pass bound before `deadline`."""
+    return min(allowance, deadline - now - max_pass_seconds - PASS_START_MARGIN_SECONDS)
 
 
 def _require_worker_room(environment: dict[str, Any]) -> None:

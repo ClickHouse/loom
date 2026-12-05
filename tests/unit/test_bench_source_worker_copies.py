@@ -22,7 +22,6 @@ from bench.source_worker_copies import (
     SCHEMA,
     SETUP_ALLOWANCE_SECONDS,
     SETUP_OPS,
-    STEP_BUDGET_SECONDS,
     SUMMARY_KEYS,
     Config,
     Exchange,
@@ -88,7 +87,6 @@ def test_config_defaults():
 
 
 def test_passes_and_setup_fit_the_step_budget():
-    assert STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS == 3600
     assert parse_config([*_REQUIRED, "--passes", "60", "--pass-interval", "60"]).passes == 60
     assert parse_config([*_REQUIRED, "--passes", "100", "--pass-interval", "0"]).passes == 100
     assert parse_config([*_REQUIRED, "--passes", "1", "--pass-interval", "3600"]).passes == 1
@@ -1205,6 +1203,52 @@ def test_seeding_without_registrations_still_counts_the_registry(monkeypatch):
     assert (counts["registered"], counts["eligible"], counts["ineligible"]) == (2, 2, 0)
 
 
+def test_seeding_time_includes_the_count_read_back(monkeypatch):
+    from server.knowledge.store import sources as store
+
+    plans = plan_sources(2, 2, 2)
+    _registry(monkeypatch, plans)
+    scan = store.all_active_sources
+
+    async def slow_scan(**kwargs):
+        await asyncio.sleep(0.2)
+        return await scan(**kwargs)
+
+    monkeypatch.setattr(store, "all_active_sources", slow_scan)
+    counts = asyncio.run(_SEED(_seeding(), {"org": "o", "collections": 2}, plans))
+    assert counts["seeding_seconds"] >= 0.2
+
+
+def test_seeding_builds_each_row_only_when_a_writer_takes_it(monkeypatch):
+    from server.knowledge.store import sources as store
+
+    plans = plan_sources(2, 2, 2)
+    _registry(monkeypatch, plans)
+    built: list[int] = []
+    real_rows = swc.seed_rows
+
+    def counted_rows(*args):
+        for row in real_rows(*args):
+            built.append(1)
+            yield row
+
+    at_first_write: list[int] = []
+    real_insert = store.insert_worker_registration
+
+    async def insert(row, **kwargs):
+        at_first_write.append(len(built))
+        await real_insert(row, **kwargs)
+
+    monkeypatch.setattr(swc, "seed_rows", counted_rows)
+    monkeypatch.setattr(store, "insert_worker_registration", insert)
+    counts = asyncio.run(
+        _SEED(_seeding("--registered", "40"), {"org": "o", "collections": 2}, plans)
+    )
+    assert counts["registered"] == 42 and len(built) == 40
+    # Each writer holds one row at a time, so no more than one per writer exists yet.
+    assert at_first_write[0] <= swc._SEED_CONCURRENCY
+
+
 def test_the_pass_records_its_source_scan_and_choice(monkeypatch):
     from server.knowledge.app import source_sync
     from server.knowledge.store import sources as store
@@ -1252,19 +1296,19 @@ def test_the_workflow_passes_registrations_and_the_setup_allowance_through_the_e
     assert "inputs." not in measure["run"]
 
 
-def test_a_setup_allowance_leaves_room_for_one_pass_bound():
-    room = STEP_BUDGET_SECONDS - swc.END_MARGIN_SECONDS - 180
-    assert room == 4260
-    swc.require_setup_room(room, 180)
-    with pytest.raises(swc.HarnessError, match="at most 4260 s"):
-        swc.require_setup_room(room + 1, 180)
-    with pytest.raises(swc.HarnessError, match="at most 3840 s"):
-        swc.require_setup_room(3900, 600)
+def test_a_setup_allowance_leaves_room_for_the_first_pass():
+    # The step, less its end margin, the first pass's start margin and one pass bound.
+    swc.require_setup_room(4230, 180)
+    with pytest.raises(swc.HarnessError, match="at most 4230 s"):
+        swc.require_setup_room(4231, 180)
+    with pytest.raises(swc.HarnessError, match="at most 3810 s"):
+        swc.require_setup_room(3811, 600)
 
 
 def test_setup_may_run_no_later_than_leaves_one_pass_bound():
     assert swc.setup_limit(900, deadline=5000, now=1000, max_pass_seconds=180) == 900
-    assert swc.setup_limit(900, deadline=1500, now=1000, max_pass_seconds=180) == 320
+    # 500 s to the deadline, less one 180 s pass bound and the 30 s start margin.
+    assert swc.setup_limit(900, deadline=1500, now=1000, max_pass_seconds=180) == 290
 
 
 def test_an_allowance_with_no_room_for_a_pass_is_a_harness_error(tmp_path, monkeypatch):
@@ -1287,7 +1331,7 @@ def test_an_allowance_with_no_room_for_a_pass_is_a_harness_error(tmp_path, monke
     assert ran == [] and validate_metrics(metrics) == []
     assert metrics["harness_errors"] == [
         "HarnessError: --setup-allowance 3900.0 s leaves no 600.0 s pass before the step ends;"
-        " at most 3840.0 s"
+        " at most 3810.0 s"
     ]
 
 
@@ -1321,8 +1365,9 @@ def test_setup_stops_where_the_step_leaves_one_pass_bound(tmp_path, monkeypatch)
     setup stops in time for one pass rather than running into the step's own limit."""
     _harness(tmp_path)
     config = parse_config(_paths(tmp_path))
-    # One second of setup and one 180 s pass bound are all the step holds.
-    monkeypatch.setattr(swc, "STEP_BUDGET_SECONDS", swc.END_MARGIN_SECONDS + 180 + 1.0)
+    # One second of setup, the start margin and one 180 s pass bound are all the step holds.
+    step = swc.END_MARGIN_SECONDS + swc.PASS_START_MARGIN_SECONDS + 180 + 1.0
+    monkeypatch.setattr(swc, "STEP_BUDGET_SECONDS", step)
 
     class _Clock:
         """Half a second passes between the run's start and setup's."""
@@ -1351,3 +1396,66 @@ def test_setup_stops_where_the_step_leaves_one_pass_bound(tmp_path, monkeypatch)
     [error] = metrics["harness_errors"]
     allowed = float(error.removeprefix("HarnessError: setup ran past its ").split()[0])
     assert 0 < allowed < 0.6
+
+
+def test_a_setup_at_its_cap_still_leaves_the_first_pass_room_to_start(tmp_path, monkeypatch):
+    """A setup that ends just inside the largest allowance the step takes, then the steps
+    before the first pass (the setup document, the sync hooks, the worker runtime and a slow
+    first stats read): the real pass loop still starts a pass."""
+    import contextlib
+
+    from server.knowledge.app import mcp_worker_runtime, source_sync
+    from server.settings import settings
+
+    config = parse_config([*_paths(tmp_path), "--passes", "1", "--pass-interval", "0"])
+    max_pass = 0.5
+    monkeypatch.setattr(swc, "END_MARGIN_SECONDS", 0.125)
+    monkeypatch.setattr(swc, "PASS_START_MARGIN_SECONDS", 0.375)
+    # Room for a 1 s allowance and nothing more.
+    monkeypatch.setattr(swc, "STEP_BUDGET_SECONDS", 0.125 + 0.375 + max_pass + 1.0)
+    monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", max_pass)
+    (tmp_path / "harness.json").write_text(
+        json.dumps(
+            {
+                "org": "o",
+                "collections": 1,
+                "faults_file": str(tmp_path / "faults.json"),
+                "routes_file": str(tmp_path / "routes.json"),
+                "stats_url": "http://127.0.0.1:9/stats",
+                "worker": {},
+            }
+        )
+    )
+
+    def environment(harness: dict) -> dict:
+        on = _copies_on(harness)
+        on["loom"]["knowledge_source_sync_max_pass_seconds"] = max_pass
+        return on
+
+    stats_reads: list[int] = []
+
+    async def stats(_client, _url):
+        stats_reads.append(1)
+        if len(stats_reads) == 1:
+            await asyncio.sleep(0.25)  # the read before the first pass is slow
+        return {"counts": {}, "duration_ms": {}}
+
+    async def sync(**_kwargs):
+        return SimpleNamespace(errors=[])
+
+    @contextlib.asynccontextmanager
+    async def runtime(_routes):
+        yield
+
+    swc.require_setup_room(1.0, max_pass)
+    with pytest.raises(swc.HarnessError):
+        swc.require_setup_room(1.01, max_pass)
+    monkeypatch.setattr(swc, "_environment", environment)
+    monkeypatch.setattr(swc, "run_setup", _stub_setup([], config.out))
+    monkeypatch.setattr(swc, "seed_registrations", _slow_seeding(0.9))
+    monkeypatch.setattr(swc, "_worker_stats", stats)
+    monkeypatch.setattr(source_sync, "run_sync", sync)
+    monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
+    metrics = asyncio.run(swc._run(dataclasses.replace(config, setup_allowance=1.0)))
+    assert metrics["harness_errors"] == []
+    assert metrics["run"]["stopped"] == "" and metrics["run"]["passes_run"] == 1

@@ -401,17 +401,17 @@ defaults shorten the stale window and the pass bound so a run reaches both withi
 limit. The measuring step has 75 minutes, of which `setup_allowance` (900 seconds by
 default) is kept for setup and seeding together, so the driver refuses a run whose passes
 times the time between passes plus `setup_allowance` exceeds 4,500 seconds, and one whose
-`setup_allowance` plus `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` exceeds 4,440 seconds
-(the step less a minute for the last write), so that setup leaves room for a pass: at most
-4,260 seconds at the least pass bound of 180. Setup that runs past its allowance, or past
-the time that leaves one pass bound, stops the run as a harness error. A pass that runs past
-`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is cancelled and recorded as timed out, and
-no pass starts when one more such bound would end past the step, less a minute for the
-last write; `run.stopped` reads `setup_time` or `step_time` when the run stopped early and
-`run.passes_run` how many passes ran. The workflow also sets
-`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the server's own
-sync is off, but a turn reads the setting to decide when a copy that keeps answering
-`unsupported` is retired.
+`setup_allowance` plus `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` exceeds 4,410 seconds
+(the step less a minute for the last write and 30 seconds for the first pass to start), so
+that setup leaves room for a pass: at most 4,230 seconds at the least pass bound of 180.
+Setup that runs past its allowance, or past the time that leaves that room, stops the run as
+a harness error. A pass that runs past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` is
+cancelled and recorded as timed out, and no pass starts when one more such bound would end
+past the step, less a minute for the last write; `run.stopped` reads `setup_time` or
+`step_time` when the run stopped early and `run.passes_run` how many passes ran. The
+workflow also sets `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` to 60, its least value: the
+server's own sync is off, but a turn reads the setting to decide when a copy that keeps
+answering `unsupported` is retired.
 
 The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
 with the server, fixture and ClickHouse logs. The driver writes the file before setup,
