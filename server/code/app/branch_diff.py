@@ -139,8 +139,8 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             input.path_prefix,
             manifests={ns: head_files, against: base_files},
             captures={
-                ns: _Captured(*head_capture),
-                against: _Captured(*base_capture),
+                ns: _Captured(head_capture[0], head_capture[1], tuple(read_paths)),
+                against: _Captured(base_capture[0], base_capture[1], tuple(read_paths)),
             },
         )
     )
@@ -256,14 +256,16 @@ def _holds_tree(
 
 
 class _Captured(NamedTuple):
-    """What a side's definition read was founded on: a digest of the live rows per path, and
-    every commit those rows name. The digest is read again after the reads, because a row
-    that moved in between is another commit's; the commits are asked of git against the
-    head, because a row that names a commit the head does not contain was another commit's
-    before the read began. Neither question is put to a clock."""
+    """What a side's definition read was founded on: a digest of the live rows per path (a
+    path with no row has none), the paths it asked about, and every commit those rows name.
+    The digest is read again after the reads, for every path asked about, because a row that
+    moved in between is another commit's; the commits are asked of git against the head,
+    because a row that names a commit the head does not contain was another commit's before
+    the read began. Neither question is put to a clock."""
 
     rows: dict[str, str]
     commits: tuple[str, ...]
+    paths: tuple[str, ...]
 
 
 async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
@@ -331,9 +333,12 @@ async def _settled(
         return False
     if captures:
         model = _chunk_model()
-        sides = [(n, held) for n, held in captures.items() if held.rows]
+        sides = [(n, held) for n, held in captures.items() if held.paths]
         fresh = await asyncio.gather(
-            *(repo.definition_capture(org, n, sorted(held.rows), model, _TIER) for n, held in sides)
+            *(
+                repo.definition_capture(org, n, sorted(held.paths), model, _TIER)
+                for n, held in sides
+            )
         )
         if any(
             digests != held.rows for (digests, _c), (_n, held) in zip(fresh, sides, strict=True)
@@ -586,7 +591,7 @@ async def _overlap_with(
         base.prefix,
         manifests={sibling: theirs},
         paths=set(wanted),
-        captures={sibling: _Captured(*capture)},
+        captures={sibling: _Captured(capture[0], capture[1], tuple(differing))},
     )
     return head, shared_changes(here, there), held
 

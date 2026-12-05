@@ -650,6 +650,40 @@ async def test_a_slower_clock_writer_that_changes_definitions_after_the_manifest
 
 
 @pytest.mark.asyncio
+async def test_a_path_with_no_rows_when_read_is_fenced_too(world, monkeypatch) -> None:
+    """`new.py` has no definition rows on TRUNK when the read captures them, so the capture
+    holds nothing for it. A previous-build worker writes its first definition there while
+    the read runs; the check after the read must look at the paths the read asked about,
+    not only the ones that held rows."""
+    fake, _ = world
+    trees = {
+        H[TRUNK]: {p: b for p, (b, _) in fake.files[TRUNK].items()},
+        H[FEATURE]: {p: b for p, (b, _) in fake.files[FEATURE].items()},
+    }
+
+    async def tree(org: str, ns: str, head: str, paths) -> dict[str, str] | None:
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.head_set_at[TRUNK] = fake.clock + 10
+    assert "new.py" not in fake.symbols[TRUNK]
+    original = fake.live_symbols_for_paths
+    wrote = False
+
+    async def paused(org, ns, paths, tier):
+        nonlocal wrote
+        if ns == TRUNK and not wrote:
+            wrote = True
+            fake.symbols[TRUNK]["new.py"] = [sym("new.py", "unpublished", 1, 4)]
+        return await original(org, ns, paths, tier)
+
+    fake.live_symbols_for_paths = paused
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.base.git_head == H[TRUNK] and not fake.state.get(TRUNK)
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
 async def test_a_row_that_names_a_commit_the_head_does_not_hold_is_fenced(
     world, monkeypatch
 ) -> None:
