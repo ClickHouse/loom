@@ -870,7 +870,6 @@ def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch
     """The fault switch reads stored copies from the turn's copy state: a copy `_write`
     stores, which `_keep` then records, is what `timed_turn` counts."""
     import hashlib
-    import time as clock
     from uuid import uuid4
 
     from server.knowledge.app import source_sync, source_sync_worker
@@ -899,7 +898,7 @@ def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch
     reading = WorkerReading(
         status="ok",
         request_id=uuid4(),
-        fetched_at=int(clock.time()),
+        fetched_at=int(time.time()),
         content_sha256=hashlib.sha256(text.encode()).hexdigest(),
         document=WorkerDocument(
             resource_id="doc:one",
@@ -924,8 +923,6 @@ def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch
 
 
 def test_a_worker_request_a_turn_makes_is_recorded_with_its_outcome(monkeypatch):
-    from datetime import UTC, datetime
-
     from server.knowledge.app import source_sync, source_sync_worker
     from server.knowledge.app.mcp_worker_read import WorkerReadRefused
     from server.knowledge.domain.mcp_identity import ResourceIdentity
