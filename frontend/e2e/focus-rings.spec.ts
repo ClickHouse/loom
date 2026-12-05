@@ -317,11 +317,13 @@ const ROUTE_TARGETS: Record<string, string[]> = {
   "/recall": [TAB],
   "/settings": [TAB],
   "/library": [ROW],
+  "/skills": [ROW],
   "/spaces": [ROW],
   "/profile": [ROW],
   "/runs": [ROW],
   "/tasks": [".tq-row", '[data-nav^="group:"]'],
   "/admin/health": [TAB],
+  "/admin/suites": [ROW],
   "/admin/activity": [TAB],
 };
 

@@ -8,6 +8,7 @@ export default {
     "runs",
     "tasks-and-decisions",
     "skills",
+    "regression-suites",
     "dashboard",
     "memory",
     "code-index",

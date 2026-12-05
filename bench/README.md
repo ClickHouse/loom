@@ -349,7 +349,8 @@ Latency, throughput and storage at scale.
   `source_worker_copies_fixture.py`, runs the bundled worker and two owned synthetic MCP
   upstreams in the worker's own environment. Free; it runs in the dispatched
   `MCP source worker copy capacity` workflow
-  ([running](../docs/benchmarks/running.md#source-worker-copy-capacity)).
+  ([running](../docs/benchmarks/running.md#source-worker-copy-capacity),
+  [results](../docs/benchmarks/results.md#source-worker-copies)).
 - **`ch_cost_by_op.py`** — ClickHouse cost per loom operation from
   `system.query_log`, joined through the `log_comment` tag every loom query
   carries (`"<op> <request_id>"` / `"worker.<name>"`).

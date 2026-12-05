@@ -11,7 +11,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import served_content_sha256
+from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -654,6 +654,73 @@ async def key_holds_established_fact(
         params={"org": org, "ns": namespace, "key": memory_key},
     )
     return int((row or {}).get("n") or 0) > 0
+
+
+async def pending_heads_by_keys(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Every pending proposal under `memory_keys`, of every identity of the namespace: the
+    key columns and the stored `content_sha256`, with no value. At most `cap + 1` rows, so
+    the caller can tell that the keys hold more than `cap`. Sequentially consistent, since
+    a decision is written from the answer; under Postgres, the authority's heads, which
+    are whole rows."""
+    keys = sorted({k for k in memory_keys if k})
+    if not keys:
+        return []
+    if pg.enabled():
+        heads = await pg_memory.live_key_heads(org, namespace, keys, scope=WHOLE_NAMESPACE)
+        rows = [h for h in heads if h.get("status") == "proposed"]
+    else:
+        ch = ch or _default_client()
+        rows = await ch.query_all(
+            f"""
+            SELECT {_LOCATE_COLUMNS}, content_sha256
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND memory_key IN {{keys:Array(String)}}
+              AND tombstoned_at IS NULL
+              AND status = 'proposed'
+            LIMIT {{cap:UInt32}}
+            {_SEQUENTIAL if read_your_writes_enabled() else ""}
+            """,
+            params={"org": org, "ns": namespace, "keys": keys, "cap": cap + 1},
+        )
+    for r in rows:
+        r["content_sha256"] = hash_text(r.get("content_sha256"))
+    return rows
+
+
+async def whole_rows(
+    org: str,
+    namespace: str,
+    heads: Sequence[dict[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, MemoryRow]:
+    """The whole row of each located head, by memory id, for a caller that writes a
+    version from it: read by its exact (memory_id, version) without FINAL, sequentially
+    consistent. A head that is whole already (the Postgres authority's) is not read
+    again."""
+    if not heads:
+        return {}
+    if all(_is_full_row(h) for h in heads):
+        return {str(h["memory_id"]): _hydrate(h) for h in heads}
+    ch = ch or _default_client()
+    fetched = await ch.query_all(
+        _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "pairs": [(str(h["memory_id"]), int(h["version"])) for h in heads],
+        },
+    )
+    return {str(r["memory_id"]): _hydrate(r) for r in fetched}
 
 
 async def actors_by_key(
@@ -1679,13 +1746,14 @@ async def live_revisions(
 ) -> list[dict[str, Any]]:
     """The live heads of the rows named by `memory_ids` or by full identity
     (agent, user_id, session_id, memory_key), with the identifiers a citation needs
-    (memory_id, version, content hash) and no content, inside the caller's read `scope`.
-    The hash is the one memory.get serves (`_served_hashes`), for a row whose value is at
-    most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's hash can be
-    guessed, and these reports are unaudited reads, so it is left out as memory.list
-    leaves it out. Under Postgres a row is cited only while it is its key's live head at
-    the version read, in the same redaction state, so a delete, a rewrite or a redaction
-    ClickHouse has not published is not cited."""
+    (memory_id, version, status, content hash) and no content, inside the caller's read
+    `scope`. The hash is the one memory.get serves (`_served_hashes`), for a row whose
+    value is at most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's
+    hash can be guessed, and these reports are unaudited reads, so it is left out as
+    memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
+    'size', or '' for a row that is hashed. Under Postgres a row is cited only while it
+    is its key's live head at the version read, in the same redaction state, so a delete,
+    a rewrite or a redaction ClickHouse has not published is not cited."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
@@ -1710,7 +1778,7 @@ async def live_revisions(
         f"""
         SELECT memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
-               agent, user_id, session_id, memory_type, source_class, updated_at
+               agent, user_id, session_id, memory_type, source_class, updated_at, status
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND ({" OR ".join(named)})
@@ -1723,19 +1791,23 @@ async def live_revisions(
     if heads is not None:
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
-    hashable = (
-        []
-        if hash_max_bytes <= 0
-        else [
-            r for r in rows if r["sensitivity"] != "high" and int(r["value_len"]) <= hash_max_bytes
-        ]
-    )
+    for r in rows:
+        r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
+    hashable = [r for r in rows if not r["hash_withheld"]]
     hashes = await _served_hashes(org, namespace, hashable, hash_max_bytes, ch, heads)
     for r in rows:
         r["memory_id"] = r.pop("id")
         del r["sensitivity"], r["value_len"], r["redacted"]
         r["content_sha256"] = hashes.get(_revision_key(r), "")
     return rows
+
+
+def _hash_withheld(r: dict[str, Any], hash_max_bytes: int) -> str:
+    """Why `live_revisions` reads no hash for the row: 'high' for a high-sensitivity
+    row, 'size' for a value over the bound (every value when the bound is 0), else ''."""
+    if r["sensitivity"] == "high":
+        return "high"
+    return "size" if hash_max_bytes <= 0 or int(r["value_len"]) > hash_max_bytes else ""
 
 
 def _row_key(r: dict[str, Any]) -> RowKey:

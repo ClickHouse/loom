@@ -39,6 +39,8 @@ NO_PROPOSALS = {
     "decided_7d": 0,
     "over_scan_cap": False,
     "unavailable": "",
+    # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
+    "with_opinion": 0,
 }
 NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": ""}
 NO_PRIMER = {
@@ -180,7 +182,13 @@ async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
 
     decided = await space.call(
         "memory.proposal_decide",
-        {"decision": "reject", "memory_keys": ["lesson-b"], "reason": "restates lesson-a"},
+        {
+            "decision": "reject",
+            "memory_keys": ["lesson-b"],
+            # A rejection names the text it rejects: `filed` is the write of lesson-b.
+            "approved_sha256": {"lesson-b": filed["content_sha256"]},
+            "reason": "restates lesson-a",
+        },
     )
     assert decided["decided"] == 1, decided
 
@@ -267,6 +275,8 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
     printed = capsys.readouterr()
     assert code == 0, printed.err
     assert printed.out.split("\n") == [
+        # The state leads: this namespace set no curator mode.
+        "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
         "flagged: 4",
         "  Reported harmful (3): door-code  no guarded write",
@@ -564,12 +574,19 @@ async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespa
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
     assert out == {
+        # No curator mode is set: no pass runs, none is due and none has run.
+        "mode": "off",
+        "state": "off",
+        "next_due_at": None,
+        "last_pass": None,
         "proposals": NO_PROPOSALS,
         "flagged": NO_FINDINGS,
         "stale": NO_FINDINGS,
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
+        # The opinions section has the shape of a list section, and is empty here.
+        "opinions": NO_FINDINGS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)

@@ -143,10 +143,12 @@ from server.memory.store.reads import (
     namespace_version,
     namespaces_of_id,
     overlay_usage_totals_many,
+    pending_heads_by_keys,
     served_key_rows,
     session_writers,
     statuses_by_ids,
     versions_above,
+    whole_rows,
 )
 from server.memory.store.records import (
     ActiveRecord,
@@ -298,6 +300,8 @@ __all__ = [
     "served_rows",
     "recovered_rows",
     "key_holds_established_fact",
+    "pending_heads_by_keys",
+    "whole_rows",
     "high_keys",
     "high_memory_ids",
     "identity_tally",

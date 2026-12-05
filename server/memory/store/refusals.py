@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC
+from functools import partial
 from typing import Any
 
 from server.core import lease_writes, pg
@@ -407,6 +408,60 @@ async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> 
         for key, inspected, erasure_only in _check_groups(rows):
             if await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only):
                 raise _refused()
+
+
+_Member = tuple[int, Any]
+
+
+async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
+    """The positions in `rows` of the rows the policy refuses, for a caller whose insert
+    the write fence refused whole. The fence names no row, so this asks the ledger as the
+    fence does: one probe per `(org, namespace, user_id)` group, then by halves inside a
+    refusing group, which costs about `2 * k * log2(n)` probes for `k` refused rows of
+    `n`. The answer only says which rows to leave out: the insert's own fence still
+    decides what is written."""
+    groups: dict[tuple[tuple[str, str, str], bool], list[_Member]] = {}
+    for at, row in enumerate(rows):
+        key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
+        retired = row.get("tombstoned_at") is not None
+        groups.setdefault((key, retired), []).append((at, refusals.inspect(served_row_value(row))))
+    refused: list[int] = []
+    async with AsyncExitStack() as stack:
+        conn = None
+        if pg.enabled():
+            conn = await stack.enter_async_context(pg.transaction())
+            await lock_postgres(conn, rows)
+        else:
+            stack.enter_context(sequential_reads())
+
+        async def refuses(
+            key: tuple[str, str, str], retired: bool, part: Sequence[_Member]
+        ) -> bool:
+            inspected = [value for _, value in part]
+            if conn is not None:
+                return await _matches_postgres(conn, key, inspected, erasure_only=retired)
+            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired)
+
+        for group, members in groups.items():
+            if await refuses(*group, members):
+                refused += await _refused_members(partial(refuses, *group), members)
+    return sorted(refused)
+
+
+async def _refused_members(
+    probe: Callable[[Sequence[_Member]], Awaitable[bool]], members: Sequence[_Member]
+) -> list[int]:
+    """The positions of the refused members of a set a probe refused. Each half is probed
+    in turn; a set whose first half is clean refuses in its second, which takes no probe:
+    the ledger only gains rows."""
+    if len(members) == 1:
+        return [members[0][0]]
+    half = len(members) // 2
+    first = await probe(members[:half])
+    found = await _refused_members(probe, members[:half]) if first else []
+    if not first or await probe(members[half:]):
+        found += await _refused_members(probe, members[half:])
+    return found
 
 
 async def record_clickhouse(

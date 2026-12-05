@@ -1474,12 +1474,15 @@ textarea[aria-invalid="true"]:focus-visible {
   }
   /* A row's checkbox under a coarse pointer is a 44 px target (WCAG 2.5.8), so a tap beside
      it selects the row instead of opening it. It reaches into Click UI's checkbox markup
-     (`[role="checkbox"]`): recheck it when Click UI is upgraded. */
+     (`[role="checkbox"]`): recheck it when Click UI is upgraded. `.row-check-cell` is the
+     Click UI Table cell that holds a row's checkbox. */
   @media (pointer: coarse) {
-    .list-row-leading [role="checkbox"] {
+    .list-row-leading [role="checkbox"],
+    .row-check-cell [role="checkbox"] {
       position: relative;
     }
-    .list-row-leading [role="checkbox"]::after {
+    .list-row-leading [role="checkbox"]::after,
+    .row-check-cell [role="checkbox"]::after {
       content: "";
       position: absolute;
       top: 50%;
@@ -1487,6 +1490,12 @@ textarea[aria-invalid="true"]:focus-visible {
       width: var(--spacing-hit);
       height: var(--spacing-hit);
       transform: translate(-50%, -50%);
+    }
+    /* Click UI's cell clips what leaves it, and under 769 px its card clips the cell: the
+       cell is as tall as the target, which reaches over the next cell's padding. */
+    .row-check-cell {
+      overflow: visible;
+      padding-block: calc((var(--spacing-hit) - var(--click-checkbox-size-all)) / 2);
     }
   }
 
@@ -1709,8 +1718,9 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 }
 
-/* A field of chips (a tracker source's repositories): Click UI's text field frame around
-   the chips and an input, since Click UI has no multi-value field. */
+/* A field of chips (a tracker source's repositories, a regression suite's memory keys and
+   key prefixes): Click UI's text field frame around the chips and an input, since Click UI
+   has no multi-value field. */
 @layer components {
   .chip-field {
     gap: var(--click-field-space-gap);

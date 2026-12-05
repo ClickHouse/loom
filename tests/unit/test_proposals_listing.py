@@ -17,6 +17,7 @@ from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
@@ -492,6 +493,53 @@ async def test_the_answer_is_unchanged_for_the_fixture_namespace(listing: Any) -
             "total": total,
             "policy": _POLICY.model_dump(mode="json"),
         }, name
+
+
+@needs_clickhouse
+async def test_order_oldest_lists_the_longest_waiting_first(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `order="oldest"` sorts the other way, or when the page or the scan cap
+    is cut from the newest end and then turned around."""
+    ch = LocalCH(*_SETUP)
+    out = await listing(ch, usage=True, order="oldest")
+    assert out.model_dump(mode="json") == {
+        "proposals": _EVERY[::-1],
+        "total": 4,
+        "policy": _POLICY.model_dump(mode="json"),
+    }
+    page = await listing(ch, usage=True, order="oldest", limit=2)
+    assert [p.memory_key for p in page.proposals] == ["lesson_long", "fact_tea"]
+    assert page.total == 4
+    # `only` drops rows before the page is cut, from the oldest end too.
+    ready = await listing(ch, usage=True, order="oldest", only="ready", limit=1)
+    assert [p.memory_key for p in ready.proposals] == ["fact_tea"]
+
+    # A queue past the scan cap: each order reads its own end of it.
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
+    capped = await listing(ch, usage=True, order="oldest")
+    assert [p.memory_key for p in capped.proposals] == ["lesson_long", "fact_tea"]
+    assert capped.total == 2
+    newest = await listing(ch, usage=True)
+    assert [p.memory_key for p in newest.proposals] == ["lesson_deploy", "lesson_secret"]
+
+
+async def test_count_only_ignores_order(listing: Any) -> None:
+    """Fails when a count sent with an `order` is refused, locates a row, or counts with
+    another statement than the same count without one."""
+    counted = []
+    for asked in ({}, {"order": "newest"}, {"order": "oldest"}):
+        ch = RecordingCH().on("SELECT count() AS n", [{"n": 7}])
+        out = await listing(ch, count_only=True, prefix="lesson_", **asked)
+        # One read of the table, the count: no row is located and none is sorted.
+        [count] = ch.statements("FROM loom.memory")
+        assert "ORDER BY" not in count.sql
+        counted.append((out.model_dump(mode="json"), count.sql, count.params))
+    assert counted[0][0]["total"] == 7 and counted[0][0]["proposals"] == []
+    assert counted[1] == counted[0] and counted[2] == counted[0]
+
+    with pytest.raises(ValidationError):
+        MemoryProposalsInput(org="o", namespace="n", order="key")
 
 
 @needs_clickhouse

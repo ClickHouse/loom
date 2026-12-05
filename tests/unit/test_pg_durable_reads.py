@@ -115,7 +115,9 @@ _CALLERS = {
     "server/memory/store/pg_batch.py": "a newer head copy is read again durably",
     "server/memory/store/pg_publish.py": "live decision writers are read durably",
     "server/memory/store/reads.py": "point reads to the caller; a read receipt sends the "
-    "served version and hash, never content, and may name a revision a failover loses",
+    "served version and hash, never content, and may name a revision a failover loses; "
+    "the pending heads of a proposal decision feed a write, which commits over the "
+    "versions read",
     "server/memory/store/records.py": "a retirement reads its writers durably; "
     "`live_writer_record` filters a request's read, which commits through `memory.set`",
     "server/memory/store/redaction.py": "decides a redaction, which commits",
@@ -367,6 +369,69 @@ def test_a_decision_read_for_a_request_waits_for_no_standby(
 
     asyncio.run(records.live_writer_record("o", "n", "k", ch=_CH()))  # type: ignore[arg-type]
     assert seen == [False]
+
+
+def test_the_pending_heads_of_a_decision_are_the_authoritys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres a decision picks among the authority's live heads of its keys that
+    are still proposed, whole as the authority holds them, so a proposal ClickHouse has
+    not published is decided and one it still shows as pending is not. Fails when the
+    read asks ClickHouse, or keeps a head of another status."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    asked: list[tuple[Any, ...]] = []
+
+    def head(memory_id: str, key: str, status: str, user: str) -> dict[str, Any]:
+        row = pg_memory.decode_row(
+            {
+                "memory_id": memory_id,
+                "org": "o",
+                "namespace": "n",
+                "agent": "a",
+                "user_id": user,
+                "session_id": "-",
+                "memory_key": key,
+                "memory_type": "semantic",
+                "value": "the text",
+                "status": status,
+                "version": 3,
+                "confidence": 0.5,
+                "pinned": 0,
+                "created_at": "2026-01-01T00:00:00",
+                "content_sha256": "ab" * 32,
+            }
+        )
+        return row
+
+    async def live_key_heads(org, namespace, keys, *, scope):  # type: ignore[no-untyped-def]
+        asked.append((org, namespace, list(keys), scope))
+        return [
+            head("m1", "k1", "proposed", "u1"),
+            head("m2", "k1", "proposed", "u2"),
+            head("m3", "k2", "rejected", "u1"),
+            head("m4", "k3", "active", "u1"),
+        ]
+
+    class _NoClickHouse:
+        async def query_all(self, *a: Any, **k: Any) -> list[Any]:
+            raise AssertionError("the authority answers, not ClickHouse")
+
+    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch: Any = _NoClickHouse()
+    heads = asyncio.run(reads.pending_heads_by_keys("o", "n", ["k2", "k1", "k1"], cap=10, ch=ch))
+    assert asked == [("o", "n", ["k1", "k2"], WHOLE_NAMESPACE)]
+    assert [(h["memory_id"], h["memory_key"], h["content_sha256"]) for h in heads] == [
+        ("m1", "k1", "ab" * 32),
+        ("m2", "k1", "ab" * 32),
+    ]
+    # The heads are whole, so the rows a decision writes from are not read a second time.
+    whole = asyncio.run(reads.whole_rows("o", "n", heads[:1], ch=ch))
+    assert [(mid, row.user_id, row.value, row.version) for mid, row in whole.items()] == [
+        ("m1", "u1", "the text", 3)
+    ]
 
 
 def test_a_retirement_gives_back_claims_a_standby_wait_left_no_lease(

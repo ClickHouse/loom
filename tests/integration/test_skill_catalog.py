@@ -1,11 +1,11 @@
 """`skill.list` and `skill.get` over HTTP and MCP, and `loom skill list | show` against a
 running server.
 
-The catalog holds the three skills the server image ships. These tests fail when a
-listing or a read differs from the files in this checkout, when a read that finds
-nothing answers anything but the one empty body, when a caller outside the namespace
-or a token bounded below it is served, or when the commands print anything but what
-the ops answer.
+The catalog holds the three skills the server image ships; the namespace these tests
+read under holds no skill of its own. They fail when a listing or a read differs from
+the files in this checkout, when a read that finds nothing answers anything but the one
+empty body, when a caller outside the namespace or a token bounded below it is served,
+or when the commands print anything but what the ops answer.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
 """
@@ -41,10 +41,24 @@ MISSING = {
     "description": "",
     "frontmatter": {},
     "notice": "",
+    "binding": {"namespace": "", "writable": False},
     "content": "",
     "files": [],
     "origin": {"source": {"repo": "", "path": "", "commit": ""}},
     "build_commit": "",
+    "revision": 0,
+    "content_sha256": "",
+    "state": "",
+    "revision_state": "",
+    "unserved_content": "",
+    "unserved_files": [],
+    "author": "",
+    "approved_by": "",
+    "published_at": None,
+    "contributors": [],
+    "open_draft": None,
+    "operations": [],
+    "history": [],
 }
 
 
@@ -86,6 +100,7 @@ def test_the_list_answers_the_three_built_in_skills(control_plane_url: str, view
         "skills": [],
         "total": 0,
         "next_cursor": "",
+        "namespaces_skipped": [],
     }
 
 
@@ -94,7 +109,7 @@ def test_a_query_a_count_and_a_page_agree_on_the_total(control_plane_url: str, v
     assert [s["name"] for s in matched["skills"]] == ["loom-code", "loom-memory"]
     assert matched["total"] == 2
     counted = _ok(control_plane_url, viewer, "skill.list", query="LOOM-", count_only=True)
-    assert counted == {"skills": [], "total": 2, "next_cursor": ""}
+    assert counted == {"skills": [], "total": 2, "next_cursor": "", "namespaces_skipped": []}
     first = _ok(control_plane_url, viewer, "skill.list", limit=2)
     assert [s["name"] for s in first["skills"]] == BUILTINS[:2] and first["total"] == 3
     rest = _ok(control_plane_url, viewer, "skill.list", limit=2, cursor=first["next_cursor"])

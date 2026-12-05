@@ -49,7 +49,7 @@ import { Unavailable } from "../components/ui";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import { parseSearchQuery, type SearchQuery, takePendingSearch, toggleQueryToken } from "../lib/memoriesSearch";
+import { parseSearchQuery, type SearchQuery, toggleQueryToken } from "../lib/memoriesSearch";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -225,12 +225,13 @@ function MemoryList() {
     if (typedNow.tags.some((t) => t.toLowerCase() === memoryTagFilter.toLowerCase())) return;
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
-  // A search another surface opened the page with (an assistant card's agent).
-  const navSeq = useStore((s) => s.navSeq);
+  // A search another surface opened the page with (an assistant card's agent) replaces it.
+  const pendingSearch = useStore((s) => s.pendingMemoriesSearch);
   useEffect(() => {
-    const pending = takePendingSearch();
-    if (pending !== null) applyQuery(pending);
-  }, [navSeq, applyQuery]);
+    if (pendingSearch === undefined) return;
+    useStore.setState({ pendingMemoriesSearch: undefined });
+    applyQuery(pendingSearch);
+  }, [pendingSearch, applyQuery]);
   // Typing waits for a pause.
   useEffect(() => {
     const t = setTimeout(() => setTyped((prev) => (sameFilter(prev, typedNow) ? prev : typedNow)), 250);

@@ -9,6 +9,7 @@ import dataclasses
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -338,7 +339,10 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
-    assert set(sync) == set(domain.SYNC_FIELDS) and sync["pending_extract"] == 1
+    # The three fields only a source assigned to a worker subject fills stay empty.
+    assigned_only = {"reason", "verified_at", "next_due_at"}
+    assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
+    assert not any(sync[field] for field in assigned_only)
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"
@@ -2092,18 +2096,72 @@ def test_an_update_asks_again_over_a_full_request_already_waiting(fake: _Store, 
     assert detail["full"] is True and detail["requested_at"] != waiting
 
 
+NOON = 1_767_268_800.0  # 2026-01-01T12:00:00Z
+
+
+def _request_clock(monkeypatch: pytest.MonkeyPatch, at: float) -> ManualClock:
+    """A manual clock under every request stamp."""
+    clock = ManualClock(t=at)
+    monkeypatch.setattr(app, "utc_now", lambda: datetime.fromtimestamp(clock(), UTC))
+    return clock
+
+
+def _asked(fake: _Store) -> str:
+    return str(json.loads(fake.states["design-decks"]["detail"])["requested_at"])
+
+
 def test_an_update_s_request_differs_from_one_made_in_the_same_second(
     fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = _request_clock(monkeypatch, NOON + 0.25)
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    same_second = app._now_iso()
-    fake.states["design-decks"] = {
-        "state_value": "",
-        "detail": json.dumps({"full": True, "requested_at": same_second}),
-    }
-    monkeypatch.setattr(app, "_now_iso", lambda: same_second)
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks", full=True)
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    same_second = _asked(fake)
+    clock.advance(0.5)
     asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
-    assert json.loads(fake.states["design-decks"]["detail"])["requested_at"] != same_second
+    assert _asked(fake) != same_second
+
+
+def test_a_request_made_again_in_the_same_second_is_a_new_request(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the end of a turn clears a request stamped in the second of the one
+    the turn read at its start: the files changed since its listing wait for the poll."""
+    from server.knowledge.app import source_sync
+
+    clock = _request_clock(monkeypatch, NOON + 0.25)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    read = dict(fake.states["design-decks"])  # what a turn starts from
+    clock.advance(0.5)
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    again = _asked(fake)
+    monkeypatch.setattr(source_sync, "store", fake)
+    src = fake.rows[(ORG, NS, "design-decks")]
+    asyncio.run(source_sync._write_state(src, read, source_sync.TurnResult()))
+    detail = json.loads(fake.states["design-decks"]["detail"])
+    assert detail["status"] == "ok" and detail["requested_at"] == again
+
+
+@pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
+def test_every_request_stamp_has_microseconds(
+    fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """Fails when a writer stamps a request to the second, or drops the fraction of a
+    whole second: such a stamp equals another made in that second."""
+    _request_clock(monkeypatch, NOON)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    if writer == "update":
+        asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    elif writer == "full_sync":
+        asyncio.run(app.request_full_sync(fake.rows[(ORG, NS, "design-decks")]))
+    else:
+        full = writer == "sync_now_full"
+        body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks", full=full)
+        asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert _asked(fake) == "2026-01-01T12:00:00.000000+00:00"
 
 
 @pytest.mark.parametrize(("kind", "most"), [("linear", 20), ("notion", 20), ("gdrive", 300)])
@@ -2961,3 +3019,86 @@ def test_shared_source_writer_is_refused_before_probe_or_registry_write(
     with acting_as(_auth(Role.WRITER)), pytest.raises(AuthInsufficientError):
         asyncio.run(app.handle_knowledge_source_add(_add()))
     assert fake.rows == {} and fake.probes == []
+
+
+MARK = (ORG, NS, "design-decks")
+
+
+def test_sync_now_and_update_mark_a_served_source_only(
+    fake: _Store, fleet: Any, request_markers: Any
+) -> None:
+    """Fails when a request for a source the request worker serves leaves no marker (it
+    then waits for the sync pass), or when one it does not serve leaves a marker that
+    every pass of the worker would read."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    asyncio.run(app.handle_knowledge_source_sync_now(body))  # asked again: one row
+    assert request_markers.writes == [(*MARK, True)]
+    request_markers.pending.clear()
+    asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    assert request_markers.writes == [(*MARK, True)] * 2
+    # `loom knowledge sync --full` runs the turns itself: its request leaves no marker.
+    request_markers.pending.clear()
+    src = fake.rows[MARK]
+    fake.states.pop("design-decks")
+    asyncio.run(app.request_full_sync(src))
+    assert _asked(fake) and len(request_markers.writes) == 2
+    state = fake.states["design-decks"]
+    for other in (
+        dataclasses.replace(src, access=domain.MIRRORED_ACCESS),
+        dataclasses.replace(src, credential_mode="connected", owner_subject="person"),
+        dataclasses.replace(src, credential_mode="crawl"),
+        dataclasses.replace(src, credential_mode="worker", worker_subject="sa:worker"),
+    ):
+        assert asyncio.run(app.start_soon(other, state)) == ""
+    fake.inactive.add((ORG, NS))
+    assert asyncio.run(app.start_soon(src, state)) == ""
+    fake.inactive.clear()
+    fake.erasures.append({"scope_type": "namespace", "scope_value": NS})
+    assert asyncio.run(app.start_soon(src, state)) == ""
+    fake.erasures.clear()
+    assert len(request_markers.writes) == 2
+    assert asyncio.run(app.start_soon(src, state)) and len(request_markers.writes) == 3
+
+
+@pytest.mark.parametrize("status", ["rate_limited", "credential_invalid", "failed"])
+def test_start_soon_writes_no_marker_after_a_turn_that_was_not_ok(
+    fake: _Store, request_markers: Any, status: str
+) -> None:
+    """Fails when asking again and again starts a turn each time on a source the
+    provider is refusing: more requests than polling sends it."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.states["design-decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": status, "last_synced_at": "2026-01-01T11:00:00+00:00"}),
+    }
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "" and _asked(fake)  # recorded, for the sync pass
+    assert request_markers.writes == []
+    asyncio.run(request_markers.write(ORG, NS, "sentinel", pending=False))
+    assert request_markers.writes == [(ORG, NS, "sentinel", False)]
+
+
+def test_sync_now_answers_when_the_turn_can_start(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer promises a start the gap forbids, or hides one that is due."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    clock = _request_clock(monkeypatch, NOON)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    # Never synced: now.
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:00:00+00:00"
+    synced = {"status": "ok", "last_synced_at": "2026-01-01T11:59:30+00:00"}
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps(synced)}
+    # 30 s after its last turn: the end of the gap.
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:01:30+00:00"
+    clock.advance(300)  # past the gap: now
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:05:00+00:00"
+    fake.rows[MARK] = dataclasses.replace(fake.rows[MARK], access=domain.MIRRORED_ACCESS)
+    assert asyncio.run(app.start_soon(fake.rows[MARK], fake.states["design-decks"])) == ""

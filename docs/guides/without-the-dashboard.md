@@ -70,47 +70,60 @@ are on `agent.account` and `agent.deployment`.
 
 ## Dashboard view → command and SDK call
 
-| Dashboard                         | `loom call`                                                                                                                    | SDK (`agent = loom.Agent(org, namespace, name)`)                                                                      |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| Memories: search, browse, edit    | `memory.search`, `memory.list`, `memory.set`, `memory.update_by_id`, `memory.delete`                                           | `agent.memory.search(...)`, `.list(...)`, `.set(...)`                                                                 |
-| Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                 | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                        |
-| Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                    | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                           |
-| Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                        | `agent.client.namespace.join(...)`                                                                                    |
-| Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                            | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                            |
-| Members and grants                | `grants.list`, `grants.create`, `grants.revoke`                                                                                | `agent.grants.*`                                                                                                      |
-| Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))              | `agent.client.namespace.worklist(...)`                                                                                |
-| Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                      | `agent.conflicts.list()`, `.resolve(...)`                                                                             |
-| Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                            | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                         |
-| Review queue (definitions)        | `memory.definitions.list`                                                                                                      | `agent.client.memory.definitions_list()`                                                                              |
-| Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`         | `agent.audit.list(...)`, `agent.profile.*`                                                                            |
-| Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                           | `agent.cost.summary(...)`                                                                                             |
-| Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                          | `agent.run.*`                                                                                                         |
-| Code index                        | `code.index_status`, `code.repo.add`, …                                                                                        | `agent.code.*`                                                                                                        |
-| Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                          | `agent.erasure.*`                                                                                                     |
-| Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                          | `agent.tasks.*`                                                                                                       |
-| Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                 | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                        |
-| Tracker sources                   | `tracker.source.add`, `tracker.source.list`, `tracker.item`, …                                                                 | `agent.tracker.*`                                                                                                     |
-| Graph (entities and facts)        | `facts.traverse`, `facts.*`                                                                                                    | `agent.facts.*`                                                                                                       |
-| Conversations and session briefs  | `conversation.*`, `session.brief_*`                                                                                            | `agent.conversations.*`, `agent.briefs.*`                                                                             |
-| Settings: tokens                  | `/v1/me/service_accounts`, `/v1/me/service_accounts.create`, `/v1/me/service_accounts.revoke`, `loom token create`             | `agent.account.tokens()`, `.create_token(...)`, `.revoke_token(name)`                                                 |
-| Default namespace                 | `/v1/me/set-default-namespace namespace=…`                                                                                     | `agent.account.set_default_namespace(...)`                                                                            |
-| Sharing summary                   | `/v1/me/sharing-summary`                                                                                                       | `agent.account.sharing_summary()`                                                                                     |
-| Admin: health                     | `/v1/health`, `ops.health`                                                                                                     | `agent.deployment.health()`                                                                                           |
-| Admin: background workers         | `/v1/admin/workers.status`                                                                                                     | `agent.deployment.workers_status()`                                                                                   |
-| Admin: models and providers       | `/v1/admin/models`, `/v1/admin/models/validate`, `/v1/admin/models` (POST), `/v1/admin/models/reset`, `/v1/admin/models/retry` | `agent.deployment.models()`, `.validate_models(...)`, `.save_models(...)`, `.reset_models(...)`, `.retry_models(...)` |
-| Admin: users, release a claim     | `admin.users`, `/v1/admin/claim_release`                                                                                       | `agent.client.admin.users()`, `agent.deployment.release_claim(...)`                                                   |
+| Dashboard                         | `loom call`                                                                                                                                          | SDK (`agent = loom.Agent(org, namespace, name)`)                                                                                        |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Memories: search, browse, edit    | `memory.search`, `memory.list`, `memory.set`, `memory.update_by_id`, `memory.delete`                                                                 | `agent.memory.search(...)`, `.list(...)`, `.set(...)`                                                                                   |
+| Knowledge: upload, read, download | `knowledge.add`, `knowledge.list`, `knowledge.search`, `/v1/knowledge.download?org=…&namespace=…&source_uri=…`                                       | `agent.knowledge.add(...)`, `.list()`, `.download(source_uri)`                                                                          |
+| Namespaces: create, settings      | `namespace.register`, `namespace.get`, `namespace.list_mine`, `policy.set`, `blacklist.add`                                                          | `agent.namespaces.*`, `agent.policy.*`, `agent.blacklist.*`                                                                             |
+| Join a namespace                  | `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                              | `agent.client.namespace.join(...)`                                                                                                      |
+| Approve join requests             | `grants.pending_for_me`, then `grants.approve namespace=… subject=… decision=approve` (or `reject`)                                                  | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                              |
+| Members and grants                | `grants.list`, `grants.create`, `grants.revoke`                                                                                                      | `agent.grants.*`                                                                                                                        |
+| Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship)) | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                       |
+| Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
+| Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
+| Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
+| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`                                                                                             | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                     |
+| Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules))          | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)` |
+| Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                               | `agent.audit.list(...)`, `agent.profile.*`                                                                                              |
+| Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                 | `agent.cost.summary(...)`                                                                                                               |
+| Runs                              | `run.list`, `run.get`, `run.reliance`                                                                                                                | `agent.run.*`                                                                                                                           |
+| Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                    | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                              |
+| Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                    | `agent.client.skill.save(...)`, `.delete(...)`                                                                                          |
+| Code index                        | `code.index_status`, `code.repo.add`, …                                                                                                              | `agent.code.*`                                                                                                                          |
+| Erasure, forgetting               | `erasure.request`, `erasure.status`, `erasure.list`, `erasure.export`, `memory.clear`                                                                | `agent.erasure.*`                                                                                                                       |
+| Tasks and inbox                   | `task.create`, `task.pull`, `task.updates`, `inbox.*`                                                                                                | `agent.tasks.*`                                                                                                                         |
+| Who can read a source's copies    | `loom knowledge source list`, `knowledge.source.list`, `knowledge.source.inspect` (the answer's `access_rule`)                                       | `agent.client.knowledge.source_list()`, `.source_inspect(...)`                                                                          |
+| Add a source to a collection      | `collection.list` (pick one you write), then `knowledge.source.add namespace=<it>` with `dry_run:=true`, then without                                | `agent.client.collection.list()`, `agent.client.knowledge.source_add(...)`                                                              |
+| Who can see a collection          | `grants.list namespace=<collection>`, then for each `parent` above it that `collection.list` names                                                   | `agent.client.grants.list(...)`                                                                                                         |
+| What sharing a collection opens   | `knowledge.source.list` on the collection (each source's `access_rule`), then `grants.list` on it                                                    | `agent.client.knowledge.source_list()`, `agent.grants.list()`                                                                           |
+| Tracker sources                   | `tracker.source.add`, `tracker.source.list`, `tracker.item`, …                                                                                       | `agent.tracker.*`                                                                                                                       |
+| Graph (entities and facts)        | `facts.traverse`, `facts.*`                                                                                                                          | `agent.facts.*`                                                                                                                         |
+| Conversations and session briefs  | `conversation.*`, `session.brief_*`                                                                                                                  | `agent.conversations.*`, `agent.briefs.*`                                                                                               |
+| Settings: tokens                  | `/v1/me/service_accounts`, `/v1/me/service_accounts.create`, `/v1/me/service_accounts.revoke`, `loom token create`                                   | `agent.account.tokens()`, `.create_token(...)`, `.revoke_token(name)`                                                                   |
+| Default namespace                 | `/v1/me/set-default-namespace namespace=…`                                                                                                           | `agent.account.set_default_namespace(...)`                                                                                              |
+| Sharing summary                   | `/v1/me/sharing-summary`                                                                                                                             | `agent.account.sharing_summary()`                                                                                                       |
+| Admin: health                     | `/v1/health`, `ops.health`                                                                                                                           | `agent.deployment.health()`                                                                                                             |
+| Admin: background workers         | `/v1/admin/workers.status`                                                                                                                           | `agent.deployment.workers_status()`                                                                                                     |
+| Admin: models and providers       | `/v1/admin/models`, `/v1/admin/models/validate`, `/v1/admin/models` (POST), `/v1/admin/models/reset`, `/v1/admin/models/retry`                       | `agent.deployment.models()`, `.validate_models(...)`, `.save_models(...)`, `.reset_models(...)`, `.retry_models(...)`                   |
+| Admin: users, release a claim     | `admin.users`, `/v1/admin/claim_release`                                                                                                             | `agent.client.admin.users()`, `agent.deployment.release_claim(...)`                                                                     |
 
 The same roles apply as in the dashboard. Approving a join needs admin on
 that namespace. The admin views need an org or platform admin.
 
+Give a shared credential only what the collection's least-privileged reader may read:
+everyone who can see the collection reads the copies it imports.
+
 ## What a namespace needs from a person
 
-`loom curator status` reports, for a namespace you administer, its proposal queue, the
-facts that need a second look, the startup budget its guide and pinned facts spend, and
-the facts to pin or unpin. The dashboard has no page for this report.
+`loom curator status` reports, for a namespace you administer, whether the curator's
+scheduled pass runs there, its proposal queue, the facts that need a second look, the
+startup budget its guide and pinned facts spend, and the facts to pin or unpin. The
+dashboard shows the same report on the **Review queue**'s **Curator** tab.
 
 ```console
 $ loom curator status --namespace support
+curator: ok, mode findings; the next pass is due 2027-01-16T07:59:00.000Z
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3, flagged 1, stale 1, pin 0, primer 1, unpin 1
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
 flagged: 1
   Reported harmful (4): refund-window  fix with memory.update_by_id
@@ -123,7 +136,14 @@ unpin: 1
 `loom curator status --namespace support --json` prints each write's arguments.
 ```
 
-It prints one line per section and one per finding: why the fact is listed, its key and
+The first line is the [state](../architecture/curator.md#whether-the-pass-runs): `off`,
+`deployment_off` (an operator has not turned the curator on for the deployment),
+`waiting` for the first pass, `overdue`, `failed` or `ok`, with the time the next pass
+is due. The second is the namespace's newest pass, when it has one: its run id, its
+start, how it ended and what it counted. Against a server on a build without the state,
+neither line is printed.
+
+Then it prints one line per section and one per finding: why the fact is listed, its key and
 the operation that fixes it. No fact's value is printed. `--json` prints the
 `curator.status` answer, where each finding's `apply.args` holds the arguments of its
 write. For a `flagged` or `stale` fact they are its `memory_id` and the content hash the
@@ -139,9 +159,14 @@ are. In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
-administer: `off`, or `findings`, under which the pass reports what `loom curator status`
-reports and calls no model. It reads the namespace, prints the row it would send and
-sends nothing until you add `--apply`:
+administer: `off`, `findings`, under which the pass reports what `loom curator status`
+reports and calls no model, or `assist`, under which it also asks a model whether each
+pending proposal fits the namespace's guide. In `assist` mode the curator sends content
+of this namespace to the deployment's model provider: the guide and the text of each
+pending proposal of its shared scope that is not marked `high`
+([a model's opinion on a proposal](../features/memory/writing.md#a-models-opinion-on-a-proposal)).
+The command reads the namespace, prints the row it would send and sends nothing until
+you add `--apply`:
 
 ```console
 $ loom curator mode --namespace support findings
@@ -161,3 +186,33 @@ The row is the namespace's stored owner and tags with the new mode, so every oth
 setting keeps its stored value. A person's own namespace takes only `off`, and a pass
 also needs the deployment's own switch
 ([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
+
+## Regression suites
+
+An administrator of a namespace keeps each of its
+[regression suites](../features/regression-suites.md) in a JSON file. Fetch the current
+revision into a file, edit it, and publish it:
+
+```console
+$ loom call knowledge.suites.list
+$ loom call knowledge.suites.get suite=finance | jq '{suite: "finance", expected_revision: .revision, memory_keys, memory_key_prefixes, cases}' > suite.json
+$ loom call knowledge.suites.publish --data @suite.json | jq -e '.conflict | not'
+```
+
+A publish that lost to a newer revision answers 200 with `conflict: true` and writes
+nothing, so a job checks the answer, as the last command does. In Python the calls are
+`await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
+`.suites_publish({...})`.
+
+An evaluation job records how the suite's cases went for one proposed content, and a
+reviewer reads the state of that content
+([record results](../features/regression-suites.md#record-results-from-a-runner)):
+
+```console
+$ loom call knowledge.suites.submit_results --data @results.json | jq -e '.state == "satisfied"'
+$ loom call knowledge.suites.results memory_key=billing/refund-window content_sha256=<hash>
+```
+
+An answered submit exits 0 whatever the state, so a job checks `.state`, as the first
+command does. In Python the calls are `.suites_submit_results({...})` and
+`.suites_results({...})`.

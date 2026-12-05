@@ -98,7 +98,8 @@ _WORKLIST_THEN_CATALOG = ["namespace.worklist", "insights.catalog"]
         ("What waits for a decision here?", ["namespace.worklist"]),
         ("Which proposals are pending review?", ["namespace.worklist"]),
         # A count of what waits reads the worklist first and keeps the catalog: the
-        # worklist counts conflicts and proposals, and other things wait too.
+        # worklist counts conflicts, proposals and stale verifications, and other things
+        # wait too.
         ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
         ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
         ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
@@ -181,6 +182,8 @@ def test_a_full_worklist_answer_fits_the_tool_result_bound() -> None:
                 last_served_at=served,
                 used_count=10**6,
                 harm_count=10**6,
+                verified_by="process:" + "v" * 64,
+                verified_at=served,
             )
             for k in KINDS
             for _ in range(limit)
@@ -1444,15 +1447,36 @@ def test_a_worklist_row_is_not_a_memory_citation():
     assert not evidence.verify("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
 
 
-def test_the_instructions_give_a_worklist_row_no_citation_form():
-    paragraph = next(
+# The most lines the worklist paragraph of the instructions holds: every answer pays for
+# each of them.
+_WORKLIST_PARAGRAPH_LINES = 6
+
+
+def _worklist_paragraph() -> str:
+    return next(
         p for p in service.current_definition().instructions.split("\n\n") if "worklist" in p
     )
+
+
+def test_the_instructions_give_a_worklist_row_no_citation_form():
+    paragraph = _worklist_paragraph()
     # An earlier paragraph asks for `[memory:<key>@v<version>]` wherever a result holds
     # a key and a version, which a worklist row does; the check refuses that citation.
     said = " ".join(paragraph.split())
     assert "A worklist row has no citation form: name it by key and version" in said
-    assert len(paragraph.splitlines()) <= 5
+    assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
+
+
+def test_the_worklist_paragraph_names_the_curator_tab():
+    paragraph = _worklist_paragraph()
+    # The worklist holds no curator finding: an admin's answer ends with where they are,
+    # in one fixed sentence that needs no read.
+    said = " ".join(paragraph.split())
+    assert said.endswith(
+        "For an admin, end with: Facts reported as harmful or out of date are on the "
+        "Review queue's Curator tab."
+    )
+    assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
 
 
 @pytest.mark.parametrize("cited", [False, True], ids=("plain words", "memory citations"))

@@ -1957,7 +1957,7 @@ def test_brief_for_an_anonymous_caller_is_about_the_top_writer(
     assert ledger
     for sql, p in ledger:
         assert "consumer NOT IN {inspectors:Array(String)}" in sql, sql
-        assert p["inspectors"] == ["loom-ui", "loom-assistant"]
+        assert p["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 # --- a public tracker namespace's brief -----------------------------
@@ -2204,7 +2204,7 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
     assert len(ch.sqls) == 2
     for sql, params in zip(ch.sqls, ch.params, strict=True):
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
-        assert params["inspectors"] == ["loom-ui", "loom-assistant"]
+        assert params["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
 
 
 def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(

@@ -191,6 +191,7 @@ class _World:
             worker=lambda worker: self.worker if worker == _WORKER else None,
             worker_approval=self._approval,
             fence_delivery=AsyncMock(),
+            owner_standing=connected_accounts.worker_owner_standing,
         )
         w = source_sync_worker
         monkeypatch.setattr(w, "current_directory", lambda: self.directory)
@@ -1027,7 +1028,7 @@ async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch
     copied = dataclasses.replace(native, source_id=str(uuid4()))
     turned: list[str] = []
 
-    async def one(src, state, run, result):
+    async def one(src, run, result):
         turned.append(src.source_id)
 
     monkeypatch.setattr(source_sync, "_sync_one", one)
@@ -1266,6 +1267,19 @@ async def test_copies_in_flight_at_once_never_spend_more_than_the_bound(world, m
     # Two copies hold the bound's two places while in flight: the others wait a pass.
     assert worker.started == ["doc:0", "doc:1"] and run.left == 0
     assert source_sync.TurnMark.PASS_BOUND in result.marks
+
+
+@pytest.mark.asyncio
+async def test_turns_running_at_once_never_spend_more_than_the_bound(world, monkeypatch) -> None:
+    # Two sources' turns share the mirrored phase's bound: each copy reserves its place as
+    # it asks, so the turns side by side send three copies between them, never more.
+    worker = _paced(world, monkeypatch, 3, ids=_MANY[:5])
+    started = time.monotonic()
+    run = source_sync.Pass(PassBudget(started, started + 60), 3)
+    results = [source_sync.TurnResult(mirror=_MIRROR) for _ in range(2)]
+    await asyncio.gather(*(source_sync_worker._sync_copies(world.src, {}, run, r) for r in results))
+    assert len(worker.started) == 3 and worker.most == 3 and run.left == 0
+    assert all(source_sync.TurnMark.PASS_BOUND in r.marks for r in results)
 
 
 @pytest.mark.asyncio

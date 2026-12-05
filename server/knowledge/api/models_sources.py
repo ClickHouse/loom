@@ -5,6 +5,7 @@ output carries a credential."""
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +14,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
@@ -50,19 +52,37 @@ class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
 
-    # When `knowledge.source.sync_now` asked for a pass the worker has not run yet,
-    # ISO UTC; '' = none waiting.
+    # When `knowledge.source.sync_now` or an update asked for a turn that has not
+    # finished yet, ISO UTC; '' = none waiting. The request worker starts the turn of a
+    # source shared with the whole namespace within a minute, the sync worker's next pass
+    # starts every other; the turn has finished once this is empty again.
     requested_at: str = ""
     # When the worker last finished a turn on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that turn ended: ok, failed, rate_limited or credential_invalid; '' = never run.
+    # How that turn ended: ok, failed, rate_limited or credential_invalid; for a source
+    # assigned to a worker subject ok, importing (the listing goes on in the next turn),
+    # failed (retried by itself), needs_reconnect or blocked (a person must act, then
+    # ask for a sync) or revoked (access was withdrawn at the provider: assign the
+    # source again); '' = never run.
     status: str = ""
+    # Why an assigned source's turn ended `blocked` (tool_not_allowed, server_off,
+    # mapping_changed) or `failed` (rate_limited, upstream_unavailable, timeout,
+    # protocol, internal); '' for another status and for every other source.
+    reason: str = ""
+    # When an assigned source's worker last completed a turn without an error, ISO UTC;
+    # '' = never, and for every other source.
+    verified_at: str = ""
+    # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
+    # person or is paused, and for every other source.
+    next_due_at: str = ""
     # Files the turn's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
     # Documents the turn wrote: new or changed files.
     changed: int = 0
-    # Documents the turn retired: files the source no longer has.
+    # Documents the turn retired: files the source no longer has; for a source assigned
+    # to a worker subject the copies its commits retired, and with revoked access every
+    # copy the source held.
     removed: int = 0
     # Files not ingested: the store gave no https link, no extractor serves their
     # format, the extractor or the source refused them, they are over
@@ -72,7 +92,10 @@ class KnowledgeSourceSync(BaseModel):
     # Why, as reason -> files: no_address (no https link), no_extractor, too_large,
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
-    # write_refused:<code>, write_failed:<error>.
+    # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
+    # subject too_large, failed, over_cap (the source is at its document limit) and
+    # over_budget (the model gateway refused the embedding call for the namespace's
+    # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -133,6 +156,34 @@ class KnowledgeSourceAccessRule(BaseModel):
     limits: list[str] = Field(default_factory=list)
 
 
+class KnowledgeSourceWorker(BaseModel):
+    """A source worker's registration: how it reads, and for its operators what it runs on.
+
+    Its owner with the writer role and a namespace administrator see the worker and
+    profile; that owner alone sees the account."""
+
+    # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
+    # interval.
+    mode: WorkerMode
+    # Seconds between refreshes of a `selected_refresh` registration; None for another
+    # mode.
+    interval_seconds: int | None = None
+    # How many resources the registration selected.
+    resource_count: int = 0
+    # The worker it runs on; None unless the caller is its owner with the writer role or a
+    # namespace administrator.
+    worker_id: UUID | None = None
+    # The worker profile's digest; '' unless the caller is its owner with the writer role
+    # or a namespace administrator.
+    profile_digest: str = ""
+    # The owner's account on that profile; None unless the caller is its owner with the
+    # writer role.
+    connection_id: UUID | None = None
+    # That account's generation as exact decimal text; '' unless the caller is its owner
+    # with the writer role.
+    connection_generation: str = ""
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
@@ -179,6 +230,11 @@ class KnowledgeSourceEntry(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # The documents an assigned source keeps, at most; 0 for every other source.
+    max_documents: int = 0
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -533,6 +589,11 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
+    # The documents an assigned source keeps, at most; 0 for every other source.
+    max_documents: int = 0
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -612,7 +673,12 @@ class KnowledgeSourceRemoveInput(BaseModel):
     the name. A worker source keeps its stored registration. A mirrored source, a
     worker source included, always queues retirement of its own copies, regardless of
     `delete_documents`, and answers no document count. A crawl source an offline restore
-    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies. A source
+    assigned to a worker subject is removed only by the subject that assigned it or by
+    a platform admin (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace
+    administrator included). Its copies always go: the call retires them for up to 20
+    seconds, answers how many are still live in `documents_pending`, and the retirement
+    worker retires the rest."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -621,7 +687,8 @@ class KnowledgeSourceRemoveInput(BaseModel):
     delete_documents: bool = Field(
         False,
         description=(
-            "Retire a namespace source's documents (default keep); implied for mirrored sources."
+            "Retire a namespace source's documents (default keep); implied for a mirrored "
+            "source and for one assigned to a worker subject."
         ),
     )
 
@@ -629,17 +696,24 @@ class KnowledgeSourceRemoveInput(BaseModel):
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents queued for retirement; always zero for a mirrored source (a worker
-    # source included) because its counts are withheld, and without `delete_documents`
-    # for a namespace source.
+    # Live documents still to be retired: a namespace source's with `delete_documents`
+    # (zero without it), and an assigned source's copies the call did not retire itself;
+    # always zero for a mirrored source because its counts are withheld. That includes a
+    # worker source in a mirror.
     documents_pending: int = 0
 
 
 class KnowledgeSourceSyncNowInput(BaseModel):
-    """Record a request to sync one document source in its sync state: the sync
-    worker starts its next pass with it. Nothing is fetched on the request. A
+    """Record a request to sync one document source in its sync state. Nothing is
+    fetched on the request. The request worker starts the turn of a source shared with
+    the whole namespace within a minute, once `knowledge_source_sync_request_gap_seconds`
+    have passed since its last turn (`starts_after`); the sync worker starts its next
+    pass with every other source, and with one whose last turn did not end ok. The turn
+    has finished once `sync.requested_at` is empty again. A
     namespace admin may, a connected source's owner with writer, and for a crawl source
-    only an admin who also holds the org-wide role."""
+    only an admin who also holds the org-wide role. A source assigned to a worker
+    subject takes the request from any writer of the namespace, one waiting at a time:
+    the worker's next claim starts the turn. A paused one answers SOURCE_NOT_FOUND."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -655,7 +729,14 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     # The source the request was recorded for.
     name: str
     # Whether this deployment runs the sync worker; false: the request waits until it does.
+    # Always true for a source assigned to a worker subject, which that subject syncs.
     enabled: bool = False
+    starts_after: str = Field(
+        "",
+        description="The earliest time the request worker starts this source's turn, ISO "
+        "UTC; empty when the request waits for the sync worker's next pass (a source that "
+        "is not shared with the whole namespace, or one whose last turn did not end ok).",
+    )
 
 
 class KnowledgeSourceAssignedItem(BaseModel):
@@ -674,8 +755,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     adds, and an item id is the host's opaque id, shown to every reader of the
     namespace. A call that changes nothing writes nothing. Only the subject that
     assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
-    subject, reader or connection is a remove and a new assignment under another name
-    (SOURCE_REPLACED), since a removed source keeps its name (SOURCE_WORKER_OWNED).
+    subject, reader or connection is a remove and a new assignment (SOURCE_REPLACED),
+    under another name or, once the removed source's copies are retired, the same one:
+    until then the name answers SOURCE_RETIRING.
     Refused while the agent has lent the namespace to another agent
     (SOURCE_WORKER_NAMESPACE_SHARED)."""
 

@@ -11,29 +11,79 @@ A grader also counts a tool the case's session has: a tool with no mock file is
 not available to the model
 (https://code.claude.com/docs/en/plugin-evals#mock-mcp-servers), and the mocks
 are the tools the plugin's connection lists.
+
+A memory case's graders agree with the memory skill's recipe for the case's
+task. The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`) is
+that recipe as ops: a grader that counts a write the recipe does not make fails
+a session that follows the skill.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
+from bench import skill_eval as se
 from scripts.codegen import plugin_eval_tools as gen
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import mcp_op
 
 EVALS = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin" / "evals"
 # How a session names a tool of the plugin's `loom` MCP server.
 _MCP_PREFIX = "mcp__plugin_loom_loom__"
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 _GRADERS = sorted(EVALS.rglob("graders/*.md"))
+_MEMORY_CASES = EVALS / "loom-memory"
+# The good agent's stream holds two of the three tasks and labels no op with its
+# task: an op that names the review batch's record schema or key space is that
+# case's, and every other op is the alert investigation's.
+_REVIEW_BATCH = re.compile(r"pr[-_]review")
 
 
 def _front_matter(path: Path) -> dict[str, Any]:
     found = _FRONT_MATTER.match(path.read_text(encoding="utf-8"))
     assert found, f"{path}: no front matter"
     return yaml.safe_load(found.group(1)) or {}
+
+
+def _session_tools() -> set[str]:
+    """The loom tools a case's session has: mocked, and listed by the plugin's connection."""
+    return set(gen.mocked_tools()) & {tool["name"] for tool in gen.listing()}
+
+
+def _good_agent_calls(case: str) -> list[tuple[str, dict[str, Any]]]:
+    """The good agent's ops for the case's task as the tool calls of a plugin
+    session: an op runs through its own tool where the session has that tool,
+    and through `loom_op {op, arguments}` where it does not."""
+    tools = _session_tools()
+    calls: list[tuple[str, dict[str, Any]]] = []
+    for op in se.load_replay(se.REPLAYS_DIR / "good_agent.jsonl"):
+        review_batch = _REVIEW_BATCH.search(json.dumps(op["body"]))
+        if case != ("pr_review_batch" if review_batch else "sre_alert_investigation"):
+            continue
+        tool = OPERATIONS_BY_NAME[op["op"]].mcp_tool_name
+        if tool in tools:
+            calls.append((_MCP_PREFIX + tool, op["body"]))
+        else:
+            routed = {"op": op["op"], "arguments": op["body"]}
+            calls.append((_MCP_PREFIX + mcp_op.LOOM_OP_TOOL_NAME, routed))
+    return calls
+
+
+def _counted(grader: dict[str, Any], calls: list[tuple[str, dict[str, Any]]]) -> int:
+    """The calls a `tool_used` grader counts: those to its tool whose JSON-encoded
+    input its `input_match` finds, and every call to the tool when it gives none."""
+    match = re.compile(grader.get("input_match", ""))
+    return sum(
+        1
+        for tool, tool_input in calls
+        if tool == grader["tool"] and match.search(json.dumps(tool_input))
+    )
 
 
 def _empty_range(grader: dict[str, Any]) -> str:
@@ -71,7 +121,7 @@ def test_every_tool_used_grader_counts_a_tool_the_cases_session_has() -> None:
     """Fails on a grader that counts a loom tool with no mock file, or one the
     plugin's connection does not list: no session of a case can call it, so a
     `min` above 0 is never met and an absence grader checks nothing."""
-    available = set(gen.mocked_tools()) & {tool["name"] for tool in gen.listing()}
+    available = _session_tools()
     counted = {
         path.relative_to(EVALS).as_posix(): str(grader["tool"])
         for path in _GRADERS
@@ -84,3 +134,29 @@ def test_every_tool_used_grader_counts_a_tool_the_cases_session_has() -> None:
         if tool.startswith("mcp__") and tool.removeprefix(_MCP_PREFIX) not in available
     }
     assert not unavailable, f"graders that count a tool no case's session has: {unavailable}"
+
+
+@pytest.mark.parametrize("case", sorted(path.name for path in _MEMORY_CASES.iterdir()))
+def test_the_good_agents_calls_pass_every_scored_grader_of_a_memory_case(case: str) -> None:
+    """Fails on a grader that counts a write the skill's recipe does not make for
+    the case's task, such as a `loom_memory_set` row per pull request where the
+    recipe writes a typed record per pull request through `loom_op`: a session
+    that follows the skill then fails the case. The stream holds no op of the
+    research note's task, so that case's graders read no call: an absence grader
+    passes, and a grader with a `min` above 0 fails until the stream holds the
+    task and `_good_agent_calls` gives that case its ops. The split at
+    `_REVIEW_BATCH` names the review batch alone and gives every other op to the
+    alert investigation, so it must name the research note's task too. A grader
+    with `arm: with-only` is not scored and is left out."""
+    calls = _good_agent_calls(case)
+    failed: list[str] = []
+    for path in sorted((_MEMORY_CASES / case / "graders").glob("*.md")):
+        grader = _front_matter(path)
+        if grader.get("type") != "tool_used" or grader.get("arm") == "with-only":
+            continue
+        low, high = grader.get("min", 1), grader.get("max")
+        count = _counted(grader, calls)
+        if count < low or (high is not None and count > high):
+            expected = f"{low}..{'∞' if high is None else high}"
+            failed.append(f"{path.stem}: {grader['tool']} called {count}x (expected {expected})")
+    assert not failed, f"{case}: the good agent's calls fail " + "; ".join(failed)

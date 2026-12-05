@@ -340,6 +340,7 @@ async def test_the_registered_row_serves_the_owners_live_read(setup) -> None:
         connection,
         AsyncMock(return_value=None),
         approval,
+        AsyncMock(side_effect=AssertionError("an owner's read needs no owner check")),
     )
     scope = await read.resolve()
     assert scope.source_id == result.source_id and scope.resource_id == "doc:two"
@@ -409,6 +410,62 @@ async def test_with_worker_copies_an_owner_only_stored_source_registers(
     assert config.interval_seconds == fields.get("interval_seconds")
     # Team access stays unserved.
     assert (await setup.preview(team_access=True, **fields)).status == "unavailable"
+
+
+_REALM = "c" * 64
+
+
+def _team_ready(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Team reads served, approved and provisioned, on an account that attests a realm."""
+    monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", True)
+    setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: True
+    setup.approval = WorkerApproval(7, LIVE, True, True)
+    setup.account = AccountState(9, True, _REALM)
+
+
+@pytest.mark.asyncio
+async def test_a_live_source_shared_with_the_team_registers_where_everything_allows_it(
+    setup, monkeypatch
+) -> None:
+    _team_ready(setup, monkeypatch)
+    previewed = await setup.preview(team_access=True)
+    assert previewed.status == "ok"
+    assert (previewed.reader_policy, previewed.stores_copy) == ("current_team_access", False)
+    assert "their own linked account" in previewed.disclosure
+    assert (await setup.register(previewed, team_access=True)).status == "ok"
+    config, _ = decode_worker_source(source_store._source(setup.inserted[0]))
+    assert (config.mode, config.reader_policy) == ("live", "current_team_access")
+    # The same owner-only preview stays owner-only, and carries no team sentence.
+    owner_only = await setup.preview()
+    assert owner_only.reader_policy == "owner_only"
+    assert "their own linked account" not in owner_only.disclosure
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gap", ["setting", "approval", "provision", "realm", "stored_mode"])
+async def test_a_team_source_is_unavailable_without_each_thing_it_needs(
+    setup, monkeypatch, gap
+) -> None:
+    _team_ready(setup, monkeypatch)
+    previewed = await setup.preview(team_access=True)
+    assert previewed.status == "ok"
+    fields: dict[str, Any] = {"team_access": True}
+    if gap == "setting":
+        monkeypatch.setattr(settings, "knowledge_source_worker_team_reads_enabled", False)
+    elif gap == "approval":
+        setup.approval = WorkerApproval(7, LIVE, False, True)
+    elif gap == "provision":
+        setup.routes.permits.side_effect = lambda worker, org, digest, mode, team: not team
+    elif gap == "realm":
+        setup.account = AccountState(9, True, None)
+    else:
+        # A team source keeps no copy, even where the deployment keeps worker copies.
+        monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+        setup.approval = WorkerApproval(7, LIVE | SNAPSHOT, True, True)
+        fields["mode"] = "snapshot"
+    assert (await setup.preview(**fields)).status == "unavailable"
+    assert (await setup.register(previewed, **fields)).status == "unavailable"
+    assert not setup.inserted
 
 
 @pytest.mark.parametrize(

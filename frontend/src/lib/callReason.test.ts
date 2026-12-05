@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { PAGE_OP_MIN_ROLE, ROLE_LOADING, callReason, codeMember, needsLine, roleGap } from "./callReason";
+import { OP_MIN_ROLE } from "./canCall";
 
 const row = (role: MyNamespaceEntry["role"], status: MyNamespaceEntry["status"] = "active"): MyNamespaceEntry => ({
   namespace: "team",
@@ -79,6 +80,22 @@ describe("callReason", () => {
     expect(callReason("memory.pin", read, token(["WRITER"], ["*", "team"]), "team")).toMatch(/^Needs writer/);
     expect(callReason("memory.unpin", read, token(["WRITER"], ["*"]), "team")).toMatch(/^Needs admin/);
   });
+
+  // Fails when the register asks a reader for more than the read needs, or offers a writer
+  // the assignment the server keeps for an admin.
+  it("lets a viewer read stewardship and tells a writer that assigning needs an admin", () => {
+    const who = token(["USER"], []);
+    const viewer = { role: "viewer" as const, loading: false, rows: [row("viewer")] };
+    const writer = { role: "writer" as const, loading: false, rows: [row("writer")] };
+    expect(callReason("stewardship.list", viewer, who, "team")).toBeNull();
+    expect(callReason("stewardship.get", viewer, who, "team")).toBeNull();
+    expect(callReason("stewardship.assign", writer, who, "team")).toBe(
+      "Needs admin on team. An admin of it can grant that.",
+    );
+    expect(
+      callReason("stewardship.assign", { role: "admin", loading: false, rows: [row("admin")] }, who, "team"),
+    ).toBeNull();
+  });
 });
 
 describe("needsLine", () => {
@@ -105,6 +122,39 @@ describe("needsLine", () => {
 });
 
 describe("PAGE_OP_MIN_ROLE", () => {
+  it("carries every op a view reads when it opens", () => {
+    for (const op of [
+      "memory.get",
+      "memory.bulk_get",
+      "memory.history",
+      "memory.related",
+      "memory.lineage",
+      "memory.provenance",
+      "memory.search_trace_log",
+      "conversation.threads",
+      "conversation.list",
+      "conversation.set_logging",
+      "namespace.get",
+      "namespace.taxonomy",
+      "knowledge.list",
+      "facts.list",
+      "run.list",
+      "run.get",
+      "grants.list",
+      "learnings.list",
+      "policy.decisions",
+      "consolidations.list",
+      "conflicts.allowlist_list",
+    ]) {
+      expect(PAGE_OP_MIN_ROLE, `${op} missing`).toHaveProperty(op);
+    }
+  });
+
+  // An op in both maps would have two roles to keep in step, and `callReason` reads this one.
+  it("holds no op that canCall.ts's table holds", () => {
+    expect(Object.keys(PAGE_OP_MIN_ROLE).filter((op) => op in OP_MIN_ROLE)).toEqual([]);
+  });
+
   // The page ops' roles, mirrored from the registry the transport gates on, as canCall.ts's are.
   const generated = new URL("../../../sdk/typescript/src/generated/ops.ts", import.meta.url).pathname;
 

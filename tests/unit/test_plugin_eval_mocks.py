@@ -1,24 +1,27 @@
-"""The plugin eval's fixed loom replies are valid answers of the tools they
-stand in for.
+"""The plugin eval's stand-in for the loom server answers as the server's tools
+do, from one state.
 
-`integrations/claude-code-plugin/evals/mocks/loom/<tool>.md` answers the
-eval agent in place of the loom MCP server. A mock that drifts from the wire
-contract (a renamed field, a field the output model no longer has) grades
-the skill against a server that does not exist. Each reply must therefore
-be:
+`integrations/claude-code-plugin/evals/mocks/loom/_server.md` answers every
+loom tool of a case's session in place of the loom MCP server. It is an agent
+mock that answers several tools
+(https://code.claude.com/docs/en/plugin-evals#mock-files): its body is the
+instructions the judge model answers from, and the judge model sees the
+session's earlier calls. A tool with a file of its own would be answered by
+that file, which reflects no earlier call: a session that reads back a row it
+wrote would get the reply of a row nobody wrote.
 
-- for a registry op: a valid instance of the op's output model, with no key
-  outside the model;
-- for a synthetic tool (`loom_search`): an object matching the `outputSchema`
-  its MCP descriptor declares: required keys present, declared types, no
-  undeclared key;
-- for `loom_op`: the content of `fixtures/<op>.json`, the file named for the
-  op of the call, held to the same rule as that op's own tool. `help` is the
-  tool's own catalog and has its shape.
+Instructions that drift from the wire contract (a renamed field, a field the
+output model no longer has) grade the skill against a server that does not
+exist. Each sample reply the body gives is therefore a valid instance of its
+op's output model, with no key outside the model at any depth. `help` is the
+catalog of `loom_op` and has its shape.
 
-`{{input.<field>}}` placeholders in a `<tool>.md`, which the eval runner
-fills from the call, are validated as strings. A fixture is served as
-written, so it holds none.
+The body has one format, which `_sections` reads: a section per tool or op,
+opened by a heading line that is `###` and the names in backticks, separated
+by a comma. A heading with two names is a tool and the op the registry gives
+that tool: the section answers the tool and `loom_op` with that op. Every
+fenced `json` block of a section is a sample reply. A search section gives the
+length of an excerpt as `first <n> characters`.
 """
 
 from __future__ import annotations
@@ -26,183 +29,383 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
+import yaml
 from pydantic import BaseModel, ValidationError
 
-from bench.skill_eval import parse_frontmatter
+from scripts.codegen import plugin_eval_tools as gen
+from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import Settings
 from server.transport import mcp_op
-from tests.unit.loom_op_marks import synthetic_descriptors
 
-MOCKS = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/evals/mocks/loom"
+EVALS = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/evals"
+MOCKS = EVALS / "mocks/loom"
+_SERVER = MOCKS / "_server.md"
 _OPS = {op.mcp_tool_name: op for op in ALL_OPERATIONS}
-_SYNTHETIC = {d["name"]: d.get("outputSchema") or {} for d in synthetic_descriptors("core")}
-_PLACEHOLDER = re.compile(r"\{\{\s*input\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}")
-# The body that answers a call with the file named for its `op`
-# (https://code.claude.com/docs/en/plugin-evals#mock-mcp-servers).
-_FIXTURE_INCLUDE = "{{file:fixtures/{input.op}.json}}"
-_JSON_TYPES: dict[str, type | tuple[type, ...]] = {
-    "object": dict,
-    "string": str,
-    "array": list,
-    "boolean": bool,
-    "integer": int,
-    "number": (int, float),
+# The loom tools a case's graders count or its skills call. The plugin's
+# connection lists others (`loom_code_*`), which no case uses.
+_TOOLS = {
+    "loom_memory_delete",
+    "loom_memory_get",
+    "loom_memory_set",
+    "loom_memory_update",
+    mcp_op.LOOM_OP_TOOL_NAME,
+    "loom_search",
 }
-_FILES = sorted(MOCKS.glob("*.md"))
-_FIXED = [p for p in _FILES if p.stem != mcp_op.LOOM_OP_TOOL_NAME]
-_FIXTURES = sorted((MOCKS / "fixtures").glob("*.json"))
+# The format of the body: a heading per tool or op, sample replies in `json` fences.
+_SECTION = re.compile(r"^### ((?:`[^`\n]+`(?:, )?)+)[ \t]*$", re.MULTILINE)
+_NAME = re.compile(r"`([^`\n]+)`")
+_SAMPLE = re.compile(r"^```json\n(.*?)\n```[ \t]*$", re.MULTILINE | re.DOTALL)
+_HELP = "help"
 _WORKING_MEMORY_WRITES = ("working_memory.set", "working_memory.append")
+_FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+# How a session names a tool of the plugin's `loom` MCP server.
+_MCP_PREFIX = "mcp__plugin_loom_loom__"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+# The characters of a memory hit's `content_excerpt` under each value of `bodies`
+# that a search defaults to.
+_EXCERPT_CHARS = {
+    "excerpt": Settings.model_fields["memory_search_excerpt_chars"].default,
+    "full": EXCERPT_LIMIT,
+}
 
 
-def _body(path: Path) -> tuple[str, str]:
-    meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-    return meta.get("type", ""), body.strip()
+def _front_matter(path: Path) -> dict[str, Any]:
+    found = _FRONT_MATTER.match(path.read_text(encoding="utf-8"))
+    return (yaml.safe_load(found.group(1)) or {}) if found else {}
 
 
-def _reply(path: Path) -> tuple[str, Any]:
-    kind, body = _body(path)
-    return kind, json.loads(_PLACEHOLDER.sub("placeholder", body))
+def _body() -> str:
+    return _FRONT_MATTER.sub("", _SERVER.read_text(encoding="utf-8"), count=1)
 
 
-def _fixture(name: str) -> Any:
-    return json.loads((MOCKS / "fixtures" / f"{name}.json").read_text(encoding="utf-8"))
+def _headings() -> list[tuple[list[str], list[Any]]]:
+    """Each section of the body: the names of its heading and its sample replies."""
+    parts = _SECTION.split(_body())
+    return [
+        (_NAME.findall(heading), [json.loads(sample) for sample in _SAMPLE.findall(text)])
+        for heading, text in zip(parts[1::2], parts[2::2], strict=True)
+    ]
+
+
+def _sections() -> dict[str, list[Any]]:
+    """Tool or op name → the sample replies of its section."""
+    names = [name for heading, _ in _headings() for name in heading]
+    assert len(names) == len(set(names)), f"a name with two sections: {sorted(names)}"
+    return {name: samples for heading, samples in _headings() for name in heading}
+
+
+def _text(name: str) -> str:
+    """The section headed by `name`, its line breaks read as spaces."""
+    parts = _SECTION.split(_body())
+    (text,) = [
+        text
+        for heading, text in zip(parts[1::2], parts[2::2], strict=True)
+        if name in _NAME.findall(heading)
+    ]
+    return " ".join(text.split())
+
+
+_SECTIONS = _sections()
+# A section of a tool and its op is validated once, under the op's name.
+_SAMPLES = [
+    pytest.param(heading[-1], sample, id=f"{heading[-1]}-{i}")
+    for heading, samples in _headings()
+    for i, sample in enumerate(samples)
+]
+
+
+def _model(name: str) -> type[BaseModel]:
+    """The output model of an op."""
+    return OPERATIONS_BY_NAME[name].output_model
 
 
 def _model_keys(model: type[BaseModel]) -> set[str]:
     return {f.alias or name for name, f in model.model_fields.items()} | set(model.model_fields)
 
 
+def _keys_outside(reply: Any, kept: Any, at: str = "") -> list[str]:
+    """The keys of `reply`, at any depth, that `kept` lacks at the same place."""
+    if isinstance(reply, dict) and isinstance(kept, dict):
+        return [
+            path
+            for key, value in reply.items()
+            for path in (
+                _keys_outside(value, kept[key], f"{at}{key}.") if key in kept else [at + key]
+            )
+        ]
+    if isinstance(reply, list) and isinstance(kept, list):
+        return [
+            path
+            for i, (item, kept_item) in enumerate(zip(reply, kept, strict=True))
+            for path in _keys_outside(item, kept_item, f"{at}{i}.")
+        ]
+    return []
+
+
 def _assert_instance(reply: Any, model: type[BaseModel], source: str) -> None:
+    """Validation drops a key its model does not have, at any depth: what it
+    keeps is the instance's dump, so a key of the reply missing there is one the
+    model lacks."""
     try:
-        model.model_validate(reply)
+        kept = model.model_validate(reply).model_dump()
     except ValidationError as e:
         pytest.fail(f"{source} is not a {model.__name__}: {e}")
-    extra = sorted(set(reply) - _model_keys(model))
+    extra = _keys_outside(reply, kept)
     assert not extra, f"{source}: keys {model.__name__} does not have: {extra}"
 
 
-def _schema_problems(value: Any, schema: dict[str, Any]) -> list[str]:
-    want = schema.get("type")
-    if want and not isinstance(value, _JSON_TYPES[want]):
-        return [f"expected {want}, got {type(value).__name__}"]
-    if not isinstance(value, dict):
-        return []
-    props = schema.get("properties") or {}
-    out = [f"missing required {k!r}" for k in schema.get("required", []) if k not in value]
-    out += [f"undeclared key {k!r}" for k in value if props and k not in props]
-    for k, sub in props.items():
-        if k in value:
-            out += [f"{k}: {p}" for p in _schema_problems(value[k], sub)]
-    return out
+def test_one_stand_in_answers_every_tool_of_a_cases_session() -> None:
+    """Fails when a tool has a reply file of its own, which the runner serves in
+    place of the stand-in: that reply reflects no earlier call, so a `memory.set`
+    receipt repeats one `memory_id` for every key and a read of a written key
+    answers `found: false`. Fails too when the stand-in leaves a tool out, which
+    the session then does not have, and on a fixture file, which nothing serves."""
+    assert sorted(path.name for path in MOCKS.glob("*.md")) == [_SERVER.name]
+    assert not (MOCKS / "fixtures").exists()
+    tools = _front_matter(_SERVER)["tools"]
+    assert sorted(tools) == sorted(_TOOLS), "the stand-in answers the six tools, each once"
+    saved = json.loads(gen.TARGET.path.read_text(encoding="utf-8"))["tools"]
+    assert {tool["name"] for tool in saved} == _TOOLS, f"run {gen.COMMAND}"
 
 
-def test_there_are_mocks_and_each_names_a_tool() -> None:
-    assert _FILES, f"no mocks under {MOCKS}"
-    unknown = [p.stem for p in _FILES if p.stem not in _OPS and p.stem not in _SYNTHETIC]
-    assert not unknown, f"mocks for tools the server does not expose: {unknown}"
+def test_the_stand_in_is_answered_from_instructions_that_keep_the_session_state() -> None:
+    """Fails when the stand-in is a fixed reply, which cannot answer a read from
+    the write before it. Fails too when it may end a run, which only the case
+    does, on a guard on the input, which is a load error for a mock of several
+    tools, and on a template in the body: the runner fills one in from a file or
+    from the call, so a reply would live outside the sections these tests read."""
+    meta = _front_matter(_SERVER)
+    assert meta["type"] == "agent"
+    assert meta["abort_when"].lower().startswith("never")
+    assert "expect" not in meta
+    assert "{{" not in _body(), "every reply is in the body, as written"
 
 
-@pytest.mark.parametrize("path", _FIXED, ids=[p.stem for p in _FIXED])
-def test_a_fixed_reply_is_a_valid_answer_of_its_tool(path: Path) -> None:
-    kind, reply = _reply(path)
-    assert kind == "fixed", f"{path.name}: only fixed replies are validated, got {kind!r}"
-    op = _OPS.get(path.stem)
-    if op is None:
-        problems = _schema_problems(reply, _SYNTHETIC[path.stem])
-        assert not problems, f"{path.name} vs {path.stem} outputSchema: {problems}"
-        return
-    _assert_instance(reply, op.output_model, path.name)
+def test_each_section_is_for_a_tool_or_an_op_and_gives_a_sample_reply() -> None:
+    """Fails on a section named for no tool and no op, on a tool paired with
+    another op than the one it runs, and on a section with no sample: the judge
+    model then invents the reply's fields."""
+    for heading, samples in _headings():
+        assert samples, f"{heading}: no sample reply"
+        if len(heading) == 1:
+            (name,) = heading
+            assert name == _HELP or name in OPERATIONS_BY_NAME, f"no op {name!r}"
+            continue
+        tool, op = heading
+        assert tool in _TOOLS, f"{tool!r} is not a tool of the stand-in"
+        assert _OPS[tool].name == op, f"{tool} runs {_OPS[tool].name}, not {op}"
 
 
-def test_loom_op_answers_with_the_fixture_named_for_the_op() -> None:
-    """Fails when `loom_op` answers every op with one reply: a write routed
-    through it then reads as a catalog, and the model takes it for a failure."""
-    kind, body = _body(MOCKS / f"{mcp_op.LOOM_OP_TOOL_NAME}.md")
-    assert kind == "fixed"
-    assert body == _FIXTURE_INCLUDE
-    assert _FIXTURES, f"no fixtures under {MOCKS / 'fixtures'}"
+def test_each_tool_of_the_stand_in_has_a_section() -> None:
+    """Fails when the stand-in lists a tool the body gives no reply for: the
+    judge model invents the reply. `loom_op` has a section per op instead."""
+    missing = sorted(_TOOLS - {mcp_op.LOOM_OP_TOOL_NAME} - set(_SECTIONS))
+    assert not missing, f"tools the body does not answer: {missing}"
 
 
-@pytest.mark.parametrize("path", _FIXTURES, ids=[p.stem for p in _FIXTURES])
-def test_a_fixture_is_a_valid_answer_of_the_op_it_is_named_for(path: Path) -> None:
-    """Fails on a fixture named for no op, one that drifted from the op's output
-    model, and one that holds a template: the file is served as written, so the
-    model would read the braces."""
-    text = path.read_text(encoding="utf-8")
-    assert "{{" not in text, f"{path.name}: a fixture is served as written"
-    reply = json.loads(text)
-    if path.stem == "help":
+@pytest.mark.parametrize(("name", "sample"), _SAMPLES)
+def test_a_sample_reply_is_a_valid_answer_of_its_op(name: str, sample: Any) -> None:
+    """Fails on a sample that drifted from the op's output model: a field the
+    model does not have, a required field left out, a value of another type. The
+    judge model answers with the sample's fields."""
+    if name == _HELP:
         want = mcp_op.catalog("task.list", toolset="coding")
-        assert set(reply) == set(want), f"{path.name}: not the catalog's keys"
+        assert set(sample) == set(want), "help: not the catalog's keys"
         rows = set(want["ops"][0]) | {"optional"}
-        for row in reply["ops"]:
-            assert row["op"] in OPERATIONS_BY_NAME, f"{path.name}: no op {row['op']!r}"
-            assert set(row) <= rows, f"{path.name}: {row['op']} has keys a catalog row lacks"
+        for row in sample["ops"]:
+            assert row["op"] in OPERATIONS_BY_NAME, f"help: no op {row['op']!r}"
+            assert set(row) <= rows, f"help: {row['op']} has keys a catalog row lacks"
         return
-    op = OPERATIONS_BY_NAME.get(path.stem)
-    assert op is not None, f"{path.name}: no registered op named {path.stem!r}"
-    _assert_instance(reply, op.output_model, path.name)
+    _assert_instance(sample, _model(name), f"{name} sample")
 
 
-def test_the_ops_the_graders_count_through_loom_op_have_a_fixture() -> None:
-    """Fails when an op a grader counts has no fixture: the call answers an
-    error where a plugin session reads the op's result."""
-    served = {path.stem for path in _FIXTURES}
-    assert {"help", *_WORKING_MEMORY_WRITES} <= served
+def test_a_key_outside_the_model_fails_the_sample_check_at_any_depth() -> None:
+    """Fails when the sample check reads the top level only. Validation drops a
+    key the model of a nested row does not have, so a field misnamed in an entry
+    of a list, or in an object under a key, would pass, and the judge model
+    would answer a name the server does not."""
+    (listing,) = _SECTIONS["memory.list"]
+    entry = {**listing["entries"][0], "version_txt": "2"}
+    with pytest.raises(AssertionError, match=r"entries\.0\.version_txt"):
+        _assert_instance({**listing, "entries": [entry]}, _model("memory.list"), "memory.list")
+    (conflict,) = [s for s in _SECTIONS["namespace.guide_set"] if s["current"]]
+    current = {**conflict["current"], "revison": 1}
+    with pytest.raises(AssertionError, match=r"current\.revison"):
+        _assert_instance(
+            {**conflict, "current": current}, _model("namespace.guide_set"), "namespace.guide_set"
+        )
 
 
-def test_each_op_the_help_reply_lists_has_a_fixture() -> None:
-    """Fails when the catalog names an op with no fixture: the model calls the op
-    the catalog gave it, reads an error where a plugin session reads the op's
-    result, and tries another op."""
-    listed = {row["op"] for row in _fixture("help")["ops"]}
+def test_a_search_sample_names_fields_the_memory_search_models_have() -> None:
+    """Fails on a search hit, or a key of the `memory` section, that the memory
+    search does not return. The unified search types each section as an object,
+    so its own model accepts any key there."""
+    search = _model("memory.search")
+    (hit,) = get_args(search.model_fields["results"].annotation)
+    for sample in _SECTIONS["loom_search"]:
+        assert set(sample) == {"memory", "knowledge", "profile", "conversations"}
+        memory = sample["memory"]
+        assert set(memory) <= _model_keys(search), "loom_search: keys of the memory section"
+        assert memory["abstain"] == (not memory["results"])
+        assert memory["candidates_total"] == len(memory["results"])
+        for row in memory["results"]:
+            assert set(row) <= _model_keys(hit), "loom_search: keys of a memory hit"
+    hits = sum(len(sample["memory"]["results"]) for sample in _SECTIONS["loom_search"])
+    assert hits, "no sample shows a hit, so the judge model invents its fields"
+
+
+@pytest.mark.parametrize("name", ["search.query", "memory.search"])
+def test_a_search_section_cuts_an_excerpt_where_its_op_does(name: str) -> None:
+    """Fails when a search section states another excerpt length than its op
+    serves a call that names no `bodies`. A session that reads more of a row in
+    a hit than the server gives has less reason to read the row itself."""
+    bodies = OPERATIONS_BY_NAME[name].input_model.model_fields["bodies"].default
+    assert f"first {_EXCERPT_CHARS[bodies]:,} characters" in _text(name)
+
+
+def test_a_memory_read_answers_a_written_row_and_a_missing_one() -> None:
+    """Fails when the read has one sample only: the judge model then answers
+    `found: false` after a set, which reads as a lost write, or a row nobody
+    wrote. Fails too when the written row's sample is not the row the set
+    sample wrote: the same row keeps its id, and the same content its hash."""
+    (written,) = _SECTIONS["loom_memory_set"]
+    samples = _SECTIONS["loom_memory_get"]
+    assert sorted(sample["found"] for sample in samples) == [False, True]
+    (found,) = [sample for sample in samples if sample["found"]]
+    assert found["value"], "a found row carries its value"
+    for key in ("memory_id", "version", "content_sha256"):
+        assert found[key] == written[key], f"the read sample's {key} is not the write's"
+
+
+def test_a_memory_write_sample_follows_the_row_before_it() -> None:
+    """Fails on an update sample that keeps the hash of the value before it or
+    takes another id, and on a version that does not follow the row's: the
+    judge model copies the pattern, and a session that reads one hash for two
+    values, or one id for two keys, treats its writes as lost."""
+    (written,) = _SECTIONS["loom_memory_set"]
+    updates = _SECTIONS["loom_memory_update"]
+    assert sorted(sample["updated"] for sample in updates) == [False, True]
+    for sample in updates:
+        if not sample["updated"]:
+            assert (sample["memory_id"], sample["new_version"]) == ("", 0)
+            assert sample["reason"] == "not_found"
+            continue
+        assert sample["memory_id"] == written["memory_id"]
+        assert sample["new_version"] == written["version"] + 1
+        assert sample["content_sha256"] != written["content_sha256"]
+    deletes = _SECTIONS["loom_memory_delete"]
+    assert sorted(sample["found"] for sample in deletes) == [False, True]
+    for sample in deletes:
+        assert sample["tombstoned"] == sample["found"]
+
+
+def test_each_content_hash_is_64_hex_characters() -> None:
+    """Fails on a hash of another length or alphabet: the judge model makes its
+    own to the sample's pattern, and a session sends it back as
+    `if_match_sha256`."""
+    hashes = [
+        (name, sample["content_sha256"])
+        for name, samples in _SECTIONS.items()
+        for sample in samples
+        if sample.get("content_sha256")
+    ]
+    assert hashes, "no sample carries a content hash"
+    wrong = sorted(name for name, value in hashes if not _SHA256.fullmatch(value))
+    assert not wrong, f"samples whose content_sha256 is not 64 hex characters: {wrong}"
+
+
+def test_each_op_and_tool_the_graders_count_has_a_section() -> None:
+    """Fails when a grader counts a tool, or an op through `loom_op`, that the
+    body does not answer: the judge model invents the reply where a plugin
+    session reads the op's result."""
+    tools: set[str] = set()
+    ops: set[str] = set()
+    for path in sorted(EVALS.rglob("graders/*.md")):
+        grader = _front_matter(path)
+        tool = str(grader.get("tool", ""))
+        if not tool.startswith(_MCP_PREFIX) or grader.get("min", 1) < 1:
+            continue
+        tools.add(tool.removeprefix(_MCP_PREFIX))
+        if tool == _MCP_PREFIX + mcp_op.LOOM_OP_TOOL_NAME:
+            match = re.compile(grader["input_match"])
+            ops |= {
+                name
+                for name in (_HELP, *OPERATIONS_BY_NAME)
+                if match.search(json.dumps({"op": name}))
+            }
+    assert "loom_memory_set" in tools and mcp_op.LOOM_OP_TOOL_NAME in tools
+    assert {_HELP, *_WORKING_MEMORY_WRITES} <= ops, "the graders no longer count these"
+    missing = sorted((tools - {mcp_op.LOOM_OP_TOOL_NAME} | ops) - set(_SECTIONS))
+    assert not missing, f"tools and ops a grader counts that the body does not answer: {missing}"
+
+
+def test_each_op_the_help_reply_lists_has_a_section() -> None:
+    """Fails when the catalog names an op the body does not answer: the model
+    calls the op the catalog gave it, reads an error where a plugin session reads
+    the op's result, and tries another op."""
+    (catalog,) = _SECTIONS[_HELP]
+    listed = {row["op"] for row in catalog["ops"]}
     assert listed, "the help reply lists no op"
-    missing = sorted(listed - {path.stem for path in _FIXTURES})
-    assert not missing, f"ops the help reply lists that answer no such fixture: {missing}"
+    missing = sorted(listed - set(_SECTIONS))
+    assert not missing, f"ops the help reply lists that the body does not answer: {missing}"
 
 
-def test_a_working_memory_read_has_no_fixture() -> None:
-    """Fails when a read of working memory gets a fixed reply: it cannot hold
-    what the call before it wrote, and `found: false` after a set reads as a
-    lost write."""
-    assert not (MOCKS / "fixtures" / "working_memory.get.json").exists()
+def test_each_knowledge_write_sample_carries_its_own_doc_id() -> None:
+    """Fails when two write samples share a `doc_id`: the server answers a new
+    id for every write, also of a `source_uri` written before, and the judge
+    model copies the samples' pattern. Fails too when the read sample's
+    `doc_id` is no write sample's: a read answers the id of the last write."""
+    writes = [
+        sample["doc_id"]
+        for name in ("knowledge.upsert", "knowledge.add")
+        for sample in _SECTIONS[name]
+    ]
+    assert len(set(writes)) == len(writes) > 1, "two knowledge write samples share a doc_id"
+    (found,) = [sample for sample in _SECTIONS["knowledge.get"] if sample["found"]]
+    assert found["doc_id"] in writes
+
+
+def test_a_working_memory_read_answers_a_written_block_and_a_missing_one() -> None:
+    """Fails when the read has one sample only: the judge model then answers
+    `found: false` after a set, which reads as a lost write, or a block nobody
+    wrote."""
+    samples = _SECTIONS["working_memory.get"]
+    assert sorted(sample["found"] for sample in samples) == [False, True]
+    for sample in samples:
+        length = len(sample["content"])
+        assert (length > 0) == sample["found"]
+        assert sample["fill_ratio"] == round(length / sample["char_limit"], 3)
 
 
 @pytest.mark.parametrize("name", _WORKING_MEMORY_WRITES)
-def test_a_working_memory_reply_names_the_default_block_and_a_stored_length(name: str) -> None:
+def test_a_working_memory_write_sample_states_a_stored_length(name: str) -> None:
     """Fails on a `value_length` of 0, which reads as nothing stored, and on a
-    block other than the op's default: a fixture cannot echo the caller's
-    `block_key`, and the README says which block the reply names."""
-    reply = _fixture(name)
-    default = OPERATIONS_BY_NAME[name].input_model.model_fields["block_key"].default
-    assert reply["block_key"] == default
-    assert 0 < reply["value_length"] <= reply["char_limit"]
-    assert reply["fill_ratio"] == round(reply["value_length"] / reply["char_limit"], 3)
+    `fill_ratio` the op would not compute from the sample's own numbers."""
+    for sample in _SECTIONS[name]:
+        assert 0 < sample["value_length"] <= sample["char_limit"]
+        assert sample["fill_ratio"] == round(sample["value_length"] / sample["char_limit"], 3)
 
 
 def test_no_reply_carries_an_id_or_a_hash_of_zeros() -> None:
     """Fails on an id or a hash that is a run of zeros in the reply to a write:
     the model reads it as a write the server did not keep."""
-    replies = {path.name: _reply(path)[1] for path in _FIXED}
-    replies |= {path.name: json.loads(path.read_text(encoding="utf-8")) for path in _FIXTURES}
-    assert replies["loom_memory_set.md"]["memory_id"] and replies["memory.pin.json"]["memory_id"]
+    replies = {
+        f"{name} sample {i}": sample
+        for name, samples in _SECTIONS.items()
+        for i, sample in enumerate(samples)
+    }
+    assert (
+        replies["loom_memory_set sample 0"]["memory_id"]
+        and replies["memory.pin sample 0"]["memory_id"]
+    )
     zeros = sorted(
         f"{name}: {key}"
         for name, reply in replies.items()
-        for key in ("memory_id", "doc_id", "content_sha256")
+        for key in ("memory_id", "doc_id", "content_sha256", "schema_id", "record_id")
         if "00000000" in str(reply.get(key, ""))
     )
     assert not zeros, f"replies that read as placeholders: {zeros}"
-
-
-def test_the_schema_check_refuses_an_undeclared_or_mistyped_key() -> None:
-    schema = _SYNTHETIC["loom_activate"]
-    assert _schema_problems({"primer": "p"}, schema) == []
-    assert _schema_problems({}, schema) == ["missing required 'primer'"]
-    assert _schema_problems({"primer": 1, "x": 0}, schema) == [
-        "undeclared key 'x'",
-        "primer: expected string, got int",
-    ]

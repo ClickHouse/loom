@@ -51,10 +51,27 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
-// The Definitions tab's read, which no other tab makes.
+// The Stewardship tab's read, which no other tab makes.
+vi.mock("../../api/stewardship", () => ({
+  listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
+  getStewardship: vi.fn(),
+  assignStewardship: vi.fn(),
+}));
+// The Definitions tab's reads, which no other tab makes.
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
+  listDefinitionDisputes: vi.fn(async () => ({
+    disputes: [],
+    compared: 2,
+    skipped: 0,
+    capped: false,
+    unread_names: [],
+  })),
 }));
+// The Curator tab's read, which no other tab makes.
+vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
+// A proposal's review reads its suite checks: no suite covers the key.
+vi.mock("../../api/suiteResults", () => ({ readSuiteResults: vi.fn(async () => ({ covered: false })) }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({
@@ -62,7 +79,9 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
   toast,
 }));
 import { hasAutoResolved } from "../../api/audit";
-import { listDefinitions } from "../../api/definitions";
+import { listStewardship } from "../../api/stewardship";
+import { curatorStatus } from "../../api/curator";
+import { listDefinitionDisputes, listDefinitions } from "../../api/definitions";
 import {
   countReview,
   getMemoryById,
@@ -457,38 +476,130 @@ describe("ReviewQueue", () => {
     expect(screen.getByRole("tab", { name: /Duplicates/ })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("shows Definitions to every role, read for an admin only", async () => {
+  // Fails when the page reads the register on mount, for another namespace, or for a role
+  // the server would refuse; or when the tab leaves its place before Curator.
+  it("the Stewardship tab reads only when opened", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
-    vi.mocked(listDefinitions).mockClear();
+    vi.mocked(listStewardship).mockClear();
     const user = userEvent.setup();
+    // An unknown role sees the tab and why it shows nothing, and nothing is read.
     seed("ns-a");
     render(<ReviewQueue />);
     await screen.findByText("value of city", {}, WAIT);
-    // An unknown role sees the tab and why it shows nothing.
-    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
     expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
-    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listStewardship).not.toHaveBeenCalled();
     cleanup();
     // The next visit asks for no tab: the pick above stays in the address otherwise.
     window.history.replaceState(null, "", QUEUE);
 
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // After Definitions, before Curator.
+    const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(tabs.slice(-3)).toEqual(["Definitions", "Stewardship", "Curator"]);
+    expect(listStewardship).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Stewardship/ }));
+    expect(await screen.findByText("No stewards yet", {}, WAIT)).toBeVisible();
+    expect(listStewardship).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // The tab is in the address, so a reload opens it.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
+  });
+
+  it("shows Definitions to every role, its list read for an admin and its differing names for a reader", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(listDefinitions).mockClear();
+    vi.mocked(listDefinitionDisputes).mockClear();
+    const none = "No name has definitions that differ, among 2 compared.";
+    const user = userEvent.setup();
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await screen.findByText("value of city", {}, WAIT);
+    // An unknown role sees the tab and, once, why it shows nothing.
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText("Your role on this namespace is still loading.", {}, WAIT)).toBeVisible();
+    expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    // A reader below admin reads the names that differ, and sees what the list needs.
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    await user.click(await screen.findByRole("tab", { name: /Definitions/ }, WAIT));
+    await screen.findByText("value of city", {}, WAIT);
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("tab", { name: /Definitions/ }));
+    expect(await screen.findByText(none, {}, WAIT)).toBeVisible();
     expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listDefinitionDisputes).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     expect(listDefinitions).not.toHaveBeenCalled();
     cleanup();
     window.history.replaceState(null, "", QUEUE);
+    vi.mocked(listDefinitionDisputes).mockClear();
 
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     // Read when the tab opens, not with the page.
     await screen.findByText("value of city", {}, WAIT);
     expect(listDefinitions).not.toHaveBeenCalled();
+    expect(listDefinitionDisputes).not.toHaveBeenCalled();
     await user.click(screen.getByRole("tab", { name: /Definitions/ }));
     expect(await screen.findByText("No shared definitions", {}, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText(none, {}, WAIT)).toBeVisible();
     expect(listDefinitions).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listDefinitions).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    expect(listDefinitionDisputes).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the Curator tab from its address", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(curatorStatus).mockClear();
+    vi.mocked(curatorStatus).mockResolvedValue({
+      proposals: { pending: 2, oldest_days: 3, filed_7d: 2, decided_7d: 0 },
+    });
+    onTestFinished(() => {
+      vi.mocked(curatorStatus).mockImplementation(async () => ({}));
+    });
+    window.history.replaceState(null, "", `${QUEUE}?tab=curator`);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    selected(/Curator/);
+    // The last tab of the row, after the tabs that hold decisions.
+    expect(screen.getAllByRole("tab").at(-1)).toHaveTextContent("Curator");
+    // Read when the tab opens, for the namespace on screen.
+    expect(await screen.findByRole("region", { name: "Proposals" }, WAIT)).toBeInTheDocument();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(curatorStatus).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
+    // Its proposals card leads to the Proposals tab.
+    await userEvent.click(screen.getByRole("button", { name: "Open Proposals" }));
+    await waitFor(() => selected(/Proposals/), WAIT);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("proposals");
+  });
+
+  it("shows Curator to every role, read for an admin only", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(curatorStatus).mockClear();
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Curator/ }, WAIT));
+    expect(await screen.findByText("Needs admin on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    cleanup();
+    // The next visit asks for no tab: the pick above stays in the address otherwise.
+    window.history.replaceState(null, "", QUEUE);
+
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    // Read when the tab opens, not with the page.
+    await screen.findByText("value of city", {}, WAIT);
+    expect(curatorStatus).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("tab", { name: /Curator/ }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1), WAIT);
   });
 
   it("offers no suggestion on a sensitive conflict", async () => {
@@ -1124,17 +1235,35 @@ describe("ReviewQueue", () => {
     "definition draft inspector exposes all content before promotion (%s)",
     async (source_kind) => {
       const body = "Count only completed orders. ".repeat(20) + "Do not count refunded orders.";
-      const evidence = {
-        ...(source_kind === "knowledge_gap"
-          ? { gap_id: "gap-orders" }
-          : { sql: "SELECT count() FROM orders WHERE status = ?" }),
-        tables: ["orders", "refunds"],
-        columns: ["orders.status", "orders.total", "refunds.order_id"],
-      };
+      // The stored shapes: a gap rests on its id; query history on the source's log record.
+      const gap = source_kind === "knowledge_gap";
+      const evidence = gap
+        ? { gap_id: "gap-orders" }
+        : {
+            sql: "SELECT count() FROM shop.orders WHERE status = ?",
+            lists_from: "query_log",
+            tables_capped: false,
+            columns_capped: true,
+            tables: ["shop.orders", "shop.refunds"],
+            columns: ["shop.orders.status", "shop.orders.total", "shop.refunds.order_id"],
+          };
       const value = { term: "Completed orders", aliases: ["Finished orders"], body, rests_on: evidence };
+      const rationale = `A model wrote the term, aliases and body. It did not write the evidence they rest on. ${
+        gap
+          ? ""
+          : "The SQL, tables and columns come from the source's query log, for the latest run of this query. A list is cut at its limit: the source read more than it names. "
+      }Requires admin review.`;
       vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
       vi.mocked(listLearnings).mockResolvedValue({
-        rows: [{ ...learning("definition/orders"), memory_type: "definition", source_kind, proposed_value: value }],
+        rows: [
+          {
+            ...learning("definition/orders"),
+            memory_type: "definition",
+            source_kind,
+            proposed_value: value,
+            rationale,
+          },
+        ],
       });
       vi.mocked(reviewLearning).mockClear();
       vi.mocked(reviewLearning).mockResolvedValue({
@@ -1149,6 +1278,10 @@ describe("ReviewQueue", () => {
       await user.click(await screen.findByRole("tab", { name: /Learnings/ }, WAIT));
       const expand = screen.getByRole("button", { name: "Review full definition" });
       expect(expand).toHaveAttribute("aria-expanded", "false");
+      // Who wrote what, and what made the draft, read on the collapsed row.
+      expect(screen.getByText(rationale)).toBeVisible();
+      expect(screen.getByText(gap ? "Drafted from a knowledge gap" : "Drafted from query history")).toBeVisible();
+      expect(screen.queryByText(source_kind)).toBeNull();
       await user.click(expand);
       expect(screen.getByRole("button", { name: "Hide full definition" })).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByText((_, element) => element?.textContent === JSON.stringify(value, null, 2))).toBeVisible();
