@@ -82,8 +82,10 @@ own state row is read where its turn reads it, under the mirror.
 
 A sync request's `requested_at` is stamped to the microsecond, with the fraction always
 written. A turn that completes clears the request it read at its start, compared by
-equality, so a request made again during the turn has another stamp and waits for the
-next turn.
+equality, so a request recorded during the turn has another stamp and waits for the
+next turn. A call that records none leaves the request the turn read, and the turn
+clears it: a `sync_now` without `full` or `loom knowledge sync --full` over a waiting
+full request, and a provider notification over any waiting request.
 
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
