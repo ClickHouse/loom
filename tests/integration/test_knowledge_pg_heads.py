@@ -333,6 +333,59 @@ async def test_a_delivery_its_request_left_is_published_by_the_worker(
     assert settled == 1
 
 
+async def test_unpublished_commit_is_seen(call: Any, pg_conn: Any, org: str, ns: str) -> None:
+    """`knowledge.citations.check` compares a quote with a commit ClickHouse does not
+    have yet: its identifier read and its text read both take the head."""
+    from server.core.hashing import canonical_document_text, sha256_text
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store import pg_documents
+
+    uri = "docs/unpublished.md"
+    text = "Only Postgres holds this sentence so far, and the check reads it there."
+    row = documents_repo.build_document_row(
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content=text,
+        version=time.time_ns(),
+        revision=1,
+    )
+    await pg_documents.commit(
+        [row],
+        over={},
+        targets={uri: pg_documents.DOCUMENT_ROW | pg_documents.RETIRE_OLDER},
+    )
+    # Leased a day ahead, so no delivery worker publishes the row under the check.
+    await pg_conn.execute(
+        "UPDATE loom.knowledge_deliveries SET lease_until = now() + interval '1 day' "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    try:
+        ref = {"key": uri, "version": 1}
+        out = await call(
+            "knowledge.citations.check",
+            {
+                "citations": [
+                    {"ref": ref, "quote": "Only Postgres holds this sentence"},
+                    {"ref": ref, "quote": "Only ClickHouse holds this sentence"},
+                    {"ref": {"key": uri, "version": 2}, "quote": "Only Postgres holds this"},
+                ]
+            },
+        )
+        assert await _ch_document(org, ns, uri) is None  # the head answered, not a publication
+    finally:
+        await pg_conn.execute(
+            "DELETE FROM loom.knowledge_deliveries WHERE org = $1 AND namespace = $2", org, ns
+        )
+    found, altered, other_revision = out["citations"]
+    assert found["verdict"] == "found"
+    assert found["text_sha256"] == sha256_text(canonical_document_text(text))
+    assert altered["verdict"] == "not_in_cited_revision"
+    assert (other_revision["verdict"], other_revision["reason"]) == ("unchecked", "superseded")
+
+
 async def test_a_namespace_erasure_leaves_no_knowledge_heads(
     call: Any, pg_conn: Any, org: str, ns: str
 ) -> None:

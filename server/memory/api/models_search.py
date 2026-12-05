@@ -145,8 +145,8 @@ class MemorySearchInput(BaseModel):
     # "why did it change" can be answered from the chain. `retrieval_work`
     # counts `superseded_served` when any were.
     include_superseded: bool = False
-    # `status='proposed'` rows (facts written for trial,
-    # accepted or rejected on graded run outcomes) are served only here, when
+    # `status='proposed'` rows (facts on trial; a human
+    # administrator accepts one, no policy does) are served only here, when
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
