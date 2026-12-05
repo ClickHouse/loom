@@ -254,14 +254,14 @@ Derive this namespace's calibration and persist it: the code-specific abstention
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or 0.05 under the abstain threshold when that is capped, whichever is lower. |
+| `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or 0.05 under the abstain threshold when that is capped. |
 | `abstain_threshold` | `float` | Cosine below which the search abstains: `noise_floor` plus 0.05, or the probes' 10th-percentile question-to-answer cosine when that is lower. |
 | `rerank_skip_above` | `float` | Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine: where `code.search`'s `retrieval_confidence` reads 1.0. |
 | `embedder_model` | `str` | The embedding model the probes ran against; the calibration applies to it. |
 | `positives` | `int` | Query/positive pairs the thresholds were derived from. |
 | `distractors` | `int` | Query/distractor pairs the thresholds were derived from. |
-| `probe_source` | `Literal['namespace', 'fixture'] \| None` | Where the probes came from: `namespace` (its own documented functions) or `fixture` (the fixed corpus); a reply from a build before the field leaves it absent, not `fixture`. |
-| `strata` | `int \| None` | Language-and-directory strata the namespace probes were drawn from; 0 for the fixture; a reply from a build before the field leaves it absent, not the fixture. |
+| `probe_source` | `Literal['namespace', 'fixture'] \| None` | Where the probes came from: `namespace` (its own documented functions) or `fixture` (the fixed corpus). |
+| `strata` | `int \| None` | Language-and-directory strata the namespace probes were drawn from; 0 for the fixture. |
 
 ## `code.callees`
 

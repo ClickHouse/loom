@@ -55,7 +55,6 @@ class _BoundedCH:
         if "FROM loom.code_symbols" in sql:
             return [{"symbol_id": s, "doc": d} for s, d in self.symbols[:limit]]
         if "symbol_ids[1] IN" in sql:
-            ids = params["ids"] if "ids" in params else [s for s, _ in self.symbols[:limit]]
             rows = [
                 {
                     "path": self.paths[s],
@@ -63,7 +62,7 @@ class _BoundedCH:
                     "symbol_id": s,
                     "draw": self.draw[s],
                 }
-                for s in ids
+                for s in params["ids"]
             ]
             return sorted(rows, key=lambda r: int(r["draw"]))[:limit]
         assert "context_text" in sql  # the pool read

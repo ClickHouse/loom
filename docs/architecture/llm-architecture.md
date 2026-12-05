@@ -179,8 +179,8 @@ vectors; question/fact and distractor pairs use query/document vectors. `code.ca
 explicitly uses query/document vectors for its query/code positives in both positive
 distributions, including the persisted conflict and duplicate gates. Its probes come from
 the namespace's documented functions (the doc comment's first paragraph as the query, the
-function without it as the positive, a function from another directory as the
-distractor), or from a fixed corpus for a namespace with fewer than 20 of them:
+function without it as the positive, a function from another directory or language as
+the distractor), or from a fixed corpus for a namespace with fewer than 20 of them:
 
 | Threshold     | Derived as                                 |
 | ------------- | ------------------------------------------ |

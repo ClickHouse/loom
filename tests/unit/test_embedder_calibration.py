@@ -11,6 +11,7 @@ and never skip.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import random
@@ -287,6 +288,30 @@ async def test_per_ns_probe_defaults_to_module_question_fact_corpus(monkeypatch)
     )
     assert r is not None
     assert r.question_fact_pairs_n == len(ec.QUESTION_FACT_PAIRS)
+
+
+async def test_probe_keeps_its_embedding_calls_bounded(monkeypatch) -> None:
+    # Each pair sends two calls; 200 pairs gathered at once would hold 400 open.
+    class Counting(_HashEmbedder):
+        now = peak = 0
+
+        async def embed(self, text: str) -> list[float]:
+            Counting.now += 1
+            Counting.peak = max(Counting.peak, Counting.now)
+            await asyncio.sleep(0)
+            Counting.now -= 1
+            return await super().embed(text)
+
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", Counting)
+    pairs = [(f"q{i}", f"d{i}") for i in range(200)]
+    r = await ec.calibrate_embedder(
+        paraphrase_pairs=pairs,
+        distractor_pairs=pairs,
+        question_fact_pairs=pairs,
+        paraphrase_pair_purpose="query_document",
+    )
+    assert r is not None
+    assert Counting.peak == 16
 
 
 async def test_probe_failure_returns_none(monkeypatch) -> None:

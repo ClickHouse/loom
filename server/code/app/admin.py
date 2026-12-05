@@ -19,7 +19,6 @@ from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError, ValidationError
 from server.core.paths import REPO_ROOT
-from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -78,16 +77,14 @@ def _fixture_probes() -> Probes:
 
 async def _namespace_probes(org: str, ns: str) -> Probes:
     """Probes sampled from the namespace's documented functions under the served
-    embedding model; empty when the embedder is unavailable, noted in `degraded` so the
-    reply names the fixed corpus rather than a namespace read that did not happen."""
+    embedding model. Raises `ValidationError` when the embedder cannot be built: the
+    fixed corpus would need it too."""
     from server.embedding.embedder import get_embedder
 
     try:
         model = str(get_embedder().model_name)
-    except Exception as e:  # noqa: BLE001 — no embedder: the probes come from the fixture
-        logger.info("code.calibrate: embedder unavailable (%s)", e)
-        degradations.partial("embedder", "calibration_probes_unread", e)
-        return Probes()
+    except Exception as e:  # any build failure means no probe can run
+        raise ValidationError(f"embedder unavailable: {e}") from e
     size = settings.code_calibrate_probes
     # Most doc comments pass the query filter; five candidates per probe keep a
     # namespace with a few documented strata from running dry.
@@ -107,14 +104,10 @@ def _bounded_by_answers(calibration: CalibrationResult) -> CalibrationResult:
     query-to-answer cosine, and the noise floor kept 0.05 under it. Units of one
     repository share its vocabulary, so an unrelated unit scores close to the right one
     and the distractors' 90th percentile alone would abstain on many right answers."""
-    abstain = min(calibration.abstain_threshold, calibration.question_fact_p10)
-    if abstain >= calibration.abstain_threshold:
+    p10 = calibration.question_fact_p10
+    if p10 >= calibration.abstain_threshold:
         return calibration
-    return replace(
-        calibration,
-        abstain_threshold=abstain,
-        noise_floor=min(calibration.noise_floor, abstain - 0.05),
-    )
+    return replace(calibration, abstain_threshold=p10, noise_floor=p10 - 0.05)
 
 
 async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutput:
