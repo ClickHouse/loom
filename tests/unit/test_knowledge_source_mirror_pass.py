@@ -209,10 +209,10 @@ def test_the_namespace_sources_keep_the_pass_s_own_budget_after_the_mirrors(
     deadlines: dict[str, float] = {}
     real = source_sync._sync_one
 
-    async def _seen(src: Any, state: Any, run: Any, result: Any) -> Any:
+    async def _seen(src: Any, run: Any, result: Any) -> Any:
         budgets[src.name] = run.budget
         deadlines[src.name] = source_sync._read_deadline(run)
-        return await real(src, state, run, result)
+        return await real(src, run, result)
 
     monkeypatch.setattr(source_sync, "_sync_one", _seen)
     whole = source_sync._budget()
@@ -327,9 +327,9 @@ def test_the_list_reads_get_half_of_what_is_left_of_the_mirrors_share(
     lists: list[PassBudget] = []
     real = source_sync._sync_one
 
-    async def _seen(src: Any, state: Any, run: Any, result: Any) -> Any:
+    async def _seen(src: Any, run: Any, result: Any) -> Any:
         legs.append(run.budget)
-        return await real(src, state, run, result)
+        return await real(src, run, result)
 
     class _Kept(PassBudget):
         def __init__(self, started: float, stop_after: float) -> None:
