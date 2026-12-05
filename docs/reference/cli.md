@@ -266,6 +266,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; the namespace is that subject's own, and every reader of it reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused` |
 | `loom knowledge source worker-profiles` | List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
 | `loom knowledge source worker-approve` | Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--mode`, `--revoke`, `--team-access`, `--expected-generation` |
+| `loom knowledge source worker-accounts` | List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
 | `loom knowledge source worker-enroll` | Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--connection-generation` |
 | `loom knowledge source worker-preview` | Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--selection-file` |
 | `loom knowledge source worker-register` | Register the worker source a preview showed (knowledge.source.worker_register; experimental, answered denied until the CLI declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--selection-file`, `--preview-file` |
@@ -381,7 +382,7 @@ python scripts/codegen/docs_reference.py
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
 | `loom curator` | Report what in a namespace needs a person, and set its curator mode (`loom curator --help`). |  |
-| `loom skill` | Check a skill folder against the server's package rules (`loom skill check --help`). |  |
+| `loom skill` | List and read the server's skills, and check a skill folder (`loom skill --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

@@ -567,6 +567,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.worker_accounts": ("sdk_method",),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
     "knowledge.source.worker_enroll": ("sdk_method",),
@@ -1108,6 +1109,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "skill.check": ("sdk_method",),
+    "skill.get": ("sdk_method",),
+    "skill.list": ("sdk_method",),
     "task.accept": (
         "sdk_method",
         "dashboard",

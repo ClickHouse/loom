@@ -1036,6 +1036,10 @@
               "body",
               "options"
             ],
+            "source_worker_accounts": [
+              "body",
+              "options"
+            ],
             "source_worker_approve": [
               "body",
               "options"
@@ -1797,6 +1801,14 @@
           "class": "SkillOps",
           "methods": {
             "check": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
               "body",
               "options"
             ]
