@@ -1,6 +1,6 @@
 """Operations a collection sets up source workers with: an administrator's profile list
 and approval, a member's link of their own worker account, and a writer's preview and
-registration of a live worker source on that account."""
+registration of a worker source on that account."""
 
 from server.knowledge.api.models_worker_setup import (
     WorkerApproveInput,

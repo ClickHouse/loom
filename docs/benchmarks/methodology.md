@@ -29,6 +29,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | `code_intel_qa.py`    | Row `type`: `symbol_def`, `callers`, `conceptual`, `hub`, `history`, `test_set`, `abstain_probe`; plus `lane` and `facets`.                                     |
 | `coding_agent_qa.py`  | Bug-fix landing, infra fix, refactor location, flaky test, perf leak, schema migration, multi-session causal, temporal, team convention.                        |
 | `op_planning.py`      | Each task's `class`: `instruction_type` × `structure`.                                                                                                          |
+| `pi_llm.py`           | `--kinds`: `current`, `current_2hop`, `asof`, `asof_2hop`. One fact or two, asked today or as of an earlier update's day; reported per update depth.            |
 
 ## Ground truth
 

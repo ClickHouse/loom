@@ -40,3 +40,8 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
     """The leading values of `values` that one parameter of at most `limit` bytes
     carries (all of them when they fit)."""
     return next(chunks(values, limit=limit), [])
+
+
+def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
+    """Whether one parameter of at most `limit` bytes carries all of `values`."""
+    return len(format_bind_value(list(values)).encode()) <= limit

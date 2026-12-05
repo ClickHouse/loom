@@ -1111,12 +1111,14 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`memory.proposals` lists or counts, each with and without its prefix and tags: the
-    handlers case fills `count_only`, which leaves the filtered listing undriven."""
+    """`memory.proposals` lists or counts, each with and without its prefix, tags and keys:
+    the handlers case fills `count_only`, which leaves the filtered listing undriven."""
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app.proposals_ops import handle_memory_proposals
 
-    filters: dict[str, Any] = {"prefix": "k", "tags": ["billing"]} if c["filters"] else {}
+    filters: dict[str, Any] = (
+        {"prefix": "k", "tags": ["billing"], "memory_keys": ["k1", "k2"]} if c["filters"] else {}
+    )
     await handle_memory_proposals(
         MemoryProposalsInput(org=ORG, namespace=NS, count_only=c["count_only"], **filters)
     )
