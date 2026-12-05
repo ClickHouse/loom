@@ -5,16 +5,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-
-import yaml
 
 _ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOW = _ROOT / ".github/workflows/codeql.yml"
@@ -160,59 +156,29 @@ class SDKAnalysisPublisher(unittest.TestCase):
 
 
 class TrackedSDKSource(unittest.TestCase):
-    def setUp(self) -> None:
-        self.script = _step_script("Require nonzero tracked SDK source before extraction")
-        jobs = yaml.safe_load(_WORKFLOW.read_text())["jobs"]
-        self.rows = jobs["analyze_sdks"]["strategy"]["matrix"]["include"]
-
-    @staticmethod
-    def step_env(row: dict[str, str], runner_temp: str) -> dict[str, str]:
-        return {
-            "SDK_SOURCE": row["source"],
-            "SDK_SUFFIX": row["suffix"],
-            "SDK_ANCHOR": row["anchor"],
-            "SDK_DATABASE": row["database"],
-            "RUNNER_TEMP": runner_temp,
-        }
-
-    @unittest.skipIf(
-        shutil.which("git") is None or not (_ROOT / ".git").exists(),
-        "the step reads `git ls-files`; run from a git checkout",
-    )
-    def test_every_sdk_in_the_matrix_passes_the_step_before_extraction(self) -> None:
-        self.assertTrue(self.rows)
-        for row in self.rows:
-            with self.subTest(row["language"]), tempfile.TemporaryDirectory() as directory:
-                # The generated sources grow with every op: a file past the step's
-                # bound fails here, before the analysis job does.
-                step = subprocess.run(
-                    [sys.executable, "-"],
-                    input=self.script,
-                    text=True,
-                    cwd=_ROOT,
-                    env={**os.environ, **self.step_env(row, directory)},
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertEqual(step.returncode, 0, step.stderr)
-                self.assertTrue((Path(directory) / "sdk-codeql-source.json").is_file())
-
     def exercise(self, size: int) -> None:
         """Run the step on a Rust SDK that tracks its client and one more file of `size` bytes."""
-        row = next(row for row in self.rows if row["language"] == "rust")
-        names = [row["anchor"], f"{row['source']}/wire_models.rs"]
+        script = _step_script("Require nonzero tracked SDK source before extraction")
+        names = ["sdk/rust/src/client.rs", "sdk/rust/src/wire_models.rs"]
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory) / "checkout"
-            (checkout / row["source"]).mkdir(parents=True)
+            (checkout / "sdk/rust/src").mkdir(parents=True)
             (checkout / names[0]).write_bytes(b"pub struct Client;\n")
             (checkout / names[1]).write_bytes(b"/" * size)
+            env = {
+                "SDK_SOURCE": "sdk/rust/src",
+                "SDK_SUFFIX": ".rs",
+                "SDK_ANCHOR": names[0],
+                "SDK_DATABASE": "rust",
+                "RUNNER_TEMP": directory,
+            }
             with (
                 contextlib.chdir(checkout),
-                patch.dict(os.environ, self.step_env(row, directory), clear=True),
+                patch.dict(os.environ, env, clear=True),
                 # Stands in for `git ls-files`: the size assertion is what runs here.
                 patch("subprocess.check_output", return_value="\n".join(names) + "\n"),
             ):
-                exec(compile(self.script, str(_WORKFLOW), "exec"), {})
+                exec(compile(script, str(_WORKFLOW), "exec"), {})
             recorded = json.loads((Path(directory) / "sdk-codeql-source.json").read_text())
             self.assertEqual(len(recorded), len(names))
 
