@@ -43,6 +43,7 @@ from typing import Any, Literal
 from server.auth.sharing import PERSONAL_ALIAS, is_collection
 from server.core.datetimes import as_aware_utc
 from server.core.naming import (
+    NAMESPACE_MAX_LEN,
     SSO_NAMESPACE_PREFIX,
     is_anonymous_user,
     is_reserved_name,
@@ -313,18 +314,19 @@ def _org_problem(org: str) -> str | None:
     return None
 
 
-def legacy_handle(handle: str, sso: bool) -> str:
-    """The handle to propose for an account in place of `handle`, which the target refuses:
-    `handle` with `-legacy` and without single sign-on's prefix, which a password account
-    may not take, or for a single sign-on account a name of the form single sign-on gives
-    a person, which its row needs to stay an account (`is_account`): 8 hex drawn from
-    `handle` added to it, or in place of its last part where the form takes no more, so a
-    refused proposal yields another."""
-    if not sso:
-        return f"{handle.removeprefix(SSO_NAMESPACE_PREFIX)}-legacy"
-    h = hashlib.sha256(handle.encode()).hexdigest()[:8]
-    added = f"{handle}-{h}"
-    return added if is_sso_namespace_name(added) else f"{handle.rsplit('-', 1)[0]}-{h}"
+def legacy_name(name: str, sso: bool = False) -> str:
+    """The name to propose in place of `name`, which the target refuses. For a single
+    sign-on account, one of the form single sign-on gives a person, which its row needs to
+    stay an account (`is_account`): 8 hex drawn from `name` added to it, or in place of
+    its last part where the form takes no more, so a refused proposal yields another.
+    Else `name` with `-legacy`, less single sign-on's prefix (which a password account
+    may not take) and any hyphen it would then start with, cut to fit a namespace name."""
+    if sso:
+        h = hashlib.sha256(name.encode()).hexdigest()[:8]
+        added = f"{name}-{h}"
+        return added if is_sso_namespace_name(added) else f"{name.rsplit('-', 1)[0]}-{h}"
+    base = name.removeprefix(SSO_NAMESPACE_PREFIX).lstrip("-")
+    return f"{base[: NAMESPACE_MAX_LEN - len('-legacy')]}-legacy" if base else "legacy"
 
 
 def _name_problem(name: str) -> str | None:
@@ -501,7 +503,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             f"subjects.{key}: {handle!r} is not a handle for this kind of account",
             key,
             "subjects",
-            {"claim": legacy_handle(name, sso)},
+            {"claim": legacy_name(name, sso)},
         )
         return
     if o.occupied(handle, name):
@@ -509,7 +511,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
             f"account {name!r}: the target already has namespace {handle!r}",
             key,
             "subjects",
-            {"claim": legacy_handle(handle, sso)},
+            {"claim": legacy_name(handle, sso)},
         )
         return
     if not o.claim_name(handle, name):
@@ -571,7 +573,7 @@ def _plan_namespace(o: _Org, name: str) -> None:
             f"namespace {target!r} has the form of a single sign-on account's name",
             key,
             "namespaces",
-            {"rename": f"{target.removeprefix(SSO_NAMESPACE_PREFIX)}-legacy"},
+            {"rename": legacy_name(target)},
         )
         return
     if o.occupied(target, name):
@@ -579,7 +581,7 @@ def _plan_namespace(o: _Org, name: str) -> None:
             f"the target already has namespace {target!r}",
             key,
             "namespaces",
-            {"rename": f"{target}-legacy"},
+            {"rename": legacy_name(target)},
         )
         return
     if o.claim_name(target, name):

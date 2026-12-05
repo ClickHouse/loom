@@ -755,22 +755,26 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
     by one of that form, a refused proposal yields another, and a handle of another form
     is refused with one proposed. A password account takes no handle of single sign-on's
     prefix, even one whose own name has it."""
-    from server.cli.instance_plan import legacy_handle
-    from server.core.naming import is_sso_namespace_name
+    from server.cli.instance_plan import legacy_name
+    from server.core.naming import is_sso_namespace_name, validate_namespace_name
 
     name = "u-alice-1a2b3c4d"
     for h in (name, f"{name}-2", f"u-{'a' * 40}-1a2b3c4d-deadbeef"):
-        assert is_sso_namespace_name(legacy_handle(h, True)), h
-    assert legacy_handle(legacy_handle(name, True), True) != legacy_handle(name, True)
-    assert legacy_handle("bob", False) == legacy_handle("u-bob", False) == "bob-legacy"
+        assert is_sso_namespace_name(legacy_name(h, True)), h
+    assert legacy_name(legacy_name(name, True), True) != legacy_name(name, True)
+    assert legacy_name("bob") == legacy_name("u-bob") == "bob-legacy"
+    # What is left of a name is a name: no leading hyphen, none past the length limit.
+    for left, proposed in (("u-", "legacy"), ("u--x", "x-legacy"), ("a" * 128, None)):
+        assert validate_namespace_name(legacy_name(left)) == (proposed or legacy_name(left))
+    assert len(legacy_name("a" * 128)) == 128
     rows = [{**_account("acme", name, "alice@x"), "password_hash": ""}]
     target = TargetOrg({name: {"kind": "memory"}}, frozenset())
     refused = _plan(rows, target=target, rules={"sso_same_issuer": True})
-    proposals = {"subjects": {f"acme/{name}": {"claim": legacy_handle(name, True)}}}
+    proposals = {"subjects": {f"acme/{name}": {"claim": legacy_name(name, True)}}}
     assert refused.proposals == proposals
     ok = _plan(rows, target=target, rules={"sso_same_issuer": True, **proposals})
     assert ok.problems == []
-    assert [(d.target, d.account) for d in ok.namespaces] == [(legacy_handle(name, True), "sso")]
+    assert [(d.target, d.account) for d in ok.namespaces] == [(legacy_name(name, True), "sso")]
     other = {"subjects": {f"acme/{name}": {"claim": f"{name}-legacy"}}}
     wrong = _plan(rows, target=target, rules={"sso_same_issuer": True, **other})
     assert wrong.problems == [
@@ -2660,7 +2664,7 @@ async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
         "subjects": {
             "acme/eve": {"claim": "eve-legacy"},
             "acme/fay": {"claim": "fay-legacy"},
-            "acme/u-gil-1a2b3c4d": {"claim": imp.legacy_handle("u-gil-1a2b3c4d", True)},
+            "acme/u-gil-1a2b3c4d": {"claim": imp.legacy_name("u-gil-1a2b3c4d", True)},
         },
     }
 
