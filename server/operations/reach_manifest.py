@@ -1133,6 +1133,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "skill.save": ("sdk_method",),
+    "stewardship.assign": ("sdk_method",),
+    "stewardship.get": ("sdk_method",),
+    "stewardship.list": ("sdk_method",),
     "task.accept": (
         "sdk_method",
         "dashboard",

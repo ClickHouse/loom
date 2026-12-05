@@ -1179,6 +1179,7 @@ jobs:
           tests/integration/test_memory_get.py
           tests/integration/test_served_reads.py
           tests/integration/test_read_receipts.py
+          tests/integration/test_stewardship.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py
