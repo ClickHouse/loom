@@ -638,4 +638,28 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |
 
+## `namespace.worklist`
+
+The live memories of one namespace that wait for a person's decision, by kind, the most served key first.
+
+`POST /v1/namespace.worklist` · MCP `loom_namespace_worklist` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
+| `limit` | `int` | `10` | At most this many items of each kind. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `computed_at` | `datetime` | When the reads started. |
+| `window_days` | `int` | The UTC days, today included, the served reads were counted over. |
+| `kinds` | `list[WorklistKind]` | One per kind, in a fixed order, present with a total of 0 when nothing waits. |
+| `items` | `list[WorklistItem]` | The listed rows: kinds in the order of `kinds`; inside a kind the most served key first, then the oldest write. |
+| `served_recorded` | `bool` | False when the namespace recorded no served read in the window: every count is 0 and the order is by last write. |
+| `served_covers` | `str` | What the served count holds and what it leaves out. |
+
 <!-- prettier-ignore-end -->
