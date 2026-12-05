@@ -6418,6 +6418,60 @@ type KnowledgeSuitesPublishOutput struct {
 	Revision    int64              `json:"revision"`
 }
 
+// KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
+type KnowledgeSuitesResultsInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	MemoryKey     string `json:"memory_key"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+
+// KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
+type KnowledgeSuitesResultsOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Covered       bool               `json:"covered"`
+	Suite         *string            `json:"suite,omitempty"`
+	Revision      *int64             `json:"revision,omitempty"`
+	State         *string            `json:"state,omitempty"`
+	Passed        *int64             `json:"passed,omitempty"`
+	Failed        *int64             `json:"failed,omitempty"`
+	Unavailable   *int64             `json:"unavailable,omitempty"`
+	Runner        *string            `json:"runner,omitempty"`
+	Config        *map[string]string `json:"config,omitempty"`
+	RecordedAt    Optional[string]   `json:"recorded_at,omitempty"`
+	Earlier       *int64             `json:"earlier,omitempty"`
+	EarlierFailed *int64             `json:"earlier_failed,omitempty"`
+	Cases         *[]SuiteCaseResult `json:"cases,omitempty"`
+	Kinds         *map[string]int64  `json:"kinds,omitempty"`
+}
+
+// KnowledgeSuitesSubmitResultsInput is the request to knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsInput struct {
+	Org           string             `json:"org"`
+	Namespace     string             `json:"namespace"`
+	Suite         string             `json:"suite"`
+	Revision      int64              `json:"revision"`
+	MemoryKey     string             `json:"memory_key"`
+	ContentSHA256 string             `json:"content_sha256"`
+	Outcomes      []SuiteCaseOutcome `json:"outcomes"`
+	Config        map[string]string  `json:"config"`
+}
+
+// KnowledgeSuitesSubmitResultsOutput is the response from knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	State       string             `json:"state"`
+	Passed      int64              `json:"passed"`
+	Failed      int64              `json:"failed"`
+	Unavailable int64              `json:"unavailable"`
+}
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput struct {
 	Org            string          `json:"org"`
@@ -12876,6 +12930,22 @@ type SuiteCase struct {
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
 }
 
+// SuiteCaseOutcome is a model used by Loom operations.
+type SuiteCaseOutcome struct {
+	CaseID    string           `json:"case_id"`
+	Candidate string           `json:"candidate"`
+	Baseline  Optional[string] `json:"baseline,omitempty"`
+}
+
+// SuiteCaseResult is a model used by Loom operations.
+type SuiteCaseResult struct {
+	CaseID    string `json:"case_id"`
+	Kind      string `json:"kind"`
+	Baseline  string `json:"baseline"`
+	Candidate string `json:"candidate"`
+	Change    string `json:"change"`
+}
+
 // SuiteHead is a model used by Loom operations.
 type SuiteHead struct {
 	Suite             string           `json:"suite"`
@@ -14336,21 +14406,23 @@ type WorkingMemorySetOutput = WorkingMemoryMutationOutput
 
 // WorklistItem is a model used by Loom operations.
 type WorklistItem struct {
-	Kind         string  `json:"kind"`
-	MemoryKey    string  `json:"memory_key"`
-	MemoryID     string  `json:"memory_id"`
-	Version      int64   `json:"version"`
-	Agent        string  `json:"agent"`
-	UserID       string  `json:"user_id"`
-	SessionID    string  `json:"session_id"`
-	SourceClass  string  `json:"source_class"`
-	Sensitivity  string  `json:"sensitivity"`
-	UpdatedAt    string  `json:"updated_at"`
-	ServedCount  int64   `json:"served_count"`
-	ServedAgents int64   `json:"served_agents"`
-	LastServedAt *string `json:"last_served_at"`
-	UsedCount    int64   `json:"used_count"`
-	HarmCount    int64   `json:"harm_count"`
+	Kind         string           `json:"kind"`
+	MemoryKey    string           `json:"memory_key"`
+	MemoryID     string           `json:"memory_id"`
+	Version      int64            `json:"version"`
+	Agent        string           `json:"agent"`
+	UserID       string           `json:"user_id"`
+	SessionID    string           `json:"session_id"`
+	SourceClass  string           `json:"source_class"`
+	Sensitivity  string           `json:"sensitivity"`
+	UpdatedAt    string           `json:"updated_at"`
+	ServedCount  int64            `json:"served_count"`
+	ServedAgents int64            `json:"served_agents"`
+	LastServedAt *string          `json:"last_served_at"`
+	UsedCount    int64            `json:"used_count"`
+	HarmCount    int64            `json:"harm_count"`
+	VerifiedBy   *string          `json:"verified_by,omitempty"`
+	VerifiedAt   Optional[string] `json:"verified_at,omitempty"`
 }
 
 // WorklistKind is a model used by Loom operations.

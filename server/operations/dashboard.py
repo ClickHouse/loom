@@ -169,6 +169,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.scip_status",
             "cost.record_turns",
             "knowledge.bulk_add",
+            # an evaluation job records how a suite's cases went
+            "knowledge.suites.submit_results",
             "memory.append_batch",
             "memory.bulk_set",
             "memory.delete_version",
@@ -235,7 +237,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "namespace.worklist": (
             "the Review queue lists the same conflicts and proposals with conflicts.list and "
-            "memory.proposals"
+            "memory.proposals, and the memory drawer shows a stale verification"
         ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
@@ -288,6 +290,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
+        "knowledge.suites.results": (
+            "the dashboard's proposal review has no suite checks panel yet"
         ),
         "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
         "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
