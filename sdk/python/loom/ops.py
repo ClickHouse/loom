@@ -18993,6 +18993,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
     incidents: NotRequired[list["OpsIncident"]]
     window_minutes: Required[int]
     requests: Required[Literal["read", "not_permitted", "unread"]]
+    sources: NotRequired["OpsIncidentSources"]
 
 
 class OpsIncident(TypedDict, total=False):
@@ -19001,6 +19002,20 @@ class OpsIncident(TypedDict, total=False):
     severity: Required[Literal["warn", "error"]]
     detail: Required[str]
     age_s: NotRequired[Optional[float]]
+
+
+class OpsIncidentSources(TypedDict, total=False):
+    "The org's own document sources whose last sync turn failed."
+
+    failing: NotRequired[int]
+    sample: NotRequired[list["OpsFailingSource"]]
+    read: NotRequired[Literal["read", "not_permitted", "unread"]]
+
+
+class OpsFailingSource(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    status: Required[str]
 
 
 class OpsProjectionFailuresListInput(TypedDict, total=False):

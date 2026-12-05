@@ -2450,6 +2450,9 @@ type OpsCapabilitiesInput = wire.OpsCapabilitiesInput
 // OpsCapabilitiesOutput is the response from ops.capabilities.
 type OpsCapabilitiesOutput = wire.OpsCapabilitiesOutput
 
+// OpsFailingSource is a model used by Loom operations.
+type OpsFailingSource = wire.OpsFailingSource
+
 // OpsHealthCheck is a model used by Loom operations.
 type OpsHealthCheck = wire.OpsHealthCheck
 
@@ -2461,6 +2464,9 @@ type OpsHealthOutput = wire.OpsHealthOutput
 
 // OpsIncident is a model used by Loom operations.
 type OpsIncident = wire.OpsIncident
+
+// OpsIncidentSources is a model used by Loom operations.
+type OpsIncidentSources = wire.OpsIncidentSources
 
 // OpsIncidentsInput is the request to ops.incidents.
 type OpsIncidentsInput = wire.OpsIncidentsInput
