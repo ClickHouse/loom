@@ -226,6 +226,23 @@ def test_a_sign_in_key_rotated_in_since_the_last_fetch_is_fetched_at_once(
             oidc.signing_key(f"{_ISS}/jwks", token(rotated, "k2"))
 
 
+def test_a_key_set_that_is_not_json_is_an_outage(monkeypatch) -> None:
+    # A body cut short, or a proxy's page: PyJWT does not wrap the parse error.
+    class _Endpoint:
+        def __init__(self, *_handlers: Any) -> None:
+            pass
+
+        def open(self, _request: Any, timeout: float) -> io.BytesIO:
+            return io.BytesIO(b"<html>bad gateway</html>")
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    token = pyjwt.encode({"sub": "s"}, key, algorithm="RS256", headers={"kid": "k1"})
+    monkeypatch.setattr(oidc, "_jwk_clients", {})
+    monkeypatch.setattr(urllib.request, "build_opener", _Endpoint)
+    with pytest.raises(pyjwt.PyJWKClientConnectionError):
+        oidc.signing_key(f"{_ISS}/jwks", token, sign_in=True)
+
+
 @pytest.mark.parametrize(
     ("group", "listed", "asked"),
     [

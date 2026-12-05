@@ -21,6 +21,7 @@ A bot trust's keys never do (`signing_key`).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -259,7 +260,11 @@ def signing_key(jwks_uri: str, id_token: str, *, sign_in: bool = False) -> Any:
             timeout=settings.identity_provider_timeout_s,
             cooldown_duration=0 if sign_in else 30,  # 30: PyJWT's own
         )
-    return client.get_signing_key_from_jwt(id_token).key
+    try:
+        return client.get_signing_key_from_jwt(id_token).key
+    except json.JSONDecodeError as e:  # a key set cut short, or a proxy's page: the token's
+        # own header errors come out as jwt.DecodeError, so only the fetch raises this
+        raise jwt.PyJWKClientConnectionError(f"the key set is not JSON: {e}") from e
 
 
 def id_token_algorithms(doc: dict[str, Any]) -> list[str]:

@@ -269,9 +269,8 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
-    # An IdP group whose members sign in as platform_admin, matched exactly in the verified
-    # ID token's `groups` claim at sign-in; a refresh keeps the role only while the refreshed
-    # ID token still lists it, and never adds it. Empty = no group confers it.
+    # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
+    # verified ID token); a refresh keeps the role while listed, never adds it. Empty = none.
     oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token and
     # revocation endpoints, its signing keys, a machine issuer's discovery, and an end-user
