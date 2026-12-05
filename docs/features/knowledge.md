@@ -723,11 +723,11 @@ the worker's failure streak only as part of an outage of most orgs:
   failed whole: its documents unread, its record unwritten, or its mining raised. The
   only document a pass tries failing to mine is that document's. An org with nothing to
   mine has not failed, nor has one whose documents the pass's document bound
-  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, which the sync's fetches spend
-  first) left waiting. So a model outage is not counted while the pass tries documents
-  for fewer than half the orgs: while fewer than half have changed documents, while one
-  org's backlog takes the bound, and always on a deployment of at least twice as many
-  orgs as the bound.
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`, which the retirement and the sync's
+  fetches spend first) left waiting. So a model outage is not counted while the pass
+  tries documents for no more than half the orgs it serves: while no more than half
+  have changed documents, while one org's backlog takes the bound and leaves the others
+  waiting, and always when the pass serves at least twice as many orgs as the bound.
 - A pass that runs any mirrored turn is private, and the worker's streak stays as it
   was: while auth is on, on a deployment with an active mirrored source, no leg's failure
   reaches the streak, and a pass with a failed leg reads `SYNC_FAILED` in its status row.
