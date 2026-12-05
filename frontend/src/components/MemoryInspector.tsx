@@ -681,13 +681,13 @@ export function MemoryInspector({
     if (!unwritten) return;
     // Nothing written: the id reaches no one live row the caller can write. The row was
     // deleted since, or a second namespace the caller writes holds the id too (a restored
-    // copy keeps the ids), and then an edit, which writes by the key, takes the text.
-    if (row?.found === false) toast("This memory is no longer live", "info");
-    else
-      toast(
-        row ? `Nothing was restored. Use Edit to save the text of ${label} instead.` : "Nothing was restored",
-        "info",
-      );
+    // copy keeps the ids). An edit writes by the key, which that case takes once the row
+    // carries no pin: memory.set refuses a changed value over a pinned row.
+    if (!row) toast("Nothing was restored", "info");
+    else if (!row.found) toast("This memory is no longer live", "info");
+    else if (row.pinned)
+      toast(`Nothing was restored. Unpin this memory, then use Edit to save the text of ${label}.`, "info");
+    else toast(`Nothing was restored. Use Edit to save the text of ${label} instead.`, "info");
   };
 
   // A write changes the row: read it again, unless the drawer moved off the key this

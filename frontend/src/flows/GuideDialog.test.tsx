@@ -352,6 +352,34 @@ describe("GuideDialog", () => {
     expect(screen.getByLabelText("Guide (Markdown)")).toHaveValue("Keys: acct/<id>/plan");
   });
 
+  it("drops a revision read for a restore once the caller's role no longer saves", async () => {
+    vi.mocked(api.guideHistory).mockResolvedValue([listed(3), listed(2), listed(1)]);
+    const view = open(true);
+    await userEvent.click(await screen.findByRole("button", { name: "History" }));
+    const read = held<api.NamespaceGuide>();
+    vi.mocked(api.getNamespaceGuide).mockImplementation(() => read.promise);
+    await userEvent.click(await screen.findByRole("button", { name: "Restore revision 2" }));
+    expect(api.getNamespaceGuide).toHaveBeenLastCalledWith("o", "billing", { revision: 2 });
+    view.rerender(
+      <GuideDialog
+        open
+        onOpenChange={() => {}}
+        org="o"
+        namespace="billing"
+        canEdit={false}
+        editReason="Needs writer on billing. An admin of it can grant that."
+        onSaved={() => {}}
+      />,
+    );
+    await act(async () => {
+      read.answer(EARLIER);
+      await read.promise;
+    });
+    // No confirmation opens: its Restore would close it with no write and no message.
+    expect(screen.queryByRole("dialog", { name: "Restore revision 2" })).toBeNull();
+    expect(api.saveNamespaceGuide).not.toHaveBeenCalled();
+  });
+
   it("offers no restore of a revision that cleared the guide", async () => {
     await openHistory(() => {}, [listed(3), listed(2, 0), listed(1)]);
     expect(await screen.findByRole("button", { name: "Restore revision 1" })).toBeInTheDocument();

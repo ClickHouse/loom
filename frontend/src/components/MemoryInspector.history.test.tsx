@@ -275,20 +275,52 @@ describe("MemoryInspector history restore", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("This memory is no longer live", "info"));
     expect(gone.writes).toHaveLength(1);
     expect(toast).not.toHaveBeenCalledWith("Restored v2 as a new version", "ok");
-    cleanup();
+  });
 
+  it("a restore that wrote nothing over a live row says how an edit saves the text", async () => {
     // A live row whose id a second namespace the caller writes also holds (a restored copy
-    // keeps the ids): the write by id is taken by neither, and an edit writes it by its key.
-    vi.mocked(toast).mockClear();
+    // keeps the ids): the write by id is taken by neither. An edit writes by the key, and
+    // memory.set refuses a changed value over a pinned row, so the pin comes off first.
     const held = serve(HEAD.content_sha256 ?? "", { unwritten: true });
     await openVersion(/"team"/);
     await confirmRestore();
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("Nothing was restored. Use Edit to save the text of v2 instead.", "info"),
+      expect(toast).toHaveBeenCalledWith(
+        "Nothing was restored. Unpin this memory, then use Edit to save the text of v2.",
+        "info",
+      ),
     );
     expect(held.writes).toHaveLength(1);
     await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
     expect(toast).not.toHaveBeenCalledWith("This memory is no longer live", "info");
+    expect(toast).not.toHaveBeenCalledWith("Restored v2 as a new version", "ok");
+    cleanup();
+
+    // The same row without a pin: an edit takes the text as it is.
+    vi.mocked(toast).mockClear();
+    const unpinned = { ...HEAD, pinned: false };
+    serve(unpinned.content_sha256 ?? "", { unwritten: true });
+    await openVersion(/"team"/, { head: unpinned });
+    await confirmRestore();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Nothing was restored. Use Edit to save the text of v2 instead.", "info"),
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Unpin"), "info");
+  });
+
+  it("a restore that wrote nothing claims no more when the row cannot be read again", async () => {
+    const server = serve(HEAD.content_sha256 ?? "", { unwritten: true });
+    await openVersion(/"team"/);
+    vi.mocked(getMemory).mockImplementation(async () => {
+      throw new Error("the server did not answer");
+    });
+    await confirmRestore();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Nothing was restored", "info"));
+    expect(server.writes).toHaveLength(1);
+    // Whether the row is live is not known: the line says neither that it went nor how to
+    // save the text.
+    expect(toast).not.toHaveBeenCalledWith("This memory is no longer live", "info");
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Edit"), "info");
     expect(toast).not.toHaveBeenCalledWith("Restored v2 as a new version", "ok");
   });
 
