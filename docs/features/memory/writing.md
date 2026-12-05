@@ -373,25 +373,27 @@ blocker removes it. `advice_reasons` is never empty: its entries, each a `code` 
 acceptance, then what informs. A client shows the server's `title`, also for a code it
 does not know.
 
-| Code               | Title                         | When                                                | Effect           |
-| ------------------ | ----------------------------- | --------------------------------------------------- | ---------------- |
-| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                 | advises `accept` |
-| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                 | advises `reject` |
-| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                        | blocks `accept`  |
-| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                             | blocks `accept`  |
-| `usage_unread`     | Usage counters unread         | the usage counters could not be read                | blocks `accept`  |
-| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                             | blocks `accept`  |
-| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty              | none             |
-| `untested`         | No graded run relied on it    | no graded pass or fail                              | none             |
-| `stale`            | Waiting 14 days, never used   | proposed 14 days ago or more, and `used_count` is 0 | none             |
+| Code               | Title                         | When                                                      | Effect           |
+| ------------------ | ----------------------------- | --------------------------------------------------------- | ---------------- |
+| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                       | advises `accept` |
+| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                       | advises `reject` |
+| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                              | blocks `accept`  |
+| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                   | blocks `accept`  |
+| `usage_unread`     | Usage counters unread         | the usage counters could not be read                      | blocks `accept`  |
+| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                   | blocks `accept`  |
+| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                    | none             |
+| `untested`         | No graded run relied on it    | no graded pass or fail                                    | none             |
+| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0 | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
 its blocker. A `high` row blocks because the listing serves neither its text nor its hash.
 When the usage counters cannot be read, `used_count` and `harm_count` show 0, the row
-carries `usage_unread`, and it is not called `stale`. The reasons come from the fields the
-answer serves its caller: a token narrowed below the namespace reads no `contradicts_fact`
-for a conflict outside its read scope. `count_only` computes no advice.
+carries `usage_unread`, and it is not called `stale`. `stale` counts from `created_at`, the
+date of the key's first proposal: a key proposed again under the same identity, also after a
+rejection, keeps that date. The reasons come from the fields the answer serves its caller: a
+token narrowed below the namespace reads no `contradicts_fact` for a conflict outside its
+read scope. `count_only` computes no advice.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
