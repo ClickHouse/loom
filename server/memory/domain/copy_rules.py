@@ -9,9 +9,13 @@ conditions that remain would select more than its owner saved.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from server.core.datetimes import to_naive_utc_second
+from server.memory.domain import trust
 
 # A rule's id names it in the audit subject and on a command line.
 # not a setting: an id stored under one pattern must stay addressable under the next
@@ -19,9 +23,14 @@ RULE_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 # Live rules a namespace holds, at most: one list answer reads them all.
 # not a setting: a namespace is fed by a handful of rules; a higher ceiling tunes nothing
 MAX_RULES = 100
+# Source memories one evaluation judges, at most; the answer says when more matched.
+# An evaluation is one bounded read of the source, and a higher bound makes every call
+# read more.
+# not a setting: a rule that selects more is narrowed by its owner
+MAX_CANDIDATES = 1000
 # Types whose rows are not copied one by one: a profile is one person's, and a
 # definition is published through its own review.
-_UNCOPIED_TYPES = frozenset({"profile", "definition"})
+UNCOPIED_TYPES = frozenset({"profile", "definition"})
 
 _Text = Annotated[str, Field(min_length=1, max_length=256)]
 
@@ -56,7 +65,7 @@ class CopyRuleConditions(BaseModel):
 
     @model_validator(mode="after")
     def _selects(self) -> CopyRuleConditions:
-        if self.memory_type in _UNCOPIED_TYPES:
+        if self.memory_type in UNCOPIED_TYPES:
             raise ValueError(f"a copy rule does not select memory_type {self.memory_type!r}")
         if not (
             self.memory_type
@@ -99,3 +108,43 @@ def stored_conditions(text: str) -> tuple[dict[str, Any], bool]:
     except ValidationError:
         return body, False
     return body, True
+
+
+def updated_since(conditions: CopyRuleConditions, now: datetime) -> datetime | None:
+    """The oldest `updated_at` that `updated_within_days` selects, to the second as the
+    column holds it; None when the rule does not state the condition. `now` is naive
+    UTC."""
+    if conditions.updated_within_days is None:
+        return None
+    return to_naive_utc_second(now) - timedelta(days=conditions.updated_within_days)
+
+
+def verified_by_another(row: Any) -> bool:
+    """Whether a person other than the row's writer attested the row's current content:
+    the one signal a writer cannot produce alone. A service account's attestation, the
+    writer's own and one bound to an earlier hash do not count."""
+    by = row.verified_by or ""
+    return (
+        trust.attests(by, row.verified_sha256, row.content_sha256)
+        and by.startswith(trust.HUMAN_PREFIX)
+        and by != (row.actor or "")
+    )
+
+
+def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:
+    """Whether `row` meets every condition stated, as
+    `server.memory.store.copy_rules.conditions_where` selects it in ClickHouse. `now`
+    is naive UTC."""
+    c = conditions
+    tags = set(row.tags or [])
+    since = updated_since(c, now)
+    return (
+        (c.memory_type is None or row.memory_type == c.memory_type)
+        and (c.key_prefix is None or row.memory_key.startswith(c.key_prefix))
+        and set(c.tags_all) <= tags
+        and (not c.tags_any or bool(tags & set(c.tags_any)))
+        and (not c.pinned or bool(row.pinned))
+        and (not c.verified or verified_by_another(row))
+        and (since is None or to_naive_utc_second(row.updated_at) >= since)
+        and (c.agent is None or row.agent == c.agent)
+    )

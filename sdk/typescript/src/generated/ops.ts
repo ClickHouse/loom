@@ -5352,6 +5352,24 @@ export interface KnowledgeSourceWorkerEnrollOutput {
   connection_generation?: string | null;
 }
 
+export interface KnowledgeSourceWorkerLinkInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the source is registered in. */
+  namespace: string;
+  /** Name of the team worker source to read. */
+  name: string;
+  /** Opaque ID of the caller's worker account enrolled in this collection, on the source's worker and profile. */
+  connection_id: string;
+}
+
+export interface KnowledgeSourceWorkerLinkOutput {
+  /** `ok`: the caller reads the source live through that account; `denied`: the caller, the source or the account cannot be linked here; `overloaded`: a writer holds */
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+  /** Exact decimal generation of the link when `status` is `ok`. */
+  link_generation?: string | null;
+}
+
 export interface ResourceIdentity {
   type: "resource";
   id: string;
@@ -5374,7 +5392,7 @@ export interface KnowledgeSourceWorkerPreviewInput {
   mode: "live" | "snapshot" | "selected_refresh";
   /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. */
   interval_seconds?: number | null;
-  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
+  /** Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. */
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
@@ -5385,7 +5403,7 @@ export type ReaderPolicy = "owner_only" | "current_team_access";
 export interface KnowledgeSourceWorkerPreviewOutput {
   /** `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overlo */
   status: "ok" | "denied" | "name_taken" | "overloaded" | "timeout" | "unavailable";
-  /** Who reads through the source: `owner_only`, the caller. */
+  /** Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. */
   reader_policy?: ReaderPolicy | null;
   /** Whether Loom stores a copy. */
   stores_copy?: boolean | null;
@@ -5459,7 +5477,7 @@ export interface KnowledgeSourceWorkerRegisterInput {
   mode: "live" | "snapshot" | "selected_refresh";
   /** Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. */
   interval_seconds?: number | null;
-  /** Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. */
+  /** Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. */
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
@@ -5476,6 +5494,22 @@ export interface KnowledgeSourceWorkerRegisterOutput {
   source_id?: string | null;
   /** The new source's name on `ok`. */
   name?: string | null;
+}
+
+export interface KnowledgeSourceWorkerUnlinkInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the source is registered in. */
+  namespace: string;
+  /** Name of the worker source. */
+  name: string;
+  /** Any verified spelling of the reader to unlink (sign-in subject or email); omit for the caller. Another reader needs a collection administrator. */
+  reader?: string | null;
+}
+
+export interface KnowledgeSourceWorkerUnlinkOutput {
+  /** `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source h */
+  status: "ok" | "denied" | "overloaded" | "unavailable";
 }
 
 export interface KnowledgeSuitesGetInput {
@@ -6446,6 +6480,39 @@ export interface CopyRule {
 
 export interface MemoryCopyRuleListOutput {
   rules?: CopyRule[];
+}
+
+export interface MemoryCopyRuleRunInput {
+  org: string;
+  namespace: string;
+  rule_id: string;
+  limit?: number;
+}
+
+export interface CopyRuleRow {
+  memory_key: string;
+  agent: string;
+  session_id: string;
+  memory_id: string;
+  content_sha256: string;
+  status: "would_apply" | "noop" | "refused";
+  reason?: string;
+  target_memory_id?: string;
+}
+
+export interface MemoryCopyRuleRunOutput {
+  rule_id: string;
+  revision: number;
+  from_namespace: string;
+  conditions_sha256: string;
+  matched: number;
+  would_apply: number;
+  noop: number;
+  refused: number;
+  already_copied: number;
+  truncated: boolean;
+  reasons?: Record<string, number>;
+  rows?: CopyRuleRow[];
 }
 
 export interface CopyRuleConditions {
@@ -10955,6 +11022,11 @@ export interface SkillGetInput {
   history?: boolean;
 }
 
+export interface SkillBinding {
+  namespace?: string;
+  writable?: boolean;
+}
+
 export interface SkillFileEntry {
   path: string;
   bytes: number;
@@ -10997,6 +11069,7 @@ export interface SkillGetOutput {
   description?: string;
   frontmatter?: Record<string, unknown>;
   notice?: string;
+  binding?: SkillBinding;
   content?: string;
   files?: SkillFileEntry[];
   origin?: SkillOrigin;
@@ -12255,9 +12328,11 @@ export type OpName =
   | "knowledge.source.worker_approve"
   | "knowledge.source.worker_assign"
   | "knowledge.source.worker_enroll"
+  | "knowledge.source.worker_link"
   | "knowledge.source.worker_preview"
   | "knowledge.source.worker_profiles"
   | "knowledge.source.worker_register"
+  | "knowledge.source.worker_unlink"
   | "knowledge.suites.get"
   | "knowledge.suites.list"
   | "knowledge.suites.publish"
@@ -12284,6 +12359,7 @@ export type OpName =
   | "memory.consolidate"
   | "memory.copy_rule.delete"
   | "memory.copy_rule.list"
+  | "memory.copy_rule.run"
   | "memory.copy_rule.set"
   | "memory.copy_to"
   | "memory.cross_promote"
@@ -12673,9 +12749,11 @@ export interface OpMap {
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
   "knowledge.source.worker_assign": { input: KnowledgeSourceWorkerAssignInput; output: KnowledgeSourceWorkerAssignOutput };
   "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
+  "knowledge.source.worker_link": { input: KnowledgeSourceWorkerLinkInput; output: KnowledgeSourceWorkerLinkOutput };
   "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
+  "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
   "knowledge.suites.publish": { input: KnowledgeSuitesPublishInput; output: KnowledgeSuitesPublishOutput };
@@ -12702,6 +12780,7 @@ export interface OpMap {
   "memory.consolidate": { input: MemoryConsolidateInput; output: MemoryConsolidateOutput };
   "memory.copy_rule.delete": { input: MemoryCopyRuleDeleteInput; output: MemoryCopyRuleDeleteOutput };
   "memory.copy_rule.list": { input: MemoryCopyRuleListInput; output: MemoryCopyRuleListOutput };
+  "memory.copy_rule.run": { input: MemoryCopyRuleRunInput; output: MemoryCopyRuleRunOutput };
   "memory.copy_rule.set": { input: MemoryCopyRuleSetInput; output: MemoryCopyRuleSetOutput };
   "memory.copy_to": { input: MemoryCopyToInput; output: MemoryCopyToOutput };
   "memory.cross_promote": { input: MemoryCrossPromoteInput; output: MemoryCrossPromoteOutput };
@@ -13091,9 +13170,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_link", group: "knowledge", method: "sourceWorkerLink", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -13120,6 +13201,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
   { name: "memory.copy_rule.delete", group: "memory", method: "copyRuleDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_rule.list", group: "memory", method: "copyRuleList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "memory.copy_rule.run", group: "memory", method: "copyRuleRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "memory.copy_rule.set", group: "memory", method: "copyRuleSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_to", group: "memory", method: "copyTo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.cross_promote", group: "memory", method: "crossPromote", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -13333,4 +13415,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 415;
+export const GENERATED_OP_COUNT = 418;

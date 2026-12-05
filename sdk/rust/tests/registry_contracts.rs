@@ -4645,6 +4645,33 @@ fn knowledge_source_worker_enroll() {
     );
 }
 #[test]
+fn knowledge_source_worker_link() {
+    let value: clickhouse_loom::WorkerLinkInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"connection_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerLinkOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["link_generation"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_link:link_generation"
+    );
+}
+#[test]
+fn knowledge_source_worker_unlink() {
+    let value: clickhouse_loom::WorkerUnlinkInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerUnlinkOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_source_worker_preview() {
     let value: clickhouse_loom::WorkerPreviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\",\"connection_id\":\"sample\",\"mode\":\"live\",\"selection\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -5526,6 +5553,28 @@ fn memory_copy_rule_delete() {
         serde_json::from_str("{\"rule_id\":\"sample\",\"deleted\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn memory_copy_rule_run() {
+    let value: clickhouse_loom::MemoryCopyRuleRunInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"rule_id\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryCopyRuleRunOutput = serde_json::from_str("{\"rule_id\":\"sample\",\"revision\":1,\"from_namespace\":\"sample\",\"conditions_sha256\":\"sample\",\"matched\":1,\"would_apply\":1,\"noop\":1,\"refused\":1,\"already_copied\":1,\"truncated\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reasons"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "memory.copy_rule.run:reasons"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.copy_rule.run:rows"
+    );
 }
 #[test]
 fn learnings_list() {
@@ -13750,6 +13799,12 @@ fn skill_get() {
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.get:notice"
+    );
+    assert_eq!(
+        encoded["binding"],
+        serde_json::from_str::<serde_json::Value>("{\"namespace\":\"\",\"writable\":false}")
+            .unwrap(),
+        "skill.get:binding"
     );
     assert_eq!(
         encoded["content"],

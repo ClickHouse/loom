@@ -53,7 +53,8 @@ import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
-import { KINDS, kindLabel, SuiteCaseForm } from "./SuiteCaseForm";
+import { KINDS, kindLabel } from "./SuiteCase";
+import { SuiteCaseForm } from "./SuiteCaseForm";
 import { SELECTION, SelectionField } from "./SuiteSelection";
 
 const PAGE = "Regression suites";
@@ -153,7 +154,7 @@ function SuiteList() {
   const retire = async (row: SuiteHead) => {
     const ok = await confirmAction({
       title: `Retire ${row.suite}?`,
-      message: "This suite will cover no key. Its cases stay stored until the namespace is erased.",
+      message: `This suite will cover no key. Its cases stay stored until the namespace is erased. Results recorded for revision ${fmtInt(row.revision)} stop counting.`,
       confirmLabel: "Retire",
       danger: true,
     });
