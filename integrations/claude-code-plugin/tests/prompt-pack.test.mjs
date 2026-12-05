@@ -357,6 +357,63 @@ test("a picked answer lists the first pick's file first", () => {
   assert.deepEqual(places({ results: [long, other, method] }, { query, picked: true }), [method, other]);
 });
 
+test("the first result of a picked answer is a place when it is source outside the definitions", () => {
+  const at = (kind, path, start, end, symbol = "") => ({ path, start_line: start, end_line: end, symbol, kind });
+  const query = "uploaded files get the wrong permissions";
+  const picks = (results, text = query) => places({ results }, { query, text, picked: true });
+  const setting = at("other", "pkg/conf/defaults.py", 305, 307);
+  const method = at("function", "pkg/files/storage.py", 215, 217, "Storage::file_mode");
+  // The pick model read the candidates and put module-level code first: it is sent, and the places below it.
+  assert.deepEqual(picks([setting, method]), [setting, method]);
+  for (const path of INTENT.definition_source_paths)
+    assert.deepEqual(picks([unit("other", path)]), [unit("other", path)], path);
+  // An answer no model ordered is held to definitions.
+  assert.deepEqual(places({ results: [setting, method] }, { query }), [method]);
+  // The first result only: the same code below it is no place.
+  const constant = at("other", "pkg/files/storage.py", 1, 9);
+  assert.deepEqual(picks([setting, constant, method]), [setting, method]);
+  assert.deepEqual(picks([method, setting]), [method]);
+  // Every other rule of the place test holds for the first result: its kind, and a path the prompt does not name.
+  const dropped = [
+    at("file_header", "pkg/conf/defaults.py", 1, 4),
+    at("comment_block", "pkg/conf/defaults.py", 1, 4),
+    { path: "pkg/conf/defaults.py", start_line: 305, end_line: 307 },
+    at("other", "", 305, 307),
+    at("other", "tests/test_defaults.py", 305, 307),
+    ...INTENT.not_source_paths.map((path) => at("other", path, 6, 47)),
+  ];
+  for (const first of dropped) assert.deepEqual(picks([first, method]), [], `${first.kind} ${first.path}`);
+  // It is a range as any place is: a definition inside it that the prompt names is the pointer.
+  const source = at("other", "pkg/core/function.py", 1053, 1227);
+  const skeleton = at("class_skeleton", "pkg/core/function.py", 1053, 1172, "Derivative");
+  const create = at("function", "pkg/core/function.py", 1268, 1383, "Derivative::__new__");
+  assert.deepEqual(picks([source, skeleton, create], "Derivative reports the wrong kind"), [skeleton, create]);
+  assert.deepEqual(picks([source, skeleton, create]), [source, create]);
+
+  // By the model's word: `high` and `medium` send it, `low` nothing, and no word the answer under the plain rules.
+  const report = "why do uploaded files get the wrong permissions";
+  const body = searchBody({ org: "o", namespace: "code-x" }, report, { token: "" });
+  assert.equal(body.rerank, PICK);
+  const answer = (word) => ({
+    abstain: false,
+    retrieval_risk: "low",
+    results: [setting, method],
+    ...(word === undefined ? {} : { pick_confidence: word }),
+  });
+  for (const word of ["high", "medium"]) {
+    const block = pointerBlock(body, answer(word), report);
+    assert.deepEqual(block.pointers, [setting, method], word);
+    assert.match(
+      block.text,
+      /\n- pkg\/conf\/defaults\.py:305-307\n- pkg\/files\/storage\.py:215-217 Storage::file_mode$/,
+      word,
+    );
+  }
+  assert.deepEqual(pointerBlock(body, answer("low"), report), { pointers: [], text: "" });
+  for (const word of ["", undefined])
+    assert.deepEqual(pointerBlock(body, answer(word), report).pointers, [method], String(word));
+});
+
 test("a range over the stated length is pointed at by its first line and its length", () => {
   assert.equal(LONG_RANGE_LINES, 200);
   const line = (unit) => renderPack({ results: [unit] }).text.split("\n")[1];
