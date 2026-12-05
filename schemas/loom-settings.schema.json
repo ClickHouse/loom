@@ -3118,6 +3118,15 @@
           "type": "integer",
           "description": "Namespaces replayed concurrently per pass; batches inside one namespace stay serial in session-date order. At least 1: none would hang the pass."
         },
+        "extraction_queue_prompt_cache_ttl": {
+          "default": "1h",
+          "enum": [
+            "1h",
+            "5m"
+          ],
+          "type": "string",
+          "description": "How long an Anthropic model keeps the cached prompt prefix of a replay's calls: `1h` (a write costs 2x the input rate) for replays minutes apart, `5m` (1.25x) for replays under five minutes or over an hour apart."
+        },
         "facts_traverse_hub_share": {
           "default": 0.01,
           "type": "number",

@@ -701,6 +701,18 @@ spent, under the request's namespace, agent, user and session, whether the repla
 finished, failed or was cut short. It counts toward the namespace's and the user's
 [daily spend caps](../observability/cost-and-usage.md#daily-spend-caps).
 
+On an Anthropic model, a replay's calls ask the provider to keep their cached prompt
+prefix for one hour instead of its default five minutes
+(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`). Replays of different sessions
+send the same instructions and start minutes apart, so with five minutes most of them
+write the prefix again. A one-hour write costs 2x the input rate against 1.25x, and a
+call that finds the prefix reads it at 0.1x or less: `1h` costs less once about four in
+ten of the calls that would write again find the prefix inside the hour. Set `5m` when
+replays start less than five minutes apart, or more than an hour apart. A model or
+gateway that refuses the lifetime is answered on the default: the call is re-sent
+without it, and the worker stops asking that model until the process restarts. Inline
+extraction and every other caller keep five minutes.
+
 `memory.extraction_status` is an HTTP and SDK view, hidden from MCP. An agent follows up
 on its own batches over MCP, through `loom_op`, with two ops that take the `queue_id`s
 its deferred calls returned, at most 20 a call:

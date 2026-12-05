@@ -396,7 +396,10 @@ effort leaves the format in place and a refused format leaves the effort. A 400 
 inside the sent schema (a keyword the API does not take) rejects that schema, not the
 model's structured output: the call is re-sent without the format, the directive still
 names the schema, and later requests send theirs. It strips code
-fences and marks the system block cacheable.
+fences and marks the system block cacheable, for the provider's default five minutes;
+inside `cache_ttl` (the deferred-extraction worker's replays) the breakpoint asks for
+one hour, and a 400 that names the lifetime drops it for the model like any refused
+field.
 The caller parses (`server/llm/json_text.py`).
 
 **Request shape per model.** `server/llm/traits.py` seeds documented sampling

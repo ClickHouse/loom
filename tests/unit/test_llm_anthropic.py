@@ -22,6 +22,7 @@ class _Response:
     def __init__(self, data: dict, status: int = 200) -> None:
         self._data = data
         self.status_code = status
+        self.reason_phrase = ""
         self.text = str(data)
         self.request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
 

@@ -36,6 +36,7 @@ from typing import Any
 import httpx
 
 from server.core.errors import caller_text
+from server.llm.anthropic import cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
 from server.observability import cost_accumulator
@@ -201,6 +202,7 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     `extraction_queue_*` settings at pass time."""
     from server.core.ch import get_client
     from server.llm import customer
+    from server.settings import settings
 
     cfg = cfg or _config_from_settings()
     result = ExtractionQueueResult()
@@ -273,7 +275,8 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # Serial inside the namespace: the linking dependency runs this way.
         async with sem:
             for row in group:
-                with _billed_to(row):
+                # Replays share their prompts' prefix and start minutes apart.
+                with _billed_to(row), cache_ttl(settings.extraction_queue_prompt_cache_ttl):
                     await _replay_one(row)
 
     with record_pass("extraction_queue") as rec:
@@ -281,8 +284,6 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
         # on, or until they have waited LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS
         # since the org was switched off.
         off = await customer.switched_off_orgs()
-        from server.settings import settings
-
         result.dropped = await q.drop_waiting(
             off,
             older_than_days=settings.model_calls_off_max_wait_days,
