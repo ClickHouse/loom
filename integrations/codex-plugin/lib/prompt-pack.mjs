@@ -410,9 +410,10 @@ export function accept(res, minConfidence = null) {
 // too: the index chunks a pytest fixture and a CI definition written as
 // assignments as `other`, on paths (`conftest.py`, `ci/`) that are not test
 // paths, and its ranking applies no kind prior to such a query for that
-// reason. A unit of any other file is that file's content and counts whatever
-// its kind: a line window of a file the index reads as text, a notebook's
-// cells, a component's template, a schema, a shell script, configuration.
+// reason. So does the `other` a picked answer puts first (`isPlace`). A unit
+// of any other file is that file's content and counts whatever its kind: a
+// line window of a file the index reads as text, a notebook's cells, a
+// component's template, a schema, a shell script, configuration.
 const DEFINITION_KINDS = new Set(["function", "class_skeleton", "symbol"]);
 const DEFINITION_SOURCE_RE =
   /\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$/i;
@@ -563,8 +564,17 @@ function namesFile(text, path) {
  *  not made in (`NOT_SOURCE_RES`) only when `text` names it. In source the
  *  hook holds to definitions a place is a definition, whatever names the
  *  file: not a file's preamble and, unless the query asks for tests, not its
- *  module-level code. */
-function isPlace(unit, asks, text) {
+ *  module-level code.
+ *
+ *  `firstPick` says the unit is the first result of a picked answer. There
+ *  `other` is a place as a definition is: module-level code, the lines of a
+ *  class outside its methods, a window of a file the index could not parse.
+ *  The rule on definitions is for an answer no model has read. The pick
+ *  model's candidates hold such units, and it read the request against them
+ *  before it put this one first; a fix can be made outside any definition,
+ *  in a setting or a class attribute. The rules on the path hold for that
+ *  unit, and a file's preamble is no place there either. */
+function isPlace(unit, asks, text, firstPick = false) {
   const path = String(unit.path || "");
   if (!path) return false;
   const named = namesFile(text, path);
@@ -574,7 +584,7 @@ function isPlace(unit, asks, text) {
     if (!named) return false;
   } else if (!named && ((matches(DOCUMENT_RES) && !asks.docs) || matches(NOT_SOURCE_RES))) return false;
   if (DEFINITION_KINDS.has(unit.kind) || !DEFINITION_SOURCE_RE.test(path)) return true;
-  return asks.tests && unit.kind === "other";
+  return (asks.tests || firstPick) && unit.kind === "other";
 }
 
 const firstLine = (unit) => Number(unit.start_line || 0);
@@ -628,11 +638,13 @@ export function places(res, { query, text = query, cap = 3, picked = false } = {
   const asks = { tests: asksForTests(query), docs: asksForDocs(query) };
   const prompt = String(text || "");
   const results = (res?.results || []).slice(0, picked ? cap : undefined);
-  if (picked && results.length && !isPlace(results[0], asks, prompt)) return [];
+  // Of a picked answer the reply proves one unit a pick, the first: it marks none below it.
+  const place = (unit) => isPlace(unit, asks, prompt, picked && unit === results[0]);
+  if (picked && results.length && !place(results[0])) return [];
   const seen = new Set();
   const ranked = results.filter((unit) => {
     const pointer = pointerOf(unit);
-    if (seen.has(pointer) || !isPlace(unit, asks, prompt)) return false;
+    if (seen.has(pointer) || !place(unit)) return false;
     seen.add(pointer);
     return true;
   });
