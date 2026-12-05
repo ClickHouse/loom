@@ -201,7 +201,9 @@ def test_the_most_served_conflict_is_listed_first(tenant: _Tenant) -> None:
 
 def test_a_key_lookup_and_a_dashboard_read_do_not_move_the_order(tenant: _Tenant) -> None:
     text = "the billing export is regenerated on the first of each month"
-    tenant.remember("deploy/window", "production deploys run on tuesday mornings only")
+    # Written directly, so it is dated long before the row the op writes: `updated_at`
+    # holds whole seconds, and two writes through the op can share one.
+    tenant.row("deploy/window", "active")
     looked_at = tenant.remember("billing/export", text)
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     wait_until(

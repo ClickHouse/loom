@@ -131,6 +131,30 @@ The write is refused with 409 `PRECONDITION_FAILED` when the fact changed after 
 report. In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
 
+`loom curator mode` sets whether the curator's scheduled pass reads a namespace you
+administer: `off`, or `findings`, under which the pass reports what `loom curator status`
+reports and calls no model. It reads the namespace, prints the row it would send and
+sends nothing until you add `--apply`:
+
+```console
+$ loom curator mode --namespace support findings
+{
+  "org": "acme",
+  "namespace": "support",
+  "owner_email": "owner@example.com",
+  "tags": [
+    "billing"
+  ],
+  "curator_mode": "findings"
+}
+dry run: nothing was sent; re-run with --apply to send it
+```
+
+The row is the namespace's stored owner and tags with the new mode, so every other
+setting keeps its stored value. A person's own namespace takes only `off`, and a pass
+also needs the deployment's own switch
+([the namespace's mode](../architecture/curator.md#the-namespaces-mode)).
+
 ## Regression suites
 
 An administrator of a namespace keeps each of its

@@ -1229,11 +1229,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_context_pack_other_namespaces.py` checks N's side, and the
     mixed-version gate does not check this rule.
 
-80. **Regression suites** (`loom.knowledge_suites`, migration
-    `123_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
+80. **A namespace's curator mode** (`loom.namespaces.curator_mode`, migration
+    `123_namespace_curator_mode.sql`): N stores the mode a namespace admin sets with
+    `namespace.register` and writes it forward with the rest of the registry row. N-1
+    builds that row without the column, so a `namespace.register` N-1 serves during the
+    upgrade returns the namespace's mode to the column's default, which reads as `off`,
+    and N-1 ignores a `curator_mode` it is sent (rule 12). The loss is toward `off`: the
+    admin sets the mode again once every replica runs N. N-1 answers `namespace.get` and
+    `namespace.list` without the field. N serves a stored word it does not accept on a
+    write as it is, and keeps it through a register that omits the field, so a mode a
+    later build adds outlives a write N serves. The mode runs nothing
+    ([the namespace's mode](curator.md#the-namespaces-mode)), so no gate holds the
+    rollout. `tests/unit/test_namespace_curator_mode.py` checks N's side, and the
+    mixed-version gate does not check this rule.
+
+81. **Regression suites** (`loom.knowledge_suites`, migration
+    `124_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
     namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
     answers 503 `OVERLOADED` while any live replica of any deployment on the store is
-    below schema version 123, or no heartbeat has been read (`machines.fleet_at`): no
+    below schema version 124, or no heartbeat has been read (`machines.fleet_at`): no
     suite is written until every replica can erase one. `knowledge.suites.get` and
     `knowledge.suites.list` are not held. A rollback after suites exist leaves the rows
     in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that

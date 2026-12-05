@@ -141,7 +141,11 @@ one ready to reject, which also rejects it when rejecting is automatic. Loom nev
 a proposal; an admin of the namespace who did not propose it does. The same dialog sets
 the extraction
 [coverage sweep](memory/extraction.md#operator-extraction-policy) to always, never, or
-left to Loom, which runs it only on fact-dense turns.
+left to Loom, which runs it only on fact-dense turns. **Curator** sets the
+[namespace's curator mode](../architecture/curator.md#the-namespaces-mode): **Off**, or
+**Findings only, no model**, under which a scheduled pass reports what in the namespace
+needs a person. The pass runs only where the deployment's operator has turned the
+curator on. On a person's own namespace the control is disabled and says why.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
