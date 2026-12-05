@@ -67,12 +67,18 @@ class WorkerSpec:
     # there is none, instead of scanning its table at one cadence for both.
     idle_interval_seconds: float | None = None
 
-    def deadline_seconds(self) -> float:
+    def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
+        """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
+        priced at: the supervisor reads it once at admission and gives the pass the
+        same value; None reads the live setting."""
         seconds = self.max_pass_seconds
         if seconds is not None and seconds > 0:
-            return float(seconds) + self.git_fetch_budgets * float(
+            fetch_s = (
                 settings.code_git_fetch_timeout_s
+                if git_fetch_timeout_s is None
+                else git_fetch_timeout_s
             )
+            return float(seconds) + self.git_fetch_budgets * float(fetch_s)
         return default_max_pass_seconds(self.interval_seconds)
 
     def first_pass_hook(self) -> Callable[[], Awaitable[bool]] | None:

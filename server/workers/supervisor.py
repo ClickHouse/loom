@@ -291,8 +291,11 @@ class WorkerSupervisor:
                     started = time.monotonic()
                     in_pass = True
                     # The deadline is read here, from the live settings: a
-                    # runtime update reaches the next pass.
-                    deadline = spec.deadline_seconds()
+                    # runtime update reaches the next pass, not this one. The
+                    # git timeout it is priced at is the one the pass's checkout
+                    # steps run under (`pass_context.git_fetch_timeout_s`).
+                    ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
+                    deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
                     async with asyncio.timeout(deadline):
                         await spec.pass_callable()
                 in_pass = False

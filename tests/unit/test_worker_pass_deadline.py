@@ -155,6 +155,52 @@ async def test_the_next_pass_runs_under_the_deadline_read_at_its_admission(
     genai.set_identity()
 
 
+async def test_a_checkout_move_keeps_the_timeout_its_pass_was_admitted_with(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The deadline is fixed from `code_git_fetch_timeout_s` at admission; an
+    operator raising it during the checkout must not reach the steps still to run, or
+    the move outlives the deadline it was admitted under (a 0.28 s pass whose
+    submodule update was then given a 1 s timeout)."""
+    from server.code.app.index import compiler_tier, scip_full
+    from server.settings import settings
+    from tests.unit.code_fixtures import repo_config
+
+    seen: list[float] = []
+
+    async def _git(
+        cwd: Path, *args: str, timeout_s: float = 600.0, retries: int = 0, **_: object
+    ) -> None:
+        seen.append(timeout_s)
+        if len(seen) == 2:
+            # and again between the lead steps and the submodules
+            monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 1.0)
+
+    monkeypatch.setattr(compiler_tier, "git", _git)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 0.05)
+    calls = {"n": 0}
+
+    async def _pass() -> None:
+        calls["n"] += 1
+        monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 0.5)  # after admission
+        await scip_full.move_checkout(
+            tmp_path / "checkout", tmp_path / "bare.git", "a" * 40, repo_config()
+        )
+
+    spec = WorkerSpec(
+        "checkout_probe",
+        1.0,
+        _pass,
+        max_pass_seconds=0.05,
+        git_fetch_budgets=compiler_tier.checkout_move_attempts(),
+    )
+    s = _supervisor(1, calls)
+    genai.set_identity()
+    await asyncio.wait_for(s._supervise(spec), timeout=5)
+    assert seen == [0.05] * 6
+    genai.set_identity()
+
+
 async def test_a_pass_past_its_deadline_is_a_counted_failure(emitter: _Emitter) -> None:
     calls = {"n": 0}
 
