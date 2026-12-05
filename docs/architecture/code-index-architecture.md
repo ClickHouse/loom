@@ -790,9 +790,12 @@ word for how sure it is:
   of them. Saturation spreads the units after the last pick.
 - **`pick_confidence`** in the reply is the model's word: `high` when it is confident
   its first pick is a definition the fix changes, `medium` when one of its picks
-  probably is, `low` when probably none is. The coding-agent plugins' prompt hook
-  sends the picks on `high` or `medium`, nothing on `low`, and a reply with no word as
-  any other answer. The word is of the
+  probably is, `low` when probably none is. On `high` or `medium` the coding-agent
+  plugins' prompt hook sends at most the first three results, which open with the
+  picks, or the first pick alone where only the word admits the answer; it sends
+  nothing on `low`, and a reply with no word as any other answer
+  ([the hook's rule](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The word is of the
   ranking the pick handed on, its first pick first: a reply whose first result is
   another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
   `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later

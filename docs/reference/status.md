@@ -129,6 +129,7 @@ default is `off`) are not listed here.
 | `LOOM_KNOWLEDGE_QUERY_HISTORY_ENABLED` | Permit opt-in ClickHouse query-history sources to queue definition drafts. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` | Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. |
 | `LOOM_MCP_CODE_TOOLS` | List code.* tools on the MCP surface (core toolset union). |
 | `LOOM_MCP_CODE_UPLOAD_TOOLS` | Serve the compiler-tier upload ops (code.scip_ingest, code.scip_status) over MCP, which hides both when off. |
 | `LOOM_MEMORY_ASK_CONSISTENCY_CHECK` | After synthesis one judge call (the cheap client when the cascade is on, else the synth client) labels the answer entailed / neutral / contradicted against the memories it cites (consistency… |

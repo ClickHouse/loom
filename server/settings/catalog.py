@@ -1845,7 +1845,9 @@ class CodeSettings(BaseModel):
     # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
     # "low": the best cosine is close to that of a confident hit. A prompt about other
     # code usually scores lower, but about one in five sent to another repository's
-    # index still read low. The coding-agent plugins send their prompt pointers from it.
+    # index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent
+    # plugins send their prompt pointers from it and, for a bug report, below it the
+    # first pick of an answer the pick model words `high` or `medium`.
     code_search_low_risk_from: float = 0.70
     # The question kinds the hypothetical answer votes on.
     code_search_hyde_kinds: str = "responsibility"
@@ -2621,6 +2623,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds one response frame may spend acquiring authority locks and sending. At most
     # 1, the default; the remaining publication deadline can shorten it further.
     knowledge_source_worker_frame_timeout_s: float = Field(default=1.0, gt=0, le=1.0)
+    # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
+    # in the collection's mirror. Turn it on only once every replica runs a build that has it.
+    knowledge_source_worker_copies_enabled: bool = False
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)

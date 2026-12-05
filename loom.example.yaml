@@ -2238,8 +2238,9 @@ settings:
   # The `retrieval_confidence` from which a code.search result reads `retrieval_risk`
   # "low": the best cosine is close to that of a confident hit. A prompt about other
   # code usually scores lower, but about one in five sent to another repository's index
-  # still read low. The coding-agent plugins send their prompt pointers from it.
-  # [restart]
+  # still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send
+  # their prompt pointers from it and, for a bug report, below it the first pick of an
+  # answer the pick model words `high` or `medium`. [restart]
   # code_search_low_risk_from: 0.7
 
   # The question kinds the hypothetical answer votes on. [restart]
@@ -3208,6 +3209,11 @@ settings:
   # Seconds one response frame may spend acquiring authority locks and sending. At most
   # 1, the default; the remaining publication deadline can shorten it further. [restart]
   # knowledge_source_worker_frame_timeout_s: 1.0
+
+  # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private
+  # copy in the collection's mirror. Turn it on only once every replica runs a build
+  # that has it. [restart]
+  # knowledge_source_worker_copies_enabled: false
 
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]

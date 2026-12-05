@@ -187,6 +187,91 @@ def test_a_users_read_receipts_are_the_reads_they_made_under_any_spelling() -> N
     assert (row.ns_step, row.user_step) == ("read_receipts.delete", "read_receipts.delete")
 
 
+def test_a_users_bounded_step_deletes_the_receipts_the_census_counts() -> None:
+    """A re-verify of a completed erasure runs the user step up to the second the erasure
+    was recorded in: the census's own predicate, so the user's later reads stay."""
+    ch = _StubCH(count=2)
+    spellings = ["alice", "alice@example.com"]
+    with erasure_mutations.recorded_scope(datetime(2026, 3, 4, 5, 6, 7, 890000, tzinfo=UTC)):
+        n = asyncio.run(
+            ledger_steps.delete_read_receipts_by_user("o", spellings, up_to_recorded=True, ch=ch)
+        )
+    assert n == 2
+    [(sql, params)] = ch.commands
+    assert sql.lstrip().startswith("DELETE FROM loom.read_receipts")
+    assert predicates.RECEIPT_READER_UP_TO in sql
+    # Naive UTC to the second, as the census binds it.
+    assert params["recorded_at"] == datetime(2026, 3, 4, 5, 6, 7)
+    assert (params["org"], params["spellings"]) == ("o", spellings)
+
+
+def test_a_namespaces_bounded_step_leaves_the_receipts_from_the_census_second_on() -> None:
+    """A re-verify of a completed erasure runs the namespace step up to the second before
+    its census finished: a receipt stamped in that second or later may be a reused
+    namespace's."""
+    cut = datetime(2026, 3, 4, 5, 6, 7)
+
+    def step(namespace: Any, **bound: Any) -> tuple[str, dict[str, Any]]:
+        ch = _StubCH(count=3)
+        run = ledger_steps.delete_read_receipts_by_namespace("o", namespace, ch=ch, **bound)
+        assert asyncio.run(run) == 3
+        [(sql, params)] = ch.commands
+        assert sql.lstrip().startswith("DELETE FROM loom.read_receipts")
+        return " ".join(sql.split()), params
+
+    sql, params = step(["a", "b"], before=cut)
+    assert (
+        "(org = {org:String} AND (namespace IN {ns:Array(String)} AND ts < {verified_at:DateTime}))"
+    ) in sql
+    assert (params["ns"], params["verified_at"]) == (["a", "b"], cut)
+    sql, params = step("a", before=cut)
+    assert (
+        "(org = {org:String} AND (namespace = {ns:String} AND ts < {verified_at:DateTime}))"
+    ) in sql
+    assert (params["ns"], params["verified_at"]) == ("a", cut)
+    # The saga passes no bound and deletes every receipt of the namespace.
+    sql, params = step(["a", "b"])
+    assert "verified_at" not in sql and "verified_at" not in params
+
+
+def test_the_late_receipt_count_reads_the_bounded_steps_predicate_in_each_scope() -> None:
+    """What a re-verify counts is what its bounded step deletes: the count's statement and
+    values are the step's own count, for one namespace, a list and a user."""
+    cut = datetime(2026, 3, 4, 5, 6, 7)
+    spellings = ["alice", "alice@example.com"]
+
+    def first_count(run: Any) -> tuple[str, dict[str, Any]]:
+        ch = _StubCH(count=1)
+        asyncio.run(run(ch))
+        sql, params = ch.counts[0]
+        return " ".join(sql.split()), params
+
+    def late(scope_type: str, scope_value: Any) -> tuple[str, dict[str, Any]]:
+        return first_count(
+            lambda ch: ledger_steps.count_late_read_receipts(
+                "o", scope_type, scope_value, spellings=spellings, verified_at=cut, ch=ch
+            )
+        )
+
+    for namespace in ("a", ["a", "b"]):
+        step = first_count(
+            lambda ch, ns=namespace: ledger_steps.delete_read_receipts_by_namespace(
+                "o", ns, before=cut, ch=ch
+            )
+        )
+        assert late("namespace", namespace) == step
+        assert "ts < {verified_at:DateTime}" in step[0] and step[1]["verified_at"] == cut
+    with erasure_mutations.recorded_scope(datetime(2026, 3, 4, 5, 6, 7, 890000, tzinfo=UTC)):
+        step = first_count(
+            lambda ch: ledger_steps.delete_read_receipts_by_user(
+                "o", spellings, up_to_recorded=True, ch=ch
+            )
+        )
+        assert late("user_id", "alice") == step
+    assert predicates.RECEIPT_READER_UP_TO in step[0]
+    assert step[1]["recorded_at"] == cut and "verified_at" not in step[1]
+
+
 def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_recorded_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -240,9 +325,9 @@ class _DeadlineCH(_StubCH):
 def test_a_users_receipt_counts_run_under_the_ddl_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The sort key does not order a reader's rows, so the user step's count and the user
-    census's read every receipt of the org: they take the DDL class's deadline, where the
-    read deadline would fail the erasure of a large org."""
+    """The sort key does not order a reader's rows, so the user step's count, the user
+    census's and a re-verify's late count read every receipt of the org: they take the DDL
+    class's deadline, where the read deadline would fail the erasure of a large org."""
     from server.settings import settings
 
     async def no_copies(*args: Any, **kwargs: Any) -> dict[str, int]:
@@ -253,25 +338,38 @@ def test_a_users_receipt_counts_run_under_the_ddl_deadline(
         asyncio.run(run(*args, ch=ch, **kwargs))
         return ch.deadlines
 
-    def by_user() -> tuple[float, set[float]]:
+    def late(scope_type: str, scope_value: str) -> dict[str, float]:
+        return deadlines(
+            ledger_steps.count_late_read_receipts,
+            "o",
+            scope_type,
+            scope_value,
+            spellings=["alice"],
+            verified_at=datetime(2026, 3, 4, 5, 6, 7),
+        )
+
+    def by_user() -> tuple[float, set[float], float]:
         step = deadlines(ledger_steps.delete_read_receipts_by_user, "o", ["alice"])
         census = deadlines(
             erasure_census.table_residue, "o", "user_id", "alice", spellings=["alice"]
         )
         assert set(step) == {"loom.read_receipts"} and "loom.read_receipts" in census
-        return step["loom.read_receipts"], set(census.values())
+        counted = late("user_id", "alice")
+        assert set(counted) == {"loom.read_receipts"}
+        return step["loom.read_receipts"], set(census.values()), counted["loom.read_receipts"]
 
     monkeypatch.setattr(erasure_census, "copy_residue", no_copies)
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
     monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
-    assert by_user() == (300.0, {300.0})
+    assert by_user() == (300.0, {300.0}, 300.0)
     # A namespace's counts are keyed by the namespace and keep the read deadline.
     step = deadlines(ledger_steps.delete_read_receipts_by_namespace, "o", "n")
     census = deadlines(erasure_census.table_residue, "o", "namespace", "n")
     assert step == {"loom.read_receipts": 30.0} and set(census.values()) == {30.0}
+    assert late("namespace", "n") == {"loom.read_receipts": 30.0}
     # With the DDL deadline off the scope sets nothing, and the read deadline stands.
     monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0.0)
-    assert by_user() == (30.0, {30.0})
+    assert by_user() == (30.0, {30.0}, 30.0)
 
 
 def test_a_namespaces_read_receipts_leave_by_a_lightweight_delete_in_every_mode() -> None:
