@@ -1712,7 +1712,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `name` | `str` | `''` | A qualified symbol name or `path:line`. |
+| `name` | `str` | `''` | A qualified symbol name, `path:symbol` or `path:line`. |
 | `symbol_id` | `str` | `''` | An index symbol id; wins over `name`. |
 | `limit` | `int` | `15` | At most this many PR rows, newest first (1–120, the PRs the op reads). |
 
