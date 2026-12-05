@@ -419,6 +419,8 @@ test("the first result of a picked answer is a place when it is source outside t
       /\n- pkg\/conf\/defaults\.py:305-307\n- pkg\/files\/storage\.py:215-217 Storage::file_mode$/,
       word,
     );
+    // Where only the word admits the answer, the first pick alone is sent, and it is that unit.
+    assert.deepEqual(pointerBlock(body, { ...answer(word), retrieval_risk: "medium" }, report).pointers, [setting]);
   }
   assert.deepEqual(pointerBlock(body, answer("low"), report), { pointers: [], text: "" });
   for (const word of ["", undefined])
