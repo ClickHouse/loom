@@ -863,7 +863,7 @@ PICKED_VERSION = 1_789_000_000_000_000_000
 def _picked(row: dict[str, Any]) -> dict[str, Any]:
     """`row` as the sweep's candidate read answers it."""
     return {
-        **{k: row[k] for k in ("org", "namespace", "run_id", "started_at")},
+        **{k: row[k] for k in ("org", "namespace", "run_id")},
         "version": PICKED_VERSION,
     }
 

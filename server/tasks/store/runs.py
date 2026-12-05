@@ -493,8 +493,8 @@ async def busy_lately(
 
 async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[RunLedgerRow]:
     """Up to `limit` active runs a client opened, in every org, begun and last written
-    more than `idle_seconds` ago, each with its `started_at` and `version`, in random
-    order so runs that fail to close cannot hold the front. A worker's own rows and the
+    more than `idle_seconds` ago, each with its `version`, in random order so runs
+    that fail to close cannot hold the front. A worker's own rows and the
     transport's session runs are left out. Whether a request named a run since is not
     read here: `last_request_at` answers it for one run."""
     # No event-ledger CTE: a `run_id IN` set of more than a few dozen ids stops the
@@ -507,7 +507,7 @@ async def idle_client_runs(ch: Any, *, idle_seconds: int, limit: int) -> list[Ru
               AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')
               AND started_at < now64(3) - INTERVAL {idle:UInt32} SECOND
         )
-        SELECT org, namespace, run_id, started_at, version FROM loom.agent_runs FINAL
+        SELECT org, namespace, run_id, version FROM loom.agent_runs FINAL
         WHERE (org, namespace, run_id) IN candidates
           AND status = 'active' AND environment != 'worker'
           AND NOT match(run_id, '^mcp-[0-9a-f]{40}$')

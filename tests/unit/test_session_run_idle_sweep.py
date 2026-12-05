@@ -140,11 +140,15 @@ async def test_both_legs_of_a_pass_share_one_deadline(monkeypatch) -> None:
         await asyncio.sleep(0.2)
         ledger.completes.append(inp)
 
+    # The client run's close would succeed: only the deadline keeps it from counting.
+    client_close = AsyncMock(return_value=True)
     monkeypatch.setattr(run_handlers, "_complete", slow_complete)
+    monkeypatch.setattr(run_handlers, "_complete_idle_client_run", client_close)
     monkeypatch.setattr(run_handlers, "IDLE_CLOSE_BUDGET_S", 0.1)
     monkeypatch.setattr(run_handlers.runs_store, "idle_client_runs", AsyncMock(return_value=picked))
     assert await run_handlers.close_idle_runs(1800, 14400) == (1, 0)
     assert [c.run_id for c in ledger.completes] == ["slow"]
+    client_close.assert_not_awaited()
 
 
 def test_the_pass_deadline_leaves_room_for_the_close_budget() -> None:
