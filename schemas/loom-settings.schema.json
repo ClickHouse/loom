@@ -5173,7 +5173,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are one statement over them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
         },
         "memory_quality_actor_names": {
           "default": "",
@@ -5986,7 +5986,7 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
-          "description": "Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to cite a row's content hash; a larger row is cited with none. 0 = cite no hash."
+          "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,

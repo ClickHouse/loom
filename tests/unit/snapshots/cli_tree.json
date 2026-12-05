@@ -18275,6 +18275,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "curator": {
+     "prog": "loom curator",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -18347,7 +18371,8 @@
     "call": "loom call",
     "token": "loom token",
     "connect": "loom connect",
-    "pointers": "loom pointers"
+    "pointers": "loom pointers",
+    "curator": "loom curator"
    },
    "choices_help": [
     {
@@ -18699,6 +18724,11 @@
      "dest": "pointers",
      "help": "Print the code pointer block for the task prompt on standard input.",
      "metavar": "pointers"
+    },
+    {
+     "dest": "curator",
+     "help": "Report what in a namespace needs a person (`loom curator --help`).",
+     "metavar": "curator"
     }
    ]
   }

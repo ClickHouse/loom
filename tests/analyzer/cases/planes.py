@@ -1125,23 +1125,43 @@ async def _tune_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.tagged_in_other_categories(ORG, NS, "billing", scope=scope, ch=ch)
 
 
+async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of `server.memory.store.curator`. The status read of the harmed ids,
+    the stale code links and the citation read are statements of other modules."""
+    from server.memory.store import curator as store
+
+    await store.proposal_queue(ORG, NS, ch=ch)
+    await store.proposals_filed(ORG, NS, ch=ch)
+    await store.proposals_decided(ORG, NS, ch=ch)
+    await store.harmed(ORG, NS, limit=20, ch=ch)
+    await store.failed_keys(ORG, NS, limit=20, ch=ch)
+    await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
+    await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
+
+
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's
 # `*` claim renders the whole-org branch, the corpus's listed claim the member one.
 _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`memory.proposals` lists or counts, each with and without its prefix, tags and keys:
-    the handlers case fills `count_only`, which leaves the filtered listing undriven."""
-    from server.memory.api.models_proposals import MemoryProposalsInput
-    from server.memory.app.proposals_ops import handle_memory_proposals
+    """The reads behind `memory.proposals`: the count, the locate and the preview fetch,
+    with and without the prefix, tags and keys, under the whole namespace or a narrowed
+    scope. The handlers case fills `count_only` and its stub locates no row, which leaves
+    the filtered locate and the fetch undriven."""
+    from server.memory.store import proposals as store
 
-    filters: dict[str, Any] = (
-        {"prefix": "k", "tags": ["billing"], "memory_keys": ["k1", "k2"]} if c["filters"] else {}
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     )
-    await handle_memory_proposals(
-        MemoryProposalsInput(org=ORG, namespace=NS, count_only=c["count_only"], **filters)
+    prefix, tags, keys = ("k", ["billing"], ["k1", "k2"]) if c["filters"] else ("", [], [])
+    await store.count_pending(ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    await store.locate_pending(
+        ch, ORG, NS, prefix=prefix, tags=tags, keys=keys, scope=scope, cap=2000
     )
+    await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1189,10 +1209,9 @@ def cases() -> list[Case]:
     out.append(
         Case(
             "memory_proposals",
-            "server.memory.app.proposals_ops",
+            "server.memory.store.proposals",
             _proposals,
-            {"count_only": (False, True), "filters": (False, True)},
-            rows=_HANDLER_ROWS,
+            {"filters": (False, True), "scope": ("namespace", "own_session")},
         )
     )
     out.append(
@@ -1225,6 +1244,7 @@ def cases() -> list[Case]:
     out.append(
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
+    out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
         Case(
             "namespace_tune",
