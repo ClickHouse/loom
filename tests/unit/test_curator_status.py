@@ -9,6 +9,7 @@ a fact was served on, which labels fall inside the window) is checked where it l
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -84,13 +85,15 @@ def _store(
     used: dict[int, int] | None = None,
     labelled: bool = True,
     guide: NamespaceGuideGetOutput | None = None,
+    unmeasured: tuple[int, ...] = (),
 ) -> None:
     """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
     as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
-    `pinned` as (row number, characters of its value) in key order, `served` as (row
-    number, days served on) with the most days first, `used` as the `used` labels of a
-    row number inside the window, `labelled` as whether any fact has such a label at
-    all."""
+    `pinned` as (row number, characters the startup context prints of its value) in key
+    order, `unmeasured` as the pinned row numbers whose listed version is gone when its
+    value is read, `served` as (row number, days served on) with the most days first,
+    `used` as the `used` labels of a row number inside the window, `labelled` as whether
+    any fact has such a label at all."""
     live = rows or []
     pins = pinned or []
 
@@ -98,7 +101,13 @@ def _store(
         org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
         assert statuses == ("active", "conflicted")
-        return [{"id": _id(n), "chars": chars} for n, chars in pins][:limit]
+        return [{"id": _id(n), "version": 1} for n, _ in pins][:limit]
+
+    async def shown_chars(org: str, ns: str, rows: list[dict[str, Any]], **_: Any) -> dict:
+        # No value is measured for a list over the scan cap.
+        assert len(rows) <= store.SCAN_CAP
+        listed = {r["id"] for r in rows}
+        return {_id(n): chars for n, chars in pins if _id(n) in listed and n not in unmeasured}
 
     async def unpinned_ids(
         org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
@@ -184,6 +193,7 @@ def _store(
         ("rows_by_key", rows_by_key),
         ("rows_tagged", rows_tagged),
         ("pinned_rows", pinned_rows),
+        ("shown_chars", shown_chars),
         ("unpinned_ids", unpinned_ids),
         ("served_days", served_days),
         ("usage_labelled", usage_labelled),
@@ -305,16 +315,24 @@ async def test_the_primer_reports_the_budgets_and_what_is_over(
     assert long_guide is not None and (long_guide.guide_tokens, long_guide.over) == (38, True)
 
 
+async def test_a_pin_whose_listed_version_is_gone_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin is listed, then its value is measured at the version listed. A pin rewritten
+    in between can have no row left there: it is in neither the count nor the lists."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, pinned=[(1, 80), (2, 80)], unmeasured=(2,), used={})
+    out = await _status(sections=["primer", "unpin"])
+    assert out.primer is not None and out.unpin is not None
+    assert (out.primer.pinned, out.primer.pinned_tokens) == (1, 20)
+    assert [i.memory_key for i in out.unpin.items] == ["a"]
+
+
 async def test_the_primer_measures_the_guide_as_the_startup_context_shows_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The budget is spent by the guide's section of the startup context: its head line
-    and its escaped text, not the stored text alone."""
-    from types import SimpleNamespace
-
-    from server.identity.app import namespace_guide
-    from server.memory.app import context_pack
-
+    """The budget is spent by the guide's item in the startup context, which both build
+    with `guide_item`: its head line and its escaped text, not the stored text alone."""
     guide = NamespaceGuideGetOutput(
         found=True,
         revision=7,
@@ -322,23 +340,18 @@ async def test_the_primer_measures_the_guide_as_the_startup_context_shows_it(
         summary="How this namespace is laid out",
         updated_by="human:ann",
     )
-
-    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
-        return guide
-
-    shown: dict[str, str] = {}
-    state = SimpleNamespace(
-        input=SimpleNamespace(org=ORG, namespace=NS, section_token_budgets={}),
-        wanted=lambda name: True,
-        default_section_tokens=context_layout._DEFAULT_SECTION_TOKENS["startup"],
-        put=lambda name, body, **_: shown.update({name: context_layout.escape_data(body)}),
-    )
-    monkeypatch.setattr(namespace_guide, "current_guide", current_guide)
-    await context_pack._pack_namespace_guide(state)  # type: ignore[arg-type]
+    item = context_layout.guide_item(7, " by=human:ann", guide.summary, guide.content)
+    assert item.split("\n") == [
+        "- [guide/7 by=human:ann] How this namespace is laid out",
+        "  Keys are <team>/<topic>.",
+        "  Tags name the product.",
+    ]
     _store(monkeypatch, guide=guide)
     primer = (await _status(sections=["primer"])).primer
     assert primer is not None
-    assert primer.guide_tokens == context_layout._tokens_estimate(shown["namespace_guide"])
+    shown = context_layout.escape_data(item)
+    assert "&lt;team&gt;" in shown
+    assert primer.guide_tokens == context_layout._tokens_estimate(shown)
     assert primer.guide_tokens > context_layout._tokens_estimate(guide.content)
 
 
@@ -679,6 +692,9 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
         served=[(1, 5), (2, 4), (3, 3)],
         pinned=[(2, 40), (3, 40), (4, 40)],
         used={2: 1},
+        guide=NamespaceGuideGetOutput(
+            found=True, revision=3, content="k" * 80, summary="Keys", updated_by="human:ann"
+        ),
     )
     out = await _status(sections=["primer", "pin", "unpin"])
     assert out.primer is not None and out.pin is not None and out.unpin is not None
@@ -686,7 +702,14 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     # would read as the whole, and the tokens of a part are not the primer's.
     assert (out.pin.unavailable, out.pin.items) == ("too_large", [])
     assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
-    assert (out.primer.unavailable, out.primer.pinned, out.primer.over) == ("too_large", 0, False)
+    # More pins than the section reads are over the pinned budget, counted or not, and
+    # the guide is measured all the same.
+    assert (out.primer.unavailable, out.primer.pinned, out.primer.pinned_tokens) == (
+        "too_large",
+        0,
+        0,
+    )
+    assert (out.primer.guide_tokens, out.primer.over) == (28, True)
     _store(monkeypatch, rows=live, served=[(1, 5), (2, 4)], pinned=[(3, 40), (4, 40)], used={3: 1})
     at = await _status(sections=["primer", "pin", "unpin"])
     assert at.primer is not None and at.pin is not None and at.unpin is not None
@@ -767,12 +790,21 @@ def test_the_op_is_for_a_namespace_admin_and_is_refused_to_a_narrowed_token() ->
 
 
 VALUE = "the text of a fact, which no answer holds"
+# A fact outside ASCII, and what `memory.set` stores of it: JSON, which writes each of its
+# letters as six bytes.
+CYRILLIC = "Поддержка отвечает с девяти до пяти."
+STORED_CYRILLIC = json.dumps(CYRILLIC)
+# An object is stored as JSON too, and the startup context prints it as stored.
+STORED_OBJECT = json.dumps({"hours": "с девяти до пяти"})
+# One character that JSON writes as two escapes of six bytes each.
+ROCKET = "Deploys go out on Friday \U0001f680"
 
 
 def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
     """One version of a memory row; `age_days` is the age of the fact, not of the version.
     Its stored hash column is not the hash of its value, as for an object that holds a
-    null field."""
+    null field. `value` is the stored text, `VALUE` unless given."""
+    stored = str(kw.get("value", VALUE)).replace("\\", "\\\\").replace("'", "\\'")
     cols = {
         "org": f"'{ORG}'",
         "namespace": f"'{kw.get('ns', NS)}'",
@@ -781,7 +813,7 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "session_id": "'-'",
         "memory_key": f"'{key}'",
         "memory_type": "'semantic'",
-        "value": f"'{VALUE}'",
+        "value": f"'{stored}'",
         "sensitivity": f"'{kw.get('sensitivity', '')}'",
         "version": str(kw.get("version", 1)),
         "created_at": f"now() - toIntervalDay({kw.get('age_days', 0)})",
@@ -996,18 +1028,40 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
         _fact(6, "f"),
         _fact(7, "g", "proposed"),
         _fact(8, "h", "rejected"),
-        _fact(1, "b", ns="other", pinned=True),
+        _fact(1, "b", ns="other", pinned=True, value="the same id, held by another namespace"),
         _fact(9, "i", ns="other"),
+        # Rewritten outside ASCII: the live version is the one listed and measured.
+        _fact(10, "j", pinned=True),
+        _fact(10, "j", pinned=True, version=2, value=STORED_CYRILLIC),
+        _fact(11, "k", pinned=True, value=STORED_OBJECT),
+        _fact(12, "l", pinned=True, value=json.dumps(ROCKET)),
     )
     served = ("active", "conflicted")
     pins = await store.pinned_rows(ORG, NS, statuses=served, limit=10, ch=ch)
-    # A pin is its id and the length of its value: no text of it is read.
-    assert [(r["id"], int(r["chars"])) for r in pins] == [
-        (_id(2), len(VALUE)),
-        (_id(1), len(VALUE)),
+    # A pin is its id and its live version, in key order: no text of it is listed.
+    assert [(r["id"], int(r["version"])) for r in pins] == [
+        (_id(2), 1),
+        (_id(1), 1),
+        (_id(10), 2),
+        (_id(11), 1),
+        (_id(12), 1),
     ]
-    assert all(set(r) == {"id", "chars"} for r in pins)
+    assert all(set(r) == {"id", "version"} for r in pins)
     assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
+    # The characters of the text the startup context prints: a JSON string decoded, a
+    # character outside the basic plane as one, an object and raw text as stored.
+    assert len(STORED_CYRILLIC) > 5 * len(CYRILLIC)
+    assert await store.shown_chars(ORG, NS, pins, ch=ch) == {
+        _id(2): len(VALUE),
+        _id(1): len(VALUE),
+        _id(10): len(CYRILLIC),
+        _id(11): len(STORED_OBJECT),
+        _id(12): len(ROCKET),
+    }
+    # A version the table does not hold is not measured, and no row asks nothing.
+    gone = [{"id": _id(1), "version": 7}, {"id": _id(13), "version": 1}]
+    assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
+    assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
     ids = [_id(n) for n in range(1, 10)]
     assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {_id(5), _id(6)}
     assert await store.unpinned_ids(ORG, NS, [], statuses=served, ch=ch) == set()
@@ -1062,7 +1116,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         _fact(5, "trial", "proposed", age_days=4),
         _fact(6, "secret", sensitivity="high"),
         _fact(7, "idle-pin", pinned=True),
-        _fact(8, "used-pin", pinned=True),
+        _fact(8, "used-pin", pinned=True, value=STORED_CYRILLIC),
         _usage(1, 2),
         _usage(2, 4),
         _usage(6, 1),
@@ -1130,7 +1184,11 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
             "if_match_sha256": served,
         }
     assert out.primer is not None and out.pin is not None and out.unpin is not None
-    assert (out.primer.pinned, out.primer.pinned_tokens) == (2, 2 * (len(VALUE) // 4))
+    # The pins count the characters a session reads, not the bytes stored for them.
+    assert (out.primer.pinned, out.primer.pinned_tokens) == (
+        2,
+        len(VALUE) // 4 + len(CYRILLIC) // 4,
+    )
     assert (out.primer.guide_tokens, out.primer.over) == (0, False)
     row = {"org": ORG, "namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
     (candidate,) = out.pin.items

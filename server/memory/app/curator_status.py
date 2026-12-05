@@ -36,7 +36,7 @@ from server.memory.domain.context_layout import (
     _tokens_estimate,
     author_label,
     escape_data,
-    one_item,
+    guide_item,
     tokens_of,
 )
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
@@ -212,9 +212,7 @@ async def _pinned(
     rows = await store.pinned_rows(org, ns, statuses=SERVED_STATUSES, limit=cap + 1)
     # None for more pins than the read holds: neither their tokens nor the least used
     # of them can be told from a part.
-    pins = (
-        None if len(rows) > cap else [_Pin(str(r["id"]), tokens_of(int(r["chars"]))) for r in rows]
-    )
+    pins = None if len(rows) > cap else await _pins(org, ns, rows)
     measured, lifted = await asyncio.gather(
         _primer(org, ns, pins) if primer else _not_asked(),
         _unpin(org, ns, pins, limit) if unpin else _not_asked(),
@@ -222,17 +220,26 @@ async def _pinned(
     return measured, lifted
 
 
+async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
+    """Each pinned row with the tokens of its value as the startup context prints it, in
+    the order given. A pin revised after it was listed can have no row left at the
+    version listed; it is left out, since its text was not measured."""
+    chars = await store.shown_chars(org, ns, rows)
+    ids = [str(r["id"]) for r in rows]
+    return [_Pin(i, tokens_of(chars[i])) for i in ids if i in chars]
+
+
 def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
-    """The guide as the startup context shows it (`context_pack._pack_namespace_guide`):
-    a line naming its revision, writer and summary, then its text, escaped. The budget
-    is spent by all of it."""
-    head = f"- [guide/{guide.revision}{author_label([guide.updated_by])}] {guide.summary}"
-    return escape_data(one_item(f"{head}\n{guide.content}"))
+    """The guide as the startup context shows it: its item, escaped. The budget is spent
+    by all of it, the line naming its revision, writer and summary included."""
+    writer = author_label([guide.updated_by])
+    return escape_data(guide_item(guide.revision, writer, guide.summary, guide.content))
 
 
 async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
     """The guide and the pinned facts against their startup budgets. With more pins than
-    were read, the pinned counts are left out and the section says why."""
+    were read, the pinned counts are left out and the section says why. `over` is then
+    true: the read holds several times the pins the budget does at a token each."""
     guide = await current_guide(org, ns)
     guide_tokens = _tokens_estimate(_guide_shown(guide)) if guide.found else 0
     pinned_tokens = sum(p.tokens for p in pins or ())
@@ -242,10 +249,9 @@ async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
         pinned=len(pins or ()),
         pinned_tokens=pinned_tokens,
         pinned_budget_tokens=codes.PINNED_BUDGET_TOKENS,
-        over=pins is not None
-        and (
-            guide_tokens > codes.GUIDE_BUDGET_TOKENS or pinned_tokens > codes.PINNED_BUDGET_TOKENS
-        ),
+        over=pins is None
+        or guide_tokens > codes.GUIDE_BUDGET_TOKENS
+        or pinned_tokens > codes.PINNED_BUDGET_TOKENS,
         unavailable="" if pins is not None else codes.TOO_LARGE,
     )
 

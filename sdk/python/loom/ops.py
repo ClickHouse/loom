@@ -9871,7 +9871,7 @@ class CostSummaryRow(TypedDict, total=False):
 
 
 class CuratorStatusInput(TypedDict, total=False):
-    "Report a namespace's proposal queue, the facts that need a second look, and what"
+    "Report what in a namespace needs a person and what its sessions start with."
 
     org: Required[str]
     namespace: Required[str]
@@ -9880,7 +9880,7 @@ class CuratorStatusInput(TypedDict, total=False):
 
 
 class CuratorStatusBody(TypedDict, total=False):
-    "Report a namespace's proposal queue, the facts that need a second look, and what"
+    "Report what in a namespace needs a person and what its sessions start with."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -9941,7 +9941,7 @@ class TuneApply(TypedDict, total=False):
 
 
 class CuratorPrimer(TypedDict, total=False):
-    "What every session of the namespace starts with, in estimated tokens, against the"
+    "What every session of the namespace starts with, against its startup budgets."
 
     guide_tokens: Required[int]
     guide_budget_tokens: Required[int]

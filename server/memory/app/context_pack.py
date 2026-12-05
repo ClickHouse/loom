@@ -50,6 +50,7 @@ from server.memory.domain.context_layout import (
     _trim,
     author_label,
     escape_data,
+    guide_item,
     label_part,
     one_item,
     served_rows,
@@ -165,14 +166,11 @@ async def _pack_namespace_guide(st: _PackState) -> None:
         return
     # A token narrowed to one user is not told the writer; say so rather than `unknown`.
     writer = " by=hidden" if request_narrowed() else author_label([guide.updated_by])
-    head = f"- [guide/{guide.revision}{writer}] {guide.summary}"
-    # One item: every line of the guide indented under its head, so a line of the
-    # stored text cannot pass as an item with its own by=.
-    body = one_item(f"{head}\n{guide.content}")
+    body = guide_item(guide.revision, writer, guide.summary, guide.content)
     budget = _section_budget(input, "namespace_guide", st.default_section_tokens["namespace_guide"])
     # Measured as `put` stores it (escaped), which is what its trim cuts.
     if len(escape_data(body)) > budget:
-        body = one_item(f"{head} (full text: namespace.guide_get)\n{guide.content}")
+        body = guide_item(guide.revision, writer, guide.summary, guide.content, cut=True)
     st.put(
         "namespace_guide",
         body,

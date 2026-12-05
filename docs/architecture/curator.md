@@ -65,17 +65,19 @@ The list holds the stale links first, then the tagged facts, cut at `limit`.
 
 Every session of the namespace starts with its guide and its pinned facts, each inside a token budget of the [startup context](../features/unified-search.md#contextpack). The section measures both against those budgets and names no write: a person shortens the guide with [`namespace.guide_set`](../features/namespaces-and-sharing.md#a-namespaces-guide), and the `unpin` section lists the pins to lift.
 
-| Field                  | Read                                                                                                                                                                                                                        |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `guide_tokens`         | The estimate for the guide's current revision as the startup context shows it: the line naming its revision, writer and summary, then its text. 0 when the namespace has no guide.                                          |
-| `guide_budget_tokens`  | 200, the startup budget of the `namespace_guide` section.                                                                                                                                                                   |
-| `pinned`               | The live pinned rows of `loom.memory` with `status` `active` or `conflicted`.                                                                                                                                               |
-| `pinned_tokens`        | The sum of the estimates for their values, each from the value's stored length.                                                                                                                                             |
-| `pinned_budget_tokens` | 500, the startup budget of the `memories` section, which the pinned facts lead.                                                                                                                                             |
-| `over`                 | True when `guide_tokens` or `pinned_tokens` is more than its budget.                                                                                                                                                        |
-| `unavailable`          | `too_large` when the namespace holds more pinned facts than the section reads: `pinned` and `pinned_tokens` are then 0 and `over` is false, none of them computed, and `guide_tokens` is. "" when the section was computed. |
+| Field                  | Read                                                                                                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `guide_tokens`         | The estimate for the guide's current revision as the startup context shows it: the line naming its revision, writer and summary, then its text. 0 when the namespace has no guide.                                                                                  |
+| `guide_budget_tokens`  | 200, the startup budget of the `namespace_guide` section.                                                                                                                                                                                                           |
+| `pinned`               | The live pinned rows of `loom.memory` with `status` `active` or `conflicted`.                                                                                                                                                                                       |
+| `pinned_tokens`        | The sum of the estimates for their values, each measured as the startup context prints it: the text of a string, any other value as it is stored, counted in characters.                                                                                            |
+| `pinned_budget_tokens` | 500, the startup budget of the `memories` section, which the pinned facts lead.                                                                                                                                                                                     |
+| `over`                 | True when `guide_tokens` or `pinned_tokens` is more than its budget, and when the pinned facts were not computed.                                                                                                                                                   |
+| `unavailable`          | `too_large` when the namespace holds more pinned facts than the section reads: `pinned` and `pinned_tokens` are then 0, not computed, and `over` is true, since that many pins are over their budget. `guide_tokens` is computed. "" when the section was computed. |
 
 The budgets are read from `server/memory/domain/context_layout.py`, and the estimate is the one the startup context uses: 4 characters a token, and at least one token for any text. A request that raises a section's budget with `section_token_budgets` is not what the section measures.
+
+The pinned rows are read in two statements. The first lists each pinned row's id and live version and reads no value. The second reads the value of those rows, by id and version, and returns the length of the text the startup context prints for it. `memory.set` and `memory.pin` store a string as JSON, which writes a character outside ASCII as six bytes or twelve, so the stored length is not that length.
 
 ### `pin`
 
@@ -131,20 +133,21 @@ A fact that is no longer live when its revision is read is left out, so a list c
 
 ## Bounds
 
-| Read                          | Bound                                                                                                |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.    |
-| Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                             |
-| Statuses of the harmed ids    | The ids the harm-report read returned.                                                               |
-| Stale links, tagged rows      | `limit` rows each.                                                                                   |
-| Pinned rows                   | 2,000, read once for the `primer` and the `unpin` sections. The statement asks for one row more.     |
-| The guide                     | Its current revision, one row.                                                                       |
-| Ids served on 3 days or more  | 2,000, from the rows of the last 7 days. The statement asks for one row more.                        |
-| Which of them are not pinned  | The ids the served-days read returned.                                                               |
-| Whether usage is labelled     | One row of `loom.memory_usage_totals`, which holds one row a memory.                                 |
-| `used` labels of the pins     | The pinned ids, and the events of the last 30 days: a range of the table's sort key for each id.     |
-| Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`. |
-| The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                      |
+| Read                          | Bound                                                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.      |
+| Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                               |
+| Statuses of the harmed ids    | The ids the harm-report read returned.                                                                 |
+| Stale links, tagged rows      | `limit` rows each.                                                                                     |
+| Pinned rows                   | 2,000, read once for the `primer` and the `unpin` sections. The statement asks for one row more.       |
+| Lengths of the pinned values  | The pinned rows that read returned, each by its id and version; none when it returned more than 2,000. |
+| The guide                     | Its current revision, one row.                                                                         |
+| Ids served on 3 days or more  | 2,000, from the rows of the last 7 days. The statement asks for one row more.                          |
+| Which of them are not pinned  | The ids the served-days read returned.                                                                 |
+| Whether usage is labelled     | One row of `loom.memory_usage_totals`, which holds one row a memory.                                   |
+| `used` labels of the pins     | The pinned ids, and the events of the last 30 days: a range of the table's sort key for each id.       |
+| Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`.   |
+| The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                        |
 
 A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer.
 
@@ -161,9 +164,11 @@ A failed statement fails the call. A repository whose grant could not be read is
 - A stale link into a repository the caller may not read is not listed.
 - A served day is a UTC date on which an agent's recall (a search, a context pack, an answer) returned the fact. A lookup by key and a read by the dashboard write none.
 - The pin rule counts days, not readers: a fact one agent recalls every day is a candidate, and so is a fact the startup context shows for being recent.
-- `pinned_tokens` comes from each value's stored length in bytes, so text outside ASCII counts for more than the startup context counts it, and the labels the startup context prints around each fact are not counted.
+- `pinned_tokens` counts the text of each value. The label the startup context prints before each fact and its escaping of `<` and `>` are not counted.
+- A pin rewritten between the two statements that read the pinned rows can have no row left at the version listed. It is then left out of `pinned`, `pinned_tokens` and the `unpin` list of that call.
 - The `primer` and the pin lists count every identity of the namespace, whichever of them one session's startup context reads. A pinned fact the startup context leaves out, such as a high-sensitivity one, still counts in `pinned` and `pinned_tokens`.
 - A pin with a `used` label older than 30 days and a pin that was never labelled are listed alike.
+- The `unpin` rule reads labels and not the age of a pin. A pin younger than 30 days with no `used` label is listed like an old one, a fact pinned from a `pin` finding included: a `pin` candidate is chosen by its served days, so it can be listed under `unpin` at the next call after it is pinned.
 
 ## Source entry points
 
@@ -172,7 +177,7 @@ A failed statement fails the call. A repository whose grant could not be read is
 - `server/memory/store/curator.py`: the statements of the sections, and `SCAN_CAP`.
 - `server/memory/store/reads.py` (`statuses_by_ids`): the current status of each id with a harm report.
 - `server/memory/domain/curator.py`: the section names, the codes and their titles, the thresholds of the pin findings (`PIN_MIN_DAYS`, `PIN_WINDOW_DAYS`, `UNPIN_UNUSED_DAYS`) and the order pins over the budget are lifted in (`over_budget`).
-- `server/memory/domain/context_layout.py`: the startup budgets and the token estimate (`tokens_of`).
+- `server/memory/domain/context_layout.py`: the startup budgets, the token estimate (`tokens_of`) and the guide's item in the startup context (`guide_item`).
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
@@ -181,7 +186,7 @@ A failed statement fails the call. A repository whose grant could not be read is
 ## Invariants
 
 - The operation writes no row and calls no model.
-- A statement reads one namespace, and no answer holds a value: a value is read only to hash it.
+- A statement reads one namespace, and no answer holds a value: a value is read only to hash it or to measure its length.
 - A list is whole or absent: a section that could be cut answers `too_large`.
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.

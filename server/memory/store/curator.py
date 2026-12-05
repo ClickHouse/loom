@@ -1,13 +1,14 @@
 """The reads behind `curator.status`: a namespace's proposal queue in counts, its facts
 with a harm report, the keys its failed graded runs relied on, its facts under a tag,
 its pinned facts, the facts served on several days and the `used` labels of its pins.
-Every statement names one (org, namespace) and reads no value column or content hash,
-only a value's stored length: the handler reads the hash a finding cites with
+Every statement names one (org, namespace) and returns no value and no content hash. One
+reads the value column, of the pinned rows alone, and returns the length of the text the
+startup context prints for each. The handler reads the hash a finding cites with
 `finding_evidence.revisions_for`."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -80,6 +81,22 @@ _LIVE = (
     "WHERE org = {org:String} AND namespace = {ns:String} "
     "AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}"
 )
+
+# The length of a value as the startup context prints it (`context_pack._vtext`): a value
+# stored as a JSON string is printed decoded, any other as stored, and the budget counts
+# characters. The stored length counts bytes, and JSON writes a character outside ASCII as
+# six of them. The rows are named by id and version and read without FINAL, so the value
+# column is read for the granules that hold them and not for the namespace; a version
+# two parts hold is one row.
+_SHOWN_CHARS_SQL = """
+    SELECT toString(memory_id) AS id,
+           lengthUTF8(if(JSONType(value) = 'String', JSONExtractString(value), value)) AS chars
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+    LIMIT 1 BY memory_id, version
+    LIMIT {lim:UInt32}
+"""
 
 # The table holds one row for a memory, an agent label and a day. A caller chooses its
 # agent label, so the days are counted over the memory alone. The sort key bounds the
@@ -230,13 +247,34 @@ async def pinned_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live pinned rows whose status is one of
-    `statuses`, in key order: each with its `id` and `chars`, the stored length of its
-    value."""
+    `statuses`, in key order: each with its `id` and the `version` that is live."""
     return await (ch or _default_client()).query_all(
-        f"SELECT toString(memory_id) AS id, value_len AS chars {_LIVE} AND pinned = 1 "
+        f"SELECT toString(memory_id) AS id, version {_LIVE} AND pinned = 1 "
         "ORDER BY memory_key, memory_id LIMIT {lim:UInt32}",
         params={"org": org, "ns": namespace, "statuses": list(statuses), "lim": int(limit)},
     )
+
+
+async def shown_chars(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The characters of each row's value as the startup context prints it, by id.
+    `rows` name a version each (`id`, `version`), as `pinned_rows` lists them; a version
+    the table no longer holds has no entry."""
+    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+    if not pairs:
+        return {}
+    found = await query_all_sliced(
+        ch or _default_client(),
+        _SHOWN_CHARS_SQL,
+        {"org": org, "ns": namespace, "pairs": pairs, "lim": len(pairs)},
+        "pairs",
+    )
+    return {str(r["id"]): int(r["chars"]) for r in found}
 
 
 async def unpinned_ids(

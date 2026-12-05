@@ -10,7 +10,7 @@ Every op is `POST /v1/<op>` over HTTP and the MCP tool `loom_<op>`. The identity
 
 ## `curator.status`
 
-Report a namespace's proposal queue, the facts that need a second look, and what its sessions start with.
+Report what in a namespace needs a person and what its sessions start with.
 
 `POST /v1/curator.status` · MCP `loom_curator_status` · role `admin` · idempotent · not listed under the MCP `all` toolset
 

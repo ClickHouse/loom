@@ -95,16 +95,19 @@ def _finding(item: Mapping[str, Any]) -> str:
 
 
 def _primer(section: Mapping[str, Any]) -> list[str]:
+    """The guide's tokens, which the answer always holds, then the pinned facts' or why
+    they were not computed."""
+    pinned = (
+        f"pinned facts not computed ({_line(section['unavailable'])})"
+        if section.get("unavailable")
+        else f"{section.get('pinned', 0)} pinned, {section.get('pinned_tokens', 0)} of "
+        f"{section.get('pinned_budget_tokens', 0)} tokens"
+    )
     over = "; over budget" if section.get("over") else ""
     return [
         f"primer: guide {section.get('guide_tokens', 0)} of "
-        f"{section.get('guide_budget_tokens', 0)} tokens; {section.get('pinned', 0)} pinned, "
-        f"{section.get('pinned_tokens', 0)} of {section.get('pinned_budget_tokens', 0)} "
-        f"tokens{over}"
+        f"{section.get('guide_budget_tokens', 0)} tokens; {pinned}{over}"
     ]
-
-
-_COUNTS = {"proposals": _proposals, "primer": _primer}
 
 
 def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
@@ -115,11 +118,14 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
         section = answer.get(name)
         if not isinstance(section, Mapping):
             continue
+        if name == "primer":
+            out += _primer(section)
+            continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
             continue
-        if name in _COUNTS:
-            out += _COUNTS[name](section)
+        if name == "proposals":
+            out += _proposals(section)
             continue
         items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
         out.append(f"{name}: {len(items)}")

@@ -304,8 +304,14 @@ def test_a_primer_within_its_budgets_and_pin_sections_not_computed(
         "unpin: not computed (no_usage_labels)",
         "",
     ]
-    wire.reply = {"primer": {**PRIMER, "unavailable": "too_large"}}
-    assert _status(capsys) == (0, "primer: not computed (too_large)\n", "")
+    # More pins than the section reads: the guide's figure is computed, and still printed.
+    uncounted = {**PRIMER, "guide_tokens": 120, "pinned": 0, "pinned_tokens": 0}
+    wire.reply = {"primer": {**uncounted, "unavailable": "too_large"}}
+    assert _status(capsys) == (
+        0,
+        "primer: guide 120 of 200 tokens; pinned facts not computed (too_large); over budget\n",
+        "",
+    )
 
 
 def test_a_key_with_a_line_break_stays_on_its_line_and_a_fact_with_no_write_says_so(

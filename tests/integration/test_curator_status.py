@@ -544,6 +544,23 @@ async def test_a_pinned_fact_unused_for_thirty_days_is_an_unpin_candidate(
     assert after["primer"]["pinned"] == 2
 
 
+async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespace) -> None:
+    """The startup context prints a pin's text and budgets its characters. Stored, the
+    text is JSON, where each Cyrillic letter is six bytes."""
+    plain = "The on-call engineer carries the pager."
+    cyrillic = "Поддержка отвечает с девяти до пяти."
+    await space.pin("on-call", plain)
+    await space.pin("support-hours", cyrillic)
+    primer = (await space.status("primer"))["primer"]
+    assert (primer["pinned"], primer["unavailable"]) == (2, "")
+    assert primer["pinned_tokens"] == len(plain) // 4 + len(cyrillic) // 4
+    # The text the estimate counts is the text a session starts with.
+    pack = await space.call(
+        "context.pack", {"agent": "bot", "mode": "startup", "only_sections": ["memories"]}
+    )
+    assert plain in pack["sections"]["memories"] and cyrillic in pack["sections"]["memories"]
+
+
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
     assert out == {

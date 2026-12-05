@@ -13,9 +13,10 @@ from server.memory.domain.curator import Section
 
 
 class CuratorStatusInput(BaseModel):
-    """Report a namespace's proposal queue, the facts that need a second look, and what
-    its sessions start with. Read-only, for a namespace admin: nothing is changed, and
-    each finding names the write that applies it for a person to run."""
+    """Report what in a namespace needs a person and what its sessions start with.
+    The proposal queue, the facts that need a second look, the startup budget and the
+    facts to pin or unpin. Read-only, for a namespace admin: nothing is changed, and each
+    finding names the write that applies it for a person to run."""
 
     org: str
     namespace: str
@@ -45,8 +46,9 @@ class CuratorProposals(BaseModel):
 
 
 class CuratorPrimer(BaseModel):
-    """What every session of the namespace starts with, in estimated tokens, against the
-    startup context's budgets. It names no write: a person edits the guide with
+    """What every session of the namespace starts with, against its startup budgets.
+    The guide and the pinned facts in estimated tokens, each against the startup
+    context's budget for it. It names no write: a person edits the guide with
     `namespace.guide_set`, and the `unpin` section lists the pins to lift."""
 
     # The namespace's guide as the startup context shows it; 0 when it has none.
@@ -55,15 +57,15 @@ class CuratorPrimer(BaseModel):
     guide_budget_tokens: int
     # The served facts that are pinned.
     pinned: int
-    # Their values, from each one's stored length.
+    # Their values, each as the startup context prints it.
     pinned_tokens: int
     # The startup context's budget for its memories section, which the pinned facts lead.
     pinned_budget_tokens: int
     # True when the guide or the pinned facts are over their budget.
     over: bool
     # `too_large` when the namespace holds more pinned facts than the section reads:
-    # `pinned` and `pinned_tokens` are then 0 and `over` is false, none of them computed.
-    # "" when the section was computed.
+    # `pinned` and `pinned_tokens` are then 0, not computed, and `over` is true, since
+    # that many pins are over their budget. "" when the section was computed.
     unavailable: str = ""
 
 
