@@ -953,3 +953,21 @@ def test_a_worker_request_a_turn_makes_is_recorded_with_its_outcome(monkeypatch)
     assert (exchange.operation, exchange.outcome) == ("copy", "timeout")
     assert exchange.ms >= 0
     assert result.note == "timeout" and "retry_at" in copy.entry
+
+
+def test_main_wires_the_composition_root_before_it_connects(tmp_path, monkeypatch):
+    # Without the wiring no namespace directory exists and every turn refuses its source.
+    import server.auth.directory as directory_module
+    import server.cli._ch as ch_module
+
+    _harness(tmp_path)
+    monkeypatch.setattr(directory_module, "_directory", None)
+    seen: list[object] = []
+
+    def connected(command, *, orgs):
+        seen.append(directory_module.directory())  # raises DirectoryNotWired if unwired
+        return build_metrics(config=_config(), environment={}, setup={}, passes=[], errors=[])
+
+    monkeypatch.setattr(ch_module, "run_connected", connected)
+    main(_paths(tmp_path))
+    assert len(seen) == 1
