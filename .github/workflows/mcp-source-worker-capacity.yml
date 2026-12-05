@@ -21,9 +21,13 @@ on:
         type: number
         default: 10
       collections:
-        description: Collections the sources spread over, one owner each (1 to 64)
+        description: Collections in each org, one owner each (1 to 64)
         type: number
         default: 4
+      orgs:
+        description: Orgs the one worker serves, the sources round-robin over them (1 to 16)
+        type: number
+        default: 1
       setup_allowance:
         description: Seconds for setup and seeding (60 to 4410 less max_pass_seconds; see passes)
         type: number
@@ -103,6 +107,7 @@ jobs:
       SETUP_ALLOWANCE: ${{ inputs.setup_allowance }}
       RESOURCES: ${{ inputs.resources }}
       COLLECTIONS: ${{ inputs.collections }}
+      ORGS: ${{ inputs.orgs }}
       PASSES: ${{ inputs.passes }}
       PASS_INTERVAL: ${{ inputs.pass_interval }}
       REFRESH_INTERVAL: ${{ inputs.refresh_interval }}
@@ -194,7 +199,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/source-worker/bin/python" -I bench/source_worker_copies_fixture.py prepare \
             --dir "$FIXTURE" --org "capacity-${GITHUB_RUN_ID}" --collections "$COLLECTIONS" \
-            --concurrent "$WORKER_CONCURRENT" --concurrent-per-org "$WORKER_CONCURRENT_PER_ORG"
+            --orgs "$ORGS" --concurrent "$WORKER_CONCURRENT" --concurrent-per-org "$WORKER_CONCURRENT_PER_ORG"
       - name: Start the worker and its upstreams
         run: |
           nohup "$RUNNER_TEMP/source-worker/bin/python" -I bench/source_worker_copies_fixture.py serve \

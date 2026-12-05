@@ -365,28 +365,38 @@ operations a person would call (collection, grant, profile approval, account enr
 preview and registration), with a test client that declares session protection, and runs a
 fixed number of sync passes in its own process.
 
+The `orgs` input (1 to 16, default 1) spreads the run over that many orgs, all served by the
+one worker: each of its two profiles permits every org, and the routes file provisions both
+profiles for each org, so the worker's `concurrent_per_org` limits each org's reads apart
+from the others'. The driver sets up each org as its own administrator would, with
+`collections` collections and an owner for each, and source `i` lives in org `i % orgs`.
+Within its org a source takes the collection, mode and profile that source `i // orgs` of a
+one-org run would. The driver's check of the copy and turn concurrencies against
+`concurrent_per_org` holds for each org, since their product bounds a pass's requests over
+all the orgs together.
+
 The `registered` input adds that many registrations beyond `sources`, so a run can hold more
 registered sources than it copies. Each is the row `knowledge.source.worker_register`
 writes, built with the same encoder and written with the same store call after the same
 selection check, without the preview proof and the operation's other checks (the driver's
 own quota check stands in for the quota one), so thousands fit a run's setup time. Extra
-registration `j` lives in collection `j % collections`, under that collection's owner, and
-copies the worker, profile, account and generations of the source registered there first, so
-it needs at least as many sources as collections. Each is a `live` registration: active and
-counted against its collection's source quotas, but one the sync keeps no copy of, so a pass
-reads it in its source scan and drops it before any lease, state read or worker request. A
-person can register a live source through the same operations; no operation pauses a worker
-registration. The `sources` registrations go through the full setup and are the eligible
-ones. The driver refuses a run that would put a collection past the lesser of
+registration `j` lives in org `j % orgs` and collection `(j // orgs) % collections`, under
+that collection's owner, and copies the worker, profile, account and generations of the
+source registered there first, so it needs at least one source for each collection of each
+org. Each is a `live` registration: active and counted against its collection's source
+quotas, but one the sync keeps no copy of, so a pass reads it in its source scan and drops
+it before any lease, state read or worker request. A person can register a live source
+through the same operations; no operation pauses a worker registration. The `sources`
+registrations go through the full setup and are the eligible ones. The driver refuses a run
+that would put a collection past the lesser of
 `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` and
 `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` (2,000 in the workflow), so a large
-`registered` needs enough `collections`. All registrations are in the fixture's one org,
-whose worker serves only that org.
+`registered` needs enough `collections` and `orgs` together.
 
 Dispatch it from the Actions tab, or with
 `gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The
-inputs set the number of sources, resources per source, collections and passes, the time
-between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
+inputs set the number of sources, resources per source, orgs, collections in each org and
+passes, the time between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
 `selected_refresh` sources, the upstream and credential latencies, the worker's read
@@ -421,7 +431,8 @@ limit keeps what it finished. `setup` counts what the registry holds once seedin
 as a pass reads it: `registered`, every active registration; `eligible`, those the sync
 copies; `ineligible`, the extra ones, in `ineligible_mode` (`live`); and `seeding_seconds`,
 the time to write and count them. Its `seconds` covers setup and seeding together, so
-`seeding_seconds` is a part of it. The driver refuses a run whose counts are not the planned
+`seeding_seconds` is a part of it. `by_org` holds each org's `registered` and `eligible`
+counts. The driver refuses a run whose counts, in all or in any org, are not the planned
 ones. Each pass carries:
 
 - `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
@@ -451,7 +462,8 @@ ones. Each pass carries:
   or the pass timed out. `cut`: a pass with a source not reached or a marked turn.
 - `listing`: sources whose recorded listing is younger than the stale window at the end of
   the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
-  sources served at the previous pass and not at this one.
+  sources served at the previous pass and not at this one. `by_org` holds the `served`,
+  `unserved` and `never` counts of each org's sources.
 - `overloaded` and `worker.status_429`: refusals for lack of a slot, as Loom saw them and
   as the worker answered them, with the worker's own request counts and durations by
   route. A timed-out pass's last worker request may count in the next pass's `worker`
