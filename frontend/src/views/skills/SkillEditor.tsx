@@ -24,15 +24,13 @@ import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useIdentity } from "../../lib/state";
-import { accepts, CheckLists } from "./CheckFolder";
-import { revisionLine } from "./revision";
+import { accepts, CheckLists, MAX_FILE_CHARS } from "./CheckFolder";
+import { lowerFirst, revisionLine } from "./revision";
 
 /** How long after the last keystroke the text is checked. */
 const CHECK_DEBOUNCE_MS = 400;
 /** The package's main file, which the editor edits. */
 const SKILL_FILE = "SKILL.md";
-/** The most characters the server takes in one file. */
-const MAX_CHARS = 400_000;
 
 /** A new skill starts from the two frontmatter fields every skill needs. */
 const STARTER = `---
@@ -73,7 +71,8 @@ type Checked = { text: string; base: Base } & ({ report: SkillCheckResponse } | 
 
 /**
  * The editor dialog. With a `name` it opens the latest revision of that skill; with none
- * it starts a new one. `onClose` gets whether a draft was saved, so the page reads again.
+ * it starts a new one. `onClose` gets whether the page is to read again: a draft was
+ * saved, or the save answered a revision the editor did not open.
  */
 export function SkillEditor({
   namespace,
@@ -92,8 +91,9 @@ export function SkillEditor({
   const [loadError, setLoadError] = useState<unknown>(null);
   const [missing, setMissing] = useState(false);
   const [checked, setChecked] = useState<Checked | null>(null);
-  // After a conflict: `base` is the newer revision, shown beside the text.
-  const [conflict, setConflict] = useState(false);
+  // After a conflict: the skill the save named. `base` is then its latest revision, shown
+  // beside the text, or revision 0 when the namespace holds no such skill.
+  const [conflict, setConflict] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refusals, setRefusals] = useState<SkillNote[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -179,23 +179,29 @@ export function SkillEditor({
       const answer = await saveSkill({ org, namespace }, filesOf(base, text), base.revision);
       if (!mounted.current) return;
       if (answer.conflict) {
-        // Someone saved since this revision was read. Their revision is read and shown;
-        // the text stays, and the next save is on top of theirs.
-        const newer = answer.current?.revision
-          ? await getSkill(
-              { org, namespace },
-              { name: answer.name, kind: "team" },
-              { revision: answer.current.revision, history: true, includeFiles: true },
-            )
-          : null;
+        // The skill's latest revision is not the one this text was written on: a save or
+        // a delete since it was read, or a new skill under a name the namespace holds.
+        // The text stays, and the next save is on top of what the answer names.
+        const latest = answer.current?.revision ?? 0;
+        if (latest === 0) {
+          // No revision is left: the next save starts the skill, with the files carried.
+          setBase({ ...base, revision: 0, author: "", savedAt: null });
+          setConflict(answer.name);
+          return;
+        }
+        const newer = await getSkill(
+          { org, namespace },
+          { name: answer.name, kind: "team" },
+          { revision: latest, history: true, includeFiles: true },
+        );
         if (!mounted.current) return;
-        if (newer?.found) {
+        if (newer.found) {
           setBase(baseOf(newer));
-          setConflict(true);
+          setConflict(answer.name);
         } else {
-          setSaveError(
-            "The skill changed while you edited, and its newer revision could not be read. Nothing was saved.",
-          );
+          // What an earlier conflict showed is no longer the latest revision.
+          setConflict(null);
+          setSaveError(`The latest revision of ${answer.name} is revision ${latest}, and it could not be read.`);
         }
         return;
       }
@@ -204,7 +210,8 @@ export function SkillEditor({
         answer.written ? `Saved revision ${answer.revision} of ${answer.name} as a draft` : "No change to save",
         "ok",
       );
-      onClose(answer.written);
+      // An answer at a revision the editor did not open is a skill the page has not read.
+      onClose(answer.written || answer.revision !== base.revision);
     } catch (e) {
       if (mounted.current) setSaveError(humanizeError(e));
     } finally {
@@ -239,12 +246,19 @@ export function SkillEditor({
               {base.files.length > 0 &&
                 ` ${base.files.length === 1 ? "1 other file is" : `${base.files.length} other files are`} saved with it, unchanged. To change one, import the folder.`}
             </p>
-            {conflict && (
+            {conflict !== null && base.revision === 0 && (
+              <Alert
+                role="alert"
+                state="warning"
+                text={`There is no skill named ${conflict} in ${namespace} now. Nothing was saved: save again to start it as a new skill.`}
+              />
+            )}
+            {conflict !== null && base.revision > 0 && (
               <>
                 <Alert
                   role="alert"
                   state="warning"
-                  text={`${revisionLine(base.revision, base.author, base.savedAt)} was saved while you edited. Merge it into your text, then save again.`}
+                  text={`The latest revision of ${conflict} is ${lowerFirst(revisionLine(base.revision, base.author, base.savedAt))}. Merge it into your text, then save again.`}
                 />
                 <section
                   aria-label={`Revision ${base.revision}`}
@@ -270,7 +284,7 @@ export function SkillEditor({
                 setText(value);
               }}
               rows={16}
-              maxLength={MAX_CHARS}
+              maxLength={MAX_FILE_CHARS}
               className="font-mono"
             />
             {checkError !== null && (

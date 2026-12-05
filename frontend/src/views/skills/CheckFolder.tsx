@@ -21,7 +21,7 @@ export const canPickFolder = "webkitdirectory" in document.createElement("input"
 /** The most files one check or save takes (the server's bound on its input). */
 const MAX_FILES = 256;
 /** The most characters the server takes in one file. */
-const MAX_FILE_CHARS = 400_000;
+export const MAX_FILE_CHARS = 400_000;
 /** A character is four bytes at most: a larger file can never pass, so it is not read. */
 const MAX_FILE_BYTES = 4 * MAX_FILE_CHARS;
 
@@ -242,7 +242,7 @@ export function CheckLists({ report, refused = "Refused" }: { report: SkillCheck
     <section aria-labelledby="skill-check-checks">
       <SectionHeading id="skill-check-checks" level={3} label="Checks" />
       <div className="space-y-3">
-        <Notes label={refused} notes={report.refusals ?? []} none="No package rule refuses the folder." />
+        <Notes label={refused} notes={report.refusals ?? []} none="No package rule refuses it." />
         <Notes label="Worth a look" notes={report.findings ?? []} none="Nothing to look at." />
         <Operations operations={report.operations ?? []} />
       </div>
@@ -279,7 +279,7 @@ function Operations({ operations }: { operations: SkillOperation[] }) {
     <div>
       <SectionHeading level={4} label={label} count={operations.length} />
       {operations.length === 0 ? (
-        <p className="m-0 text-sm text-text-muted">The folder's text names none.</p>
+        <p className="m-0 text-sm text-text-muted">Its text names none.</p>
       ) : (
         <ul aria-label={label} className="space-y-1 text-sm">
           {operations.map((o) => (

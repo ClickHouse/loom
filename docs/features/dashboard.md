@@ -271,8 +271,10 @@ served it.
   draft** works only on a check of the text now in the editor that refuses nothing.
 - The skill's other files are saved with the text, unchanged. They change through
   **Import a folder**.
-- When someone saved a revision in between, nothing is stored. The editor shows that
-  revision beside your text to merge, and the next save names it.
+- When the skill's latest revision is not the one your text started from, nothing is
+  stored: someone saved or deleted a revision in between, or a new skill's name is already
+  held. The editor shows the latest revision beside your text to merge, and the next save
+  names it. With no revision left, the next save starts the skill as a new one.
 - A save the server refuses, such as a namespace at its limit of skills, shows the
   server's reason and keeps the text.
 - Closing the editor with unsent text asks first, and so does leaving the page. The
@@ -292,8 +294,9 @@ deleted and whether the text has left the server's table: **Removal started** wi
 again**, which asks once more, or that no text is left. [Skills](skills.md#delete-a-revision-or-a-skill)
 describes what a delete removes and how often a namespace may delete.
 
-The reads and **Check a folder** need `viewer` on the namespace the header selects.
-**New skill** and **Import a folder** need `writer` there, **Edit** needs `writer` on the
+The list, a built-in skill's page and **Check a folder** need `viewer` on the namespace
+the header selects; a namespace's skill is read in its own namespace. **New skill** and
+**Import a folder** need `writer` on the header's namespace, **Edit** needs `writer` on the
 skill's namespace, and the deletes need `admin` on it; a control your role cannot use
 stays in view and says the role it needs. A collection, a repository and a tracker hold no
 skill: with one in the header the page says so and offers no way to write one. A server

@@ -13,3 +13,6 @@ export function revisionLine(revision: number, author: string, savedAt: string |
   const when = relativeTime(savedAt);
   return `Revision ${revision}${by}${when ? `, saved ${when}` : ""}`;
 }
+
+/** A line with its first letter in lower case, for the middle of a sentence. */
+export const lowerFirst = (line: string) => line.charAt(0).toLowerCase() + line.slice(1);

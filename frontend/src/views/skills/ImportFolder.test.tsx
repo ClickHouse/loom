@@ -226,6 +226,33 @@ describe("Import a folder", () => {
     expect(vi.mocked(saveSkill).mock.calls[1][2]).toBe(3);
   });
 
+  // Fails if an import that stored nothing because the skill already holds these files, at
+  // a revision the dialog did not read (a repeat of a save whose answer was lost), leaves
+  // the list on the rows read before it, or if one answered at the revision the dialog
+  // read reads the list again.
+  it("reads the list again when the answer names a revision it did not read", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 3 });
+    const saved = vi.fn();
+    const user = userEvent.setup();
+    render(<ImportFolder onSaved={saved} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(saveButton(dialog)).not.toHaveAttribute("aria-disabled"));
+    await user.click(saveButton(dialog));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(saved).toHaveBeenCalledTimes(1);
+
+    // Revision 2, the one the dialog read, already holds the files: the list shows it.
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 2 });
+    pick(FOLDER);
+    const again = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(saveButton(again)).not.toHaveAttribute("aria-disabled"));
+    await user.click(saveButton(again));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(2);
+    expect(saved).toHaveBeenCalledTimes(1);
+  });
+
   // Fails if the control is absent, or opens the picker, for an account that cannot save.
   it("stays in view with the reason for a reader", async () => {
     const viewer: MyNamespaceEntry = {

@@ -239,7 +239,7 @@ describe("The skill editor", () => {
     await user.click(saveButton());
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      /Revision 3 by carol, saved .* was saved while you edited\. Merge it into your text, then save again\./,
+      /^The latest revision of deploy-notes is revision 3 by carol, saved .*\. Merge it into your text, then save again\.$/,
     );
     expect(vi.mocked(getSkill).mock.lastCall?.slice(0, 2)).toEqual([TEAM, { name: "deploy-notes", kind: "team" }]);
     expect(vi.mocked(getSkill).mock.lastCall?.[2]).toMatchObject({ revision: 3, includeFiles: true });
@@ -261,6 +261,142 @@ describe("The skill editor", () => {
       ],
       3,
     ]);
+  });
+
+  // Fails if a new skill whose name the namespace already holds is told that a revision
+  // was saved while it was edited, or is not told which skill's revision it must merge.
+  it("names the skill that holds a new skill's name", async () => {
+    const mine = TEXT.replace("# Deploy", "# Mine");
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 2,
+      current: { revision: 2, content_sha256: "c".repeat(64) },
+    });
+    vi.mocked(getSkill).mockResolvedValueOnce(DRAFT);
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(<SkillEditor namespace="team" name={null} onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "New skill" });
+    type(mine);
+    await live();
+    await user.click(saveButton());
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      /^The latest revision of deploy-notes is revision 2 by bob, saved .*\. Merge it into your text, then save again\.$/,
+    );
+    // Revision 2 was saved before this editor opened: nothing says otherwise.
+    expect(alert).not.toHaveTextContent(/while you edited/);
+    expect(within(dialog).getByTestId("skill-newer").textContent).toBe(TEXT);
+    expect(field().value).toBe(mine);
+    expect(closed).not.toHaveBeenCalled();
+
+    // The next save is on top of the revision that holds the name.
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1][2]).toBe(2);
+  });
+
+  // Fails if a skill deleted while its editor is open is worded as a newer revision that
+  // could not be read, or leaves an editor whose every later save conflicts.
+  it("starts a skill again when it was deleted while its editor was open", async () => {
+    const mine = `${TEXT}Mine.\n`;
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 0,
+      current: { revision: 0, content_sha256: "" },
+    });
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    type(mine);
+    await live();
+    await user.click(saveButton());
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /^There is no skill named deploy-notes in team now\. Nothing was saved: save again to start it as a new skill\.$/,
+    );
+    // There is no revision to read or to show beside the text.
+    expect(vi.mocked(getSkill)).not.toHaveBeenCalled();
+    expect(within(dialog).queryByTestId("skill-newer")).toBeNull();
+    expect(within(dialog).getByText(/A new skill in team/)).toBeInTheDocument();
+    expect(field().value).toBe(mine);
+    expect(closed).not.toHaveBeenCalled();
+    expect(await axeViolations(dialog)).toEqual([]);
+
+    // The next save starts the skill, with the other files the editor opened.
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([
+      TEAM,
+      [
+        { path: "SKILL.md", text: mine },
+        { path: "references/steps.md", text: "one\n" },
+      ],
+      0,
+    ]);
+  });
+
+  // Fails if a latest revision the read does not answer is worded as a change made while
+  // the text was edited, or if the editor closes or drops the text.
+  it("says which revision it could not read", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 3,
+      current: { revision: 3, content_sha256: "c".repeat(64) },
+    });
+    vi.mocked(getSkill).mockResolvedValueOnce({ ...base, found: false, history: [] });
+    const closed = vi.fn();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    type(`${TEXT}Kept.\n`);
+    await live();
+    await userEvent.click(saveButton());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /^The draft was not saved\. The latest revision of deploy-notes is revision 3, and it could not be read\.$/,
+    );
+    expect(within(dialog).queryByTestId("skill-newer")).toBeNull();
+    expect(field().value).toBe(`${TEXT}Kept.\n`);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  // Fails if a save that stored nothing because the skill already holds this text, at a
+  // revision the editor did not open (a repeat of a save whose answer was lost), leaves
+  // the page on what it read before the save, or if a save of the text of the revision
+  // the editor opened reads the page again.
+  it("reads the page again when the answer names a revision it did not open", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 3 });
+    const closed = vi.fn();
+    const user = userEvent.setup();
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    type(`${TEXT}Sent twice.\n`);
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    cleanup();
+
+    // The revision the editor opened already holds the text: the page shows it.
+    closed.mockClear();
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 2 });
+    render(<SkillEditor namespace="team" name="deploy-notes" onClose={closed} />);
+    await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(false));
   });
 
   // Fails if closing an editor with typed text drops it without asking, if an untouched

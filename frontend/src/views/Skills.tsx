@@ -598,27 +598,22 @@ function SkillPage({ address }: { address: string }) {
               <MetaRow label="Revision">
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span>
-                    {revision
-                      ? `${revisionLine(revision, "", savedAt(detail, revision))}${
-                          detail.revision_state ? ` · ${sentenceCase(detail.revision_state)}` : ""
-                        }`
-                      : "None is published"}
+                    {revisionLine(revision, "", savedAt(detail, revision))}
+                    {detail.revision_state && ` · ${sentenceCase(detail.revision_state)}`}
                   </span>
-                  {revision > 0 && (
-                    <DeleteSkillButton
-                      target={{
-                        namespace,
-                        name: detail.name,
-                        revision,
-                        served: detail.revision_state === "published",
-                      }}
-                      label="Delete this revision"
-                      // The last revision's delete leaves no skill: back to the list.
-                      onDeleted={() =>
-                        heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
-                      }
-                    />
-                  )}
+                  <DeleteSkillButton
+                    target={{
+                      namespace,
+                      name: detail.name,
+                      revision,
+                      served: detail.revision_state === "published",
+                    }}
+                    label="Delete this revision"
+                    // The last revision's delete leaves no skill: back to the list.
+                    onDeleted={() =>
+                      heldRevisions(detail).length > 1 ? showLatest() : navigate("skills", { query: {} })
+                    }
+                  />
                 </span>
               </MetaRow>
               <MetaRow label="Author">{detail.author ? authorName(detail.author) : "—"}</MetaRow>

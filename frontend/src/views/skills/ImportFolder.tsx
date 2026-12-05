@@ -15,7 +15,7 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, canPickFolder, CheckLists, LeftOut, readFolder, Stopped } from "./CheckFolder";
 import { NotServed } from "./NotServed";
-import { revisionLine } from "./revision";
+import { lowerFirst, revisionLine } from "./revision";
 
 /** The latest revision of the skill the folder names: what a save replaces. A revision of
  *  0 is a skill the namespace does not hold. */
@@ -33,7 +33,8 @@ type Import =
 
 /** The page's "Import a folder" button, its folder picker and the dialog that saves the
  *  folder to the namespace the header shows. It stays in view with its reason for an
- *  account that cannot save there. `onSaved` runs once a draft was stored. */
+ *  account that cannot save there. `onSaved` runs once a save answers a revision the
+ *  dialog did not read: the draft it stored, or one that already held the files. */
 export function ImportFolder({ onSaved }: { onSaved: () => void }) {
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
@@ -139,7 +140,8 @@ export function ImportFolder({ onSaved }: { onSaved: () => void }) {
       );
       run.current?.abort();
       setFlow(null);
-      if (answer.written) onSaved();
+      // An answer at a revision the dialog did not read is a skill the list has not read.
+      if (answer.written || answer.revision !== replaces.revision) onSaved();
     } catch (e) {
       if (run.current === mine) setNotSaved(humanizeError(e));
     } finally {
@@ -258,5 +260,3 @@ function Replaced({ name, namespace, replaces }: { name: string; namespace: stri
     </p>
   );
 }
-
-const lowerFirst = (line: string) => line.charAt(0).toLowerCase() + line.slice(1);
