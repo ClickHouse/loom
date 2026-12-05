@@ -159,7 +159,7 @@ operation's role, or a live grant does. A platform administrator's own unscoped
 authority reaches every namespace of every org but a restricted one or a repository,
 whatever its token names, though an `ns_write` claim still bounds its writes. A
 third-party client's sign-in session has none of it: it keeps its claim and grants,
-and, holding the role, still passes every check that tests the role alone
+and, holding the role, still passes every other check that admits the role
 ([the gate](../architecture/security.md#the-gate), step 8).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)

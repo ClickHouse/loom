@@ -339,10 +339,20 @@ run before step 8 or exclude it. Every other namespace is in reach, a tracker na
 and its sources' administration included, as they are for a `*` claim in its own org.
 A third-party client's session gets none of it: such a session registers no bot and
 links no sign-in, and an admin reach over every org would let it grant lasting access
-anywhere. The checks that test the role alone are the exception: the collection gate
-(`sharing.check`), the org-wide rollups (`reads_every_namespace`), the erasure handlers
-and the admin routes (`namespace.adopt` included) still admit such a session holding
-`platform_admin`, and the repository read authority above has no session check either.
+anywhere. That holds for this step only. Every other check that admits `platform_admin`
+by its role still admits such a session holding it. Examples:
+
+- the gate itself, for an op that names no namespace, in any org
+  (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which
+  make their caller admin;
+- a blacklist pattern of `org` or `global` scope;
+- the collection gate (`sharing.check`);
+- the org-wide rollups (`reads_every_namespace`);
+- the erasure handlers;
+- the admin routes (`namespace.adopt` included).
+
+The repository read authority above and `repo_admin._is_platform_admin` have no session
+check either.
 
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for
