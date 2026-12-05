@@ -487,6 +487,34 @@ List the namespace's copy rules by id, or the one named.
 | --- | --- | --- |
 | `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
 
+## `memory.copy_rule.run`
+
+Preview what a copy rule would propose, memory by memory; nothing is written.
+
+`POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
+| `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
+| `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule_id` | `str` | The rule evaluated. |
+| `revision` | `int` | The revision of the rule's conditions that was evaluated. |
+| `from_namespace` | `str` | The namespace the rule reads. |
+| `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
+| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000; the four counts below add up to it. |
+| `would_apply` | `int` | Memories a run would propose. |
+| `noop` | `int` | Memories whose copy the destination holds and a run leaves as it is. |
+| `refused` | `int` | Memories a run does not copy. |
+| `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
+| `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
+| `reasons` | `dict[str, int]` | How many memories each `reason` names. |
+| `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, at most `limit`. |
+
 ## `memory.copy_rule.set`
 
 Save a copy rule in the namespace it writes into; a field left out stores its default.

@@ -1071,6 +1071,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "memory.copy_rule.run",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("learnings.list", true, true, &["namespace", "org"], &[]),
     ("learnings.review", true, false, &["namespace", "org"], &[]),
     ("learnings.quality", true, true, &["org"], &[]),
@@ -36001,6 +36008,104 @@ impl MemoryCopyRuleListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryCopyRuleListOutput>, crate::CallFailure> {
         client.call("memory.copy_rule.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CopyRuleRowStatus {
+    #[serde(rename = "would_apply")]
+    WouldApply,
+    #[serde(rename = "noop")]
+    Noop,
+    #[serde(rename = "refused")]
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CopyRuleRow {
+    pub memory_key: String,
+    pub agent: String,
+    pub session_id: String,
+    pub memory_id: String,
+    pub content_sha256: String,
+    pub status: CopyRuleRowStatus,
+    #[serde(default = "default_copy_rule_row_reason")]
+    pub reason: String,
+    #[serde(default = "default_copy_rule_row_target_memory_id")]
+    pub target_memory_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleRunOutput {
+    pub rule_id: String,
+    pub revision: Integer,
+    pub from_namespace: String,
+    pub conditions_sha256: String,
+    pub matched: Integer,
+    pub would_apply: Integer,
+    pub noop: Integer,
+    pub refused: Integer,
+    pub already_copied: Integer,
+    pub truncated: bool,
+    #[serde(default = "default_memory_copy_rule_run_output_reasons")]
+    pub reasons: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_memory_copy_rule_run_output_rows")]
+    pub rows: Vec<CopyRuleRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryCopyRuleRunInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub rule_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl MemoryCopyRuleRunInput {
+    pub fn new(rule_id: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            rule_id: rule_id.into(),
+            limit: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryCopyRuleRunOutput>, crate::CallFailure> {
+        client.call("memory.copy_rule.run", &self, options).await
     }
 }
 
@@ -71354,6 +71459,18 @@ fn default_copy_rule_readable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_memory_copy_rule_list_output_rules() -> Vec<CopyRule> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_copy_rule_run_output_reasons() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_copy_rule_row_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_copy_rule_row_target_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_copy_rule_run_output_rows() -> Vec<CopyRuleRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_copy_to_output_target_memory_id() -> String {

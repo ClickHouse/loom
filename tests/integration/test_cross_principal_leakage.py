@@ -1512,6 +1512,61 @@ def test_a_copy_rule_is_listed_and_deleted_only_with_the_role(
     assert r.status_code == 200 and r.json()["deleted"] is True, r.text
 
 
+def test_a_copy_rule_preview_reads_the_source_only_for_its_readers(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """A copy rule of namespace A reads a source that holds a canary, and its owner's
+    preview names the canary's key. A principal with no role on A is refused in the same
+    words for a rule that exists and one that does not, a viewer of both namespaces is
+    refused by the role, and an administrator of A with no role on the source gets no
+    count and no key."""
+    from server.auth.jwt import mint_token
+
+    nonce, row = _canary(), _canary()
+    seed.nonces.extend([nonce, row])
+    source, scope = f"tenant-src-{nonce}", {"org": seed.org, "namespace": seed.ns_a}
+    owner = mint_token(
+        subject=f"{nonce}-owner",
+        org=seed.org,
+        namespaces=[seed.ns_a, source],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    fact = {"agent": "a", "memory_key": f"shared/{row}", "value": f"canary {row}"}
+    in_source = {"org": seed.org, "namespace": source, "tags": ["share"]}
+    r = _post(control_plane_url, owner, "memory.set", {**in_source, **fact})
+    assert r.status_code == 200, r.text
+    rule = {"rule_id": nonce, "from_namespace": source, "conditions": {"tags_all": ["share"]}}
+    r = _post(control_plane_url, owner, "memory.copy_rule.set", {**scope, **rule})
+    assert r.status_code == 200, r.text
+    by_id = {**scope, "rule_id": nonce}
+    control = _post(control_plane_url, owner, "memory.copy_rule.run", by_id)
+    assert control.status_code == 200 and control.json()["matched"] == 1, control.text
+    assert row in control.text
+
+    for who in ("b_writer", "b_viewer", "b_admin", "other_org"):
+        refusals = []
+        for body in (by_id, {**scope, "rule_id": "absent"}):
+            r = _post(control_plane_url, tokens[who], "memory.copy_rule.run", body)
+            assert r.status_code == 403, f"{who}: {r.status_code} {r.text[:200]}"
+            assert not seed.leaked(r.text), f"{who}: {r.text[:200]}"
+            refusals.append(r.json()["detail"]["message"])
+        assert refusals[0] == refusals[1], f"{who}: {refusals}"
+
+    viewer = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, source], roles=["viewer"], subject="sa:rule-reader"
+    )
+    r = _post(control_plane_url, viewer, "memory.copy_rule.run", by_id)
+    assert r.status_code == 403 and row not in r.text, r.text[:200]
+    # Alice administers A and holds no role on the source.
+    r = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.run", by_id)
+    assert r.status_code == 403 and set(r.json()) == {"detail"}, r.text[:200]
+    assert row not in r.text and "matched" not in r.text, r.text[:200]
+    r = _post(control_plane_url, tokens["a_writer"], "memory.copy_rule.delete", by_id)
+    assert r.status_code == 200 and r.json()["deleted"] is True, r.text
+
+
 def _conflicted_pair(base: str, owner: str, org: str, ns: str) -> tuple[str, str]:
     """Two memories in `ns` flagged as conflicting with each other; their ids."""
     ident = {"org": org, "namespace": ns, "agent": "a"}
