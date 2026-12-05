@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listMine } from "../api";
 import { acceptInvite } from "../api/invites";
-import { dropInviteLink, INVITE_LINK, takeInviteLink } from "../lib/inviteLink";
+import { dropInviteLink, INVITE_LINK, keptInviteLink, takeInviteLink } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
@@ -28,6 +28,22 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("takeInviteLink", () => {
+  it("does not bring back an older link storage held once one it refused is dropped", () => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "old", org: "dev", namespace: "stale" }));
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      takeInviteLink();
+      dropInviteLink("s3cret");
+      expect(keptInviteLink()).toBeNull();
+    } finally {
+      refuse.mockRestore();
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("moves the link out of the address into the session", () => {
     history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=team%2Falerts");
     takeInviteLink();

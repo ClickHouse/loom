@@ -46,13 +46,11 @@ export function keptInviteLink(): InviteLink | null {
   return null;
 }
 
-/** Forget `secret`'s link, and not one opened since. */
+/** Forget `secret`'s link, and not one opened since; with a held link, also the older one
+ *  storage kept, which it replaced. */
 export function dropInviteLink(secret: string): void {
   if (keptInviteLink()?.secret !== secret) return;
-  if (held) {
-    held = null;
-    return;
-  }
+  held = null;
   try {
     sessionStorage.removeItem(INVITE_LINK);
   } catch {

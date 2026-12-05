@@ -54,11 +54,11 @@ class World:
         self.invites: dict[str, domain.Invite] = {}
         self.writes: list[domain.Invite] = []
         # Rows' owners: an account's handle, or whatever `namespace.register` was given.
-        self.accounts = {"robin", "platform@acme.example", "robin@corp.example"}
+        self.accounts = {"robin", "platform@acme.example", "Robin@Corp.Example"}
         # Handles a live grant in the org is stored under, as stored.
         self.granted = {"Carol", "bob@example.com"}
         self.verified = {"sso@example.com": "sso-handle"}
-        # Verified emails that are themselves an account's login handle.
+        # Verified emails, in lower case, that are themselves an account's login handle.
         self.email_handles = {"robin@corp.example"}
         self.grants: list[tuple[GrantsCreateInput, str | None]] = []
         self.grant_error: BaseException | None = None
@@ -344,9 +344,9 @@ async def test_a_mail_limit_that_cannot_be_read_leaves_no_link_listed(world: Wor
 @pytest.mark.asyncio
 async def test_a_verified_email_an_account_signs_in_as_is_granted_at_once(world: World) -> None:
     """Under the handle as stored, whatever the case typed: grants are read by subject."""
-    out = await invite("Robin@Corp.Example")
-    assert (out.outcome, out.subject, out.link_path) == ("granted", "robin@corp.example", "")
-    assert [g.subject for g, _ in world.grants] == ["robin@corp.example"]
+    out = await invite("robin@corp.example")
+    assert (out.outcome, out.subject, out.link_path) == ("granted", "Robin@Corp.Example", "")
+    assert [g.subject for g, _ in world.grants] == ["Robin@Corp.Example"]
 
 
 @pytest.mark.asyncio

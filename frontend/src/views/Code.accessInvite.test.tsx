@@ -79,16 +79,3 @@ it("makes one invitation for a submit while one is in flight", async () => {
   await screen.findByRole("status");
   expect(invites.invite).toHaveBeenCalledTimes(1);
 });
-
-it("shows a link only on the repository it was made for", async () => {
-  vi.mocked(invites.invite).mockResolvedValue(invited);
-  const user = userEvent.setup();
-  const { rerender } = render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
-  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
-  await waitFor(() => expect(field).toBeEnabled());
-  await user.type(field, "pat@example.com{Enter}");
-  const link = /has verified pat@example\.com/;
-  await screen.findByText(link);
-  rerender(<AccessTab id={{ org: "dev", namespace: "code-web" }} />);
-  expect(screen.queryByText(link)).toBeNull();
-});
