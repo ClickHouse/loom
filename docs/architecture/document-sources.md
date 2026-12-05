@@ -79,8 +79,11 @@ the source (`worker_subject`, an agent's subject `sa:<trust>:<agent>`), the read
 subject runs (`reader`), the host's id of the connection (`ref`) with its `generation`,
 the digest of the reader profile the administrator approved (`profile_digest`), and the
 documents: 1 to 1,000 ids (`selection: selected`) or one container the worker lists on
-each pass (`selection: listed`). It holds no address, tool name or credential, and no
-field of the op accepts one. The assignment writes no document and starts no sync.
+each pass (`selection: listed`). The registration's own fields (`reader`, `ref`,
+`profile_digest`, `selection`) each have a closed alphabet, so none holds an address, a
+tool name or a credential. An item id is the host's opaque id: free text, stored as sent
+and shown to every reader of the namespace by `list` and `inspect`, so a host never puts
+a secret in one. The assignment writes no document and starts no sync.
 
 The row is a worker row (`kind` `mcp`, `credential_mode` `worker`) with `access`
 `namespace`, no owner and no credential; its registration is stored under the config key
@@ -91,27 +94,29 @@ every reader of the namespace reads them: `access_rule` answers `collection_wide
 `stores_copy` true, and `later_matches` true only for a `listed` source. Because the
 audience is the namespace's, the assignment fixes it where it is made:
 
-| Case                                                                              | Answer                                                                 |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| The caller is not the namespace's administrator                                   | 403, the op's role refusal                                             |
-| The caller is the worker subject                                                  | 403 `SOURCE_WORKER_SELF_ASSIGNED`                                      |
-| `worker_subject` is not an agent's subject, or the namespace is not its own       | 422 `SOURCE_WORKER_NAMESPACE`                                          |
-| The agent has lent the namespace to another agent (`grants.share_agent`)          | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                   |
-| A live process reports a schema below the migration that adds `worker_subject`    | 503 `OVERLOADED`, retry after 30 s                                     |
-| No source of that name                                                            | the name and quota checks of `add`, then one row; `created: true`      |
-| A source of that name that is not an assignment                                   | 422 `SOURCE_EXISTS`                                                    |
-| An assignment another subject made                                                | 403 `SOURCE_MANAGED_BY_REGISTRANT`                                     |
-| The same assignment again                                                         | no row; `changed: false`                                               |
-| Another `generation`, `profile_digest`, `selection`, items, bound or pause        | one version row, same `source_id`; `changed: true`; the copies stay    |
-| Another `worker_subject`, `reader` or `ref`                                       | 409 `SOURCE_REPLACED`: remove the source and assign it again           |
+| Case                                                                           | Answer                                                                             |
+| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| The caller is not the namespace's administrator                                | 403, the op's role refusal                                                         |
+| The caller is the worker subject                                               | 403 `SOURCE_WORKER_SELF_ASSIGNED`                                                  |
+| `worker_subject` is not an agent's subject, or the namespace is not its own    | 422 `SOURCE_WORKER_NAMESPACE`                                                      |
+| The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                               |
+| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                                 |
+| No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`                  |
+| A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                                |
+| A removed worker source of that name, a removed assignment included            | 422 `SOURCE_WORKER_OWNED`: a removed source keeps its name                         |
+| An assignment another subject made                                             | 403 `SOURCE_MANAGED_BY_REGISTRANT`                                                 |
+| The same assignment again                                                      | no row; `changed: false`                                                           |
+| Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay                |
+| Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source and assign the new one under another name |
 
 The namespace's own is the directory row the agent's trust made: active, tagged for the
-trust and owned by the agent. A grant an administrator made on the namespace is that
-administrator's decision and refuses nothing. The other way round, `grants.share_agent`
-answers 409 `NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the namespace holds an active
-assignment, and both run under the namespace's source lease, so neither lands beside the
-other. An assigned source counts against the namespace's source quota
-(`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+trust and owned by the agent. A share is a live grant the agent made to another subject:
+the admin grant the agent's namespace starts with is none, and a grant an administrator
+made on the namespace is that administrator's decision and refuses nothing. The other
+way round, `grants.share_agent` answers 409 `NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the
+namespace holds an active assignment, and both run under the namespace's source lease,
+so neither lands beside the other. An assigned source counts against the namespace's
+source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
 
 Only the subject that assigned a source changes it, an org administrator included: the
 source is managed where it was turned on. `knowledge.source.list` and `inspect` show it

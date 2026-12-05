@@ -61,7 +61,8 @@ def _item_id(value: str) -> str:
 
 
 class AssignedItem(BaseModel):
-    """One document (`selected`) or the one container (`listed`), by the host's id."""
+    """One document (`selected`) or the one container (`listed`), by the host's id:
+    opaque text with no alphabet of its own, shown to every reader of the namespace."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 

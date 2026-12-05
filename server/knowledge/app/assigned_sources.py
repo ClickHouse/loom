@@ -40,6 +40,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
+    MAX_ITEM_ID_BYTES,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -72,32 +73,44 @@ def _registration(
             max_documents=input.max_documents,
             paused=input.paused,
         )
-        items = tuple(AssignedItem(id=item.id) for item in input.items)
     except pydantic.ValidationError as e:
-        fields = sorted({str(error["loc"][0]) if error["loc"] else "items" for error in e.errors()})
+        fields = sorted({str(error["loc"][0]) for error in e.errors()})
         raise BadConfigError(f"the assignment is refused: check {', '.join(fields)}") from None
+    try:
+        items = tuple(AssignedItem(id=item.id) for item in input.items)
+    except pydantic.ValidationError:
+        raise BadConfigError(
+            "items: an id is text that is not blank, holds no control character and is "
+            f"at most {MAX_ITEM_ID_BYTES} bytes"
+        ) from None
     limit = settings.knowledge_source_max_documents
     if config.max_documents > limit:
         raise BadConfigError(f"max_documents is at most {limit} on this deployment")
     return config, items
 
 
-async def _require_home(org: str, namespace: str, worker_subject: str) -> None:
-    """An assigned source lives only in its worker subject's own namespace: an agent's
-    subject, its namespace by name, and the directory row the agent's trust made."""
+def _not_home(namespace: str) -> ValidationError:
+    return ValidationError(
+        f"{namespace!r} is not the own namespace of the agent worker_subject names; a "
+        "source is assigned only there",
+        code="SOURCE_WORKER_NAMESPACE",
+    )
+
+
+def _trust_of(namespace: str, worker_subject: str) -> str:
+    """The trust of the agent `worker_subject` names, when `namespace` is that agent's
+    own by name; any other subject, an empty one included, is refused."""
     found = agents.parse(worker_subject)
-    if (
-        found is None
-        or agents.home_of(worker_subject) != namespace
-        or not await store.is_agent_home(
-            org, namespace, tag=agents.tag(found[0]), agent=worker_subject
-        )
-    ):
-        raise ValidationError(
-            f"{namespace!r} is not the own namespace of the agent worker_subject names; a "
-            "source is assigned only there",
-            code="SOURCE_WORKER_NAMESPACE",
-        )
+    if found is None or agents.home_of(worker_subject) != namespace:
+        raise _not_home(namespace)
+    return found[0]
+
+
+async def _require_home(org: str, namespace: str, worker_subject: str, trust: str) -> None:
+    """An assigned source lives only in its worker subject's own namespace: the
+    directory row the agent's trust made."""
+    if not await store.is_agent_home(org, namespace, tag=agents.tag(trust), agent=worker_subject):
+        raise _not_home(namespace)
 
 
 async def _require_fleet() -> None:
@@ -122,7 +135,7 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
         )
     replaced = SourceReplacedError(
         f"source {held.name!r} is assigned to another worker subject, reader or connection; "
-        "remove it and assign it again"
+        "remove it and assign the new source under another name"
     )
     try:
         was, was_items = decode_assigned_source(held)
@@ -154,6 +167,7 @@ async def handle_knowledge_source_worker_assign(
             "a worker subject does not assign a source to itself",
             code="SOURCE_WORKER_SELF_ASSIGNED",
         )
+    trust = _trust_of(input.namespace, input.worker_subject)
     name = domain.normalize_name(input.name)
     if not domain.valid_name(name):
         raise ValidationError(
@@ -180,7 +194,7 @@ async def handle_knowledge_source_worker_assign(
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
         with sequential_reads():
-            await _require_home(input.org, input.namespace, input.worker_subject)
+            await _require_home(input.org, input.namespace, input.worker_subject, trust)
             if await store.lent_by(input.org, input.namespace, input.worker_subject):
                 raise SourceWorkerNamespaceSharedError(
                     f"the agent of {input.namespace!r} has lent it to another agent; a source "

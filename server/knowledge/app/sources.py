@@ -431,49 +431,50 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
 
 
-def _access_rule(src: KnowledgeSource, *, items_shown: bool) -> KnowledgeSourceAccessRule:
+def _access_rule(
+    src: KnowledgeSource, *, items_shown: bool, selection: str = ""
+) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
-    follows from the items, so only a caller shown them (`items_shown`) gets it."""
+    follows from the items, so only a caller shown them (`items_shown`) gets it. An
+    assigned source's follows from its `selection` (`_assignment`): it lists a container
+    (`listed`) or reads the documents it names."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
         mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
     )
-    stated = items_shown and rule.reader_policy != domain.POLICY_NOT_STATED
+    later_matches = None
+    if items_shown and rule.reader_policy != domain.POLICY_NOT_STATED:
+        later_matches = (
+            selection == "listed"
+            if domain.is_assigned(src)
+            else domain.takes_later_matches(src.kind, src.items)
+        )
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
         reason=rule.reason,
         stores_copy=rule.stores_copy,
-        later_matches=_later_matches(src) if stated else None,
+        later_matches=later_matches,
         limits=list(rule.limits),
     )
 
 
-def _later_matches(src: KnowledgeSource) -> bool | None:
-    """Whether a later pass may bring in documents the items do not name now. An
-    assigned source lists a container (`listed`) or reads the documents it names."""
-    if not domain.is_assigned(src):
-        return domain.takes_later_matches(src.kind, src.items)
-    try:
-        return decode_assigned_source(src)[0].selection == "listed"
-    except AssignedSourceRefused:
-        return None
-
-
-def _assignment(src: KnowledgeSource) -> dict[str, Any]:
+def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
     """What list and inspect show every reader of the namespace of a source assigned to
-    a worker subject, which holds no private detail: its items, who syncs it, through
-    which reader, and who manages it. {} for any other row."""
+    a worker subject, which holds no private detail (its items, who syncs it, through
+    which reader, and who manages it), and the source's `selection`. ({}, "") for any
+    other row."""
     try:
         config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
-        return {}
-    return {
+        return {}, ""
+    shown = {
         "items": [{"id": item.id} for item in items],
         "worker_subject": src.worker_subject,
         "reader": config.reader,
         "managed_by": src.registrant_subject,
     }
+    return shown, config.selection
 
 
 class _Caller:
@@ -545,7 +546,7 @@ async def handle_knowledge_source_list(
     caller = _Caller()
     for s in found:
         owned, details = await _source_access(s, caller)
-        assigned = _assignment(s)
+        assigned, selection = _assignment(s)
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -561,7 +562,9 @@ async def handle_knowledge_source_list(
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
                 sync=_sync(s, states.get(s.name)) if details else KnowledgeSourceSync(),
-                access_rule=_access_rule(s, items_shown=details or bool(assigned)),
+                access_rule=_access_rule(
+                    s, items_shown=details or bool(assigned), selection=selection
+                ),
             )
         )
     return KnowledgeSourceListOutput(
@@ -589,7 +592,7 @@ async def handle_knowledge_source_inspect(
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         owned, details = await _source_access(src, _Caller())
-        assigned = _assignment(src)
+        assigned, selection = _assignment(src)
         states = await store.read_states(src.org, src.namespace, [src.name]) if details else {}
         output = KnowledgeSourceInspectOutput(
             name=src.name,
@@ -605,7 +608,9 @@ async def handle_knowledge_source_inspect(
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_sync(src, states.get(src.name)) if details else KnowledgeSourceSync(),
-            access_rule=_access_rule(src, items_shown=details or bool(assigned)),
+            access_rule=_access_rule(
+                src, items_shown=details or bool(assigned), selection=selection
+            ),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(

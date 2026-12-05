@@ -51,7 +51,8 @@ def _row(org: str) -> Any:
 @pytest.mark.asyncio
 async def test_an_assigned_row_reads_back_with_every_column() -> None:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
-    from server.core.ch import get_client
+    from server.auth.self_signup import provision_account
+    from server.core.ch import get_client, own_write_reads
     from server.knowledge.domain import sources as domain
     from server.knowledge.domain.assigned_source import decode_assigned_source
     from server.knowledge.store import sources
@@ -86,18 +87,27 @@ async def test_an_assigned_row_reads_back_with_every_column() -> None:
         assert gone.created_at == got.created_at
         assert not await sources.holds_assigned(org, HOME)
 
-        # The agent's home is the directory row its trust made, and a share is a live
-        # grant the agent itself made.
+        # The agent's home is what its first exchange makes: the directory row its trust
+        # tags and the agent's own admin grant. That grant is no share; a share is a
+        # live grant the agent made to another subject.
         assert not await sources.is_agent_home(org, HOME, tag="machine:fleet", agent=WORKER)
-        await ch.insert(
-            "loom.namespaces",
-            [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
+        await provision_account(
+            org=org, namespace=HOME, subject=WORKER, contact_email="", tags=["machine:fleet"]
         )
         assert await sources.is_agent_home(org, HOME, tag="machine:fleet", agent=WORKER)
         assert not await sources.is_agent_home(org, HOME, tag="machine:other", agent=WORKER)
         assert not await sources.is_agent_home(
             org, HOME, tag="machine:fleet", agent="sa:fleet:other"
         )
+        with own_write_reads():
+            owner = await ch.query_all(
+                "SELECT subject, role, granted_by FROM loom.namespace_grants FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                params={"org": org, "ns": HOME},
+            )
+        assert [(g["subject"], g["role"], g["granted_by"]) for g in owner] == [
+            (WORKER, "admin", WORKER)
+        ]
         assert not await sources.lent_by(org, HOME, WORKER)
         await ch.insert(
             "loom.namespace_grants",
@@ -128,10 +138,17 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     org = unique_org("assigned-op")
+    # The agent's home as its first exchange leaves it (`provision_account`): the
+    # directory row and the agent's own admin grant.
     ch_client.insert(
         "loom.namespaces",
         [[org, HOME, WORKER, ["machine:fleet"]]],
         column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[org, HOME, WORKER, "admin", WORKER, 1]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
     body = {

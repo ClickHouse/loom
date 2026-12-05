@@ -4706,7 +4706,7 @@
                "nargs": null,
                "type": "builtins:int",
                "required": false,
-               "help": "The documents kept, at most; 2000",
+               "help": "The documents kept, at most; default 2000",
                "metavar": null
               },
               {

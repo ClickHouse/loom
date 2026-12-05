@@ -2430,10 +2430,17 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     tail = uuid.uuid4().hex[:6]
     trust, nonce = f"leakfleet{tail}", _canary()
     home, worker = f"{trust}-scout", f"sa:{trust}:scout"
+    # The agent's home as its first exchange leaves it: the directory row and the
+    # agent's own admin grant.
     ch_client.insert(
         "loom.namespaces",
         [[seed.org, home, worker, [f"machine:{trust}"]]],
         column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [[seed.org, home, worker, "admin", worker, 1]],
+        column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
     host = mint_test_token(
         org=seed.org, namespaces=[home], roles=["admin"], subject=f"host-{nonce}"

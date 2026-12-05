@@ -95,7 +95,10 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="listed: ask the container only for what changed since the last pass",
     )
     p_assign.add_argument(
-        "--max-documents", type=int, default=None, help="The documents kept, at most; 2000"
+        "--max-documents",
+        type=int,
+        default=None,
+        help="The documents kept, at most; default 2000",
     )
     p_assign.add_argument(
         "--paused", action="store_true", help="Keep the assignment and stop its sync"

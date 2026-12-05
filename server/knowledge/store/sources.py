@@ -582,12 +582,13 @@ async def is_agent_home(
 
 
 async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace holds a live grant `subject` made (`grants.share_agent`
-    writes the lending agent as `granted_by`)."""
+    """Whether the namespace holds a live grant `subject` made to another subject
+    (`grants.share_agent` writes the lending agent as `granted_by`). The admin grant an
+    agent's own namespace starts with names the agent on both sides and is no share."""
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS x FROM loom.namespace_grants FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND granted_by = {{by:String}} AND {LIVE_GRANT} LIMIT 1",
+        f"AND granted_by = {{by:String}} AND subject != {{by:String}} AND {LIVE_GRANT} LIMIT 1",
         params={"org": org, "ns": namespace, "by": subject},
     )
     return row is not None

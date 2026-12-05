@@ -171,11 +171,13 @@ class KnowledgeSourceEntry(BaseModel):
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
-    # Only for a source assigned to a worker subject: the subject whose token syncs it,
-    # the reader that subject runs, and the subject that assigned it, which alone
-    # changes it. '' for every other source.
+    # The subject whose token syncs a source assigned to a worker subject; '' for every
+    # other source.
     worker_subject: str = ""
+    # The reader an assigned source's worker subject runs; '' for every other source.
     reader: str = ""
+    # The subject that assigned the source, which alone changes it; '' for every other
+    # source.
     managed_by: str = ""
 
 
@@ -523,11 +525,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
-    # Only for a source assigned to a worker subject: the subject whose token syncs it,
-    # the reader that subject runs, and the subject that assigned it, which alone
-    # changes it. '' for every other source.
+    # The subject whose token syncs a source assigned to a worker subject; '' for every
+    # other source.
     worker_subject: str = ""
+    # The reader an assigned source's worker subject runs; '' for every other source.
     reader: str = ""
+    # The subject that assigned the source, which alone changes it; '' for every other
+    # source.
     managed_by: str = ""
 
 
@@ -655,7 +659,8 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
 
 
 class KnowledgeSourceAssignedItem(BaseModel):
-    # The account host's id of one document, or of the one container of a `listed` source.
+    # The account host's opaque id of one document, or of the one container of a `listed`
+    # source; shown to every reader of the namespace, so never a secret.
     id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
 
 
@@ -664,12 +669,15 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     subject's own token then syncs the source into this namespace, where every reader of
     the namespace reads its copies. The namespace must be the worker subject's own (an
     agent's namespace), and a namespace administrator other than that subject assigns.
-    The assignment names a reader, the host's id of a connection and the documents; it
-    holds no address, tool name or credential, which the host's tool channel adds. A
-    call that changes nothing writes nothing. Only the subject that assigned the source
-    changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or
-    connection is a remove and a new assignment (SOURCE_REPLACED). Refused while the
-    agent has lent the namespace to another agent (SOURCE_WORKER_NAMESPACE_SHARED)."""
+    The assignment names a reader, the host's id of a connection and the documents; its
+    own fields hold no address, tool name or credential, which the host's tool channel
+    adds, and an item id is the host's opaque id, shown to every reader of the
+    namespace. A call that changes nothing writes nothing. Only the subject that
+    assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
+    subject, reader or connection is a remove and a new assignment under another name
+    (SOURCE_REPLACED), since a removed source keeps its name (SOURCE_WORKER_OWNED).
+    Refused while the agent has lent the namespace to another agent
+    (SOURCE_WORKER_NAMESPACE_SHARED)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The worker subject's own namespace.")
@@ -705,8 +713,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     items: list[KnowledgeSourceAssignedItem] = Field(
         ...,
         max_length=MAX_ASSIGNED_ITEMS,
-        description=f"1-{MAX_ASSIGNED_ITEMS} distinct ids, each at most {MAX_ITEM_ID_BYTES} "
-        "bytes, for `selected`; exactly one container id for `listed`.",
+        description=f"1-{MAX_ASSIGNED_ITEMS} distinct ids of at most {MAX_ITEM_ID_BYTES} bytes "
+        "for `selected`, or one container id for `listed`; every reader of the namespace "
+        "is shown them, so never a secret.",
     )
     max_documents: int = Field(
         DEFAULT_MAX_DOCUMENTS,

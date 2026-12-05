@@ -253,8 +253,10 @@ def test_no_registration_field_can_carry_an_endpoint_a_tool_name_or_a_credential
         assert not _FORBIDDEN.search(name), name
     assert AssignedSourceConfig.model_config["extra"] == "forbid"
     assert AssignedItem.model_config["extra"] == "forbid"
-    # Every string the registration stores has a closed alphabet, so none holds a URL,
-    # a host and port, or a credential; the op refuses each and writes nothing.
+    # Every string of the registration's own config has a closed alphabet, so none holds
+    # a URL, a host and port, or a credential; the op refuses each and writes nothing.
+    # An item id is not one of them: it is the host's opaque id, free text shown to
+    # every reader of the namespace, and only its field name is judged here.
     schema = AssignedSourceConfig.model_json_schema()["properties"]
     strings = {name for name, field in schema.items() if field.get("type") == "string"}
     assert strings == {"reader", "ref", "profile_digest", "selection"}
@@ -289,6 +291,7 @@ def test_a_worker_subject_cannot_assign_itself(registry: _Registry) -> None:
         ("fleet-scout", "sa:fleet"),  # a trust's own subject, no agent
         ("fleet-scout", "pat@example.com"),  # a person
         ("fleet-scout", "sa:fleet:other"),  # an agent, but not this namespace's
+        ("fleet-scout", ""),  # no subject
     ],
 )
 def test_an_assigned_source_lives_only_in_its_subjects_home(
@@ -296,7 +299,8 @@ def test_an_assigned_source_lives_only_in_its_subjects_home(
 ) -> None:
     refused = _refusal(namespace=namespace, worker_subject=worker)
     assert refused == (422, "SOURCE_WORKER_NAMESPACE")
-    assert registry.written == []
+    # The subject and the namespace's name say so; the lease is not taken for it.
+    assert registry.written == [] and registry.leases == []
 
 
 def test_a_namespace_another_trust_made_is_not_the_subjects_home(registry: _Registry) -> None:
@@ -304,6 +308,22 @@ def test_a_namespace_another_trust_made_is_not_the_subjects_home(registry: _Regi
     # (inactive, another trust's tag or another owner).
     registry.homes.clear()
     assert _refusal() == (422, "SOURCE_WORKER_NAMESPACE")
+    # The directory is read under the lease the row would be written under.
+    assert registry.written == [] and registry.leases == [HOME]
+
+
+# Each passes the wire model's bound on characters and is refused as an item id.
+@pytest.mark.parametrize("bad", [" ", "page\n9", "ü" * 1025], ids=["blank", "control", "bytes"])
+def test_a_refused_item_id_names_the_items_field(registry: _Registry, bad: str) -> None:
+    with pytest.raises(LoomServerError) as refused:
+        _assign(items=[{"id": "page-1"}, {"id": bad}])
+    assert refused.value.to_detail()["code"] == "BAD_CONFIG"
+    # The input has no field `id`: the refusal names the one the caller sent, and the
+    # rule, never the id.
+    assert refused.value.message == (
+        "items: an id is text that is not blank, holds no control character and is "
+        "at most 2048 bytes"
+    )
     assert registry.written == []
 
 
@@ -356,6 +376,22 @@ def test_a_changed_worker_subject_needs_a_remove(registry: _Registry) -> None:
     )
     assert _refusal() == (409, "SOURCE_REPLACED")
     assert len(registry.written) == 1
+
+
+def test_a_replaced_source_is_assigned_again_under_another_name(registry: _Registry) -> None:
+    _assign()
+    with pytest.raises(LoomServerError) as refused:
+        _assign(ref="notes-2")
+    assert refused.value.to_detail()["code"] == "SOURCE_REPLACED"
+    assert "under another name" in refused.value.message
+    # A removed source keeps its name, so the name answers as for any worker source,
+    # and the new assignment lands under another one.
+    registry.rows["notes"] = dataclasses.replace(registry.rows["notes"], active=False)
+    assert _refusal(ref="notes-2") == (422, "SOURCE_WORKER_OWNED")
+    assert len(registry.written) == 1
+    moved = _assign(name="notes-next", ref="notes-2")
+    assert (moved.created, moved.changed) == (True, True)
+    assert registry.written[-1].name == "notes-next"
 
 
 @pytest.mark.parametrize("roles", [("admin",), ("admin", "org_admin")], ids=["admin", "org-admin"])
@@ -487,6 +523,8 @@ def test_every_source_op_but_list_inspect_and_remove_refuses_an_assigned_row(
         assert (shown.worker_subject, shown.reader, shown.managed_by) == (WORKER, "pages", HOST)
         assert shown.owner_subject == "" and shown.owned_by_caller is False
         assert shown.access_rule.reader_policy == domain.POLICY_COLLECTION_WIDE
+        # It names its documents, so no later pass brings in another.
+        assert shown.access_rule.later_matches is False
 
     async def remove() -> Any:
         with _as(HOST):
@@ -606,7 +644,10 @@ def test_an_assigned_source_states_its_access_rule(
         for mirrors_on in (True, False):
             rule = domain.access_rule(row, auth_on=auth_on, mirrors_on=mirrors_on)
             assert rule == domain.AccessRule(domain.POLICY_COLLECTION_WIDE, stores_copy=True)
-    answered = source_ops._access_rule(row, items_shown=True)
+    # As list and inspect answer it: the rule follows the registration they decoded.
+    shown, decoded = source_ops._assignment(row)
+    assert shown["items"] == [{"id": "space-1"}] and decoded == selection
+    answered = source_ops._access_rule(row, items_shown=bool(shown), selection=decoded)
     assert answered.reader_policy == "collection_wide" and answered.stores_copy is True
     assert answered.later_matches is later and answered.limits == []
     # A worker row that is not assigned states no rule.
@@ -614,6 +655,7 @@ def test_an_assigned_source_states_its_access_rule(
         row, access=domain.MIRRORED_ACCESS, owner_subject="pat@example.com", worker_subject=""
     )
     for unassigned in (sealed, dataclasses.replace(row, worker_subject="")):
+        assert source_ops._assignment(unassigned) == ({}, "")
         answered = source_ops._access_rule(unassigned, items_shown=True)
         assert answered.reader_policy == "not_stated"
         assert answered.stores_copy is None and answered.later_matches is None
