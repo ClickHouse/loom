@@ -394,6 +394,31 @@ def test_a_failed_path_with_a_tab_in_its_name_is_written_back_intact(
     ]
 
 
+def test_a_path_a_sibling_indexed_is_not_failed_in_any_spelling(tmp_path: Path) -> None:
+    """A path is one key: its raw bytes, on the merge's side and the candidate list's. A
+    sibling indexed `src/caf<0xff>.ts`, whose name is not UTF-8; the failed sibling does
+    not list it. Three paths nobody indexed stay failed: one that differs by another
+    malformed byte, one holding a literal U+FFFD (both decode, under `replace`, to the
+    indexed path's text), and a plain one."""
+    part = tmp_path / "part.scip"
+    part.write_bytes(_record(2, _record(1, b"src/caf\xff.ts")))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(
+        b"src/caf\xff.ts\0src/caf\xfe.ts\0" + "src/caf\ufffd.ts".encode() + b"\0src/main.ts\0"
+    )
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "tsconfig.node.json"]
+    args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
+    args += ["--failed-project", "tsconfig.app.json", "--paths", str(candidates)]
+    args += ["--failed-paths", str(out)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert [p for p in out.read_bytes().split(b"\0") if p] == [
+        b"src/caf\xfe.ts",
+        "src/caf\ufffd.ts".encode(),
+        b"src/main.ts",
+    ]
+
+
 def test_merge_copies_a_document_whose_strings_are_not_utf8(tmp_path: Path) -> None:
     """scip-typescript can write a string that is not UTF-8. The merge copies
     the document as it is and leaves the decision to the converter."""
@@ -773,17 +798,16 @@ def test_the_converter_and_merge_read_repeated_metadata_as_the_parser_does(
     assert _scip_pb2().Index.FromString(out.read_bytes()).metadata == parsed.metadata
 
 
-def test_merge_returns_the_kept_paths_as_text(tmp_path: Path) -> None:
-    """The paths a caller matches against its own member paths are text, while the
-    merge keys its documents on raw bytes: a stray 0xff byte reads as U+FFFD."""
+def test_merge_returns_the_kept_paths_as_raw_bytes(tmp_path: Path) -> None:
+    """The merge keys its documents on raw bytes and returns that key, so a caller
+    compares a path in one spelling: a stray 0xff byte stays 0xff."""
     plain = tmp_path / "plain.scip"
     plain.write_bytes(_index_with_docs(["pkg/a.ts"]))
     odd = tmp_path / "odd.scip"
     odd.write_bytes(_record(2, _record(1, b"pkg/b\xff.ts")))
     out = tmp_path / "merged.scip"
     kept = _MOD.merge_indexes([plain, odd], out)
-    assert kept == {"pkg/a.ts", "pkg/b\ufffd.ts"}
-    assert all(isinstance(path, str) for path in kept)
+    assert kept == {b"pkg/a.ts", b"pkg/b\xff.ts"}
 
 
 def test_merge_does_not_truncate_an_input_named_like_the_temporary(tmp_path: Path) -> None:

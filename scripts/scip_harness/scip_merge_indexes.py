@@ -21,7 +21,9 @@ the member's own name arrives as argv text, which Python decodes with
 `surrogateescape`, and a document's raw bytes decode to the same spelling
 under `surrogateescape`, so a member whose directory is not UTF-8 owns its
 documents and two directories that differ by one undecodable byte stay two
-owners. A document python-protobuf would refuse (a string field
+owners. The paths it returns as kept are those raw bytes, and `owned_by` compares a
+candidate by its raw bytes, so a path no part indexed stays failed even when another
+path decodes to the same replacement text. A document python-protobuf would refuse (a string field
 that is not UTF-8) reaches the converter, which decides what to do with it. A
 record, fixed-width value, varint, tag or group that the protobuf parser would
 refuse is corrupt: the merge stops and names the part, as the whole-index parse
@@ -94,17 +96,18 @@ def owned_by(
     paths: list[str],
     members: list[str],
     known_projects: list[str],
-    kept: set[str] | frozenset[str] = frozenset(),
+    kept: set[bytes] | frozenset[bytes] = frozenset(),
 ) -> list[str]:
     """The paths a member whose indexer failed would have given the merge: one of
     `members` is among the path's preferred owners and no part kept its document
-    (`kept`, from `merge_indexes`). Sibling tsconfigs share a scope, so a sibling
+    (`kept`, the raw paths `merge_indexes` returns). A path is compared as its raw bytes,
+    the one spelling both sides hold. Sibling tsconfigs share a scope, so a sibling
     that indexed a file stands in for one that failed; the rest of the failed
     sibling's files stay failed."""
     failed = {_member_id(member) for member in members}
     out = []
     for path in paths:
-        if path in kept:
+        if path.encode("utf-8", "surrogateescape") in kept:
             continue
         owners = _preferred_owners(known_projects, path)
         if any(_member_id(owner) in failed for owner in owners):
@@ -149,8 +152,8 @@ def merge_indexes(
     output: Path,
     projects: list[str] | None = None,
     known_projects: list[str] | None = None,
-) -> set[str]:
-    """Write the merged index; return the paths whose document it holds, as text."""
+) -> set[bytes]:
+    """Write the merged index; return the raw paths whose document it holds."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     # The plan names a member as argv text, where a directory whose name is not UTF-8
@@ -158,7 +161,9 @@ def merge_indexes(
     # are the same spelling. Ownership compares the two in that key, so two members that
     # differ by one undecodable byte stay two owners — `owner_key` folds both to one
     # U+FFFD text, and a member selected alone would then keep, or lose, the other's
-    # documents with its own. The returned set is the store's key, `replace`-decoded.
+    # documents with its own. The returned set holds those raw bytes: a caller that
+    # compares a path decodes it under `surrogateescape` or encodes it back, and no
+    # second decoding (the store's `replace` key) sits between the two sides.
     owners = list(known_projects if known_projects is not None else (projects or []))
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
@@ -206,7 +211,7 @@ def merge_indexes(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return {raw.decode("utf-8", "replace") for raw in documents}
+    return set(documents)
 
 
 def main(argv: list[str] | None = None) -> int:

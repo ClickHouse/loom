@@ -363,4 +363,4 @@ def test_a_member_keeps_only_the_documents_of_its_own_raw_name(tmp_path: Path) -
 
     assert _BAD_DIR + b"/a.ts" in out.read_bytes()
     assert _BAD_DIR_SIBLING not in out.read_bytes()
-    assert kept == {_BAD_DIR_KEY + "/a.ts"}
+    assert kept == {_BAD_DIR + b"/a.ts"}
