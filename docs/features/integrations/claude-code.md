@@ -1774,7 +1774,8 @@ session's private state, by the file:
   then be that command's. What may stand before the run is `cd`, `export`, `source` and
   `.`, or the commands of a session that edits and then checks in one shell call, such as
   `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
-  no test runner, no `pytest` and nothing that ends the shell where a command fails
+  no test runner, their text holds no `pytest` or `py.test` (`.pytest_cache` and
+  `pytest.ini` hold it) and nothing that ends the shell where a command fails
   (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and `set -u -e`),
   and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
   pipe or a parenthesis. A build tool with a word that starts with `test` after it
@@ -1800,7 +1801,10 @@ session's private state, by the file:
   as neither. After such commands a `cd` is followed only where it starts the command
   (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py`): further on it
   may be the text of a heredoc or of a quoted argument, as a `cd pkg` line under
-  `cat > run.sh <<'E'`, and the run counts as neither.
+  `cat > run.sh <<'E'`, and the run counts as neither. So does a run after a `cd` that
+  starts the command in a group (`(cd pkg && git stash -q); pytest tests/test_big.py`);
+- a run after a `cd` with no folder counts as neither: `cd; pytest tests/test_big.py`
+  runs in the home folder.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the

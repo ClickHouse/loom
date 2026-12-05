@@ -1308,9 +1308,11 @@ const STOPS = /(?:^|\s)(?:-[A-Za-z]*x|--exitfirst|--maxfail)/;
 const ENDED = /^!{3,} .*(?:stopping after \d+ failures|Interrupted: ).* !{3,}$/;
 // The directory a command moves to before it runs something, and any move.
 // Only spaces and tabs are read between a separator and `cd`: a line's end is
-// a separator itself, and a run of blank lines is then read once.
-const CD = /(?:^|[;&|(\n])[ \t]*cd\s+([^\s;&|)]+)/g;
-const MOVE = /\b(?:cd|pushd|popd)\s/g;
+// a separator itself, and a run of blank lines is then read once. Nor is a
+// line's end read between `cd` and its folder: a `cd` with no folder goes to
+// the home folder, and is a move with no directory.
+const CD = /(?:^|[;&|(\n])[ \t]*cd[ \t]+([^\s;&|)]+)/g;
+const MOVE = /\b(?:cd|pushd|popd)(?=[\s;&|)]|$)/g;
 const unquoted = (word) => word.replace(/^["']|["']$/g, "");
 // pytest flags known to take no value. The word after any other flag written
 // without `=` may be its value (`--cov src`, `--rootdir sub`), not a path
@@ -1522,12 +1524,12 @@ const counted = (line, kinds) =>
  * every case; the rest run none), or a cluster of short flags that may hold
  * one. Nor is a run that does not write the session's result file
  * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
- * `cd`, `pushd`, a `cd` in a subshell that closed, one to a folder that is
- * not written plainly, `PLAIN_FOLDER`, or one that does not start the
- * command where `first` is false). The word after a flag that may take
- * a value is that value and no path (`BARE`); a short flag written with its
- * value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag may take
- * none (`--no-header`), and
+ * `cd`, `pushd`, a `cd` with no folder, one in a subshell that closed, one
+ * to a folder that is not written plainly, `PLAIN_FOLDER`, or one that does
+ * not start the command where `first` is false). The word after a flag that
+ * may take a value is that value and no path (`BARE`); a short flag written
+ * with its value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag
+ * may take none (`--no-header`), and
  * the word after it is then a second path: a run with such a word that names
  * a Python file is none, and the others are `values`. The caller drops a run
  * where one of them names a folder (`--no-header tests`, and `--cov src`
@@ -1550,17 +1552,19 @@ export function fileRun(command, output = "") {
   if (!onlyRuns(tail.replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
   const cd = [...head.matchAll(CD)];
   // After a command that is no set-up, a `cd` is the shell's own where it
-  // starts the command. Further on it may be the text of a heredoc or of a
-  // quoted argument (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run),
-  // which is not read.
+  // starts the command, outside a group. Further on it may be the text of a
+  // heredoc or of a quoted argument (`cat > run.sh <<'E'`, `cd pkg`, `E`,
+  // then the run), which is not read, and neither is the text after the `cd`
+  // for the end of a group: an edit holds its own parentheses.
   const followed =
     cd.length < 2 &&
     (head.match(MOVE) || []).length === cd.length &&
     cd.every(
       (m) =>
         PLAIN_FOLDER.test(m[1]) &&
-        (first || !head.slice(0, m.index).trim()) &&
-        !closesParen(head.slice(m.index + m[0].length)),
+        (first
+          ? !closesParen(head.slice(m.index + m[0].length))
+          : !m[0].startsWith("(") && !head.slice(0, m.index).trim()),
     );
   const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
   const named = [];
@@ -1652,8 +1656,8 @@ function wholeRuns(objs, { root, cwd, since } = {}) {
       // that failed to import as one error among the tests that ran; a
       // quoted argument may be a flag's value in several words; a move the
       // reader cannot follow (a second `cd`, one between two runs, one in a
-      // subshell that closed before the run, `pushd`) leaves the paths
-      // unknown.
+      // subshell that closed before the run, one with no folder, `pushd`)
+      // leaves the paths unknown.
       const ran =
         from >= 0 &&
         allRan(result.output, runs) &&

@@ -1488,7 +1488,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     runner (`startsRunner`), no build tool with a word that starts with
     `test` after it, whatever stands before the word (`make install test`
     runs the tests, and `npm install test-utils` counts too:
-    `BUILDS_TEST`), no pytest and nothing that ends the
+    `BUILDS_TEST`), no `pytest` or `py.test` in any word
+    (`.pytest_cache`, `pytest.ini`) and nothing that ends the
     shell where a command fails (`exit`, `errexit`, a `set` with `-e`
     among its flags, as `set -e` and `set -u -e`), with `;` or a line's
     end before the run's own command, not `&&`, `||`, `&`, a pipe or a
@@ -1536,13 +1537,17 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     file or a folder is noted as nothing too. The file is the one the
     command names, from the payload's folder and the command's one `cd`,
     where it is there. A run after a move the hook does not follow is
-    noted as nothing: a second `cd`, `pushd`, a `cd` in a subshell that
-    closed, or a `cd` to a folder written with anything but letters,
+    noted as nothing: a second `cd`, `pushd`, a `cd` with no folder
+    (`cd; pytest <file>` runs in the home folder), a `cd` in a subshell
+    that closed, or a `cd` to a folder written with anything but letters,
     digits and `._/-` (a quoted or escaped name, an option, `$`, `~`).
     So is a run after a `cd` that does not start the command, where a
     command that is no set-up stands before the run: such a `cd` may be
     the text of a heredoc or of a quoted argument, which is not read
-    (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run).
+    (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run). A `cd` that
+    starts such a command in a group is not followed either
+    (`(cd pkg && git stash -q); pytest <file>`), and the text after one
+    that is followed is not read for a parenthesis.
     The report is the command's when the command's visible output shows
     pytest's summary line with the cases, the failures and the seconds
     the report holds, the seconds within a second or a twentieth of them,
