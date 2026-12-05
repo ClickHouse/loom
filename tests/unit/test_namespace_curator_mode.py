@@ -1,8 +1,8 @@
 """A namespace's curator mode on the registry row: `namespace.register` keeps the stored
 mode when the call omits it, `namespace.get` and `namespace.list` serve the stored word
-(`off` for a row that never set one, and a mode this build does not know as it is), a
-mode other than `off` is refused where no pass may read, and the constant a fleet gate
-reads names the migration that adds the column."""
+(`off` for a row that never set one, and a mode this build does not know as it is), the
+row a register writes is refused when it holds a mode other than `off` where no pass may
+read, and the constant a fleet gate reads names the migration that adds the column."""
 
 from __future__ import annotations
 
@@ -29,9 +29,9 @@ NEWER = "assist"
 
 
 def _row(existing: dict[str, Any] | None, **kw: Any) -> dict[str, Any]:
-    """The row a register writes over `existing`, a stored row's mode or None for a
+    """The row a register writes over `existing`, a stored row's columns or None for a
     fresh namespace."""
-    inp = NamespaceRegisterInput(org="o", namespace="n", owner_email="o@x", **kw)
+    inp = NamespaceRegisterInput(org="o", **{"namespace": "n", "owner_email": "o@x", **kw})
     stored = None if existing is None else {"conversation_logging_enabled": False, **existing}
     return h.registry_row(inp, stored, NOW)
 
@@ -132,38 +132,69 @@ def test_a_register_without_the_field_keeps_an_unknown_stored_mode() -> None:
     assert _row({"curator_mode": NEWER}, description="changed")["curator_mode"] == NEWER
 
 
-async def test_a_mode_is_refused_where_no_pass_may_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked: list[tuple[str, str]] = []
-
-    async def _personal(org: str, namespace: str) -> bool:
-        asked.append((org, namespace))
-        return namespace == "alice-notes"
-
-    monkeypatch.setattr(h, "is_personal_namespace", _personal)
-    with pytest.raises(ValidationError) as own:
-        await h.refuse_curator_mode("o", "alice-notes", "findings", "memory")
-    assert own.value.to_detail()["code"] == "PERSONAL_NAMESPACE"
-    with pytest.raises(ValidationError) as other_kind:
-        await h.refuse_curator_mode("o", "repo", "findings", "code")
-    assert other_kind.value.to_detail()["code"] == "VALIDATION_FAILED"
-    await h.refuse_curator_mode("o", "team", "findings", "memory")
-    # `off` and an omitted mode are taken everywhere, with no read.
-    asked.clear()
-    for mode in ("off", None):
-        await h.refuse_curator_mode("o", "alice-notes", mode, "memory")
-        await h.refuse_curator_mode("o", "repo", mode, "code")
-    assert asked == []
+def _refusal(existing: dict[str, Any] | None, **kw: Any) -> str | None:
+    """The code the row a register writes over `existing` is refused with, None when it
+    is taken."""
+    try:
+        h.refuse_curator_mode(_row(existing, **kw))
+    except ValidationError as refused:
+        return str(refused.to_detail()["code"])
+    return None
 
 
-async def test_an_unreadable_personal_check_refuses_the_mode(
-    monkeypatch: pytest.MonkeyPatch,
+FINDINGS = {"curator_mode": "findings"}
+# A shared memory namespace that stores a mode.
+SHARED = {"kind": "memory", "owner_email": "o@x", "curator_mode": "findings"}
+# A namespace claimed at signup, whose row names the namespace itself as its owner,
+# soft-deleted since.
+DELETED_CLAIM = {"kind": "memory", "owner_email": "n", "active": False}
+
+
+@pytest.mark.parametrize(
+    ("existing", "call", "code"),
+    [
+        # The mode the call sends, on a stored row and on a namespace's first.
+        (None, FINDINGS, None),
+        ({"kind": "memory"}, FINDINGS, None),
+        ({"kind": "code"}, FINDINGS, "VALIDATION_FAILED"),
+        (None, {**FINDINGS, "kind": "code"}, "VALIDATION_FAILED"),
+        (None, {**FINDINGS, "namespace": "personal-alice"}, "PERSONAL_NAMESPACE"),
+        ({"owner_email": "n"}, {**FINDINGS, "owner_email": "n"}, "PERSONAL_NAMESPACE"),
+        # A first row that names the namespace its owner: no stored row says so yet.
+        (None, {**FINDINGS, "owner_email": "n"}, "PERSONAL_NAMESPACE"),
+        # A soft-deleted claim, reactivated by the call or left for a restore to reactivate.
+        (DELETED_CLAIM, {**FINDINGS, "owner_email": "n", "active": True}, "PERSONAL_NAMESPACE"),
+        (DELETED_CLAIM, {**FINDINGS, "owner_email": "n"}, "PERSONAL_NAMESPACE"),
+        # A stored mode the call omits, with what the call makes of the namespace.
+        (SHARED, {}, None),
+        (SHARED, {"description": "changed"}, None),
+        (SHARED, {"kind": "code"}, "VALIDATION_FAILED"),
+        (SHARED, {"traffic_class": "bench"}, "VALIDATION_FAILED"),
+        (SHARED, {"owner_email": "n"}, "PERSONAL_NAMESPACE"),
+        # A stored mode this build does not know is a mode other than `off`.
+        ({**SHARED, "curator_mode": NEWER}, {}, None),
+        ({**SHARED, "curator_mode": NEWER}, {"kind": "code"}, "VALIDATION_FAILED"),
+    ],
+)
+def test_a_mode_is_refused_on_the_row_the_call_writes(
+    existing: dict[str, Any] | None, call: dict[str, Any], code: str | None
 ) -> None:
-    async def _unreadable(org: str, namespace: str) -> bool:
-        raise ConnectionError("the directory row could not be read")
+    assert _refusal(existing, **call) == code
 
-    monkeypatch.setattr(h, "is_personal_namespace", _unreadable)
-    with pytest.raises(ConnectionError):
-        await h.refuse_curator_mode("o", "team", "findings", "memory")
+
+def test_off_is_taken_everywhere() -> None:
+    # Sent, or never set: on a person's own namespace, by its name and by its claim, and
+    # on a namespace of another kind.
+    for call in ({"curator_mode": "off"}, {}):
+        assert _refusal(None, namespace="personal-alice", **call) is None
+        assert _refusal(None, owner_email="n", **call) is None
+        assert _refusal(DELETED_CLAIM, owner_email="n", active=True, **call) is None
+        assert _refusal({"kind": "code"}, **call) is None
+        assert _refusal(None, kind="code", **call) is None
+    # The call that changes what the namespace is turns a stored mode off with it.
+    assert _refusal(SHARED, kind="code", curator_mode="off") is None
+    assert _refusal(SHARED, traffic_class="bench", curator_mode="off") is None
+    assert _refusal(SHARED, owner_email="n", curator_mode="off") is None
 
 
 def test_the_fleet_constant_names_the_migration_file() -> None:

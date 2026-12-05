@@ -133,9 +133,11 @@ The mode records the choice and runs nothing. A pass also needs the deployment's
 
 `namespace.register` takes the mode under the rule it applies to every setting: the caller is an admin of the namespace, and a restricted namespace needs a direct grant as well. It refuses:
 
-- a mode other than `off` on a person's own namespace, with 422 `PERSONAL_NAMESPACE`. The rule is the one a [document source](document-sources.md) is refused by: a name of a personal form, or a namespace claimed at signup. When that check cannot be read the call fails and the mode is not stored;
+- a mode other than `off` on a person's own namespace, with 422 `PERSONAL_NAMESPACE`. The rule is the one a [document source](document-sources.md) is refused by: a name of a personal form, or a namespace claimed at signup, whose row names the namespace itself as its owner;
 - a mode other than `off` on a namespace whose `kind` is not `memory`, with 422 `VALIDATION_FAILED`;
 - a value outside the set, with 422.
+
+The refusal judges the row the call writes, with no further read. A first row that names the namespace as its owner is refused the mode, and so is a soft-deleted row, which a restore reactivates with the mode it holds. A call that omits the mode keeps the stored one, so it is refused when it would leave that mode on a namespace that takes none: a call that changes the `kind`, or one that names the namespace as its owner. Send `curator_mode: "off"` with such a call.
 
 `off` is accepted on every namespace. `namespace.get` and `namespace.list` return the stored word. A word this build does not accept on a write, stored by a newer build, is served as it is and kept by a register that omits the field.
 

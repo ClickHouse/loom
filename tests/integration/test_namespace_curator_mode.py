@@ -2,8 +2,9 @@
 
 An admin sets the mode with `namespace.register`, and `namespace.get` and
 `namespace.list` return it; a register that omits it keeps it. A person's own namespace
-and a namespace of another kind refuse every mode but `off`, and a caller who may not
-update the namespace cannot change it.
+and a namespace of another kind refuse every mode but `off`, whether the call sends the
+mode or keeps a stored one, and a caller who may not update the namespace cannot change
+it.
 """
 
 from __future__ import annotations
@@ -122,6 +123,55 @@ async def test_a_namespace_of_another_kind_refuses_a_mode(org: _Org) -> None:
     await org.register(team)
     await org.register(team, kind="code", curator_mode="findings", expect=422)
     assert (await org.call("namespace.get", namespace=team))["kind"] == "memory"
+
+
+async def test_a_first_row_that_names_the_namespace_its_owner_refuses_a_mode(org: _Org) -> None:
+    # The row this call would write is the one a signup writes: no stored row says so yet.
+    claimed = _name("bob")
+    refused = await org.register(claimed, owner_email=claimed, curator_mode="findings", expect=422)
+    assert refused["detail"]["code"] == "PERSONAL_NAMESPACE", refused
+    assert (await org.call("namespace.get", namespace=claimed))["found"] is False
+    # The same row without the mode is written.
+    await org.register(claimed, owner_email=claimed)
+    assert await org.mode(claimed) == "off"
+
+
+async def test_a_deleted_personal_namespace_refuses_a_mode(org: _Org) -> None:
+    claimed = _name("alice")
+    await org.register(claimed, owner_email=claimed)
+    assert (await org.call("namespace.delete", namespace=claimed))["deleted"] is True
+    # Reactivated with the mode, or left deleted with it for a restore to reactivate.
+    for reactivate in ({"active": True}, {}):
+        refused = await org.register(
+            claimed, owner_email=claimed, curator_mode="findings", expect=422, **reactivate
+        )
+        assert refused["detail"]["code"] == "PERSONAL_NAMESPACE", refused
+        got = await org.call("namespace.get", namespace=claimed)
+        assert (got["active"], got["curator_mode"]) == (False, "off"), got
+    await org.register(claimed, owner_email=claimed, active=True, curator_mode="off")
+    assert await org.mode(claimed) == "off"
+
+
+async def test_a_stored_mode_refuses_a_call_that_leaves_it_where_none_is_taken(org: _Org) -> None:
+    # A call that omits the mode keeps the stored one, so the row it writes is judged.
+    for kind, change in (("code", {"kind": "code"}), ("bench", {"traffic_class": "bench"})):
+        team = _name("team")
+        await org.register(team, curator_mode="findings")
+        refused = await org.register(team, expect=422, **change)
+        assert refused["detail"]["code"] == "VALIDATION_FAILED", refused
+        got = await org.call("namespace.get", namespace=team)
+        assert (got["kind"], got["curator_mode"]) == ("memory", "findings"), got
+        # The same change is taken with the mode turned off in the call.
+        await org.register(team, curator_mode="off", **change)
+        got = await org.call("namespace.get", namespace=team)
+        assert (got["kind"], got["curator_mode"]) == (kind, "off"), got
+    # A shared namespace that would name itself its owner.
+    team = _name("team")
+    await org.register(team, curator_mode="findings")
+    refused = await org.register(team, owner_email=team, expect=422)
+    assert refused["detail"]["code"] == "PERSONAL_NAMESPACE", refused
+    got = await org.call("namespace.get", namespace=team)
+    assert (got["owner_email"], got["curator_mode"]) == (OWNER, "findings"), got
 
 
 async def test_a_caller_below_the_register_role_cannot_set_it(org: _Org) -> None:

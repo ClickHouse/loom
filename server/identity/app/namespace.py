@@ -301,22 +301,29 @@ def _parse_proposal_policy(raw: Any) -> Any:
     return parse_policy(raw)
 
 
-async def refuse_curator_mode(org: str, namespace: str, mode: str | None, kind: str) -> None:
-    """Refuse a curator mode other than `off` where no pass may read: a namespace of
-    another kind holds no memory, and a person's own namespace is never read by one.
-    `off` is taken everywhere, and a mode the call omits is not checked."""
-    if mode is None or mode == curator.MODE_OFF:
+def refuse_curator_mode(row: dict[str, Any]) -> None:
+    """Refuse the registry row `row` when it holds a curator mode other than `off` where
+    no pass may read: a namespace of another kind holds no memory, and a person's own
+    namespace is never read by one. `off` is taken everywhere. `row` is the row the call
+    writes: a mode the call omits is kept from the stored row, so it is judged with the
+    kind and the owner the same call gives the namespace."""
+    mode = curator.stored_mode(row["curator_mode"])
+    if mode == curator.MODE_OFF:
         return
+    namespace, kind = row["namespace"], row["kind"]
+    turn_off = f"send curator_mode {curator.MODE_OFF!r}"
     if kind != "memory":
         raise ValidationError(
-            f"curator_mode {mode!r} is set on a memory namespace; {namespace!r} is a "
-            f"{kind} namespace"
+            f"only a memory namespace takes curator_mode {mode!r}, and this call leaves "
+            f"{namespace!r} a {kind} namespace holding it; {turn_off}"
         )
-    # A failed read raises, so the mode is not stored.
-    if await is_personal_namespace(org, namespace):
+    # Claimed at signup whether the row is active or soft-deleted: a restore reactivates
+    # a soft-deleted row with every column it holds.
+    if is_personal_namespace(namespace, claimed_at_signup=row["owner_email"] == namespace):
         raise ValidationError(
             f"{namespace!r} is a person's own namespace and takes no curator mode but "
-            f"{curator.MODE_OFF!r}; set it on a shared one",
+            f"{curator.MODE_OFF!r}, and this call leaves it holding {mode!r}; {turn_off}, "
+            "or set the mode on a shared namespace",
             code="PERSONAL_NAMESPACE",
         )
 
@@ -437,7 +444,7 @@ async def handle_namespace_register(
                 )
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
-        await refuse_curator_mode(input.org, input.namespace, input.curator_mode, row["kind"])
+        refuse_curator_mode(row)
         with identity_write():
             await ch.insert("loom.namespaces", [row])
     # The claim cap reads which accounts tie a person's spellings from this table.
