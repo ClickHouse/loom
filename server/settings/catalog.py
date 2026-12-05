@@ -6956,6 +6956,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one insert; the `model` shape is up to `session_brief_max_windows`
     # sequential model calls (about 47 s for four haiku windows).
     "session.brief_save": 800,
+    # No statement: the content rules read at most 400,000 bytes of text (a package over a
+    # size limit is refused without them), off the event loop.
+    "skill.check": 150,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,

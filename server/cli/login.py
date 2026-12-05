@@ -1,6 +1,6 @@
-"""`loom login | logout | whoami | call | token | connect | pointers | curator`: use a Loom
-server from the terminal with the session `loom login` stores. They are the Python SDK's
-commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
+"""`loom login | logout | whoami | call | token | connect | pointers | curator | skill`:
+use a Loom server from the terminal with the session `loom login` stores. They are the
+Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
 Registered here by name only, so `loom --help` lists them."""
 
@@ -19,6 +19,7 @@ SDK_COMMANDS = {
     "pointers": "Print the code pointer block for the task prompt on standard input.",
     "curator": "Report what in a namespace needs a person, and set its curator mode "
     "(`loom curator --help`).",
+    "skill": "Check a skill folder against the server's package rules (`loom skill check --help`).",
 }
 
 
