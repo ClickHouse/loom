@@ -24,7 +24,7 @@ const sent = {
 describe("InviteSent", () => {
   it("hands over the link on this page's address when the server knows none", () => {
     render(<InviteSent email="pat@example.com" result={sent} />);
-    expect(screen.getByRole("status")).toHaveTextContent("No account signs in as pat@example.com yet.");
+    expect(screen.getByRole("status")).toHaveTextContent("No account in this org has verified pat@example.com.");
     expect(
       screen.getByText(`${window.location.origin}/spaces#invite=s3cret&org=dev&namespace=team`),
     ).toBeInTheDocument();

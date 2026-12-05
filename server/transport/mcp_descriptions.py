@@ -472,7 +472,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "grants.invite": (
         "Give a person a role on a namespace by login handle or email. Call when "
         'an admin wants to add someone — "add bob@example.com as writer on X". '
-        "An account that signs in under it is granted at once; any other email gets "
+        "A handle an account or a live grant holds, or an email verified for an "
+        "account, is granted at once; any other email gets "
         "a single-use invitation link (emailed when the server sends mail) to pass "
         "on, or, where sign-in is single sign-on only, a grant as typed; a handle no "
         "account holds is refused."

@@ -15,7 +15,7 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
       <p>
         {result.emailed
           ? `Emailed an invitation to ${email}. You can also send them this link:`
-          : `No account signs in as ${email} yet. Send them this link:`}
+          : `No account in this org has verified ${email}. Send them this link:`}
       </p>
       <div className="flex items-center gap-2">
         <code className="code-inline min-w-0 flex-1 truncate text-xs">{link}</code>

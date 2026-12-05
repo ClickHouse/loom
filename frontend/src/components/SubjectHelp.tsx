@@ -3,10 +3,10 @@
 export function SubjectHelp({ id, collection = false }: { id: string; collection?: boolean }) {
   return (
     <p id={id} className="text-xs text-text-muted">
-      A login handle is the name a person signs in with, shown in their account menu under Signed in as; it may be an
-      email. Any other email gets an invitation link, emailed too when this server sends mail; whoever opens it signed
-      in joins. Where sign-in is single sign-on only, the email is granted instead. A service account is{" "}
-      <code className="code-inline text-xs">sa:&lt;name&gt;</code>
+      A login handle is the name a person signs in with, shown in their account menu under Signed in as. An email is
+      granted at once only when it is verified for an account; any other email gets an invitation link, emailed too when
+      this server sends mail, and whoever opens it signed in joins. Where sign-in is single sign-on only, the email is
+      granted instead. A service account is <code className="code-inline text-xs">sa:&lt;name&gt;</code>
       {collection ? (
         <>
           , a group <code className="code-inline text-xs">group:&lt;id&gt;</code>, an agent{" "}

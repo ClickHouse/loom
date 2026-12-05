@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
+import anyio
 import pytest
 
 from server.auth import fail_closed
@@ -67,6 +68,11 @@ class World:
         self.mail: list[dict[str, Any]] = []
         self.may_mail = True
         self.mail_asked: list[tuple[Any, ...]] = []
+        self.mail_error: BaseException | None = None
+        # Raised by the write that spends a link, after it lands (a lost reply).
+        self.put_error: BaseException | None = None
+        # Cancelled from inside the grant, as a client gone mid-request cancels it.
+        self.cancel: anyio.CancelScope | None = None
 
 
 @pytest.fixture
@@ -76,6 +82,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def put(invite: domain.Invite, **_: Any) -> None:
         w.invites[invite.invite_id] = invite
         w.writes.append(invite)
+        if w.put_error is not None and invite.state == "accepted":
+            raise w.put_error
 
     async def get(org: str, namespace: str, invite_id: str, **_: Any) -> domain.Invite | None:
         found = w.invites.get(invite_id)
@@ -104,6 +112,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def create_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> None:
         # Written under the handle a verified email ties to, as the real one writes it.
         input = input.model_copy(update={"subject": w.verified.get(input.subject, input.subject)})
+        if w.cancel is not None:
+            w.cancel.cancel()
+            await anyio.lowlevel.checkpoint()
         if w.grant_lands:
             w.grants.append((input, issuer))
         if w.grant_error is not None:
@@ -138,6 +149,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     @contextlib.asynccontextmanager
     async def claimed(*_a: Any) -> AsyncIterator[None]:
+        await anyio.lowlevel.checkpoint()  # the lease's own round trip, where a cancel lands
         yield
 
     async def send(to: str, **kw: Any) -> bool:
@@ -162,6 +174,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
 
     async def may_mail(*a: Any) -> bool:
+        if w.mail_error is not None:
+            raise w.mail_error
         w.mail_asked.append(a)
         return w.may_mail
 
@@ -289,7 +303,17 @@ async def test_a_request_with_no_token_grants_a_person_as_typed(world: World) ->
     set_current_auth(None)
     out = await invite("new@example.com")
     assert (out.outcome, out.subject) == ("granted", "new@example.com")
+    # Answered under the subject the grant is written under.
+    assert (await invite("sso@example.com")).subject == "sso-handle"
     assert world.invites == {}
+
+
+@pytest.mark.asyncio
+async def test_a_mail_limit_that_cannot_be_read_leaves_no_link_listed(world: World) -> None:
+    world.mail_error = BackendUnavailableError("down")
+    with pytest.raises(BackendUnavailableError):
+        await invite("michael@example.com")
+    assert world.writes == []
 
 
 @pytest.mark.asyncio
@@ -394,6 +418,33 @@ async def test_a_failed_grant_leaves_the_link_open(world: World) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_lost_reply_to_the_spend_leaves_the_link_open(world: World) -> None:
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    world.put_error = BackendUnavailableError("lost reply")
+    signed_in("mlex")
+    with pytest.raises(BackendUnavailableError):
+        await accept(secret)
+    iid = domain.invite_id(secret)
+    assert [w.state for w in world.writes if w.invite_id == iid] == ["open", "accepted", "open"]
+    assert world.grants == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_accept_leaves_the_link_open(world: World) -> None:
+    """anyio raises a cancellation again at every await of its scope: the reopen still
+    runs to its end."""
+    secret = secret_of((await invite("michael@example.com")).link_path)
+    signed_in("mlex")
+    with anyio.CancelScope() as scope:
+        world.cancel = scope
+        await accept(secret)
+    assert scope.cancelled_caught
+    iid = domain.invite_id(secret)
+    assert [w.state for w in world.writes if w.invite_id == iid] == ["open", "accepted", "open"]
+    assert world.grants == []
+
+
+@pytest.mark.asyncio
 async def test_a_failure_after_the_grant_landed_leaves_the_link_used(world: World) -> None:
     secret = secret_of((await invite("michael@example.com")).link_path)
     world.grant_error, world.grant_lands = BackendUnavailableError("lost reply"), True
@@ -474,6 +525,20 @@ async def test_a_link_stops_with_its_makers_account(world: World, ended: str) ->
     with pytest.raises(NotFoundError, match="no longer administers"):
         await accept(secret)
     assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.parametrize("ended", ["lowered", "disabled", "revoked"])
+@pytest.mark.asyncio
+async def test_a_link_whose_maker_no_longer_stands_is_not_listed(world: World, ended: str) -> None:
+    """It admits nobody, so the members dialog does not show it as open."""
+    await invite("michael@example.com")
+    scope = GrantsListInvitesInput(org="o", namespace="ns")
+    assert len((await mod.handle_grants_list_invites(scope)).rows) == 1
+    if ended == "lowered":
+        world.maker_roles["admin-ann"] = Role.WRITER
+    else:
+        getattr(world, ended).add("admin-ann")
+    assert (await mod.handle_grants_list_invites(scope)).rows == []
 
 
 @pytest.mark.asyncio

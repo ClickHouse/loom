@@ -51,7 +51,7 @@ async def test_the_newest_state_wins_and_each_read_finds_what_it_promises(
     await invites_repo.put(_invite("d", maker="bea", namespace="other"), ch=ch)  # type: ignore[arg-type]
 
     got = await invites_repo.get("acme", "team", "a", ch=ch)  # type: ignore[arg-type]
-    assert got is not None and (got.state, got.accepted_by) == ("accepted", "lee")
+    assert got == _invite("a").accepted("lee", MADE)
     assert await invites_repo.get("acme", "other", "a", ch=ch) is None  # type: ignore[arg-type]
     listed = await invites_repo.open_on("acme", "team", soon + 1, 10, ch=ch)  # type: ignore[arg-type]
     assert [i.invite_id for i in listed] == ["b"]

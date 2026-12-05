@@ -442,6 +442,10 @@ One text serves agents and people, so there is no second copy to drift.
   the grant.
 - **The invitation's secret in the query string.** It would reach access logs and Referer
   headers.
+- **Binding acceptance to the invited address.** A password account has no verified email
+  to compare, so only the link can prove the address was reached.
+- **Cancelling a maker's invitations when their grant is revoked.** A best-effort cascade
+  would leave a link open when it fails; reading the grant at acceptance fails closed.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
