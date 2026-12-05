@@ -1550,11 +1550,32 @@ type KnowledgeSourceWorkerAssignInput = wire.KnowledgeSourceWorkerAssignInput
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignOutput = wire.KnowledgeSourceWorkerAssignOutput
 
+// KnowledgeSourceWorkerAttention is a model used by Loom operations.
+type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
+
+// KnowledgeSourceWorkerClaimInput is the request to knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimInput = wire.KnowledgeSourceWorkerClaimInput
+
+// KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
+type KnowledgeSourceWorkerClaimOutput = wire.KnowledgeSourceWorkerClaimOutput
+
+// KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitInput = wire.KnowledgeSourceWorkerCommitInput
+
+// KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
+type KnowledgeSourceWorkerCommitOutput = wire.KnowledgeSourceWorkerCommitOutput
+
+// KnowledgeSourceWorkerCounts is a model used by Loom operations.
+type KnowledgeSourceWorkerCounts = wire.KnowledgeSourceWorkerCounts
+
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
+
+// KnowledgeSourceWorkerItem is a model used by Loom operations.
+type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
 
 // KnowledgeSourceWorkerPreviewInput is the request to knowledge.source.worker_preview.
 type KnowledgeSourceWorkerPreviewInput = wire.KnowledgeSourceWorkerPreviewInput
@@ -1573,6 +1594,9 @@ type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInpu
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerTurn is a model used by Loom operations.
+type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
@@ -6113,6 +6137,25 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
+}
+
+// SourceWorkerClaim calls knowledge.source.worker.claim.
+func (s KnowledgeService) SourceWorkerClaim(ctx context.Context, in KnowledgeSourceWorkerClaimInput) (*KnowledgeSourceWorkerClaimOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerClaimOutput](s.client, ctx, "knowledge.source.worker.claim", in)
+}
+
+// SourceWorkerCommit calls knowledge.source.worker.commit.
+func (s KnowledgeService) SourceWorkerCommit(ctx context.Context, in KnowledgeSourceWorkerCommitInput) (*KnowledgeSourceWorkerCommitOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerCommitOutput](s.client, ctx, "knowledge.source.worker.commit", in)
 }
 
 // SourceWorkerAccounts calls knowledge.source.worker_accounts.

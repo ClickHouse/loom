@@ -717,6 +717,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
+| `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 
 ## `knowledge.source.list`
@@ -939,6 +940,52 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
+
+## `knowledge.source.worker.claim`
+
+Ask for one turn of one document source assigned to the calling worker subject.
+
+`POST /v1/knowledge.source.worker.claim` · MCP `loom_knowledge_source_worker_claim` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `readers` | `list[str]` | required | The readers this worker runs, 1-16 names; a source of another reader is not offered. |
+| `profile_digests` | `list[str]` | required | The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `claimed`: a turn is the caller's; `none`: nothing to do now. |
+| `retry_after_s` | `int` | With `none`: seconds until the caller's next source is due, 15 at least and the deployment's sync interval at most. |
+| `claim` | `str` | With `claimed`: the turn's proof, sent with every commit. |
+| `turn_ends_in_s` | `int` | With `claimed`: seconds until the turn ends by its age. |
+| `source` | `KnowledgeSourceWorkerTurn \| None` | With `claimed`: the source to sync. |
+| `attention` | `list[KnowledgeSourceWorkerAttention]` | With `none`: up to 8 of the caller's sources that wait for a person. |
+
+## `knowledge.source.worker.commit`
+
+Record a claimed turn's progress, and with `done` its outcome, which ends the turn.
+
+`POST /v1/knowledge.source.worker.commit` · MCP `loom_knowledge_source_worker_commit` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `seq` | `int` | required | This commit's number in the turn, from 1, rising. |
+| `checkpoint` | `str` | `''` | The worker's cursor, at most 4096 bytes; the next claim of this registration returns it. |
+| `counts` | `KnowledgeSourceWorkerCounts` | *(computed)* | What the turn did so far, in documents. |
+| `done` | `bool` | `False` | End the turn with this commit. |
+| `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
+| `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `ok`: recorded, or already recorded by an earlier commit of the turn. |
+| `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
+| `source_id` | `str` | The registration's id. |
 
 ## `knowledge.source.worker_accounts`
 

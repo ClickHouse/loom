@@ -84,8 +84,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorker,
 )
 from server.knowledge.app import source_access, source_probes, source_publication, source_titles
+from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.assigned_source import AssignedSourceRefused, decode_assigned_source
+from server.knowledge.domain.assigned_source import (
+    AssignedSourceConfig,
+    AssignedSourceRefused,
+    decode_assigned_source,
+)
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, decode_worker_source
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
@@ -111,6 +116,12 @@ def _iso(value: Any) -> str:
 
 def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def now() -> datetime:
+    """The clock an assigned source's schedule reads: the turn ops and this module's
+    request and sync block share it."""
+    return datetime.now(UTC)
 
 
 def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
@@ -481,8 +492,37 @@ def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
         "worker_subject": src.worker_subject,
         "reader": config.reader,
         "managed_by": src.registrant_subject,
+        "max_documents": config.max_documents,
     }
     return shown, config.selection
+
+
+def assigned_interval(config: AssignedSourceConfig) -> int:
+    """Seconds between the turns of a source assigned to a worker subject."""
+    return schedule.interval_seconds(
+        selection=config.selection,
+        changed_since=config.changed_since,
+        sync_interval=int(settings.knowledge_source_sync_interval_seconds),
+        full_interval=int(settings.knowledge_source_sync_full_interval_seconds),
+    )
+
+
+def _assigned_sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSourceSync:
+    """The sync block of a source assigned to a worker subject, shown to every reader of
+    the namespace: its turn's state holds counts and codes, never a document."""
+    try:
+        config, _items = decode_assigned_source(src)
+    except AssignedSourceRefused:
+        return KnowledgeSourceSync()
+    shown = schedule.shown(
+        domain.json_object((state or {}).get("detail", "")),
+        version=src.version,
+        interval=assigned_interval(config),
+        now=now(),
+    )
+    if config.paused:
+        shown["next_due_at"] = ""
+    return KnowledgeSourceSync(**shown)
 
 
 class _Caller:
@@ -629,7 +669,9 @@ async def handle_knowledge_source_list(
                 config=(domain.id_list_config(s) or {}) if details else {},
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
-                sync=_sync(s, states.get(s.name)) if details else KnowledgeSourceSync(),
+                sync=_sync(s, states.get(s.name))
+                if details
+                else _assigned_sync(s, states.get(s.name)),
                 access_rule=_access_rule(
                     s, items_shown=details or bool(assigned), selection=selection
                 ),
@@ -663,7 +705,11 @@ async def handle_knowledge_source_inspect(
         caller = _Caller()
         owned, details = await _source_access(src, caller)
         assigned, selection = _assignment(src)
-        states = await store.read_states(src.org, src.namespace, [src.name]) if details else {}
+        states = (
+            await store.read_states(src.org, src.namespace, [src.name])
+            if details or assigned
+            else {}
+        )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=_wire_kind(src),
@@ -677,7 +723,9 @@ async def handle_knowledge_source_inspect(
             config=(domain.id_list_config(src) or {}) if details else {},
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
-            sync=_sync(src, states.get(src.name)) if details else KnowledgeSourceSync(),
+            sync=_sync(src, states.get(src.name))
+            if details
+            else _assigned_sync(src, states.get(src.name)),
             access_rule=_access_rule(
                 src, items_shown=details or bool(assigned), selection=selection
             ),
@@ -1376,6 +1424,8 @@ async def handle_knowledge_source_sync_now(
     input: KnowledgeSourceSyncNowInput,
 ) -> KnowledgeSourceSyncNowOutput:
     src = await _source_or_404(input.org, input.namespace, input.name)
+    if domain.is_assigned(src):
+        return await _request_assigned_sync(input, src)
     await _require_syncable(src)
     _require_supported_recording_provider(src)
     await _require_source_namespace(input.org, input.namespace)
@@ -1400,6 +1450,42 @@ async def handle_knowledge_source_sync_now(
     return KnowledgeSourceSyncNowOutput(
         name=src.name, enabled=bool(settings.knowledge_source_sync_enabled)
     )
+
+
+async def _request_assigned_sync(
+    input: KnowledgeSourceSyncNowInput, src: KnowledgeSource
+) -> KnowledgeSourceSyncNowOutput:
+    """Record a sync request for a source assigned to a worker subject, from any writer
+    of the namespace: the worker's next claim starts the turn. One request waits at a
+    time, so a turn that started with it can tell it from a later one. A paused source
+    takes none and answers as a source that is not there."""
+    async with sources_lease(input.org, input.namespace):
+        with sequential_reads():
+            fresh = await _source_or_404(input.org, input.namespace, src.name)
+        if fresh.source_id != src.source_id:
+            raise SourceReplacedError(
+                f"source {src.name!r} was removed and added again; call "
+                "knowledge.source.sync_now again for the current source"
+            )
+        try:
+            config, _items = decode_assigned_source(fresh)
+        except AssignedSourceRefused:
+            _require_native(fresh)
+            raise
+        if config.paused:
+            raise NotFoundError(
+                f"no document source {domain.shown(src.name)} in {input.namespace!r}",
+                code="SOURCE_NOT_FOUND",
+            )
+        state = await _read_state(fresh)
+        if not domain.json_object(state.get("detail", "")).get("requested_at"):
+            await _update_state(
+                fresh,
+                state,
+                # To the microsecond: a turn compares it with when its lease was taken.
+                {"requested_at": now().isoformat(), "full": bool(input.full)},
+            )
+    return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True)
 
 
 async def current_native_source(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -1639,6 +1725,7 @@ __all__ = [
     "failing_sources",
     "retire_sources_of",
     "request_full_sync",
+    "assigned_interval",
     "sources_lease",
     "handle_knowledge_source_add",
     "handle_knowledge_source_check",

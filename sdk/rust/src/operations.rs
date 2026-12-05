@@ -1961,6 +1961,46 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeQueryOutput>, crate::CallFailure> {
         self.call("knowledge.query", &request, options).await
     }
+    /// Call `knowledge.source.worker.claim`.
+    pub async fn knowledge_source_worker_claim(
+        &self,
+        request: crate::KnowledgeSourceWorkerClaimInput,
+    ) -> Result<crate::KnowledgeSourceWorkerClaimOutput, crate::Error> {
+        self.knowledge_source_worker_claim_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.claim` with per-request options and metadata.
+    pub async fn knowledge_source_worker_claim_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerClaimInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerClaimOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.claim", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.worker.commit`.
+    pub async fn knowledge_source_worker_commit(
+        &self,
+        request: crate::KnowledgeSourceWorkerCommitInput,
+    ) -> Result<crate::KnowledgeSourceWorkerCommitOutput, crate::Error> {
+        self.knowledge_source_worker_commit_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.commit` with per-request options and metadata.
+    pub async fn knowledge_source_worker_commit_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerCommitInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerCommitOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.commit", &request, options)
+            .await
+    }
     /// Call `knowledge.source.list`.
     pub async fn knowledge_source_list(
         &self,

@@ -63,6 +63,11 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # namespace's whatever its references name, so checks never spend the budget of the
     # namespace's other knowledge reads.
     "knowledge.citations.check": "knowledge.citations.check",
+    # A worker subject's poll for a turn and its commits: their own buckets, so a fleet
+    # of workers never spends a namespace's knowledge.add budget, and a poll storm never
+    # refuses a commit.
+    "knowledge.source.worker.claim": "source.worker.poll",
+    "knowledge.source.worker.commit": "source.worker.write",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -160,6 +165,11 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min
+    # One worker subject polls its own namespace; a claim names none, so the org
+    # bucket is the one a fleet draws (`DEFAULT_ORG_LIMITS`).
+    "source.worker.poll": Limit(capacity=20, rate=2),
+    # A turn commits a checkpoint every few seconds at most and ends within its bound.
+    "source.worker.write": Limit(capacity=40, rate=0.5),
     "default": Limit(capacity=50, rate=10),
 }
 
@@ -169,6 +179,11 @@ DEFAULT_ORG_LIMITS: dict[str, Limit] = {
     op_class: Limit(capacity=lim.capacity * 3, rate=lim.rate * 3)
     for op_class, lim in DEFAULT_LIMITS.items()
 }
+# One org is a fleet of worker subjects, each in its own namespace: its buckets are
+# sized by the fleet, not by three namespaces. 40 polls a second serve 24,000 workers
+# that each poll every ten minutes.
+DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
+DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 
 # Per-actor tier: one verified token subject cannot spend a
 # namespace's whole budget on its own. Keyed per (namespace, actor, op-class)

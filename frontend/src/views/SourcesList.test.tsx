@@ -306,7 +306,7 @@ describe("SourcesList", () => {
     expect(await screen.findByText("worker source")).toBeInTheDocument();
   });
 
-  it("names who syncs and who manages an assigned source, and offers no action on it", async () => {
+  it("names who syncs and who manages an assigned source, and offers only Sync now on it", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -325,9 +325,67 @@ describe("SourcesList", () => {
     const name = await screen.findByRole("button", { name: "design-docs" });
     const row = name.closest("li")!;
     expect(row).toHaveTextContent("Synced by sa:fleet:scout. Managed by sa:host-control.");
-    // The row is changed where it was assigned: no Edit, Check, credential or Push item.
-    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    // Its sync state is every reader's to see.
+    expect(within(row).getByText("Synced")).toBeInTheDocument();
     expect(screen.queryByText("Sync state is not shown for worker sources")).not.toBeInTheDocument();
+    // The row is changed where it was assigned: no Edit, Check, credential, Retire or Push item.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Sync now"]);
+    expect(items[0]).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("says what a blocked assigned source waits for, and why a withdrawn one cannot be synced", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const assigned = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      items: [{ id: "page-1" }],
+      worker_subject: "sa:fleet:scout",
+      managed_by: "sa:host-control",
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...assigned, name: "blocked-notes", sync: { ...assigned.sync, status: "blocked", reason: "server_off" } },
+        { ...assigned, name: "withdrawn-notes", sync: { ...assigned.sync, status: "revoked", reason: "" } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const blocked = (await screen.findByRole("button", { name: "blocked-notes" })).closest("li")!;
+    expect(within(blocked).getByText("Blocked")).toBeInTheDocument();
+    expect(blocked).toHaveTextContent("The connection was turned off for this agent.");
+    const withdrawn = screen.getByRole("button", { name: "withdrawn-notes" }).closest("li")!;
+    expect(within(withdrawn).getByText("Access withdrawn")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for withdrawn-notes" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for withdrawn-notes" });
+    expect(within(menu).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
+    expect(
+      within(menu).getByText("Access was withdrawn at the provider. Assign the source again to sync it."),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a reader no action on an assigned source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...LISTED.sources[0]!,
+          kind: "mcp",
+          credential_mode: "worker",
+          items: [{ id: "page-1" }],
+          worker_subject: "sa:fleet:scout",
+          managed_by: "sa:host-control",
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getByText("Synced")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
   });
 
   it("keeps a worker row that names no manager as an unassigned worker source", async () => {
