@@ -2345,7 +2345,7 @@ class ExtractionSettings(BaseModel):
     extraction_queue_namespace_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1)
     # Cache lifetime an Anthropic model is asked for on a replay's system prompt: `1h` (a write
     # costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x).
-    extraction_queue_prompt_cache_ttl: Literal["1h", "5m"] = "1h"
+    extraction_queue_prompt_cache_ttl: Annotated[Literal["1h", "5m"], LIVE] = "1h"
     # --- operator extraction policy ---
     # Most namespaces of one org that may hold their own extraction policy;
     # `extraction_policy.set` with scope `namespace` refuses one more.

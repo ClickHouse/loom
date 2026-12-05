@@ -47,6 +47,7 @@ _LEARNED = "learned"
 # the call is re-sent on the default.
 _DEFAULT_TTL: Final = "5m"
 _TTL = "cache_control.ttl"
+_SPLIT_KEYS = frozenset({"ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"})
 _cache_ttl: ContextVar[Literal["5m", "1h"]] = ContextVar(
     "loom_anthropic_cache_ttl", default=_DEFAULT_TTL
 )
@@ -105,10 +106,10 @@ def _split_cache_writes(
 ) -> tuple[int, int]:
     """(1-hour, 5-minute) cache-write token counts. The API reports the TTL
     split under `usage.cache_creation.{ephemeral_1h,ephemeral_5m}_input_tokens`;
-    without it every write has the lifetime the request asked for."""
+    without either count every write has the lifetime the request asked for."""
     detail = usage.get("cache_creation")
     one_hour = total_write if asked_one_hour else 0
-    if isinstance(detail, dict):
+    if isinstance(detail, dict) and detail.keys() & _SPLIT_KEYS:
         raw = detail.get("ephemeral_1h_input_tokens", 0)
         if isinstance(raw, (int, float)) and not isinstance(raw, bool):
             one_hour = max(0, min(int(raw), total_write))

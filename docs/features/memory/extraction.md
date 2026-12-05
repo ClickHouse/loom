@@ -713,9 +713,11 @@ calls that would write again find it inside the hour. Set `5m` when calls with t
 system prompt start less than five minutes apart, or more than an hour apart: a
 namespace with its own categories or policy that is replayed less than once an hour, or
 requests that each send different `extraction_instructions`, write at 2x and read
-nothing. A model or gateway that refuses the lifetime is answered on the default: the
-call is re-sent without it, and the worker stops asking that model until the process
-restarts. Inline extraction and every other caller keep five minutes.
+nothing. A model or gateway that refuses the lifetime with a 400 that names `ttl` is
+answered on the default: the call is re-sent without it, and the worker stops asking
+that model until the process restarts. A refusal the client does not recognise fails the
+replay until `LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL=5m`. Inline extraction and every
+other caller keep five minutes.
 
 `memory.extraction_status` is an HTTP and SDK view, hidden from MCP. An agent follows up
 on its own batches over MCP, through `loom_op`, with two ops that take the `queue_id`s

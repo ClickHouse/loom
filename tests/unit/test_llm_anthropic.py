@@ -396,7 +396,7 @@ _TTL_REFUSAL = {
 async def test_a_400_naming_a_lifetime_the_request_did_not_send_is_not_re_sent(
     monkeypatch: pytest.MonkeyPatch, keyed
 ) -> None:
-    """Outside the scope a 400 raises after one request, whatever it names."""
+    """A 400 naming `ttl` on a request that sent no lifetime raises after one request."""
     stub = _SeqHTTP([(_TTL_REFUSAL, 400), _canned()])
     monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
 
