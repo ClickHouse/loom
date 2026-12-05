@@ -158,8 +158,9 @@ the restricted checks) and either the token's own role for that namespace reache
 operation's role, or a live grant does. A platform administrator's own unscoped
 authority reaches every namespace of every org but a restricted one or a repository,
 whatever its token names, though an `ns_write` claim still bounds its writes and a
-third-party client's sign-in session has none of it
-([the gate](../architecture/security.md#the-gate), step 8).
+third-party client's sign-in session has none of it on other namespaces; holding the
+role, such a session still reads every repository, administers every collection and
+reads every org's rollups ([the gate](../architecture/security.md#the-gate), step 8).
 
 - **The token** (`sub`, `org`, `namespaces`, `roles`, optional `ns_roles` and `ns_write`)
   says which namespaces the caller reads, in priority order, and with what role. A

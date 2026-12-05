@@ -318,7 +318,9 @@ authenticated call, from `gates.authorize` in both transports:
    (`authz.grant_role_for`) counts a failed read as no grant.
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate.
+exceed the gate, except for a token holding `platform_admin` that step 8 gives no
+platform authority (a third-party client's session, or a scoped, impersonated or
+delegated token): the rollups test the role alone (below).
 
 **Why platform authority covers every namespace but a repository.** The role spans every org: the
 admin routes, the org-wide rollups (`context.reads_every_namespace`) and the collection

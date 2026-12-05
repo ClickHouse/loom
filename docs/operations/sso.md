@@ -166,8 +166,9 @@ A platform admin's session reaches every namespace of every org but a
 restricted one, a mirror and a code store, and reads every repository without
 writing one, whatever its token names and with no grant there
 ([the gate](../architecture/security.md#the-gate)). A third-party MCP client
-the person signs in to Loom holds no such reach on namespaces; holding the
-role, it still administers every collection and reads every org's rollups.
+the person signs in to Loom holds no such reach on other namespaces; holding
+the role, it still reads every repository, administers every collection and
+reads every org's rollups.
 
 A platform admin administers every org, so keep the group to as few people as
 you can. Loom matches the name exactly as the provider sends it, so pick a

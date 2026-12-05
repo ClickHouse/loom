@@ -6119,7 +6119,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "IdP group whose members sign in as platform_admin, the reach `platform_admins` names (an exact `groups` entry in the verified ID token; a refresh only keeps it). Empty = none."
+          "description": "IdP group whose members sign in as platform_admin, the reach `platform_admins` names (an exact `groups` entry in the verified ID token); a refresh keeps it while listed. Empty = none."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
