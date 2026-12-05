@@ -71,6 +71,22 @@ source of the same name resumes none of an earlier one's listing. It lives where
 [storage layout](storage-layout.md#cursors) places it (`loom.code_index_state` today,
 Postgres `cursors` from wave 3).
 
+A sync pass reads every source's state once, to order the turns, and no turn runs on
+that read. A turn takes the source's turn lease and then, under the namespace's sources
+lease, reads the registration and the namespace's state row again; it lists, waits and
+records from that read, so a file's wait, a child page or a request written since the
+pass began is kept. A source removed or replaced since the pass listed it gets no turn.
+A sources lease busy past its wait ends the turn before it starts: nothing is written,
+the pass counts the source as failed, and the next pass tries again. A mirrored source's
+own state row is read where its turn reads it, under the mirror.
+
+A sync request's `requested_at` is stamped to the microsecond, with the fraction always
+written. A turn that completes clears the request it read at its start, compared by
+equality, so a request recorded during the turn has another stamp and waits for the
+next turn. A call that records none leaves the request the turn read, and the turn
+clears it: a `sync_now` without `full` or `loom knowledge sync --full` over a waiting
+full request, and a provider notification over any waiting request.
+
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 

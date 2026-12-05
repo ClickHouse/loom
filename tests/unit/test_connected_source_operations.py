@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -250,7 +251,9 @@ async def test_owner_update_probes_and_commits_only_the_selected_connected_sourc
     )
     assert saved.connection_id == state.rows[_KEY].connection_id and saved.credential_enc == ""
     assert state.state_writes[0]["detail"]["full"] is True
-    assert state.state_writes[0]["detail"]["requested_at"]
+    # To the microsecond: a request stamped to the second equals another made in it.
+    stamp = str(state.state_writes[0]["detail"]["requested_at"])
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     assert len(state.refresh_requests) == len(state.native_requests) == 1
     assert state.native_callers == ["person@example.com"]
     assert answer["probe"]["documents"] == 0
