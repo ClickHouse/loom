@@ -346,8 +346,8 @@ def reader_user_error() -> str:
     return _reader_user_error
 
 
-# Caps a caller-shaped read hit: TOO_MANY_ROWS, TOO_MANY_BYTES, TIMEOUT_EXCEEDED.
-_CALLER_CAP_CODES = (158, 307, 159)
+# Row, byte and time caps, including TOO_MANY_ROWS_OR_BYTES for result ceilings.
+_CALLER_CAP_CODES = (158, 307, 159, 396)
 _MEMORY_LIMIT_EXCEEDED = 241
 
 

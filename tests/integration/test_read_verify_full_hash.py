@@ -10,6 +10,83 @@ from tests.integration._resources import unique_org
 ORG = unique_org("read-verify-full")
 
 
+@pytest.mark.parametrize("sort", ["recency", "score"])
+@pytest.mark.parametrize("value", ["x" * 3000, {"body": "x" * 3000, "omitted": None}])
+async def test_truncated_list_confirms_full_attestation_without_returning_full_value(
+    control_plane_url, mint_test_token, ch_client, sort, value
+):
+    from loom import Agent
+
+    from server.core.hashing import sha256_value
+
+    ns = f"list-full-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
+    ) as agent:
+        written = await agent.memory.set("large", value, memory_type="semantic", char_limit=10000)
+        full = sha256_value(value)
+        await agent.memory.verify(memory_id=written["memory_id"], if_match_sha256=full)
+
+        async def listed():
+            page = await agent.transport.post(
+                "/v1/memory.list",
+                {**agent.memory._identity(None, None), "sort_by": sort, "limit": 10},
+            )
+            (entry,) = page["entries"]
+            assert entry["value_truncated"] and isinstance(entry["value"], str)
+            assert len(entry["value"]) <= 2049 and entry["value"] != value
+            return entry
+
+        assert (await listed())["verification"] == "process"
+        # An inherited attestation must not confirm an edit beyond the preview boundary.
+        replacement = value + "y" if isinstance(value, str) else {**value, "omitted": {}}
+        await agent.memory.update_by_id(written["memory_id"], replacement)
+        ch_client.command(
+            "ALTER TABLE loom.memory UPDATE verified_by = 'process:reader', "
+            "verified_sha256 = {sha:String} WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND memory_id = {mid:UUID}",
+            parameters={"org": ORG, "ns": ns, "mid": written["memory_id"], "sha": full},
+            settings={"mutations_sync": 2},
+        )
+        assert (await listed())["verification"] == "stale"
+
+
+async def test_list_full_value_batch_budget_throws_and_smaller_batches_succeed(
+    control_plane_url, mint_test_token, null_store, monkeypatch
+):
+    from loom import Agent
+
+    from server.core.ch import set_query_tag
+    from server.core.errors import ValidationError
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    ns = f"list-budget-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
+    ) as agent:
+        selected = []
+        for key, letter in (("first", "x"), ("second", "y")):
+            written = await agent.memory.set(
+                key, letter * 3000, memory_type="semantic", char_limit=10000
+            )
+            detail = await agent.memory.get(key)
+            selected.append((written["memory_id"], detail["version"], "writer", "-", "-"))
+        monkeypatch.setattr(reads, "_LIST_FULL_RESULT_BYTES", 4096)
+        set_query_tag("test.list_full_value_budget")
+        with pytest.raises(ValidationError, match="smaller memory.list limit"):
+            await reads.full_values_by_versions(
+                ORG, ns, selected, scope=WHOLE_NAMESPACE, ch=null_store
+            )
+        for row, letter in zip(selected, ("x", "y"), strict=True):
+            result = await reads.full_values_by_versions(
+                ORG, ns, [row], scope=WHOLE_NAMESPACE, ch=null_store
+            )
+            assert json.loads(result[(row[0], row[1])]) == letter * 3000
+
+
 async def test_raw_empty_column_does_not_attest_as_stored_null(
     control_plane_url, mint_test_token, ch_client
 ):

@@ -89,9 +89,15 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    else the stored text. The projection can omit null and empty-object members, so
    its token cannot detect changes limited to those members. Stored content hashes,
    attestation checks and write responses cover the full value.
-   `memory.list` checks attestations against complete stored previews, without
-   selecting the full value column. A truncated stored preview cannot confirm an
-   attestation, even when the stored content digest matches it.
+   `memory.list` checks attestations against complete stored previews. For selected
+   attested rows whose stored preview is truncated, one scoped batch reads the full
+   value at the page's exact version and writer identity to compute its canonical hash.
+   High rows and projections omitting verification make no such read. Returned values
+   remain previews; missing full content cannot confirm an attestation, and the stored
+   digest cannot substitute for the canonical hash. The extra read has a 32 MiB aggregate
+   result ceiling, 256 MiB ClickHouse memory ceiling and caller-shaped work ceilings.
+   Exceeding a ceiling fails the request instead of marking unchanged content stale;
+   callers reduce the page limit. The preview cap does not bound internal decode memory.
    `if_match_sha256='absent'` instead requires no unexpired
    row at the exact identity and key; a concrete agent is required. It uses the strong
    head already checked by the guards under the key's write lock. An expired physical

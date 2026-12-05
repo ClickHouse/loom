@@ -694,6 +694,13 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
+    await memory_reads.full_values_by_versions(
+        ORG,
+        NS,
+        [(_UUID, 1, AGENT, "u1", "s1")],
+        scope=ReadFilters("own_session", "u1", "s1") if f else WHOLE_NAMESPACE,
+        ch=ch,
+    )
     await C.lookup_keys_for_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.lookup_target(ORG, NS, _UUID, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
@@ -1172,6 +1179,13 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
     await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
+    pin = "00000000-0000-0000-0000-000000000001"
+    await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
+    await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
+    await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
+    await store.usage_labelled(ORG, NS, ch=ch)
+    await store.used_since(ORG, NS, [pin], days=30, ch=ch)
 
 
 # The handlers whose org-wide reads `resolve_org_scope` scopes: an org admin's

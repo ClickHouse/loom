@@ -43,7 +43,7 @@ from server.memory.app.write import served_sha256
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, row_field
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -104,6 +104,53 @@ def _decode_value(raw: Any) -> Any:
         return json.loads(raw)
     except ValueError:
         return raw
+
+
+async def _list_full_hashes(
+    input: MemoryListInput, rows: list[Any], keep: frozenset[str] | None
+) -> dict[tuple[str, int], str]:
+    """Only attested, cut page entries need a full-value read to check verification."""
+    import server.memory.store as memory_repo
+
+    if keep is not None and "verification" not in keep:
+        return {}
+    wanted = [
+        (
+            str(row_field(r, "memory_id")),
+            int(row_field(r, "version")),
+            row_field(r, "agent"),
+            row_field(r, "user_id"),
+            row_field(r, "session_id"),
+        )
+        for r in rows
+        if row_field(r, "value_truncated")
+        and row_field(r, "sensitivity") != "high"
+        and row_field(r, "verified_by")
+        and _trust.hash_is_set(row_field(r, "verified_sha256"))
+    ]
+    raw_values = await memory_repo.full_values_by_versions(
+        input.org, input.namespace, wanted, scope=request_scope(), ch=get_client()
+    )
+    return {
+        pair: _served_full_sha256(_decode_value(raw), False, raw not in (None, ""))
+        for pair, raw in raw_values.items()
+    }
+
+
+def _list_row_verification(
+    row: MemoryRow, full_hashes: dict[tuple[str, int], str]
+) -> _trust.VerificationState:
+    full = full_hashes.get((str(row.memory_id), row.version)) if row.sensitivity != "high" else ""
+    return _trust.verification_state(
+        row.verified_by,
+        row.verified_sha256,
+        full
+        or _served_full_sha256(
+            row.value,
+            row.value_truncated or row.sensitivity == "high",
+            row.value is not None or bool(row.value_text),
+        ),
+    )
 
 
 async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
@@ -267,7 +314,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     _served = served_flags(input)  # duplicates and superseded rows
 
     if input.sort_by == "score":
-        return _project_entries(await _list_by_score(input, tag_filter, _served), keep)
+        return _project_entries(await _list_by_score(input, tag_filter, _served, keep), keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
@@ -311,6 +358,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
     rows = await _served_by_authority(input, rows, _served)
+    full_hashes = await _list_full_hashes(input, rows, keep)
     if _wants_usage(keep):
         rows = await memory_repo.overlay_usage_totals_many(rows)
     # The two counts under FINAL are remembered per (scope, namespace version, UTC day) — a
@@ -402,15 +450,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     status=r.status or "active",
                     pinned=r.pinned,
                     verified_by=r.verified_by,
-                    verification=_trust.verification_state(
-                        r.verified_by,
-                        r.verified_sha256,
-                        _served_full_sha256(
-                            r.value,
-                            r.value_truncated or r.sensitivity == "high",
-                            r.value is not None or bool(r.value_text),
-                        ),
-                    ),
+                    verification=_list_row_verification(r, full_hashes),
                     evidence_count=r.evidence_count,
                     recall_count=r.recall_count,
                     last_recalled_at=r.last_recalled_at,
@@ -455,7 +495,10 @@ async def _served_by_authority(
 
 
 async def _list_by_score(
-    input: MemoryListInput, tag_filter: TagFilter | None, served: ServedFlags
+    input: MemoryListInput,
+    tag_filter: TagFilter | None,
+    served: ServedFlags,
+    keep: frozenset[str] | None = None,
 ) -> MemoryListOutput:
     """sort_by="score": `evidence_count + recall_count*0.5` DESC with the optional
     per-memory_type `quotas` cap; tags match in any case."""
@@ -520,7 +563,7 @@ async def _list_by_score(
     # the response; callers needing full value round-trip via memory.get.
     sql = f"""
         SELECT
-            memory_key, memory_type, confidence, version,
+            memory_id, memory_key, memory_type, confidence, version,
             created_at, expires_at, valid_at, pinned, status,
             evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
@@ -540,6 +583,7 @@ async def _list_by_score(
     rows_dict = await memory_repo.served_rows(
         [{**r, "org": input.org, "namespace": input.namespace} for r in rows_dict[: input.limit]]
     )
+    full_hashes = await _list_full_hashes(input, rows_dict, keep)
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
     _total_row = await get_client().query_one(
         f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
@@ -548,7 +592,10 @@ async def _list_by_score(
     score_total = int(_total_row["n"]) if _total_row else 0
     return MemoryListOutput(
         total=score_total,
-        entries=[_score_entry(r) for r in rows_dict],
+        entries=[
+            _score_entry(r, full_hashes.get((str(r.get("memory_id")), int(r["version"])), ""))
+            for r in rows_dict
+        ],
         truncated=truncated,
     )
 
@@ -573,7 +620,7 @@ def _within_quotas(
     return kept
 
 
-def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
+def _score_entry(r: dict[str, Any], full_sha256: str = "") -> _MemoryListEntry:
     """One score-ordered list row. A 'high' row's value, hash and entities are readable by
     key only, through an audited read."""
     high = r.get("sensitivity") == "high"
@@ -605,7 +652,8 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
         verification=_trust.verification_state(
             r.get("verified_by") or "",
             r.get("verified_sha256") or "",
-            _served_full_sha256(value, cut, r.get("value") not in (None, "")),
+            (full_sha256 if not high else "")
+            or _served_full_sha256(value, cut, r.get("value") not in (None, "")),
         ),
         sensitivity=r.get("sensitivity") or "",
     )

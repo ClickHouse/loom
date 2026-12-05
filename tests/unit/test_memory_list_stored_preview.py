@@ -1,10 +1,10 @@
-"""A list never reads the value column.
+"""Ordinary list pages read stored previews, not full values.
 
 A 140-character card preview cut from `value` would still read the whole
 column (even as a substring), megabytes per page on a namespace of large
 values. The stored `value_preview` / `value_len`
-MATERIALIZED columns carry what a list needs; the whole value stays for
-`memory.get`. The `total` / `today` counts under FINAL are remembered per
+MATERIALIZED columns carry the response. Only cut attested entries read full
+values to check verification. The `total` / `today` counts under FINAL are remembered per
 namespace version."""
 
 from __future__ import annotations
@@ -159,7 +159,7 @@ async def test_a_complete_preview_derives_verification_from_the_content_it_serve
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stored_cut", [True, False])
-async def test_a_cut_preview_never_confirms_an_attestation(
+async def test_missing_full_content_cannot_confirm_a_cut_stored_preview(
     monkeypatch: pytest.MonkeyPatch, stored_cut: bool
 ) -> None:
     """Only a truncated stored preview prevents checking the complete content."""
@@ -174,6 +174,9 @@ async def test_a_cut_preview_never_confirms_an_attestation(
         verified_by="human:reader",
         verified_sha256=sha,
     )
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(memory_repo, "full_values_by_versions", AsyncMock(return_value={}))
     (entry,) = await _listed(monkeypatch, [row], preview_chars=400)
     assert entry.value_truncated
     assert entry.verification == ("stale" if stored_cut else "human")

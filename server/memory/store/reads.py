@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import pg
+from server.core.ch import caller_shaped, statement_ceilings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256, served_row_value
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -46,6 +47,47 @@ from server.observability import degradations
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
 _LOCATE_COLUMNS = "memory_id, version, agent, user_id, session_id, memory_key"
+_LIST_FULL_RESULT_BYTES = 32 * 1024 * 1024
+
+
+async def full_values_by_versions(
+    org: str,
+    namespace: str,
+    rows: list[tuple[str, int, str, str, str]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, int], Any]:
+    """Full content of selected page versions, never another identity or a high row."""
+    if not rows:
+        return {}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "rows": rows, "limit": len(rows)}
+    with (
+        caller_shaped("a smaller memory.list limit"),
+        statement_ceilings(
+            max_result_bytes=_LIST_FULL_RESULT_BYTES,
+            max_memory_usage=256 * 1024 * 1024,
+        ),
+    ):
+        fetched = await (ch or _default_client()).query_all(
+            f"""
+        SELECT memory_id, version, value
+        FROM loom.memory
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND (memory_id, version, agent, user_id, session_id)
+              IN {{rows:Array(Tuple(UUID, UInt64, String, String, String))}}
+          AND sensitivity != 'high'{scope_and(scope, params)}
+        LIMIT 1 BY memory_id, version
+        LIMIT {{limit:UInt32}}
+        """,
+            params=params,
+        )
+    selected = {(mid, version) for mid, version, _, _, _ in rows}
+    return {
+        pair: r["value"]
+        for r in fetched
+        if (pair := (str(r["memory_id"]), int(r["version"]))) in selected
+    }
 
 
 # The strong bulk read's fetch — the whole row by its exact (memory_id,

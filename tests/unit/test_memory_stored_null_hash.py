@@ -140,6 +140,12 @@ async def test_stored_null_reads_bind_the_canonical_hash(reads, source, actor, m
 @pytest.mark.parametrize("matching", [True, False])
 @pytest.mark.parametrize("boundary", ["complete", "missing", "high", "cut"])
 async def test_null_list_availability_guards(reads, monkeypatch, actor, matching, boundary):
+    from unittest.mock import AsyncMock
+
+    from server.memory import store as memory_repo
+
+    # A synthetic cut null has no complete row behind its preview.
+    monkeypatch.setattr(memory_repo, "full_values_by_versions", AsyncMock(return_value={}))
     row = _stored_row(
         reads,
         actor=actor,

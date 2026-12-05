@@ -1,6 +1,7 @@
-"""Source worker setup answers only a collection administrator, for an account link a
-collection member, or for a worker source a collection writer, and refuses with a status
-that says nothing about the collection's approvals, accounts or sources.
+"""Source worker setup answers only a collection administrator, for an account link or
+the approved profiles a collection member, or for a worker source a collection writer,
+and refuses with a status that says nothing about the collection's approvals, accounts
+or sources.
 
 A writer is refused the administrator operations and a viewer the source operations by
 the role gate, and a token bounded below the namespace every operation by the read-scope
@@ -28,6 +29,7 @@ _SOURCE = {
     "selection": [{"type": "resource", "id": "doc:one"}],
 }
 _BODIES = {
+    "knowledge.source.worker_accounts": {},
     "knowledge.source.worker_profiles": {},
     "knowledge.source.worker_approve": {
         "worker_id": str(uuid.uuid4()),
@@ -126,6 +128,18 @@ def test_a_writer_without_a_protected_session_registers_nothing(
     )
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == [], listed.text
+
+
+def test_a_viewer_without_a_protected_session_sees_no_profile_or_account(
+    control_plane_url: str, mint_test_token, scope: tuple[str, str]
+) -> None:
+    org, namespace = scope
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
+    r = _call(control_plane_url, token, "knowledge.source.worker_accounts", org, namespace)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "denied", body
+    assert not body.get("profiles") and not body.get("next_page"), body
 
 
 def test_a_viewer_without_a_protected_session_links_no_account(

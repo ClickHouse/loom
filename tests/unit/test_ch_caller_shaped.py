@@ -72,6 +72,7 @@ def test_reads_outside_the_scope_and_writes_inside_it_are_untouched() -> None:
     "err",
     [
         RuntimeError("Code: 158. DB::Exception: Limit for rows exceeded"),
+        RuntimeError("Code: 396. DB::Exception: Limit for result exceeded"),
         # captured from ClickHouse 26.5.1.882 with max_memory_usage=5000000
         RuntimeError(
             "Code: 241. DB::Exception: Query memory limit exceeded: would use 7.61 MiB "
