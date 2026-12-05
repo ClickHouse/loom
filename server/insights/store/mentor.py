@@ -347,11 +347,15 @@ class ProfileReads:
                         toUnixTimestamp(e.conflict_checked_at) = 2, 'resolver_judged',
                         'cosine_only'
                     ) AS judgement,
-                    if(m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
-                       'caller_written', 'unknown') AS provenance
+                    multiIf(
+                        m.capture_origin IN ('claude-code', 'codex'), 'plugin_captured',
+                        m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
+                            'caller_written',
+                        'unknown'
+                    ) AS provenance
                 FROM (
                     SELECT org, namespace, agent, user_id, session_id, memory_key, version,
-                           created_at, source_class, actor
+                           created_at, source_class, actor, capture_origin
                     FROM loom.memory FINAL
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND status = 'conflicted' AND tombstoned_at IS NULL

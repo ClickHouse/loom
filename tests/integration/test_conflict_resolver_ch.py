@@ -721,6 +721,7 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
     from server.auth.context import set_current_auth
     from server.auth.jwt import mint_token, verify_token
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.insights.store.mentor import ProfileReads
     from server.memory.api.models_conflicts import ConflictsListInput
     from server.memory.app.conflicts import mark_peers_conflicted
     from server.memory.app.conflicts_ops import handle_conflicts_list
@@ -763,6 +764,23 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
         assert listed.rows and all(row.capture_origin == "claude-code" for row in listed.rows)
         backlog = await count_conflict_backlog(org, NS, scope=WHOLE_NAMESPACE, ch=ch)
         assert sum(group["plugin_captured"] for group in backlog.values()) == 2
+        mentor_backlog = await ProfileReads(
+            org,
+            NS,
+            "capture-test",
+            3600,
+            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
+            limits={
+                "ttl": 60,
+                "large": 1,
+                "huge": 2,
+                "advisory": 3,
+                "clip": 4,
+                "episodic_chars": 5,
+            },
+            ch=ch,
+        ).conflict_backlog()
+        assert sum(group["plugin_captured"] for group in mentor_backlog.values()) == 2
     finally:
         set_current_auth(None)
 

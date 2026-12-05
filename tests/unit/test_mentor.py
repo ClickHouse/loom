@@ -2225,6 +2225,7 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
             M_CONFLICT_BACKLOG: [
                 {"judgement": "pending_judgement", "provenance": "unknown", "n": 5},
                 {"judgement": "resolver_judged", "provenance": "caller_written", "n": 2},
+                {"judgement": "cosine_only", "provenance": "plugin_captured", "n": 3},
             ]
         }
     )
@@ -2240,9 +2241,12 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
     out = asyncio.run(reads.conflict_backlog())
     assert out["pending_judgement"]["unknown"] == 5
     assert out["resolver_judged"]["caller_written"] == 2
+    assert out["cosine_only"]["plugin_captured"] == 3
     sql, params = ch.sqls[0], ch.params[0]
     assert "FROM loom.memory FINAL" in sql and "FROM loom.memory_embeddings FINAL" in sql
     assert "status = 'conflicted'" in sql and "GROUP BY judgement, provenance" in sql
+    assert "m.capture_origin IN ('claude-code', 'codex')" in sql
+    assert "created_at, source_class, actor, capture_origin" in sql
     assert params == {"org": "org-x", "ns": "ns-y"}
 
 
