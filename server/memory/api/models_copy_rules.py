@@ -146,8 +146,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     noop: int
     # Memories a run does not copy.
     refused: int
-    # Memories the destination already holds a served copy of, with the same content;
-    # counted here and left out of `rows`.
+    # Memories whose copy the destination already holds with the same content, in any
+    # status but `proposed` or `rejected`; counted here and left out of `rows`.
     already_copied: int
     # True when more than 1000 memories matched: the first 1000 by key, agent and
     # session were evaluated.

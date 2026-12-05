@@ -157,7 +157,8 @@ async def candidates(
     """The source memories `conditions` select, whole, ordered by key, agent and
     session: the live rows of `from_namespace` that `scope` reads, at most `limit`. A
     row filed under a user is never one: a copy is filed under no user, so it would
-    leave the reach of that user's erasure."""
+    leave the reach of that user's erasure. `limit` bounds the rows returned: the order
+    is not the table's, so the read covers the source's whole `(org, namespace)` range."""
     params: dict[str, Any] = {"org": org, "ns": from_namespace, "lim": limit}
     where = [
         _AT,

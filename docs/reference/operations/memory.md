@@ -510,7 +510,7 @@ Preview what a copy rule would propose, memory by memory; nothing is written.
 | `would_apply` | `int` | Memories a run would propose. |
 | `noop` | `int` | Memories whose copy the destination holds and a run leaves as it is. |
 | `refused` | `int` | Memories a run does not copy. |
-| `already_copied` | `int` | Memories the destination already holds a served copy of, with the same content; counted here and left out of `rows`. |
+| `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
 | `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
 | `reasons` | `dict[str, int]` | How many memories each `reason` names. |
 | `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, at most `limit`. |

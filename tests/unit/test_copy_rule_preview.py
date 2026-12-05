@@ -21,6 +21,7 @@ from server.core.errors import AuthInsufficientError, NotFoundError, ValidationE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.app import copy_rules
 from server.memory.app.pg_admission import ProjectionBehindError
+from server.memory.domain.copy_outcome import destination_outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
@@ -303,6 +304,64 @@ async def test_the_answer_holds_at_most_limit_rows_and_counts_all(preview: Any) 
         1,
     )
     assert sum(out.reasons.values()) == out.noop + out.refused
+
+
+def _others(key: str, *deleted: bool) -> list[str]:
+    """The destination's rows at `key` under three identities that are not a copy's,
+    each deleted where `deleted` says so. The first two sort before a copy's identity in
+    the table's order and the live one of a mixed key sorts last, so a read that kept
+    a key's first two rows in that order would cut the copy or the live row."""
+    identities: tuple[dict[str, str], ...] = (
+        {"agent": "!bot"},
+        {"agent": "#bot", "user_id": "u1"},
+        {"session_id": "s1"},
+    )
+    return [
+        _source(
+            key,
+            namespace=TEAM,
+            memory_id=str(uuid.uuid4()),
+            tombstoned_at=_PAST if gone else None,
+            **identity,
+        )
+        for identity, gone in zip(identities, deleted, strict=True)
+    ]
+
+
+@needs_clickhouse
+async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome() -> None:
+    """A key held under many identities answers two rows: the row at the copy's identity
+    and one other, a live one when the key holds any. Each outcome is the one every row
+    of the key gives."""
+    setup = _setup(
+        _copy("p/copied"),
+        *_others("p/copied", False, False, False),
+        _copy("q/removed", tombstoned_at=_PAST),
+        *_others("q/removed", True, True, False),
+        *_others("r/taken", True, True, False),
+        *_others("s/free", True, True, True),
+    )
+    keys = ["p/copied", "q/removed", "r/taken", "s/free"]
+    held = await copy_rules.memory_repo.rows_at_keys(ORG, TEAM, keys, ch=LocalCH(*setup))
+    at_key: dict[str, list[dict[str, Any]]] = {key: [] for key in keys}
+    for row in held:
+        at_key[row["memory_key"]].append(row)
+    assert {key: len(rows) for key, rows in at_key.items()} == dict.fromkeys(keys, 2)
+
+    def outcome(key: str, sha256: str = H1) -> tuple[str, str]:
+        source = SimpleNamespace(memory_id=mid(key), namespace=SOURCE, content_sha256=sha256)
+        judged = destination_outcome(source, at_key[key])
+        return judged.status, judged.reason
+
+    # The copy is one of the two rows, whatever else holds the key.
+    assert outcome("p/copied") == ("already_copied", "")
+    assert outcome("p/copied", H2) == ("noop", "diverged")
+    # An edited source over its removed copy would be written, so the one live row of
+    # another identity is the other row read, and refuses it.
+    assert outcome("q/removed") == ("refused", "removed")
+    assert outcome("q/removed", H2) == ("refused", "collision")
+    assert outcome("r/taken") == ("refused", "collision")
+    assert outcome("s/free") == ("would_apply", "")
 
 
 def _bulk(count: int) -> tuple[str, ...]:

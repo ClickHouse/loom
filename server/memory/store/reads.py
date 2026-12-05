@@ -659,11 +659,13 @@ async def key_holds_established_fact(
 async def rows_at_keys(
     org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Every row the namespace holds at `memory_keys` under any identity, tombstones and
-    every status included, with no value: the identity, `memory_id`, `status`,
-    `tombstoned_at`, the stored `content_sha256` and the copy lineage. ClickHouse's rows
-    under either authority. It carries no `LIMIT`: the caller decides from every row a
-    key holds, and a cut answer would report a held key as free."""
+    """What the namespace holds at each of `memory_keys`, in at most two rows a key: the
+    namespace's own row (no agent, user or session), then one row of another identity, a
+    live one when the key holds any. Tombstones and every status are included, with no
+    value: the identity, `memory_id`, `status`, `tombstoned_at`, the stored
+    `content_sha256` and the copy lineage. ClickHouse's rows under either authority.
+    Two rows tell whether the key is free, whatever number of agents, users and sessions
+    hold it, so the answer never exceeds twice the keys."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
@@ -674,6 +676,9 @@ async def rows_at_keys(
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
+        ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
+                 tombstoned_at IS NULL DESC
+        LIMIT 2 BY memory_key
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
         params={"org": org, "ns": namespace, "keys": keys},

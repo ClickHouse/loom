@@ -122,7 +122,7 @@ A candidate that a rule never copies is reported `refused`, with the first code 
 
 ### Outcome
 
-Every other candidate is judged against the destination. One statement reads every row the destination holds at the candidates' keys, under any identity, deleted rows included, with no value. It reads ClickHouse under both storage authorities and carries no limit: a key holds few rows, and a cut answer would report a held key as free.
+Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, deleted rows included, with no value. It answers at most two rows a key: the namespace's own row, which is where a copy is filed, then one row of another identity, a live one when the key holds any. Those two rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
 
 A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`. This source's copy is the row at that identity whose `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source memory, whoever made it: a copy made with `memory.copy_to` counts.
 
@@ -155,7 +155,7 @@ The audit row records `rule_id`, `revision`, `conditions_sha256`, `from_namespac
 
 `loom.memory_copy_rules` is a `ReplacingMergeTree(version)` keyed by `(org, namespace, rule_id)`, with no partition and no TTL. It is in ClickHouse under both storage authorities. A row holds the revision, the owner, `enabled`, the source namespace, the conditions, when the rule was saved first and when it last changed, and a tombstone time for a deleted rule.
 
-Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read. A preview is one read of the rule and two reads of `loom.memory`, and no insert.
+Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read. A preview is one read of the rule and two reads of `loom.memory`, and no insert. Each of the two covers the whole `(org, namespace)` range of its namespace, less what a sort-key column or a skip index on a condition leaves out, so its cost follows the size of that namespace. With lazy materialization, which ClickHouse applies by default on local disks and, from 26.8, on object storage, the source read takes the sort and filter columns of every row in the range and whole rows only for the 1,001 candidates it returns. Without it, the source read takes whole rows for the range.
 
 The table is not counted when a namespace's name is checked for reuse. A rule a later owner of the name finds copies nothing, and any administrator of the namespace deletes it.
 

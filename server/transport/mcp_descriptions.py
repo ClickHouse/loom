@@ -942,7 +942,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "cause. `rows` lists up to `limit` of them by key with `status` and "
         "`reason`: `collision` = another memory holds the key; `removed` / "
         "`rejected` = a person deleted or rejected this copy; `pending` = "
-        "awaiting review; `diverged` = the source changed after it was copied. "
+        "awaiting review; `diverged` = the source or the copy changed since it "
+        "was copied. "
         "`truncated` = more than 1000 matched. No memory text is returned. "
         "Needs read access to the rule's source namespace."
     ),
