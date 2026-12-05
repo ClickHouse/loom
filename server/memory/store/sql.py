@@ -8,8 +8,13 @@ from __future__ import annotations
 
 from typing import Any
 
-# The value memory.get serves: the native JSON column when populated, else the stored text.
-SERVED_VALUE = "if(length(toString(value_json)) > 2, toString(value_json), value)"
+# Object text preserves null and empty members. Imports may keep their object only
+# in value_json beside a scalar value.
+SERVED_VALUE = (
+    "if(isValidJSON(loom.memory.value) AND startsWith(trimLeft(loom.memory.value), '{'), "
+    "loom.memory.value, "
+    "if(length(toString(value_json)) > 2, toString(value_json), loom.memory.value))"
+)
 
 # A high row is reachable by key, never pushed into a code or edit prompt.
 FILE_LISTING_VISIBLE = """
@@ -30,7 +35,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             {SERVED_VALUE} AS value,
             -- The stored bytes, for version rows: the preferred form
             -- above is a rendering, not what the writer wrote.
-            value AS value_text,
+            loom.memory.value AS value_text,
             toString(value_json) AS value_json,
             confidence, version, pinned,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,

@@ -76,11 +76,17 @@ def served_content_sha256(value: Any) -> str:
 
 def served_row_value(row: Mapping[str, Any]) -> Any:
     """The full persisted JSON value, never a display excerpt or stored hash."""
+    raw_value = row.get("value")
+    try:
+        value = json.loads(raw_value) if isinstance(raw_value, str) else raw_value
+    except (json.JSONDecodeError, ValueError, TypeError):
+        value = raw_value
+    if isinstance(value, dict):
+        return value
     encoded = row.get("value_json") or "{}"
     if isinstance(encoded, dict):
         encoded = json.dumps(encoded)
-    # Matches the authoritative SERVED_VALUE projection: the native JSON column holds
-    # objects, while strings and other scalar values live in the text column.
+    # Imports can keep their object only in value_json beside a scalar value.
     raw = str(encoded) if len(str(encoded)) > 2 else row.get("value")
     if not raw:
         return None

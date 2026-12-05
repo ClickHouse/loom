@@ -250,9 +250,13 @@ def test_hydrate_carries_no_text_for_a_preview_page() -> None:
 
 
 def test_the_final_projection_selects_the_raw_column_beside_the_rendering() -> None:
+    from server.memory.store.sql import SERVED_VALUE
+
     proj = mr._MEMORY_FINAL_PROJECTION
-    assert "value AS value_text" in proj
-    assert "toString(value_json), value) AS value" in proj
+    assert "loom.memory.value AS value_text" in proj
+    assert f"{SERVED_VALUE} AS value" in proj
+    assert "isValidJSON(loom.memory.value)" in SERVED_VALUE
+    assert "toString(value_json), loom.memory.value)" in SERVED_VALUE
 
 
 # ------------------------------------------------------------- the handlers

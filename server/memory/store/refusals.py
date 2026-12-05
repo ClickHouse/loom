@@ -175,7 +175,7 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
     from server.memory.domain.promotion_source import promotion_users
 
     users = promotion_users(list(row.get("promoted_from") or []), row["org"], row["namespace"])
-    base = content_policy_row(row, served_row_value(row))
+    base = content_policy_row(row, _refusal_values(row))
     sources = [{**base, "user_id": user or "-"} for user in sorted(users)] if users else [base]
     async with (
         lease_writes.fenced_many(
@@ -216,7 +216,7 @@ async def _shared_values_refused(
     ch: _CHClient, conn: Any, sources: Sequence[Mapping[str, Any]], *, erasure_only: bool = True
 ) -> bool:
     refused = False
-    inspected = [refusals.inspect(served_row_value(sources[0]))]
+    inspected = [refusals.inspect(value) for value in _refusal_values(sources[0])]
     keys = {(str(row["org"]), str(row["namespace"]), str(row["user_id"])) for row in sources}
     with sequential_reads():
         for key in sorted(keys):
@@ -227,6 +227,29 @@ async def _shared_values_refused(
                 else await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only)
             )
     return refused
+
+
+def _refusal_values(row: Mapping[str, Any]) -> list[Any]:
+    """Both persisted objects: recorded refusal hashes may name either one."""
+    value = served_row_value(row)
+    native = served_row_value({"value": row.get("value_json") or "{}"})
+    values = [value]
+    if isinstance(native, dict) and native and sha256_value(native) != sha256_value(value):
+        values.append(native)
+    return values
+
+
+def _refusal_fingerprints(row: Mapping[str, Any]) -> set[refusals.Fingerprint]:
+    fingerprints: set[refusals.Fingerprint] = set()
+    for value in _refusal_values(row):
+        if row.get("capture_kind") == "metadata" and value in (None, "", {}, []):
+            continue
+        fingerprints.update(
+            refusals.payload_fingerprints(value)
+            if row.get("capture_kind") == "payload"
+            else refusals.fingerprint(value)
+        )
+    return fingerprints
 
 
 def _policy(
@@ -241,15 +264,7 @@ def _policy(
     for row in rows:
         if row.get("value_truncated"):
             raise ValidationError("A complete value is required to record refusal policy")
-        value = served_row_value(row)
-        if row.get("capture_kind") == "metadata" and value in (None, "", {}, []):
-            continue
-        fingerprints = (
-            refusals.payload_fingerprints(value)
-            if row.get("capture_kind") == "payload"
-            else refusals.fingerprint(value)
-        )
-        for kind, units, digest in sorted(fingerprints):
+        for kind, units, digest in sorted(_refusal_fingerprints(row)):
             result.append(
                 {
                     **{
@@ -284,7 +299,9 @@ def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str]
     for row in rows:
         if row.get("tombstoned_at") is None:
             key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
-            groups.setdefault(key, []).append(refusals.inspect(served_row_value(row)))
+            groups.setdefault(key, []).extend(
+                refusals.inspect(value) for value in _refusal_values(row)
+            )
     return groups
 
 
@@ -746,7 +763,7 @@ async def _embedding_retirements(
             accepted.append(row)
             continue
         head = heads.get(identity_key(row))
-        values = [served_row_value(head)] if head is not None else []
+        values = _refusal_values(head) if head is not None else []
         if row.get("content_excerpt"):
             values.append(row["content_excerpt"])
         inspected = refusals.inspect(values)
