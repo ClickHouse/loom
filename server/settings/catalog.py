@@ -2635,6 +2635,10 @@ class KnowledgeSettings(BaseModel):
     # Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy
     # in the collection's mirror. Turn it on only once every replica runs a build that has it.
     knowledge_source_worker_copies_enabled: bool = False
+    # Let a writer share a live worker source with the collection, and its members link their
+    # own accounts to it and read it; off, every team read is refused at its next check.
+    # Turn it on only once every replica runs a build that has it.
+    knowledge_source_worker_team_reads_enabled: bool = False
     # Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise
     # it only with each worker's `concurrent_per_org` at least this times
     # `knowledge_source_worker_turn_concurrency` plus room for live reads.
@@ -6758,9 +6762,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
     "knowledge.source.worker_enroll": 5000,
+    # The caller checks and the owner's standing, then one transaction: three locked reads,
+    # the link read and one write.
+    "knowledge.source.worker_link": 1000,
     "knowledge.source.worker_preview": 60000,
     "knowledge.source.worker_profiles": 400,
     "knowledge.source.worker_register": 1000,
+    "knowledge.source.worker_unlink": 400,
     "knowledge.source.parse_links": 50,
     "knowledge.source.remove": 400,
     "knowledge.source.rotate": 30000,

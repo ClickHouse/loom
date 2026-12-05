@@ -218,9 +218,11 @@ OpName = Literal[
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
+    "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_unlink",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -637,9 +639,11 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
+    "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_unlink",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -3025,6 +3029,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_link": OpSpec(
+        "knowledge.source.worker_link",
+        "KnowledgeSourceWorkerLinkInput",
+        "KnowledgeSourceWorkerLinkBody",
+        "KnowledgeSourceWorkerLinkOutput",
+        False,
+        "viewer",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "knowledge.source.worker_preview": OpSpec(
         "knowledge.source.worker_preview",
         "KnowledgeSourceWorkerPreviewInput",
@@ -3058,6 +3074,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         1000,
+        True,
+        False,
+    ),
+    "knowledge.source.worker_unlink": OpSpec(
+        "knowledge.source.worker_unlink",
+        "KnowledgeSourceWorkerUnlinkInput",
+        "KnowledgeSourceWorkerUnlinkBody",
+        "KnowledgeSourceWorkerUnlinkOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -13555,6 +13583,29 @@ class KnowledgeSourceWorkerEnrollOutput(TypedDict, total=False):
     connection_generation: NotRequired[Optional[str]]
 
 
+class KnowledgeSourceWorkerLinkInput(TypedDict, total=False):
+    "Link the caller's own enrolled worker account to a collection's team worker source."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerLinkBody(TypedDict, total=False):
+    "Link the caller's own enrolled worker account to a collection's team worker source."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerLinkOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
+    link_generation: NotRequired[Optional[str]]
+
+
 class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
     "Preview a worker source on the caller's linked account; nothing is written."
 
@@ -13678,6 +13729,28 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
     source_id: NotRequired[Optional[str]]
     name: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
+    "Unlink a reader's worker account from a worker source."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    reader: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerUnlinkBody(TypedDict, total=False):
+    "Unlink a reader's worker account from a worker source."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    reader: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerUnlinkOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
 
 
 class KnowledgeSuitesGetInput(TypedDict, total=False):

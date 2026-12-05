@@ -6,6 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from server.knowledge.app import connected_accounts
 from server.knowledge.app.mcp_worker_authority import CurrentConnection, ReaderEnrollment
 from server.knowledge.app.mcp_worker_protected import Deliver, LiveSourceDirectory
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused, WorkerReadScope
@@ -145,4 +146,5 @@ def live_directory(routes: WorkerRoutes) -> LiveSourceDirectory:
         worker=routes.get,
         worker_approval=approval,
         fence_delivery=fence_live_delivery,
+        owner_standing=connected_accounts.team_owner_standing,
     )

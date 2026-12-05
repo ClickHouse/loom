@@ -310,6 +310,16 @@ upstream object for both accounts. The realm is the operator's claim; the worker
 does not check it upstream. A record without the field declares no realm, and a
 record whose realm has any other length or character answers `unavailable`.
 
+Each team reader needs a record of their own: their own upstream token, their
+canonical sign-in subject as `owner`, the owner's worker and profile, and the
+realm of the owner's record, under a connection ID of its own for that
+collection. The worker serves a reader's read only from a record whose `owner`
+is that reader, never from the owner's. The reader enrolls it with
+`knowledge.source.worker_enroll` and links it to the source with
+`knowledge.source.worker_link` ([team
+sources](../docs/architecture/mcp-source-worker-boundary.md#team-sources)).
+Revoking the record stops that reader's reads.
+
 Loom keeps the realm digest an account was first enrolled with, or its lack of
 one, and refuses as `denied` an enrollment of the same connection ID that
 attests another. To add, change or remove a realm, write a record under a new
