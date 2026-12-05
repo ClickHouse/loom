@@ -224,7 +224,7 @@ values are tried in this order:
     `git_head:unread`, and `detect_lang` for a file read by its text whose language
     rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function that is neither
-    blank nor a whole comment (below), and `symbols:new_side_unread` for a changed
+    blank nor a whole C++ comment (below), and `symbols:new_side_unread` for a changed
     source file whose new side impact did not read to place the lines the diff adds
     (below), with `symbols:code.impact:new_side_failed` when that read failed and a
     later read may succeed;
@@ -259,8 +259,8 @@ values are tried in this order:
   `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
   changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
   co-change does not show that the test runs the changed code.
-- `nothing_to_check`: the PR's source changes are blank lines and whole comments in no
-  function (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a
+- `nothing_to_check`: the PR's source changes are blank lines and whole C++ comments in
+  no function (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a
   change only in a language the call graph is not built for: `symbols:no_indexed_paths`)
   is `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
@@ -352,26 +352,27 @@ deletes.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns) or
-a whole comment in C++ or Python. In C++ that is a `//` comment that holds no `*/` and
-does not continue onto the next line (`\` or `??/`), a `/* */` comment alone on its
-line, a line inside a block comment that reads `*` and a doxygen command, or `*` and
-prose (an operator spelled as a word, or an end with `;` or `,`, makes it a continued
-expression), or a block comment whose opening line, body and closing line the diff all
-changes on one side. In Python it is a `#` comment not on the first two lines; there a
-comment or a blank line moves the lines Python reads an interpreter line and an encoding
-cookie on. A blank line or a comment below a line that ends with `\` ends that line's
-macro or statement, so it is a change, and so is a comment that starts a run the hunk
-shows no line above (a diff with no context), except at the top of the file. None of the
-others opens or closes a comment that unchanged lines belong to, except inside an
-unchanged block comment, where a `/*` is what `-Wcomment` warns of. A brace, a namespace
-line, an access specifier and an `#include` are code: each can move unchanged code into
-another scope or change which overload it calls. A comment in another language is a
-change, since the compiler reads some (a Go build constraint, a cgo preamble, a
-TypeScript reference). A prototype or a call in a class body can change what the class
-holds. A registration above a changed signature, or a member below a function's closing
-line, is in no function at the side that holds it. The rule reads the changed lines and
-the line above each run alone, so a blank or comment-like line inside a multi-line
-string or a heredoc reads as blank or as a comment.
+a whole comment in C++. In C++ that is a `//` comment that holds no `*/` and does not
+continue onto the next line (`\` or `??/`), a `/* */` comment alone on its line, a line
+inside a block comment that reads `*` and a doxygen command, or `*` and prose (an
+operator spelled as a word, or an end with `;` or `,`, makes it a continued expression),
+or a block comment whose opening line, body and closing line the diff all changes on one
+side. A Python `#` line counts, since it may sit inside a module's string, and so does a
+blank Python line on the first two lines, where it moves the lines Python reads an
+interpreter line and an encoding cookie on. A blank line or a comment below a line that
+ends with `\` (or `??/`) ends that line's macro or statement, so it is a change, and so
+is a comment that starts a run the hunk shows no line above (a diff with no context),
+except at the top of the file. None of the others opens or closes a comment that
+unchanged lines belong to, except inside an unchanged block comment, where a `/*` is
+what `-Wcomment` warns of. A brace, a namespace line, an access specifier and an
+`#include` are code: each can move unchanged code into another scope or change which
+overload it calls. A comment in another language is a change, since the compiler reads
+some (a Go build constraint, a cgo preamble, a TypeScript reference). A prototype or a
+call in a class body can change what the class holds. A registration above a changed
+signature, or a member below a function's closing line, is in no function at the side
+that holds it. The rule reads the changed lines and the line above each run alone, so a
+blank line inside a multi-line string or a heredoc, or a comment-like line inside a C++
+raw string, reads as blank or as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

@@ -1941,8 +1941,10 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         _file_diff(_SHIFT, "@@ -33,0 +34 @@\n+    int k();\n"),
         # a call in a class body, which a macro can expand to a member
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    check(table);\n"),
-        # whole-line comments outside C++ and Python: one the compiler reads (a Go build
-        # constraint, an export, a cgo preamble, a TypeScript reference), and a shell one
+        # whole-line comments outside C++: one the compiler reads (a Go build constraint,
+        # an export, a cgo preamble, a TypeScript reference), a shell one, and a Python one,
+        # which may sit inside a module's string
+        _file_diff(_CONF, "@@ -2 +2,2 @@\n import os\n+# why\n"),
         _file_diff(_GO, "@@ -1 +1 @@\n-//go:build linux\n+//go:build linux || darwin\n"),
         _file_diff(_GO, "@@ -1,0 +2 @@\n+// +build linux\n"),
         _file_diff(_GO, "@@ -8,0 +9 @@\n+//export Run\n"),
@@ -1957,10 +1959,10 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
-    """A line in no function that is neither blank nor a whole comment in C++ or Python
-    stays `unmapped_changes`, and the brief cannot settle: a comment outside C++ and
-    Python can be one the compiler reads, and a prototype or a call in a class body can
-    change what the class holds."""
+    """A line in no function that is neither blank nor a whole C++ comment stays
+    `unmapped_changes`, and the brief cannot settle: a comment in another language can be
+    one the compiler reads or sit inside a string, and a prototype or a call in a class
+    body can change what the class holds."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert sym["causes"] == ["unmapped_changes"]
 
@@ -1973,17 +1975,15 @@ async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: st
         _file_diff(_CONF, "@@ -2 +2,3 @@\n import os\n+\n+\t\n"),
         _file_diff(_RUN, "@@ -1,2 +1,2 @@\n #!/bin/sh\n-\n+  \n"),
         _file_diff(_GO, "@@ -1 +1,2 @@\n package main\n+\n"),
-        # a whole comment in C++ and Python
+        # a whole comment in C++
         _file_diff(_SHIFT, "@@ -17 +27,2 @@\n \n+    // the step\n"),
         _file_diff(_SHIFT, "@@ -17 +27,3 @@\n \n+    /* the step\n+     * per call */\n"),
-        _file_diff(_CONF, "@@ -2 +2,2 @@\n import os\n+# why\n"),
     ],
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_holds_no_code_is_no_change(change: str) -> None:
     """The controls of the test above, one change each below a line the hunk shows:
-    blank lines in any language, and a whole comment in C++ and Python, leave no
-    cause."""
+    blank lines in any language, and a whole C++ comment, leave no cause."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
 

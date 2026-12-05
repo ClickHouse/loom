@@ -42,24 +42,24 @@ def is_blank(text: str) -> bool:
 # words or more, the first with no comma, no operator spelled as a word, and an end no
 # expression has. A continued expression (`* factor`, `* sizeof(T)`, `* a + b`,
 # `* x, y);`, `* a and b`) is code.
-_COMMENT_BODY = re.compile(r"\* (?:[A-Za-z][\w']*[.:]?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\]\w.*)")
+_COMMENT_BODY = re.compile(r"\* (?:[A-Za-z][\w']*\.?(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\]\w.*)")
+# A line end that continues the line onto the next: a backslash, or the trigraph for one.
+_CONTINUES = ("\\", "??/")
 _OPERATOR_WORDS = frozenset(
     "and and_eq bitand bitor compl not not_eq or or_eq xor xor_eq sizeof alignof new delete "
     "const volatile".split()
 )
 
 
-def _comment_line(line: str, lang: str) -> bool:
-    """Whether a stripped line is a comment that opens or closes nothing: in C++ a `//`
-    comment that does not continue onto the next line (`\\`, or the trigraph `??/`), a
-    `/* */` comment on its own, or a line inside one (`_COMMENT_BODY`); in Python a `#`
-    comment. None holds a `*/` but its own, so taking it out or putting it in moves where
-    no other comment ends, unless it sits inside a block comment the diff leaves as it
-    was (a `/*` there is what `-Wcomment` reports)."""
-    if lang == "python":
-        return line.startswith("#")
+def _comment_line(line: str) -> bool:
+    """Whether a stripped C++ line is a comment that opens or closes nothing: a `//`
+    comment that does not continue onto the next line (`_CONTINUES`), a `/* */` comment
+    on its own, or a line inside one (`_COMMENT_BODY`). None holds a `*/` but its own, so
+    taking it out or putting it in moves where no other comment ends, unless it sits
+    inside a block comment the diff leaves as it was (a `/*` there is what `-Wcomment`
+    reports)."""
     if line.startswith("//"):
-        return "*/" not in line and not line.endswith(("\\", "??/"))
+        return "*/" not in line and not line.endswith(_CONTINUES)
     if line.startswith("/*"):
         return line.find("*/", 2) == len(line) - 2
     if "*/" in line or "/*" in line or line.endswith((";", ",")):
@@ -77,23 +77,22 @@ def inert_lines(
     unseen: frozenset[int] = frozenset(),
 ) -> set[int]:
     """The lines of one side of `path` the diff changes (`lines`, by line) that change
-    nothing a program does: blank lines (`is_blank`), and in C++ and Python a comment
-    line (`_comment_line`) or, in C++, a whole block comment whose opening line, body
-    and closing line the diff all changes on this side. Either after a line that ends
-    with `\\` (a changed line above it, or the hunk's line above its run: `continued`)
-    ends that line's macro or statement, so it is a change; so is a comment that starts
-    a run the hunk shows no line above (`unseen`), which may be such a line, and a
-    Python comment or blank line on line 1 or 2, which moves the lines an interpreter
-    line and an encoding cookie are read on. A line of another language is inert only
-    when blank. The rule reads the changed lines and the line above each run alone: a
-    comment-like line inside a multi-line string literal reads as a comment, as a blank
-    one does."""
+    nothing a program does: blank lines (`is_blank`), and in C++ a comment line
+    (`_comment_line`) or a whole block comment whose opening line, body and closing line
+    the diff all changes on this side. A blank or comment line after a line that
+    continues (`_CONTINUES`: a changed line above it, or the hunk's line above its run,
+    `continued`) ends that line's macro or statement, so it is a change; so is a comment
+    that starts a run the hunk shows no line above (`unseen`), which may be such a line,
+    and a blank Python line on line 1 or 2, which moves the lines an interpreter line
+    and an encoding cookie are read on. A line of another language is inert only when
+    blank: a Python `#` line may sit inside a module's string. The rule reads the
+    changed lines and the line above each run alone: a comment-like C++ line inside a
+    raw string literal reads as a comment, as a blank one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet = set()
-    if lang in ("cpp", "python"):
-        quiet = {n for n, t in lines.items() if _comment_line(t.strip(_ASCII_SPACE), lang)}
     if lang == "cpp":
+        quiet = {n for n, t in lines.items() if _comment_line(t.strip(_ASCII_SPACE))}
         for n, t in lines.items():
             opener = t.strip(_ASCII_SPACE)
             if not opener.startswith("/*") or "*/" in opener[2:]:
@@ -110,7 +109,9 @@ def inert_lines(
     if lang == "python":
         quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
     return {
-        n for n in quiet if n not in continued and not lines.get(n - 1, "").rstrip().endswith("\\")
+        n
+        for n in quiet
+        if n not in continued and not lines.get(n - 1, "").rstrip().endswith(_CONTINUES)
     }
 
 
@@ -745,7 +746,7 @@ def _continued(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], fro
             continue
         if b.above is None:
             unseen.add(first)
-        elif b.above.rstrip().endswith("\\"):
+        elif b.above.rstrip().endswith(_CONTINUES):
             continued.add(first)
     return frozenset(continued), frozenset(unseen)
 

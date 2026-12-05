@@ -574,7 +574,8 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("public:", "src/a.h", False),
         ("#include <vector>", "src/a.h", False),
         ("#define LIMIT 3", "src/a.h", False),
-        ("# a comment", "src/m.py", True),
+        # a Python `#` line may sit inside a module's string
+        ("# a comment", "src/m.py", False),
         ("RETRIES = 3  # a comment", "src/m.py", False),
         ("# a comment", "src/run.sh", False),
     ],
@@ -587,16 +588,18 @@ def test_a_line_alone_is_inert_only_when_it_is_a_comment_that_ends_on_it(
 
 def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     """A comment or a blank line put below or taken from below an unchanged `M(a) \\`
-    moves where the macro ends, in C++ and in Python a statement: the hunk shows that
-    line above the run. With no context the line above is not shown, so a comment there
-    may be such a line."""
+    (or `??/`) moves where the macro ends, in C++ and in Python a statement: the hunk
+    shows that line above the run. With no context the line above is not shown, so a
+    comment there may be such a line."""
     cpp = "@@ -1,3 +1,4 @@\n #define LIST(M) \\\n     M(a) \\\n+    // note\n     M(b)\n"
-    py = "@@ -1,2 +1,3 @@\n x = a + \\\n+# note\n     b\n"
+    py = "@@ -1,2 +1,3 @@\n x = a + \\\n+\n     b\n"
+    trigraph = "@@ -1,2 +1,3 @@\n #define LIST(M) ??/\n+// note\n     M(b)\n"
     removed = "@@ -1,4 +1,3 @@\n #define LIST(M) \\\n     M(a) \\\n-    // note\n     M(b)\n"
     bare = "@@ -2,0 +3 @@\n+    // note\n"
     cases = (
         ("src/l.cpp", cpp, (3, 3, "added")),
         ("src/l.py", py, (2, 2, "added")),
+        ("src/l.cpp", trigraph, (2, 2, "added")),
         ("src/l.cpp", removed, (3, 3, "removed")),
         ("src/l.cpp", bare, (3, 3, "added")),
         ("src/l.cpp", cpp.replace("// note", ""), (3, 3, "added")),
@@ -615,19 +618,19 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     assert unmapped_lines([], changes) == {}
 
 
-def test_a_python_comment_on_the_first_two_lines_is_a_change() -> None:
-    """A comment or a blank line put above an interpreter line, or taken from above an
-    encoding cookie, moves it off the lines Python reads it on; below them a comment is
-    no change."""
-    above_shebang = "@@ -0,0 +1 @@\n+# note\n"
+def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
+    """A blank line put below an interpreter line, or taken from above an encoding
+    cookie, moves it off the lines Python reads it on; below them a blank line is no
+    change. A `#` line is a change anywhere: it may sit inside a module's string."""
     blank_below_shebang = "@@ -1 +1,2 @@\n #!/usr/bin/env python3\n+\n"
-    above_cookie = "@@ -1,3 +1,2 @@\n #!/usr/bin/env python3\n-# note\n # -*- coding: latin-1 -*-\n"
-    below = "@@ -2 +2,2 @@\n # -*- coding: latin-1 -*-\n+# note\n"
+    above_cookie = "@@ -1,3 +1,2 @@\n #!/usr/bin/env python3\n-\n # -*- coding: latin-1 -*-\n"
+    below = "@@ -2 +2,2 @@\n # -*- coding: latin-1 -*-\n+\n"
+    in_a_string = '@@ -3,2 +3,2 @@\n PROMPT = """\n-# Role\n+# Task\n """\n'
     cases = (
-        (above_shebang, [(1, 1, "added")]),
         (blank_below_shebang, [(2, 2, "added")]),
         (above_cookie, [(2, 2, "removed")]),
         (below, None),
+        (in_a_string, [(4, 4, "removed"), (4, 4, "added")]),
     )
     for hunk, want in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/src/m.py\n+++ b/src/m.py\n{hunk}")
