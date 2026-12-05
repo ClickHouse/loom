@@ -12,6 +12,11 @@ vi.mock("../api", async (importOriginal) => {
   return { ...actual, listGrants: vi.fn(), approveGrant: vi.fn(async () => ({})), createGrant: vi.fn() };
 });
 
+// The namespace here holds no document source.
+vi.mock("../api/knowledgeSources", () => ({
+  listKnowledgeSources: vi.fn(async () => ({ enabled: true, sources: [] })),
+}));
+
 const PENDING = {
   subject: "reporter-private",
   role: "viewer",
