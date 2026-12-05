@@ -159,7 +159,8 @@ subjects: # "<org>/<subject>": rule
 - **Accounts.** An account lands as a claimable password account under its handle. The
   plan refuses a handle the target holds, or one that already holds access there (a
   grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
-  it), an email any target account signs in with, and an email another account of the
+  it), a handle the target revoked outright, in any org, which no token would sign in
+  as, an email any target account signs in with, and an email another account of the
   bundle lands with, which single sign-on would refuse; it proposes a new handle or
   `drop`. Mapping an account onto a target account gives that account the source
   account's content and grants, and nothing proves a target account's contact email: map
@@ -204,21 +205,24 @@ subjects: # "<org>/<subject>": rule
 An import that stops part way runs again with the same command. It plans the same digest
 unless the target changed what the plan reads: a namespace someone created since in a
 target org only the import landed in makes that org one that serves others, and the dry
-run then shows the plan's new decisions. Before it creates a namespace it writes an
-`instance.import` audit row naming its source (`instance.import.merge` for a merge), and
-a later plan reads that row as this source's landing, not as a collision, while the
-namespace row it finds is the one the import wrote, with the source's `created_at`, and
-its owners have not deleted it: a name someone took since is a collision. Once a
-namespace's content is written, an `instance.import.done` row marks it, and later runs
-leave that namespace alone, so what its owners deleted or revoked on the target since
-stays so. Within an unfinished namespace, a run writes nothing the target holds already:
-no memory key (agent, user, session and key) the namespace has held, deleted ones
-included, so a fact someone wrote there before the rerun stays theirs, no document whose
-`source_uri` it has held, no setting, policy, guide revision or single sign-on link it
-holds in any state, and no grant the person holds at that role or higher, or was revoked
-from. Under the Postgres memory authority, what the authority holds counts, its
-publication to ClickHouse owed or not. These rows live as long as the audit log keeps
-rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
+run then shows the plan's new decisions. A namespace row an earlier run wrote takes from
+them only what narrows it: self-join by approval where it is open, and the owner the map
+now names in place of the import's; anything else on it stays as the target has it.
+Before it creates a namespace it writes an `instance.import` audit row naming its source
+(`instance.import.merge` for a merge), and a later plan reads that row as this source's
+landing, not as a collision, while the namespace row it finds is the one the import
+wrote, with the source's `created_at`, and its owners have not deleted it: a name
+someone took since is a collision. Once a namespace's content is written, an
+`instance.import.done` row marks it, and later runs leave that namespace alone, so what
+its owners deleted or revoked on the target since stays so. Within an unfinished
+namespace, a run writes nothing the target holds already: no memory key (agent, user,
+session and key) the namespace has held, deleted ones included, so a fact someone wrote
+there before the rerun stays theirs, no document whose `source_uri` it has held, no
+setting, policy, guide revision or single sign-on link it holds in any state, and no
+grant the person holds at that role or higher, or was revoked from. Under the Postgres
+memory authority, what the authority holds counts, its publication to ClickHouse owed or
+not. These rows live as long as the audit log keeps rows
+(`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
 An erasure that runs on the target while an import is unfinished removes what the target
 holds then, and a purge leaves no row for a later run to find: as after a

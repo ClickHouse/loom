@@ -587,12 +587,21 @@ def _plan_subject(o: _Org, subject: str) -> None:
         # the source; it is never tied to an account whose email the source did not verify.
         o.subject(SubjectDecision(o.org, subject, "keep", subject, note="email"))
         return
-    if subject.startswith(DROPPED_PREFIXES) and action != "keep":
-        o.subject(
-            SubjectDecision(
-                o.org, subject, "drop", note="service account: its owner makes a new one"
+    if subject.startswith(DROPPED_PREFIXES):
+        if action == "keep":
+            o.problem(
+                f"{subject!r} is a service account, whose credentials do not move: its owner "
+                "makes a new one on the target, so drop it",
+                key,
+                "subjects",
+                "drop",
             )
-        )
+        else:
+            o.subject(
+                SubjectDecision(
+                    o.org, subject, "drop", note="service account: its owner makes a new one"
+                )
+            )
         return
     o.problem(
         f"subject {subject!r} holds grants or owns a namespace but is no account of the "

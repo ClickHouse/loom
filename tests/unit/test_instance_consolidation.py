@@ -166,7 +166,7 @@ def test_collisions_and_unknown_subjects_refuse_the_plan() -> None:
     again = _plan(rows, subjects=subjects, target=target, rules=keep)
     assert set(again.proposals["subjects"]) == {*p.proposals["subjects"], "acme/sa:ci"}
     assert again.proposals["subjects"]["acme/sa:ci"] == "drop"
-    assert any("'sa:ci'" in problem for problem in again.problems), again.problems
+    assert any("'sa:ci' is a service account" in x for x in again.problems), again.problems
     assert "sa:ci" not in {s.subject for s in again.subjects}
 
 
@@ -218,6 +218,7 @@ def test_a_merge_needs_its_end_users_decided_and_its_grant_subjects_when_it_carr
 def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    from dataclasses import replace
     from types import SimpleNamespace
 
     from server.cli import instance
@@ -235,10 +236,16 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
     }
     assert lines["acme/team"].endswith("(owned by the import: no owner lands)"), lines
     assert "owned by the import" not in lines["acme/notes"]
+    for owner, ownerless in (("process:cli:instance", True), ("carol", False)):
+        resumed = TargetOrg({"team": {"owner_email": owner}}, frozenset())  # its earlier row
+        instance._print_plan(bundle, p, {"acme": resumed})
+        assert ("owned by the import" in capsys.readouterr().out) is ownerless, owner
     finished = TargetOrg({}, frozenset(), done=frozenset({("team", f"{SOURCE}/acme/team")}))
+    p.namespaces = [replace(d, approval=True) for d in p.namespaces]
     instance._print_plan(bundle, p, {"acme": finished})
     out = capsys.readouterr().out
     assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
+    assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -810,12 +817,14 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
         instance._cmd_import(args)
 
 
-async def test_a_landing_holds_to_the_created_at_its_audit_row_recorded(
+async def test_a_landing_holds_to_its_recorded_created_at_and_its_resume_to_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The source row was created again since an earlier run recorded the landing: the
     apply tests the target's row, and writes the one it still owes, by the recorded
-    created_at, as the plan does."""
+    created_at, as the plan does. A resume under a plan that changed since narrows the row
+    its earlier run wrote: approval where it is open, and the owner the map now names in
+    place of the import's; nothing else on it changes, and no decision opens it."""
     from contextlib import asynccontextmanager, nullcontext
     from types import SimpleNamespace
 
@@ -870,6 +879,17 @@ async def test_a_landing_holds_to_the_created_at_its_audit_row_recorded(
     held[0] = {**LANDED, "created_at": datetime(2026, 1, 1)}
     with pytest.raises(SystemExit, match="in use on the target"):
         await imp._land(run, d, again)  # a row someone registered since
+    # The target org serves others since, and the map names the owner now.
+    since = NsDecision("acme", "team", "acme", "team", "create", approval=True)
+    held[0] = {**LANDED, "visibility": "public", "owner_email": run.actor, "description": "x"}
+    await imp._land(run, since, again)
+    assert written[1:] == [
+        {**held[0], "join_policy": "approval", "owner_email": "alice", "updated_at": run.now}
+    ]
+    for row in (written[-1], {**held[0], "join_policy": "closed", "owner_email": "carol"}):
+        held[0] = row  # narrowed already; a row its admins closed and gave an owner
+        await imp._land(run, since, again)
+    assert len(written) == 2
 
 
 async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
@@ -1098,17 +1118,16 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
         )
         await imp._memories(run)
         assert written == expected, policy
-        # The bundle's nine keys in chunks of two, never the whole namespace.
+        # The bundle's nine keys in chunks of two, never the whole namespace, those under
+        # three characters first.
         assert [len(k) for k in reads] == [2, 2, 2, 2, 1], policy
-        assert sorted(k for chunk in reads for k in chunk) == sorted(
-            f"k{i}" for i in (1, *range(3, 11))
-        )
+        assert [k for chunk in reads for k in chunk] == [f"k{i}" for i in (1, *range(3, 11))]
         assert counted == {("n", what): n for what, n in counts.items()}, policy
     # Resumed after the run's first two calls, which wrote the definition and row 5: the
     # definition reaches no row, so row 15 of its key still lands, and so does the rest.
     policy = "newest_wins"
     held = {("a", "alice", "s1", "k1"): False, ("-", "-", "-", "k7"): True}
-    held[("b", "-", "-", "k3")] = False  # k3 and k7 in later chunks than k1
+    held[("b", "-", "-", "k3")] = False  # k7 in a later chunk than k1 and k3
     written.clear()
     run.held, run.reach = {}, {}
     await imp._memories(run)
@@ -1290,6 +1309,62 @@ async def test_the_dry_run_names_the_refusals_the_target_cannot_take(
     assert "'(a)\\\\1' does not compile on the target" in p.problems[0], p.problems
     assert f"would pass {blacklist_guard.REGEX_PROGRAM_PER_SCOPE} RE2" in p.problems[1]
     assert "does not compile" in p.problems[2]
+
+
+async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A revocation spans orgs: an account claimed under a handle the target revoked
+    outright would land with no token that signs in. One the source revoked lands with none
+    either way, and still takes no handle that holds access there."""
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from server.auth import self_signup
+    from server.cli import instance_import as imp
+    from server.cli.instance_export import REVOKED
+    from server.cli.instance_plan import Plan
+
+    asked: list[list[str]] = []
+
+    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        assert sql == REVOKED
+        asked.append(params["lowered"])
+        return [{"subject": s, "reason": "operator"} for s in ("alice", "carol")]
+
+    async def empowered(ch: Any, org: str, name: str) -> None:
+        if name in ("bob", "dan"):
+            raise HTTPException(409)
+
+    async def stored(ch: Any, ids: list[str]) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(self_signup, "refuse_empowered", empowered)
+    monkeypatch.setattr(imp, "_stored", stored)
+    w = BundleWriter(tmp_path / "b")
+    with w.section("revoked") as sink:
+        for name in ("Carol", "dan"):  # the source revoked them; read case-folded
+            sink.write({"subject": name, "reason": "operator"})
+    w.finish({"source": {"deployment_id": SOURCE}})
+    names = ("alice", "bob", "carol", "dan")
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme"},
+        namespaces=[NsDecision("acme", n, "acme", n, "create", account="claim") for n in names],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    ch: Any = SimpleNamespace(query_all=query_all)
+    await imp.check(ch, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
+    assert asked == [["alice", "bob"]]
+    assert [x.split("'")[1] for x in p.problems] == ["alice", "bob", "dan"], p.problems
+    assert "'alice' is revoked on the target, in every org" in p.problems[0]
+    assert all("already holds access" in x for x in p.problems[1:])
+    assert p.proposals == {
+        "subjects": {f"acme/{n}": {"claim": f"{n}-legacy"} for n in "alice bob dan".split()}
+    }
 
 
 def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> None:

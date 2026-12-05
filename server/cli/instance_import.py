@@ -196,18 +196,59 @@ def _revoked(bundle: Bundle) -> set[str]:
     return {str(r["subject"]).lower() for r in bundle.records("revoked")}
 
 
+async def _claim_problems(
+    ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]
+) -> None:
+    """`check`'s account handles: one that holds access on the target, or that the target
+    revoked outright, is a problem with a `-legacy` handle proposed."""
+    from fastapi import HTTPException
+
+    from server.auth.self_signup import refuse_empowered
+
+    # A name the target holds is this import's own row (else the plan refused it).
+    claims = [
+        d
+        for d in p.namespaces
+        if d.account
+        and d.target not in targets[d.target_org].namespaces
+        and (d.target, source_key(bundle, d.source_org, d.source)) not in targets[d.target_org].done
+    ]
+    # One the source revoked lands with no way to sign in, whatever the target revoked.
+    revoked = _revoked(bundle)
+    lowered = sorted({d.target.lower() for d in claims if d.source.lower() not in revoked})
+    gone = (
+        {str(r["subject"]) for r in await ch.query_all(REVOKED, params={"lowered": lowered})}
+        if lowered
+        else set()
+    )
+    for d in claims:
+        why = "is revoked on the target, in every org: no token for it would sign in"
+        if d.source.lower() in revoked or d.target.lower() not in gone:
+            try:
+                await refuse_empowered(ch, d.target_org, d.target.lower())
+                continue
+            except HTTPException:
+                why = (
+                    "already holds access on the target (a grant, a namespace, a token, a task "
+                    "or a setting names it)"
+                )
+        p.problems.append(f"{d.source_org}: account {d.source!r}: {d.target!r} {why}")
+        p.proposals.setdefault("subjects", {})[f"{d.source_org}/{d.source}"] = {
+            "claim": f"{d.target}-legacy"
+        }
+
+
 async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> None:
     """What the plan cannot see without reading the target: an account handle that
     already holds access there (a setting such as `LOOM_PLATFORM_ADMINS` names it, or it
-    holds a grant, a namespace, a token or a task, as self-signup refuses it), a refusal
-    this deployment cannot compile, a created namespace whose refusals would pass the regex
-    budget, a memory the target cannot store or a merge would lose the expiry action of
-    (`_landing_problem`), an original missing from the bundle. Each is added as a
-    problem."""
-    from fastapi import HTTPException
+    holds a grant, a namespace, a token or a task, as self-signup refuses it) or that the
+    target revoked outright, so no token for it would sign in (`_claim_problems`), a
+    refusal this deployment cannot compile, a created namespace whose refusals would pass
+    the regex budget, a memory the target cannot store or a merge would lose the expiry
+    action of (`_landing_problem`), an original missing from the bundle. Each is added as
+    a problem."""
     from pydantic import ValidationError as ModelError
 
-    from server.auth.self_signup import refuse_empowered
     from server.core.errors import ValidationError
     from server.memory.app.blacklist_guard import (
         REGEX_PROGRAM_PER_SCOPE,
@@ -215,25 +256,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
         scope_program,
     )
 
-    for d in p.namespaces:
-        t = targets[d.target_org]
-        # A name the target holds is this import's own row (else the plan refused it).
-        if (
-            not d.account
-            or d.target in t.namespaces
-            or (d.target, source_key(bundle, d.source_org, d.source)) in t.done
-        ):
-            continue
-        try:
-            await refuse_empowered(ch, d.target_org, d.target.lower())
-        except HTTPException:
-            p.problems.append(
-                f"{d.source_org}: account {d.source!r}: {d.target!r} already holds access on "
-                "the target (a grant, a namespace, a token, a task or a setting names it)"
-            )
-            p.proposals.setdefault("subjects", {})[f"{d.source_org}/{d.source}"] = {
-                "claim": f"{d.target}-legacy"
-            }
+    await _claim_problems(ch, bundle, p, targets)
     regexes = [b for b in bundle.records("blacklist") if b["pattern_type"] == "regex"]
     todo: dict[tuple[str, str], NsDecision] = {}
     for d in p.namespaces:
@@ -282,10 +305,9 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"{into.source_org}/{into.source} memory {m.get('memory_key')!r}: the target "
                 f"refuses it ({why}): change it on the source and export again"
             )
-    landing = {(d.source_org, d.source) for d in p.namespaces if d.action != "skip"}
     for doc in bundle.records("documents"):
         sha = doc.get("blob_path")
-        if (doc["org"], doc["namespace"]) in landing and sha and not doc.get("blob_erased_at"):
+        if (doc["org"], doc["namespace"]) in todo and sha and not doc.get("blob_erased_at"):
             try:
                 bundle.original(str(sha))
             except BundleError as e:
@@ -516,6 +538,12 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             # An earlier run's row, or a name someone took since its audit row: the plan's test.
             if not landed_row(existing, recorded):
                 raise in_use
+            if change := _narrowed(run, d, existing, row):
+                with _identity():
+                    await run.ch.insert(
+                        "loom.namespaces", [{**existing, **change, "updated_at": run.now}]
+                    )
+                await grant_cache.changed(d.target_org)
             return
         if await directory().in_use(d.target_org, d.target, ch=run.ch):
             raise in_use
@@ -549,6 +577,27 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
             await run.ch.insert("loom.namespaces", await _typed(run.ch, "namespaces", [new]))
     await grant_cache.changed(d.target_org)
     run.count(d, "namespace")
+
+
+def _narrowed(
+    run: _Run, d: NsDecision, existing: Mapping[str, Any], row: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What the row an earlier run of an unfinished landing wrote takes from the plan
+    since: self-join by approval where it is open and the target org now serves others,
+    and the owner the map now names in place of the import's. Nothing else: the target's
+    admins may have changed the row since, and no decision opens it."""
+    from server.identity.domain.join_policy import OPEN, effective_join_policy
+
+    change: dict[str, Any] = {}
+    if d.approval and effective_join_policy(dict(existing)) == OPEN:
+        change["join_policy"] = "approval"
+    if (
+        not d.account
+        and existing.get("owner_email") == run.actor
+        and (owner := run.subject(d.source_org, row["owner_email"]))
+    ):
+        change["owner_email"] = owner
+    return change
 
 
 # A created namespace's own rows, each table with the key the target is checked by and

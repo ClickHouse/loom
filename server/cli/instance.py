@@ -79,6 +79,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
 def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     from server.cli.instance_import import carried, source_key
     from server.cli.instance_plan import proposal_yaml
+    from server.memory.domain.provenance import cli_actor
 
     content = carried(bundle)
     owners = {
@@ -88,8 +89,9 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     for d in p.namespaces:
         land = "skip" if d.action == "skip" else f"{d.action} {d.target_org}/{d.target}"
         account = f" (account, {d.account})" if d.account else ""
-        joins = " (self-join needs approval: the target org serves others)" if d.approval else ""
         done = (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done
+        approval = d.approval and not done
+        joins = " (self-join needs approval: the target org serves others)" if approval else ""
         if d.action == "skip":
             note = ""
         elif done:
@@ -99,7 +101,12 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
         else:
             note = ""
         owner = owners.get((d.source_org, d.source))
-        if d.action == "create" and not (d.account or done or subjects.get((d.source_org, owner))):
+        # A row an earlier run wrote (the plan refused any other) keeps an owner it landed.
+        landed = targets[d.target_org].namespaces.get(d.target) if d.action == "create" else None
+        kept = landed is not None and landed.get("owner_email") != cli_actor("instance")
+        if d.action == "create" and not (
+            d.account or done or kept or subjects.get((d.source_org, owner))
+        ):
             note += " (owned by the import: no owner lands)"
         print(f"  namespace {d.source_org}/{d.source} → {land}{account}{joins}{note}")
     for s in p.subjects:
