@@ -38,6 +38,15 @@ def _error(code: str, status: int) -> JSONResponse:
     return JSONResponse({"status": code}, status, headers=_CACHE_HEADERS)
 
 
+def _read_error(error: ReadFailure) -> JSONResponse:
+    """A read's refusal; the upstream's own access denial names its reason, so Loom can tell
+    it from a refusal of the grant or the binding."""
+    if error.upstream_access:
+        body = {"status": "denied", "reason": "upstream_access"}
+        return JSONResponse(body, _STATUSES["denied"], headers=_CACHE_HEADERS)
+    return _error(error.code, _STATUSES[error.code])
+
+
 class _ReadRoute:
     def __init__(self, service: ReadService, operation: Literal["live", "check_access"]) -> None:
         self.service = service
@@ -92,7 +101,7 @@ class _ReadRoute:
                 await response(scope, receive, emit)
         except ReadFailure as error:
             if not started:
-                await _error(error.code, _STATUSES[error.code])(scope, receive, send)
+                await _read_error(error)(scope, receive, send)
         except Exception:  # noqa: BLE001 — adapter failure text can expose credential or document data
             if not started:
                 await _error("unavailable", 503)(scope, receive, send)
