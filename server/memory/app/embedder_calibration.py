@@ -368,7 +368,7 @@ async def calibrate_embedder(
     async def _embed_pair(a: str, b: str, *, query: bool) -> float:
         # The recalibration worker's fixed pairs are the deployment's; code.calibrate
         # probes a namespace's corpus under its request's org, which wins. A document
-        # the provider refuses as too long is shrunk as ingest shrank it before storing.
+        # the provider refuses as too long is halved, as ingest halves one before storing.
         async with in_flight:
             with customer.system():
                 va, vb = await asyncio.gather(

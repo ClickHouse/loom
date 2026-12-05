@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import partial
 from typing import Literal
 
 from server.code.api.models_ingest import (
@@ -73,12 +74,15 @@ def _fixture_probes() -> Probes:
 
 async def _namespace_probes(org: str, ns: str) -> Probes:
     """Probes sampled from the namespace's documented functions under the served
-    embedding model. Raises `ValidationError` when the embedder cannot be built: the
-    fixed corpus would need it too."""
+    embedding model, each text clipped as ingest clipped it before embedding. Raises
+    `ValidationError` when the embedder cannot be built: the fixed corpus would need it
+    too."""
+    from server.code.app.index.embed_text import clip_for_embedding
     from server.embedding.embedder import get_embedder
 
     try:
-        model = str(get_embedder().model_name)
+        embedder = get_embedder()
+        model = str(embedder.model_name)
     except Exception as e:  # any build failure means no probe can run
         logger.warning("code.calibrate: embedder unavailable: %s", e)
         raise ValidationError(f"embedder unavailable: {caller_text(e)}") from e
@@ -90,12 +94,16 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
     if len(documented) < MIN_NAMESPACE_PROBES:
         return Probes()  # the fixed corpus is certain: the pool is not read
     pool = await repo.calibration_pool(org, ns, model, limit=size * 5)
-    return sample_probes(
+    probes = sample_probes(
         ns,
         [Unit(r["path"], r["context_text"], r["doc"], r["name"]) for r in documented],
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )
+    clip = partial(clip_for_embedding, count_tokens=getattr(embedder, "_count_tokens", None))
+    probes.positives = [(q, clip(text)) for q, text in probes.positives]
+    probes.distractors = [(q, clip(text)) for q, text in probes.distractors]
+    return probes
 
 
 async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutput:

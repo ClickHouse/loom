@@ -271,6 +271,31 @@ async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
 
 
 @pytest.mark.asyncio
+async def test_embed_shrinking_raises_a_rate_limit_that_names_tokens_without_shrinking() -> None:
+    import httpx
+
+    from server.embedding.documents import embed_shrinking
+
+    calls: list[int] = []
+    request = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
+    response = httpx.Response(429, request=request)
+
+    class _E:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            calls.append(len(texts[0]))
+            # the first line raise_for_status_with_detail gives OpenAI's TPM limit
+            raise httpx.HTTPStatusError(
+                "429 Too Many Requests from openai: type=tokens code=rate_limit_exceeded",
+                request=request,
+                response=response,
+            )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await embed_shrinking(_E(), "z" * 20_000)
+    assert calls == [20_000]
+
+
+@pytest.mark.asyncio
 async def test_embed_shrinking_propagates_other_errors() -> None:
     from server.embedding.documents import embed_shrinking
 

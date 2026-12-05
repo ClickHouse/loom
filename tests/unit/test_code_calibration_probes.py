@@ -332,6 +332,29 @@ async def test_code_calibrate_shrinks_each_probe_text_the_provider_refuses_as_to
     assert result.abstain_threshold == pytest.approx(0.27)
 
 
+async def test_code_calibrate_clips_each_probe_text_as_ingest_did(monkeypatch) -> None:
+    """Ingest embeds a chunk over `EMBED_MAX_CHARS` by its head; the probe measures that
+    head, not a halving of the whole stored text."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+    from server.code.app.index.embed_text import EMBED_MAX_CHARS
+
+    sent: list[int] = []
+
+    class _Recording(_Embedder):
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            sent.extend(len(t) for t in texts)
+            return await super().embed_many(texts)
+
+    body = "    total += 1\n" * 2000  # 30,000 characters, a raised `code_chunk_max_chars`
+    documented = [dict(r, context_text=r["context_text"] + body) for r in _documented(40)]
+    pool = [dict(r, context_text=r["context_text"] + body) for r in _pool(40)]
+    admin, _, _ = _calibrate_with(monkeypatch, documented, pool)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Recording)
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert result.probe_source == "namespace"
+    assert sent and max(sent) == EMBED_MAX_CHARS
+
+
 async def test_code_calibrate_names_an_unbuilt_embedder_by_its_kind(monkeypatch) -> None:
     from server.code.app import admin
     from server.core.errors import ValidationError
