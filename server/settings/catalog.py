@@ -4427,7 +4427,7 @@ class NamespaceSettings(BaseModel):
     # rather than into it, the code plane (registers `kind = 'code'` itself),
     # and the operator planes.
     namespace_autoregister_skip_prefixes: str = (
-        "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure."
+        "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship."
     )
     # Comma-separated name prefixes of throwaway harness namespaces: stamped
     # `kind = 'bench'` by `namespace.register` (when no kind is given) and
@@ -7013,6 +7013,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.
     "skill.save": 600,
+    # The fleet read, the target's rows, then for an item put under stewardship the
+    # namespace's state and one head, the steward's grant, one insert and the read back:
+    # about ten statements.
+    "stewardship.assign": 800,
+    # The target's rows, one head, the steward's grant.
+    "stewardship.get": 300,
+    # The namespace's state in one statement, then the head of every item (two FINAL
+    # reads that probe each listed key in every part, the second hashing every value)
+    # and one grant read. At 500 items (`MAX_ITEMS`) of 1 KiB the four statements took
+    # about 100 ms in ClickHouse; a value may be 16 KiB.
+    "stewardship.list": 1500,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,

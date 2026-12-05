@@ -10838,6 +10838,91 @@ export interface SkillSaveOutput {
   current?: SkillCurrent | null;
 }
 
+export interface StewardshipAssignInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "namespace";
+  target_key?: string;
+  agent?: string;
+  steward?: string | null;
+  review_every_days?: number | null;
+}
+
+export interface StewardshipItem {
+  target_kind: "memory" | "namespace";
+  target_key: string;
+  agent?: string;
+  steward?: string;
+  responsible?: string;
+  review_every_days?: number;
+  assigned_by?: string;
+  assigned_at?: string | null;
+  state?: "missing" | "never_reviewed" | "out_of_date" | "correction_requested" | "needs_evidence" | "overdue" | "due" | "current" | null;
+  problem?: "unassigned" | "steward_revoked" | "steward_no_grant" | "group_inactive" | null;
+  next_review_at?: string | null;
+  last_review?: StewardshipReview | null;
+}
+
+export interface StewardshipReview {
+  reviewed_by: string;
+  reviewed_at: string; // date-time
+  result: "confirmed" | "correction_requested" | "needs_evidence";
+  target_version: number;
+  target_version_text: string;
+}
+
+export interface StewardshipAssignOutput {
+  changed: boolean;
+  item?: StewardshipItem | null;
+}
+
+export interface StewardshipGetInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "namespace";
+  target_key?: string;
+  agent?: string;
+}
+
+export interface StewardshipReviewRow {
+  reviewed_by: string;
+  reviewed_at: string; // date-time
+  result: "confirmed" | "correction_requested" | "needs_evidence";
+  target_version: number;
+  target_version_text: string;
+  of_current_content: boolean;
+}
+
+export interface StewardshipGetOutput {
+  found: boolean;
+  item?: StewardshipItem | null;
+  reviews?: StewardshipReviewRow[];
+}
+
+export interface StewardshipListInput {
+  org: string;
+  namespace: string;
+  state?: Array<"missing" | "never_reviewed" | "out_of_date" | "correction_requested" | "needs_evidence" | "overdue" | "due" | "current">;
+  problems_only?: boolean;
+  mine?: boolean;
+  limit?: number;
+  fields?: string[] | null;
+}
+
+export interface StewardshipCounts {
+  total?: number;
+  by_state?: Record<string, number>;
+  by_problem?: Record<string, number>;
+}
+
+export interface StewardshipListOutput {
+  items?: StewardshipItem[];
+  truncated?: boolean;
+  counts?: StewardshipCounts;
+  fallback_steward?: string;
+  fallback_problem?: "unassigned" | "steward_revoked" | "steward_no_grant" | "group_inactive" | null;
+}
+
 export interface TaskAcceptInput {
   org: string;
   namespace: string;
@@ -12103,6 +12188,9 @@ export type OpName =
   | "skill.get"
   | "skill.list"
   | "skill.save"
+  | "stewardship.assign"
+  | "stewardship.get"
+  | "stewardship.list"
   | "task.accept"
   | "task.block"
   | "task.cancel"
@@ -12510,6 +12598,9 @@ export interface OpMap {
   "skill.get": { input: SkillGetInput; output: SkillGetOutput };
   "skill.list": { input: SkillListInput; output: SkillListOutput };
   "skill.save": { input: SkillSaveInput; output: SkillSaveOutput };
+  "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
+  "stewardship.get": { input: StewardshipGetInput; output: StewardshipGetOutput };
+  "stewardship.list": { input: StewardshipListInput; output: StewardshipListOutput };
   "task.accept": { input: TaskAcceptInput; output: TaskOutput };
   "task.block": { input: TaskBlockInput; output: TaskOutput };
   "task.cancel": { input: TaskReasonInput; output: TaskOutput };
@@ -12917,6 +13008,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.get", group: "skill", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },
+  { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -12974,4 +13068,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 404;
+export const GENERATED_OP_COUNT = 407;

@@ -1846,6 +1846,23 @@
             ]
           }
         },
+        "stewardship": {
+          "class": "StewardshipOps",
+          "methods": {
+            "assign": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "task": {
           "class": "TaskOps",
           "methods": {
