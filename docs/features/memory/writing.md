@@ -334,8 +334,11 @@ listed on no MCP toolset: an MCP client calls `loom_memory_import` by name. Fiel
 
 `memory.set(proposed=true)` writes a fact on trial (`status='proposed'`). It is served only
 to reads that pass `include_proposed`, and never retires, supersedes or flags an established
-fact. The `relations` it names stay out of the fact graph, and accepting it does not add
-them: state them again once it is established. A key that already holds a fact answers 409
+fact. A proposal waits for review whatever its type or sensitivity: an `episodic` or
+`profile` row and a `high` value are stored `proposed` too, and stay out of the profile
+render, the context pack and every search until they are accepted. The `relations` a
+proposal names stay out of the fact graph, and accepting it does not add them: state them
+again once it is established. A key that already holds a fact answers 409
 `KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
 each. A run in the proposal's namespace counts toward its trial when it names the key in
 `run.complete(memories_used=…)` and is graded with `run.grade`. Pass thresholds mark a

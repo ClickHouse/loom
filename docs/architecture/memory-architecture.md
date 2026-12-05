@@ -107,10 +107,13 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
-   it. A successful ClickHouse insert requires the same acknowledged hash-only audit
-   receipt as an embedded insert. Receipt failure returns `BACKEND_UNAVAILABLE` after
-   the committed row's safety follow-ups finish; the memory remains written. Under
-   Postgres, the commit already includes the revision audit row.
+   it. A `proposed=true` row is stamped `proposed` with `requires_review` before this
+   insert (`_stamp_lifecycle`), as an embedded row is before its dual write, so a proposal
+   of any type or sensitivity waits for review. A successful ClickHouse insert requires
+   the same acknowledged hash-only audit receipt as an embedded insert. Receipt failure
+   returns `BACKEND_UNAVAILABLE` after the committed row's safety follow-ups finish; the
+   memory remains written. Under Postgres, the commit already includes the revision audit
+   row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
