@@ -192,8 +192,9 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     set is memory-kind only, so a caller whose saved default is a code
     namespace lands on its first memory namespace. A search in another org has
     no default there, so it addresses the caller's home among that org's fan-out,
-    else its first, whatever its scope; reaching none there, it is refused naming the
-    read that can (`loom_search` drops a namespace, so asking for one would loop). A fan-out it
+    else its first, whatever its scope; reaching none there, it is refused as having
+    nothing to search (`loom_search` drops a namespace, so asking for one would loop). A
+    fan-out it
     cannot read there is ledgered and raised, as there is no default to fall back to:
     a server fault, or any error that is not Loom's, answers a 503; the caller's own
     (an org another cell holds, a name past the limit) a tool error, as the gate's.
@@ -204,8 +205,9 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
         return
     from server.auth.fanout import resolve_fanout
 
+    org = present(arguments.get("org")) or ""
     try:
-        fanout = await resolve_fanout(present(arguments.get("org")) or "")
+        fanout = await resolve_fanout(org)
     except Exception as e:  # a filled default stays when the fan-out cannot be read
         if addressed:
             log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
@@ -225,10 +227,10 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     # The home is chosen from every namespace of the caller, before the cap.
     accessible = list(fanout.namespaces)
     if not accessible and not addressed:
-        org = present(arguments.get("org")) or ""
+        # Names no other route: which reads take a namespace depends on the toolset.
         err = LoomValidationError(
-            f"loom_search reaches none of your namespaces in org {org!r}; to read one of its "
-            "namespaces, call loom_memory_search (or loom_op with op memory.search) naming it",
+            f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
+            "to search there",
             operation=SEARCH_OP,
         )
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)

@@ -489,12 +489,12 @@ def test_a_search_naming_another_org_addresses_that_orgs_fanout(
 
 
 @pytest.mark.parametrize("scope", [None, "all_mine", "this"])
-def test_a_search_reaching_none_of_its_namespaces_in_another_org_names_the_read_that_can(
+def test_a_search_reaching_none_of_its_namespaces_in_another_org_is_refused_as_empty(
     monkeypatch: pytest.MonkeyPatch, scope: str | None
 ) -> None:
     """The screen drops a namespace from `loom_search`, so asking for one would loop: the
-    refusal says the search reaches nothing there and names the read that takes one, and
-    the ledger row is written as for a fan-out that could not be read."""
+    refusal says the search has nothing to search there and asks for no argument, and the
+    ledger row is written as for a fan-out that could not be read."""
     from types import SimpleNamespace
 
     import server.auth.fanout as fanout_mod
@@ -515,8 +515,10 @@ def test_a_search_reaching_none_of_its_namespaces_in_another_org_names_the_read_
         args["namespace_scope"] = scope
     with pytest.raises(LoomValidationError) as refused:
         _bind(monkeypatch, "search.query", args, _platform_admin())
-    assert "none of your namespaces in org 'acme'" in refused.value.message
-    assert "loom_memory_search" in refused.value.message
+    assert refused.value.message == (
+        "loom_search reaches none of your namespaces in org 'acme', so it has nothing to "
+        "search there"
+    )
     assert rows == [("search.query", "VALIDATION_FAILED")]
     assert "namespace" not in args
 

@@ -285,7 +285,7 @@ What a client gets with and without a plugin is in
   searches the caller's home namespace and its other memory-kind namespaces, up to the
   fan-out cap. Naming another org, it searches the caller's namespaces of that org, the
   one named after the caller first. When it reaches none there, it is refused with
-  `VALIDATION_FAILED`, pointing to `loom_memory_search` naming the namespace to read.
+  `VALIDATION_FAILED`: it has nothing to search there.
 - **Code scope.** A client may send `X-Loom-Code-Scope: <org>/<namespace>` (the
   Claude Code plugin sends the repository its checkout resolved to). It applies
   to every `code.*` call that names no namespace, and authorization then runs on
