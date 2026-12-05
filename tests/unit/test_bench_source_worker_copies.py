@@ -530,6 +530,35 @@ def _drive(tmp_path, passes, loop, plans):
     return state, records
 
 
+def test_each_pass_takes_its_own_worker_counts_and_not_setups(tmp_path):
+    plans = plan_sources(1, 1, 1)
+    recorder = swc._Recorder()
+    reads = iter(
+        [
+            {"counts": {"/v1/check-access": {"200": 9}}, "duration_ms": {"/v1/check-access": [5]}},
+            {"counts": {"/v1/live": {"200": 1}}, "duration_ms": {"/v1/live": [7]}},
+            {"counts": {"/v1/live": {"200": 2}}, "duration_ms": {"/v1/live": [8, 9]}},
+        ]
+    )
+
+    async def stats():
+        return next(reads)
+
+    async def sync():
+        recorder.current.turns.append(TurnRecord(plans[0].name, "ok", False, 0, 0, 0.1))
+        return SimpleNamespace(errors=[])
+
+    loop = _loop(tmp_path, recorder, sync, plans)
+    loop.stats = stats
+    _, records = _drive(tmp_path, 2, loop, plans)
+    # Setup's requests are drained before pass 0; each pass keeps only its own read.
+    assert [r.worker_counts for r in records] == [
+        {"/v1/live": {"200": 1}},
+        {"/v1/live": {"200": 2}},
+    ]
+    assert [r.worker_ms for r in records] == [{"/v1/live": [7]}, {"/v1/live": [8, 9]}]
+
+
 def test_faults_switch_on_only_after_every_faulted_resource_is_stored(tmp_path):
     plans = plan_sources(2, 2, 1)
     recorder = swc._Recorder()

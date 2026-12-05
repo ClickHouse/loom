@@ -21,7 +21,7 @@ collection and profile, and `harness.json`, the driver's inputs (no credential i
   `--upstream-latency-ms`. Their hosts are `.invalid` names the worker pins to loopback,
   and the fixture CA is added to the worker's public roots in this process only;
 - a plain loopback stats endpoint, `GET /stats`, which answers the worker's request counts
-  by route and HTTP status and drains the duration samples taken since the last call.
+  by route and HTTP status and their durations since the last call, then starts afresh.
 
 Per-resource faults come from `faults.json` in the fixture directory. The driver writes it
 after the first pass at whose end every faulted resource holds a stored copy, and the

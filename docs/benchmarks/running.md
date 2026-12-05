@@ -420,7 +420,8 @@ step's limit keeps what it finished. Each pass carries:
   sources served at the previous pass and not at this one.
 - `overloaded` and `worker.status_429`: refusals for lack of a slot, as Loom saw them and
   as the worker answered them, with the worker's own request counts and durations by
-  route.
+  route. A timed-out pass's last worker request may count in the next pass's `worker`
+  figures, since the worker records it when its own handler returns.
 
 `totals` sums the counts over the passes (`confirmed`, `errors`, `written`, `retired`,
 `overloaded`, `worker_429`, `pass_bound_marks`, `passes_cut`, `sources_not_reached`,
