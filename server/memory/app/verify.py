@@ -152,7 +152,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         raise PreconditionFailedError(
             "the memory holds other content than if_match_sha256 names; "
             "read it again before attesting or revoking",
-            # The hash of a short secret names it: only the audited read serves it.
+            # A refusal leaves no audit row, so it carries no hash of a `high` row.
             current_sha256="" if row.sensitivity == "high" else sha,
         )
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
