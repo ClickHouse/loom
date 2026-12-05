@@ -60,7 +60,7 @@ function searchedIn(entry, standing, search) {
   }
   return [
     "PASS",
-    `${where}; ${read}; a prompt gets pointers when its own answer reads low, a bug report also when the server's pick words its answer high or medium`,
+    `${where}; ${read}; with \`LOOM_PROMPT_PACK_MIN_CONF\` unset a prompt gets pointers when its own answer reads low, a bug report also when the server's pick words its answer high or medium`,
   ];
 }
 
