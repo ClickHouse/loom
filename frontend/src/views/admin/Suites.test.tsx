@@ -1023,6 +1023,7 @@ describe("Suites", () => {
 
     // The search an assistant card opens Memories with: a later visit must not apply it.
     act(() => openMemoriesSearching("agent:billing-bot", () => useStore.getState().navigate("memories")));
+    expect(useStore.getState().pendingMemoriesSearch).toBe("agent:billing-bot");
     await user.click(within(await leaveDialog()).getByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(useStore.getState().pendingMemoriesSearch).toBeUndefined();
