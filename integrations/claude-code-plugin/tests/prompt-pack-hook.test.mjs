@@ -738,6 +738,41 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
 });
 
+test("a bug report's first pick is sent at a medium or high risk label when the model words the answer high or medium", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  const results = [1, 2].map((n) => ({
+    path: `src/parser${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `combine${n}`,
+    kind: "function",
+  }));
+  const reply = (risk, word) => ({
+    "code.search": {
+      ...REPLIES["code.search"],
+      results,
+      retrieval_confidence: 0.5,
+      retrieval_risk: risk,
+      ...(word ? { pick_confidence: word } : {}),
+    },
+  });
+  const asked = async (risk, word, env) => (await contractFixture(t, reply(risk, word), env)).ask(report);
+  for (const risk of ["medium", "high"]) {
+    for (const word of ["high", "medium"]) {
+      const block = context(await asked(risk, word));
+      assert.match(block, /src\/parser1\.py:10-14 combine1/, `${word} ${risk}`);
+      // the reply does not say the second unit is a pick, and the label does not admit it
+      assert.doesNotMatch(block, /parser2/, `${word} ${risk}`);
+    }
+    // not sure: nothing at any label; no word (no pick model, a pick skipped, cut or failed): the label gates the answer
+    for (const word of ["low", ""]) assert.deepEqual(await asked(risk, word), SILENT, `${word} ${risk}`);
+  }
+  // at a low label the label admits the answer: the units after the first are sent too
+  assert.match(context(await asked("low", "high")), /src\/parser2\.py:10-14 combine2/);
+  // A confidence the caller names is a floor under every answer, a picked one included.
+  assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);
+});
+
 test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   const question = "How are nested record prefixes combined before validation?";

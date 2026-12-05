@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.app import webhooks
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
 from server.settings import settings
@@ -121,21 +121,20 @@ _GRADED_COUNTS_SQL = """
     ARRAY JOIN memories_used AS key
     WHERE org = {org:String} AND namespace = {ns:String}
       AND grade IN ('pass', 'fail')
-      AND key IN {keys:Array(String)}
-    GROUP BY key
-"""
+      AND key IN {keys:Array(String)}"""
 
 
 async def graded_counts(
-    ch: Any, org: str, namespace: str, keys: list[str]
+    ch: Any, org: str, namespace: str, keys: list[str], scope: ReadFilters
 ) -> dict[str, GradedCounts]:
-    """Graded runs that relied on each key: `memories_used` of every run with
-    a pass / fail grade. One statement; a run counts once per key."""
+    """Graded runs inside `scope` that relied on each key: `memories_used` of every
+    such run with a pass / fail grade. One statement; a run counts once per key."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": wanted}
     rows = await ch.query_all(
-        _GRADED_COUNTS_SQL, params={"org": org, "ns": namespace, "keys": wanted}
+        f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key", params=params
     )
     return {
         str(r["key"]): GradedCounts(
@@ -358,7 +357,8 @@ async def apply_policy(
     proposed = await proposal_keys_among(ch, org, namespace, keys)
     if not proposed:
         return []
-    counts = await graded_counts(ch, org, namespace, proposed)
+    # The owner's rule judges for the namespace, whatever scope the grading request reads.
+    counts = await graded_counts(ch, org, namespace, proposed, WHOLE_NAMESPACE)
     rejected = [
         key
         for key in proposed

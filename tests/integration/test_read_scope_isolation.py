@@ -1472,3 +1472,62 @@ def test_automatic_retirements_list_only_the_callers_users(
     u_tok = _mint(seed.org, ns, read_scope="own_user", read_user_id=U)
     wait_until(lambda: keys(v_tok) == [key], description="V's retirement is recorded")
     assert keys(u_tok) == []
+
+
+def _record_contradictions(ch: Any, org: str, ns: str, memory_id: str, peers: list[str]) -> None:
+    """A newer loom.memory version of the row naming `peers` in `conflict_with`.
+    `memory.set` judges a write that names its user against that user's rows alone, so
+    the test stores the contradiction with another user's row itself."""
+    ch.command(
+        """
+        INSERT INTO loom.memory
+        SELECT * REPLACE ({peers:Array(UUID)} AS conflict_with, version + 1 AS version)
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
+        """,
+        parameters={"org": org, "ns": ns, "mid": memory_id, "peers": peers},
+    )
+
+
+def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_scope(
+    control_plane_url: str, seed: _Seed, ch_client: Any
+) -> None:
+    """U's proposal recorded a contradiction with U's fact and with V's, and one graded
+    run of each user relied on its key: memory.proposals under a token pinned to U names
+    U's fact alone and counts U's run alone."""
+    ns = f"rs-prop-{uuid.uuid4().hex[:8]}"
+    ns_tok = _mint(seed.org, ns)
+    base = {"org": seed.org, "namespace": ns, "agent": "a"}
+    key = "deploy_window"
+
+    def put(user: str, memory_key: str, value: str, **more: Any) -> str:
+        body = {**base, "user_id": user, "memory_key": memory_key, "value": value, **more}
+        return str(_write(control_plane_url, ns_tok, "memory.set", body)["memory_id"])
+
+    # The proposal first: a fact is never judged against a row on trial.
+    trial = put(U, key, "Deploys run on Tuesday mornings before ten", proposed=True)
+    u_fact = put(U, "u-fact", "Deploys run on Thursday afternoons")
+    v_fact = put(V, "v-fact", "Deploys run on Friday evenings")
+    _record_contradictions(ch_client, seed.org, ns, trial, [u_fact, v_fact])
+    for user, grade in ((U, "pass"), (V, "fail")):
+        begun = _write(
+            control_plane_url, ns_tok, "run.begin", {**base, "user_id": user, "goal": "deploy"}
+        )
+        run = {"org": seed.org, "namespace": ns, "run_id": begun["run_id"]}
+        _write(
+            control_plane_url,
+            ns_tok,
+            "run.complete",
+            {**run, "user_id": user, "status": "completed", "memories_used": [key]},
+        )
+        _write(control_plane_url, ns_tok, "run.grade", {**run, "grade": grade})
+
+    def listed(tok: str) -> tuple[list[str], int, int]:
+        out = _write(control_plane_url, tok, "memory.proposals", {"org": seed.org, "namespace": ns})
+        [row] = out["proposals"]
+        assert row["memory_id"] == trial, row
+        return row["conflict_with"], row["graded_passes"], row["graded_fails"]
+
+    # Control: a namespace-wide read names both contradictions and counts both runs.
+    assert listed(ns_tok) == ([u_fact, v_fact], 1, 1)
+    assert listed(_mint(seed.org, ns, read_scope="own_user", read_user_id=U)) == ([u_fact], 1, 0)

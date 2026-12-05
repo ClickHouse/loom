@@ -51,19 +51,23 @@
 // of the prompt's bound, less 300 ms and 60,000 ms at most, as the server's
 // deadline, so a pick that would run late is skipped or cut and the ranking
 // comes back without it. The model says one word, which decides what is sent
-// (`pointerBlock` in lib/prompt-pack.mjs). `high` or `medium`: at most 3 of its
-// picks, and none when the first is no place to edit. `low`: none. No word (no
-// pick model, a pick skipped, cut or failed, a pick call the server's inference
-// gateway refused for the caller): the answer as any other prompt's. Under the
-// picks of a `high` answer goes the server's one sentence on the cause, when it
-// wrote one, labelled as a candidate a model wrote and nothing checked: a second
-// call of the pick model, inside the same bound.
+// (`pointerBlock` in lib/prompt-pack.mjs). `high` or `medium`: the answer opens
+// with its picks, and at most 3 pointers are sent from its top where the index
+// labels it low-risk or it meets a set LOOM_PROMPT_PACK_MIN_CONF, the first pick
+// alone where only the word admits it (the reply marks no other unit as a
+// pick), and none when the first is no place to edit. `low`:
+// none. No word (no pick model, a pick skipped, cut or failed, a pick call the
+// server's inference gateway refused for the caller): the answer as any other
+// prompt's. Under the pointers of a `high` answer goes the server's one sentence
+// on the cause, when it wrote one, labelled as a candidate a model wrote and
+// nothing checked: a second call of the pick model, inside the same bound.
 //
 //   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
-//                                   0.7 by default). A search with no semantic leg
-//                                   reads 0.5: 0.5 or lower sends its pointers too
+//                                   0.7 by default) or the pick model worded it high
+//                                   or medium. A search with no semantic leg reads
+//                                   0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the bound of a prompt that asks for no pick (one
 //                                   that does not read as a bug report, and a named
@@ -119,7 +123,7 @@ const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
 // The user's prompt waits on this lookup; pointers that arrive later help no one. The
 // bound of a prompt that asks for no pick: its repository lookup, answer and test line.
 const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
-// Unset, the gate is the index's own low-risk label.
+// Unset, the gate is the index's own low-risk label, which a picked answer is not held to.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
 // A prompt the listwise pick is asked for waits for the server's model call: its bound
