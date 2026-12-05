@@ -857,6 +857,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorPrimer is a model used by Loom operations.
+type CuratorPrimer = wire.CuratorPrimer
+
 // CuratorProposals is a model used by Loom operations.
 type CuratorProposals = wire.CuratorProposals
 

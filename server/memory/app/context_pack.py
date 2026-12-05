@@ -51,6 +51,7 @@ from server.memory.domain.context_layout import (
     added_chars,
     author_label,
     escape_data,
+    guide_item,
     home_tokens,
     label_part,
     one_item,
@@ -172,14 +173,12 @@ async def _pack_namespace_guide(st: _PackState) -> None:
     guide = await current_guide(input.org, input.namespace)
     if not guide.found:
         return
-    head = f"- [guide/{guide.revision}{_guide_writer(guide)}] {guide.summary}"
-    # One item: every line of the guide indented under its head, so a line of the
-    # stored text cannot pass as an item with its own by=.
-    body = one_item(f"{head}\n{guide.content}")
+    writer = _guide_writer(guide)
+    body = guide_item(guide.revision, writer, guide.summary, guide.content)
     budget = _section_budget(input, "namespace_guide", st.default_section_tokens["namespace_guide"])
     # Measured as `put` stores it (escaped), which is what its trim cuts.
     if len(escape_data(body)) > budget:
-        body = one_item(f"{head} (full text: namespace.guide_get)\n{guide.content}")
+        body = guide_item(guide.revision, writer, guide.summary, guide.content, cut=True)
     st.put(
         "namespace_guide",
         body,
