@@ -20,6 +20,7 @@ from server.memory.api.models_proposals import (
     MemoryProposalsOutput,
 )
 from server.memory.app.conflicts_ops import forget_review_counts
+from server.memory.store import usage
 from server.observability import degradations
 from server.settings import settings
 
@@ -151,24 +152,12 @@ async def _usage_counts(
 ) -> dict[str, tuple[int, int]]:
     """(used, harm) per memory id from the usage totals; {} when unreadable
     (the listing never fails on a counter)."""
-    if not memory_ids:
-        return {}
     try:
-        rows = await ch.query_all(
-            """
-            SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm
-            FROM loom.memory_usage_totals
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND memory_id IN {ids:Array(UUID)}
-            GROUP BY memory_id
-            """,
-            params={"org": org, "ns": namespace, "ids": memory_ids},
-        )
+        return await usage.used_harm_totals(org, namespace, memory_ids, ch=ch)
     except Exception as e:  # noqa: BLE001 — proposals list without usage
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)
         return {}
-    return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}
 
 
 async def handle_memory_proposal_decide(

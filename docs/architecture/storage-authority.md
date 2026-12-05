@@ -857,7 +857,11 @@ Under the Postgres authority `namespace.snapshot` reads the heads the authority 
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
 revision committed so far, at the same barrier as a search (503 `PROJECTION_BEHIND` past
-its wait), and then read it sequentially; a parked delivery is not waited for. The
+its wait), and then read it sequentially; a parked delivery is not waited for.
+`namespace.worklist` reads at the same barrier and fails the same way; after its
+per-kind limit it lists a row only while the row is its key's live head at the version
+ClickHouse read, in the same redaction state, so a row the authority no longer serves
+leaves the list and stays in its kind's `total`. The
 diagnostic reports (`namespace.audit`, `namespace.validate`, `namespace.tune`,
 `memory.inspect`, and `knowledge.inspect`'s decision counts and memory findings) start
 at the same barrier, but a wait that runs out, or a Postgres that does not answer, does

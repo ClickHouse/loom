@@ -138,6 +138,7 @@ halfway leaves the source intact and the target without the row. The learnings q
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                       |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -216,6 +217,42 @@ it searchable with that model.
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
 [history and provenance](memory/history-and-provenance.md).
+
+### The worklist
+
+`namespace.worklist` (viewer) lists the live memories of one namespace that wait for a
+person's decision, in sections called kinds: `conflict` (rows marked `conflicted`) and
+`proposal` (rows written with `proposed`). These are the two counts of the Review queue
+badge. A kind carries its whole count (`total`), `truncated` when it holds more rows than
+`limit` lists (10 per kind by default, at most 100), why its rows wait (`reason`), and
+the operation and role that settle one (`settle_op`, `settle_role`). An item names one
+row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
+`updated_at`, and never carries its value. A key with several live copies lists each
+copy.
+
+Inside a kind the order is `served_count`, most first, then the oldest write.
+`served_count` is the number of retrieval reads that returned any live copy of the row's
+key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
+90); the copies of a key share it. `served_agents` is the distinct agents among those
+reads and `last_served_at` the newest. The count holds reads by a named agent or
+consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
+dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:
+false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that name neither
+an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
+only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
+such a read returns it, or a read returns a fact another identity wrote under its key.
+`served_recorded: false` says the namespace recorded no served read in the window: every
+count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
+own all-time totals.
+
+```bash
+loom call namespace.worklist namespace=<ns> limit:=5
+```
+
+The call writes nothing. A token whose read scope is narrower than the namespace is
+refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
+by. Under the Postgres authority it reads at the published barrier, as the inventory does
+([storage authority](../architecture/storage-authority.md)).
 
 ## Inspecting one user, agent or session
 

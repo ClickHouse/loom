@@ -1547,6 +1547,10 @@
             "validate": [
               "body",
               "options"
+            ],
+            "worklist": [
+              "body",
+              "options"
             ]
           }
         },
