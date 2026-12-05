@@ -335,3 +335,24 @@ async def test_a_caller_arriving_as_the_lock_passes_on_is_refused_at_its_wait() 
     # once the waiter left.
     assert entered == ["waiter True", "late False"]
     assert sources_queue._queues.get(asyncio.get_running_loop(), {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_caller_cancelled_while_queued_lets_the_next_one_in() -> None:
+    entered: list[str] = []
+
+    async def caller(name: str) -> None:
+        async with sources_queue.queued("org", "team", 5.0) as admitted:
+            entered.append(f"{name} {admitted}")
+
+    async with sources_queue.queued("org", "team", 5.0) as admitted:
+        assert admitted
+        cancelled = asyncio.create_task(caller("cancelled"))
+        nxt = asyncio.create_task(caller("next"))
+        await asyncio.sleep(0)  # both queue behind this holder
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+    await nxt
+    assert entered == ["next True"]
+    assert sources_queue._queues.get(asyncio.get_running_loop(), {}) == {}
