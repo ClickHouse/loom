@@ -11,7 +11,8 @@ import {
 import { errorLine } from "../lib/errorWords";
 import { absoluteTime, fmtInt } from "../lib/format";
 import { CopyButton } from "./CopyButton";
-import { toastError } from "./Toast";
+import { subjectLabel } from "../lib/grantSubject";
+import { toast, toastError } from "./Toast";
 
 type Scope = { org: string; namespace: string };
 
@@ -38,8 +39,9 @@ export function InviteSent({ email, result }: { email: string; result: InviteRes
 }
 
 /** The namespace's open invitations, each with Cancel; nothing while there are none, and a
- *  failed read with Retry. `version` changes to read them again after an invitation is made. */
-export function OpenInvitations({ scope, version }: { scope: Scope; version: number }) {
+ *  failed read with Retry. `version` changes to read them again after an invitation is made.
+ *  `onJoined` reads the members again when a link turns out to have been used meanwhile. */
+export function OpenInvitations({ scope, version, onJoined }: { scope: Scope; version: number; onJoined: () => void }) {
   const [rows, setRows] = useState<OpenInvite[]>([]);
   const [cut, setCut] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,8 +80,13 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
   const cancel = async (row: OpenInvite) => {
     setBusy(row.invite_id);
     try {
-      await cancelInvite(scope, row.invite_id);
+      const out = await cancelInvite(scope, row.invite_id);
       setRows((all) => all.filter((r) => r.invite_id !== row.invite_id));
+      if (!out.cancelled) {
+        // Accepted or expired between the read and the click: the person may be in.
+        toast(`The invitation to ${row.email} was already used or had expired`, "info");
+        onJoined();
+      }
     } catch (e) {
       toastError("Couldn't cancel the invitation", e);
     } finally {
@@ -97,7 +104,7 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
             {rows.map((r) => (
               <li key={r.invite_id} className="flex items-center gap-2 text-sm">
                 <span className="min-w-0 flex-1 truncate">{r.email}</span>
-                <span className="text-xs text-text-muted">{`${r.role}, by ${r.created_by}, until ${absoluteTime(r.expires_at)}`}</span>
+                <span className="text-xs text-text-muted">{`${r.role}, by ${subjectLabel(r.created_by, scope.org)}, until ${absoluteTime(r.expires_at)}`}</span>
                 <Button
                   type="secondary"
                   htmlType="button"

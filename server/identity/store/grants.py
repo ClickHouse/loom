@@ -331,16 +331,19 @@ async def find_active_grant(
 
 async def granted_spelling(org: str, subject: str, *, ch: _CHClient | None = None) -> str | None:
     """The subject, as stored, of a live grant in `org` that matches `subject` in any
-    case; None when there is none."""
-    row = await (ch or _default_client()).query_one(
-        """
-        SELECT subject FROM loom.namespace_grants FINAL
-        WHERE org = {org:String} AND lower(subject) = lower({sub:String}) AND {live}
-        ORDER BY subject
-        LIMIT 1
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "sub": subject},
-    )
+    case; None when there is none. Read past a grant another replica just wrote."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT subject FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND lower(subject) = lower({sub:String}) AND {live}
+            ORDER BY subject
+            LIMIT 1
+            """.replace("{live}", LIVE_GRANT),
+            params={"org": org, "sub": subject},
+        )
     return None if row is None else str(row["subject"])
 
 

@@ -101,8 +101,7 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
         row = await (ch or _default_client()).query_one(
             """
             SELECT owner_email FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND ifNull(active, true) = true
-              AND owner_email != '' AND lower(owner_email) = lower({sub:String})
+            WHERE org = {org:String} AND active AND lower(owner_email) = lower({sub:String})
             ORDER BY owner_email
             LIMIT 1
             """,

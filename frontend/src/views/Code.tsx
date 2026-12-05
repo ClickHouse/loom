@@ -3618,7 +3618,7 @@ export function AccessTab({
               )}
             </form>
           )}
-          {canManage && <OpenInvitations scope={id} version={invited} />}
+          {canManage && <OpenInvitations scope={id} version={invited} onJoined={() => load()} />}
         </section>
       )}
 

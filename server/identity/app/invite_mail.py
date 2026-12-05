@@ -13,6 +13,8 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
 from urllib.parse import unquote, urlsplit
 
+import idna
+
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -28,7 +30,10 @@ def _message(
     until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
     msg = EmailMessage()
     msg["From"] = settings.mail_from
-    msg["To"] = to
+    # The domain in IDNA's ASCII form, so a relay without SMTPUTF8 takes the address; only
+    # a non-ASCII local part still needs it.
+    local, _, domain = to.rpartition("@")
+    msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
     msg["Subject"] = f"{inviter} invited you to {namespace} on Loom"
     # Required of every message (RFC 5322); a relay passes a client's message on as sent.
     msg["Date"] = formatdate(usegmt=True)

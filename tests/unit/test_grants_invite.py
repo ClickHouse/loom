@@ -587,6 +587,31 @@ async def test_a_link_stops_with_its_makers_account(world: World, ended: str) ->
     assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
 
 
+@pytest.mark.parametrize("role", ["writer", "viewer"])
+@pytest.mark.asyncio
+async def test_a_repository_takes_only_its_own_roles_by_invitation(
+    world: World, monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """A repository's roles are viewer and admin: a writer invitation is refused before
+    any link is made, and a viewer one is accepted as viewer."""
+    from server.identity.app import grants as grants_app
+
+    class _Repo:
+        async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"kind": "code"}
+
+    monkeypatch.setattr(mod, "enforce_code_ceiling", grants_app.enforce_code_ceiling)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Repo())
+    if role == "writer":
+        with pytest.raises(ValidationError) as refused:
+            await invite("robin@example.com", role)
+        assert refused.value.extra["code"] == "ROLE_CEILING" and world.invites == {}
+        return
+    secret = secret_of((await invite("robin@example.com", role)).link_path)
+    signed_in("robin")
+    assert (await accept(secret)).role == "viewer"
+
+
 @pytest.mark.asyncio
 async def test_a_list_past_its_cap_says_it_was_cut(world: World) -> None:
     made = datetime.now(UTC)
@@ -783,6 +808,9 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     assert await invite_mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
     assert "https://x/l#s" in sent[0].get_content()
     assert sent[0]["Date"] and sent[0]["Message-ID"].endswith("@example.com>")
+    # An internationalised domain goes out in IDNA's ASCII form, for a relay without SMTPUTF8.
+    assert await invite_mail.send_invite("info@bücher.example", **args)
+    assert sent[1]["To"] == "info@xn--bcher-kva.example"
     # A header with a line break is refused by the email library: reported as not sent.
     assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
 
