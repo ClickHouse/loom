@@ -1032,6 +1032,19 @@ async def test_a_replays_model_call_asks_for_the_one_hour_cache_and_a_call_outsi
     ]
 
 
+@pytest.mark.asyncio
+async def test_the_setting_puts_the_worker_back_on_the_five_minute_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "extraction_queue_prompt_cache_ttl", "5m")
+    assert await _replayed_and_inline_cache_controls(monkeypatch) == [
+        {"type": "ephemeral"},
+        {"type": "ephemeral"},
+    ]
+
+
 # ---------------------------------------------------------------- held, backoff, TTL
 
 

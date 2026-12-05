@@ -319,6 +319,79 @@ async def test_a_refused_temperature_is_dropped_and_never_sent_again(
     assert len(stub.calls) == 3
 
 
+def _cache_controls(stub: _StubHTTP) -> list[dict]:
+    return [call["json"]["system"][0]["cache_control"] for call in stub.calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        # The Messages API's own shape: the path leads the message.
+        {
+            "type": "invalid_request_error",
+            "message": "system.0.cache_control.ttl: Extra inputs are not permitted",
+        },
+        # A gateway that names the field in `param` and not in its message.
+        {"message": "Extra inputs are not permitted", "param": "system.0.cache_control.ttl"},
+        {"type": "invalid_request_error", "message": "unknown field `ttl`"},
+    ],
+)
+async def test_a_refused_cache_lifetime_is_dropped_and_never_sent_again(
+    monkeypatch: pytest.MonkeyPatch, keyed, error: dict
+) -> None:
+    """A gateway or model that refuses the lifetime answers the same call on the
+    five-minute default, and later calls in the scope no longer ask."""
+    stub = _SeqHTTP([({"type": "error", "error": error}, 400), _canned(), _canned()])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    with anthropic_mod.cache_ttl("1h"):
+        assert (await client.complete("sys", "user")).text == "hello"
+        await client.complete("sys", "user")
+
+    assert _cache_controls(stub) == [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"type": "ephemeral"},  # the re-send
+        {"type": "ephemeral"},  # the next call, from the start
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_400_that_does_not_name_the_cache_lifetime_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    refusal = {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "prompt is too long"},
+    }
+    stub = _SeqHTTP([(refusal, 400), _canned()])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    with anthropic_mod.cache_ttl("1h"):
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.complete("sys", "user")
+        await client.complete("sys", "user")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_cache_lifetime_ends_with_its_scope(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    stub = _StubHTTP(_canned())
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    with anthropic_mod.cache_ttl("1h"):
+        await client.complete("sys", "inside")
+    await client.complete("sys", "after")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}, {"type": "ephemeral"}]
+
+
 @pytest.mark.asyncio
 async def test_empty_system_is_omitted(monkeypatch: pytest.MonkeyPatch, keyed) -> None:
     stub = _StubHTTP(_canned())

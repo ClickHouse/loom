@@ -54,6 +54,22 @@ def test_cache_writes_bill_above_the_input_rate() -> None:
     assert acc.cost_usd == pytest.approx(OPUS_IN * 1.25 + OPUS_IN * 2.0)
 
 
+def test_a_one_hour_write_on_the_default_claude_model_bills_twice_its_input_rate() -> None:
+    """The provider's list prices per million tokens for the model: input $2, a 5-minute
+    cache write $2.50, a 1-hour cache write $4."""
+    from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
+
+    model = DEFAULT_MODEL_BY_PROVIDER["anthropic"]
+    assert model == "claude-sonnet-5-5"
+    acc = cost.begin_op()
+    cost.report_llm(model, 0, 0, cache_write_1h=1_000_000)
+    assert acc.cost_usd == pytest.approx(4.0)
+    assert cost.turn_cost_usd(
+        model, input_tokens=0, output_tokens=0, cache_creation_5m_tokens=1_000_000
+    ) == pytest.approx(2.5)
+    assert cost.turn_cost_usd(model, input_tokens=1_000_000, output_tokens=0) == pytest.approx(2.0)
+
+
 def test_openai_cached_share_bills_at_half() -> None:
     acc = cost.begin_op()
     # extraction: 21,500 prompt of which 20,000 cached, 400 out
@@ -145,6 +161,42 @@ async def test_anthropic_client_passes_the_split_to_the_ledger(
     )
     assert span["tokens_in"] == 1300 and span["cached_input_tokens"] == 900
     assert span["cache_write_5m_tokens"] == 200 and span["cache_write_1h_tokens"] == 100
+
+
+@pytest.mark.parametrize(
+    ("usage", "asked", "dollars"),
+    [
+        # The reply names the split: a 1-hour write at $4 per million tokens.
+        ({"cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}, "1h", 4.0),
+        # A gateway that drops the split: the write has the lifetime the request asked for.
+        ({}, "1h", 4.0),
+        ({}, "5m", 2.5),
+        # The provider kept the prefix five minutes whatever was asked: billed as it reports.
+        ({"cache_creation": {"ephemeral_5m_input_tokens": 1_000_000}}, "1h", 2.5),
+    ],
+)
+async def test_a_cache_write_is_billed_at_the_lifetime_it_was_written_with(
+    monkeypatch: pytest.MonkeyPatch, usage: dict, asked: str, dollars: float
+) -> None:
+    from server.llm import anthropic as anthropic_mod
+    from server.llm import traits
+
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    data = {
+        "content": [{"type": "text", "text": "hi"}],
+        "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_creation_input_tokens": 1_000_000,
+            **usage,
+        },
+    }
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: _StubHTTP(data))
+    acc = cost.begin_op()
+    with anthropic_mod.cache_ttl(asked):
+        await anthropic_mod.AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
+    assert acc.cost_usd == pytest.approx(dollars)
 
 
 async def test_openai_client_passes_the_cached_share_to_the_ledger(
