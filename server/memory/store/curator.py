@@ -4,8 +4,11 @@ its pinned facts, the facts served on several days and the `used` labels of its 
 Every statement of a section names one (org, namespace) and returns no value and no
 content hash. One reads the value column, of the pinned rows alone, and returns the
 length of the text the startup context prints for each. The handler reads the hash a
-finding cites with `finding_evidence.revisions_for`. The last two statements are the
-scheduled pass's: the namespaces whose mode lets it read them, and one namespace's mode."""
+finding cites with `finding_evidence.revisions_for`. Two statements are the scheduled
+pass's: the namespaces whose mode lets it read them, and one namespace's mode. The last
+two are the model step's: the pending proposals a model may be asked about, with the
+stored hash of each and no value, and the text of the few it asks about, cut in the
+statement."""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from datetime import timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.curator import MODE_OFF
 
@@ -401,3 +405,83 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
         _PASS_MODE_SQL, params={"org": org, "ns": namespace}
     )
     return str(row["mode"]) if row else MODE_OFF
+
+
+# ---- the model step of an `assist` pass -----------------------------------------------
+
+# What a model may be asked about: a pending proposal of the namespace's shared scope
+# that is not marked high. The status is not in the sort key, so the statement names no
+# value column: under FINAL it would be read for every row scanned.
+_OPINION_ROWS_SQL = """
+    SELECT toString(memory_id) AS id, memory_key, version, content_sha256
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND tombstoned_at IS NULL AND status = 'proposed'
+      AND user_id = '-' AND session_id = '-'
+      AND sensitivity != 'high'
+    ORDER BY created_at DESC, memory_id
+    LIMIT {lim:UInt32}
+"""
+
+# The text of the rows named, as the startup context prints a value, cut in the
+# statement so a long value is never read into the server. The rows are named by id and
+# version and read without FINAL, as `_SHOWN_CHARS_SQL` reads them. The predicates of
+# `_OPINION_ROWS_SQL` are repeated: a row named here that is marked high, redacted or
+# outside the shared scope answers nothing.
+_OPINION_TEXTS_SQL = """
+    SELECT toString(memory_id) AS id,
+           substringUTF8(
+               if(JSONType(value) = 'String', JSONExtractString(value), value),
+               1, {chars:UInt32}
+           ) AS text
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+      AND user_id = '-' AND session_id = '-'
+      AND sensitivity != 'high' AND redacted_at IS NULL
+    LIMIT 1 BY memory_id, version
+    LIMIT {lim:UInt32}
+"""
+
+
+async def opinion_rows(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's pending proposals a model may be asked about,
+    the newest first: each with its `id`, `memory_key`, live `version` and the stored
+    `content_sha256` as text. No value is read."""
+    rows = await (ch or _default_client()).query_all(
+        _OPINION_ROWS_SQL, params={"org": org, "ns": namespace, "lim": int(limit)}
+    )
+    return [
+        {
+            "id": str(r["id"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "content_sha256": hash_text(r["content_sha256"]),
+        }
+        for r in rows
+    ]
+
+
+async def opinion_texts(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    chars: int,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """The first `chars` characters of the value of each of `rows`, by id. `rows` name a
+    version each (`id`, `version`), as `opinion_rows` lists them; a version the table no
+    longer holds, or one no model may be sent, has no entry."""
+    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+    if not pairs:
+        return {}
+    found = await query_all_sliced(
+        ch or _default_client(),
+        _OPINION_TEXTS_SQL,
+        {"org": org, "ns": namespace, "pairs": pairs, "chars": int(chars), "lim": len(pairs)},
+        "pairs",
+    )
+    return {str(r["id"]): str(r["text"]) for r in found}

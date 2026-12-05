@@ -8,7 +8,9 @@ served day after day (`memory.pin`) and the pins nobody labels as used
 (`memory.unpin`). The sections are read side by side, then one read cites the live
 revision of every fact they list. Every answer also says whether the curator's
 scheduled pass runs in the namespace, when its next pass is due and how its newest pass
-ended, from the namespace's registry row and its newest pass row. No model is called and
+ended, from the namespace's registry row and its newest pass row. For a namespace in
+`assist` mode the `opinions` section lists what the model answered about each pending
+proposal, read back from the pass rows (`curator_opinions`). No model is called and
 nothing is written. The transport admits a namespace admin with a whole-namespace read
 scope before any read here (docs/architecture/curator.md)."""
 
@@ -32,11 +34,13 @@ from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorFindings,
     CuratorLastPass,
+    CuratorOpinions,
     CuratorPrimer,
     CuratorProposals,
     CuratorStatusInput,
     CuratorStatusOutput,
 )
+from server.memory.app import curator_opinions
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.domain import curator as codes
@@ -87,16 +91,24 @@ class _Pin:
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
-    wanted = set(input.sections) or set(codes.SECTIONS)
+    wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
-    running, proposals, flagged, stale, pin, (primer, unpin) = await asyncio.gather(
-        _running(org, ns),
-        _proposals(org, ns) if "proposals" in wanted else _not_asked(),
-        _flagged(org, ns, input.limit) if "flagged" in wanted else _not_asked(),
-        _stale(org, ns, input.limit) if "stale" in wanted else _not_asked(),
-        _pin(org, ns, input.limit) if "pin" in wanted else _not_asked(),
-        _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
+    (running, proposals, flagged, stale, pin, (primer, unpin)), opinions = await asyncio.gather(
+        asyncio.gather(
+            _running(org, ns),
+            _proposals(org, ns) if "proposals" in wanted else _not_asked(),
+            _flagged(org, ns, input.limit) if "flagged" in wanted else _not_asked(),
+            _stale(org, ns, input.limit) if "stale" in wanted else _not_asked(),
+            _pin(org, ns, input.limit) if "pin" in wanted else _not_asked(),
+            _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
+        ),
+        # One read serves the section and the count the queue's section shows of it.
+        curator_opinions.current_opinions(org, ns)
+        if wanted & {"proposals", codes.OPINIONS}
+        else _not_asked(),
     )
+    if proposals is not None and opinions is not None:
+        proposals = proposals.model_copy(update={"with_opinion": len(opinions.items)})
     # One read for the report: the live revision of every fact its lists show.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
@@ -114,11 +126,28 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         primer=primer,
         pin=_findings(org, ns, pin, revisions),
         unpin=_findings(org, ns, unpin, revisions),
+        opinions=_asked_opinions(opinions, input) if codes.OPINIONS in wanted else None,
     )
 
 
 async def _not_asked() -> None:
     return None
+
+
+def _asked_opinions(
+    opinions: CuratorOpinions | None, input: CuratorStatusInput
+) -> CuratorOpinions | None:
+    """The opinions the call asked for: those on `memory_ids` when it names any, else
+    the ones on the newest proposals, `limit` of them."""
+    if opinions is None:
+        return None
+    named = set(input.memory_ids)
+    items = (
+        [o for o in opinions.items if o.memory_id in named]
+        if named
+        else opinions.items[: input.limit]
+    )
+    return CuratorOpinions(items=items, unavailable=opinions.unavailable)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,8 +198,11 @@ async def _running(org: str, ns: str) -> _Running:
 
 def _last_pass(row: Any) -> CuratorLastPass:
     """A pass row as the answer shows it: the row's own columns, and of its metadata the
-    mode, the outcome and the counts. A metadata that is no JSON object reads as empty."""
-    mode, outcome, counts = codes.pass_facts(run.pass_metadata(row))
+    mode, the outcome, the counts and what its model work did. A metadata that is no
+    JSON object reads as empty."""
+    metadata = run.pass_metadata(row)
+    mode, outcome, counts = codes.pass_facts(metadata)
+    model, llm_calls, spend_usd = codes.model_facts(metadata)
     return CuratorLastPass(
         run_id=str(row["run_id"]),
         started_at=_at(row["started_at"]),
@@ -179,6 +211,9 @@ def _last_pass(row: Any) -> CuratorLastPass:
         duration_ms=int(row.get("duration_ms") or 0),
         mode=mode,
         counts=counts,
+        model=model,
+        llm_calls=llm_calls,
+        spend_usd=spend_usd,
     )
 
 

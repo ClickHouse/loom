@@ -20628,6 +20628,12 @@ pub struct CuratorLastPass {
     pub mode: String,
     #[serde(default = "default_curator_last_pass_counts")]
     pub counts: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_curator_last_pass_model")]
+    pub model: String,
+    #[serde(default = "default_curator_last_pass_llm_calls")]
+    pub llm_calls: Integer,
+    #[serde(default = "default_curator_last_pass_spend_usd")]
+    pub spend_usd: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20643,6 +20649,8 @@ pub struct CuratorProposals {
     pub decided_7d: Integer,
     #[serde(default = "default_curator_proposals_over_scan_cap")]
     pub over_scan_cap: bool,
+    #[serde(default = "default_curator_proposals_with_opinion")]
+    pub with_opinion: Integer,
     #[serde(default = "default_curator_proposals_unavailable")]
     pub unavailable: String,
 }
@@ -20710,6 +20718,35 @@ pub struct CuratorPrimer {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorCode {
+    pub code: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorOpinion {
+    pub memory_id: String,
+    pub memory_key: String,
+    pub verdict: CuratorCode,
+    pub reason: CuratorCode,
+    pub guide_revision: Integer,
+    pub prompt_version: Integer,
+    #[serde(default = "default_curator_opinion_earlier_guide")]
+    pub earlier_guide: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorOpinions {
+    #[serde(default = "default_curator_opinions_items")]
+    pub items: Vec<CuratorOpinion>,
+    #[serde(default = "default_curator_opinions_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_mode")]
     pub mode: String,
@@ -20731,6 +20768,8 @@ pub struct CuratorStatusOutput {
     pub pin: Option<CuratorFindings>,
     #[serde(default = "default_curator_status_output_unpin")]
     pub unpin: Option<CuratorFindings>,
+    #[serde(default = "default_curator_status_output_opinions")]
+    pub opinions: Option<CuratorOpinions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20748,6 +20787,8 @@ pub enum CuratorStatusInputSectionsItem {
     Pin,
     #[serde(rename = "unpin")]
     Unpin,
+    #[serde(rename = "opinions")]
+    Opinions,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20777,6 +20818,12 @@ pub struct CuratorStatusInput {
         deserialize_with = "present_value"
     )]
     pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memory_ids: Option<Vec<String>>,
 }
 impl Default for CuratorStatusInput {
     fn default() -> Self {
@@ -20790,6 +20837,7 @@ impl CuratorStatusInput {
             namespace: None,
             sections: None,
             limit: None,
+            memory_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -20806,6 +20854,10 @@ impl CuratorStatusInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn memory_ids(mut self, memory_ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.memory_ids = Some(memory_ids.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -50083,6 +50135,8 @@ pub enum NamespaceRegisterInputCuratorMode {
     Off,
     #[serde(rename = "findings")]
     Findings,
+    #[serde(rename = "assist")]
+    Assist,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68891,6 +68945,15 @@ fn default_curator_status_output_next_due_at() -> Option<String> {
 fn default_curator_last_pass_counts() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_curator_last_pass_model() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_last_pass_llm_calls() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_last_pass_spend_usd() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
 fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -68908,6 +68971,9 @@ fn default_curator_proposals_decided_7d() -> Integer {
 }
 fn default_curator_proposals_over_scan_cap() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_proposals_with_opinion() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_curator_proposals_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -68952,6 +69018,18 @@ fn default_curator_status_output_pin() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_status_output_unpin() -> Option<CuratorFindings> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_opinion_earlier_guide() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_curator_opinions_items() -> Vec<CuratorOpinion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_opinions_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_status_output_opinions() -> Option<CuratorOpinions> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_row_category() -> String {
