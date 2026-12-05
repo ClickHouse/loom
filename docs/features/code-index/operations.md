@@ -120,6 +120,40 @@ identifier, else the first such one. Its entry carries `symbol`, `path` and
   `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise),
   `fixes`, `reverts` and the first three PRs, those naming the definition first.
 
+`at_commit` takes a commit, such as the merge commit of a reviewed PR, and the block
+answers as of it, so a replay does not see what merged later. The index keeps only the
+indexed head's rows, so each answer keeps the head's rows the commit held:
+
+- `changed_by` keeps the PRs whose merge commit the commit contains; a PR with no merge
+  commit recorded, or one the mirror lacks, is left out. It reads the newest 120 PRs of
+  the file, as at the head; when the window is full and holds a PR the commit does not
+  contain, `truncated: true` says the commit's own may be past it.
+- `tested` and `callers` keep the tests and call sites whose files the commit holds, and
+  a kept row whose file differs between the commit and the head carries
+  `changed_since_at: true`. `tested` reads up to 100 tests, and `truncated: true` says
+  `tests` also counts ones past those, never checked. Its `verdict` and `strongest_tier`
+  are those `code.coverage_claim` gives the tests it keeps, with the head's coverage run
+  read as not current (so it never makes the definition unexecuted, and with a run a
+  `weak_evidence` or `uncovered` verdict reads `unknown`) and a control a test proved
+  holding only while the commit holds such a test; `unknown` when it keeps none of the
+  tests it read. It leaves `measured` out.
+- Each answer counts what it left out in `dropped`, and the entry carries
+  `at_commit: {sha, head}`.
+
+The rows are the head's: a test or call site added after the commit to a file it
+already held still counts, and so do a kept test's tier from the head's coverage run
+(`executed`) and a `pr_cooccurrence` tier a later PR earned. `code.test_gate` instead
+counts only a run the commit contains.
+
+The commit is resolved as for [`code.test_gate`](#find-the-tests-a-change-obliges), with
+the same refusals: a commit the mirror cannot place inside the indexed head is a 422,
+and a mirror not ready yet a 503. The indexed head's full sha checks nothing and reads
+no mirror. With no definition to lead with, the commit is not read. Placing the commit
+runs under the block's wall (and `code.grep`'s `deadline_ms`): a call that leaves it no
+time serves no block and notes `lead_at_commit_deadline` in `degraded`. `at_commit` is
+read only with `lead`. A server older than the field ignores it and names it in
+`ignored_args`, so a replay checks that the entry carries `at_commit`.
+
 The three answers run at once: in `code.symbol` beside the op's own reads, in
 `code.grep` once the page's reads are done. Each passes the
 [history policy](../tasks-and-decisions.md#history-policies) gate its op has.

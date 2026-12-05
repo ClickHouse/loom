@@ -4473,6 +4473,27 @@ fn knowledge_source_worker_approve() {
     );
 }
 #[test]
+fn knowledge_source_worker_accounts() {
+    let value: clickhouse_loom::WorkerAccountsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerAccountsOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["profiles"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_accounts:profiles"
+    );
+    assert_eq!(
+        encoded["next_page"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_accounts:next_page"
+    );
+}
+#[test]
 fn knowledge_source_worker_enroll() {
     let value: clickhouse_loom::WorkerEnrollInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\",\"connection_id\":\"sample\",\"connection_generation\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -13391,6 +13412,21 @@ fn curator_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "curator.status:stale"
     );
+    assert_eq!(
+        encoded["primer"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:primer"
+    );
+    assert_eq!(
+        encoded["pin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:pin"
+    );
+    assert_eq!(
+        encoded["unpin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:unpin"
+    );
 }
 #[test]
 fn skill_check() {
@@ -13440,5 +13476,99 @@ fn skill_check() {
         encoded["operations"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.check:operations"
+    );
+}
+#[test]
+fn skill_list() {
+    let value: clickhouse_loom::SkillListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["skills"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.list:skills"
+    );
+    assert_eq!(
+        encoded["total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.list:total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.list:next_cursor"
+    );
+}
+#[test]
+fn skill_get() {
+    let value: clickhouse_loom::SkillGetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillGetOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["found"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:found"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:namespace"
+    );
+    assert_eq!(
+        encoded["name"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:name"
+    );
+    assert_eq!(
+        encoded["kind"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:kind"
+    );
+    assert_eq!(
+        encoded["description"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:description"
+    );
+    assert_eq!(
+        encoded["frontmatter"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "skill.get:frontmatter"
+    );
+    assert_eq!(
+        encoded["notice"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:notice"
+    );
+    assert_eq!(
+        encoded["content"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:content"
+    );
+    assert_eq!(
+        encoded["files"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.get:files"
+    );
+    assert_eq!(
+        encoded["origin"],
+        serde_json::from_str::<serde_json::Value>(
+            "{\"source\":{\"repo\":\"\",\"path\":\"\",\"commit\":\"\"}}"
+        )
+        .unwrap(),
+        "skill.get:origin"
+    );
+    assert_eq!(
+        encoded["build_commit"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:build_commit"
     );
 }

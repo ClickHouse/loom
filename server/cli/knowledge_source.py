@@ -142,19 +142,21 @@ def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParse
     return parser
 
 
+def _page_arguments(parser: argparse.ArgumentParser) -> None:
+    _common(parser, _COLLECTION)
+    parser.add_argument(
+        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
+    )
+    parser.add_argument("--after-json", default=None, help="The previous page's next_page, as JSON")
+
+
 def _register_worker_setup(ssub: Any) -> None:
     p_profiles = _worker_parser(
         ssub,
         "worker-profiles",
         "List the provisioned source worker profiles and the collection's approval of each",
     )
-    _common(p_profiles, _COLLECTION)
-    p_profiles.add_argument(
-        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
-    )
-    p_profiles.add_argument(
-        "--after-json", default=None, help="The previous page's next_page, as JSON"
-    )
+    _page_arguments(p_profiles)
     p_profiles.set_defaults(func=_cmd_worker_profiles)
     p_approve = _worker_parser(
         ssub,
@@ -175,6 +177,13 @@ def _register_worker_setup(ssub: Any) -> None:
         "--expected-generation", required=True, help="The approval_generation last read"
     )
     p_approve.set_defaults(func=_cmd_worker_approve)
+    p_accounts = _worker_parser(
+        ssub,
+        "worker-accounts",
+        "List the worker profiles the collection approves, with your own account on each",
+    )
+    _page_arguments(p_accounts)
+    p_accounts.set_defaults(func=_cmd_worker_accounts)
     p_enroll = _worker_parser(
         ssub,
         "worker-enroll",
@@ -430,16 +439,31 @@ def _cmd_update(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body)
 
 
-def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """A profile page's body, or None when `--after-json` is unreadable."""
     body: dict[str, Any] = {}
     if args.limit is not None:
         body["limit"] = args.limit
     if args.after_json is not None:
         after = _item_objects([args.after_json], "--after-json")
         if after is None:
-            return 2
+            return None
         body["after"] = after[0]
+    return body
+
+
+def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+    body = _page_body(args)
+    if body is None:
+        return 2
     return _call(args, "knowledge.source.worker_profiles", body, has_status=True)
+
+
+def _cmd_worker_accounts(args: argparse.Namespace) -> int:
+    body = _page_body(args)
+    if body is None:
+        return 2
+    return _call(args, "knowledge.source.worker_accounts", body, has_status=True)
 
 
 def _cmd_worker_approve(args: argparse.Namespace) -> int:

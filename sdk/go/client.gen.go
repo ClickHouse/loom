@@ -857,6 +857,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorPrimer is a model used by Loom operations.
+type CuratorPrimer = wire.CuratorPrimer
+
 // CuratorProposals is a model used by Loom operations.
 type CuratorProposals = wire.CuratorProposals
 
@@ -1525,6 +1528,12 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
+
+// KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.
+type KnowledgeSourceWorkerAccountsInput = wire.KnowledgeSourceWorkerAccountsInput
+
+// KnowledgeSourceWorkerAccountsOutput is the response from knowledge.source.worker_accounts.
+type KnowledgeSourceWorkerAccountsOutput = wire.KnowledgeSourceWorkerAccountsOutput
 
 // KnowledgeSourceWorkerApproveInput is the request to knowledge.source.worker_approve.
 type KnowledgeSourceWorkerApproveInput = wire.KnowledgeSourceWorkerApproveInput
@@ -2978,11 +2987,35 @@ type SkillCheckOutput = wire.SkillCheckOutput
 // SkillFile is a model used by Loom operations.
 type SkillFile = wire.SkillFile
 
+// SkillFileEntry is a model used by Loom operations.
+type SkillFileEntry = wire.SkillFileEntry
+
+// SkillGetInput is the request to skill.get.
+type SkillGetInput = wire.SkillGetInput
+
+// SkillGetOutput is the response from skill.get.
+type SkillGetOutput = wire.SkillGetOutput
+
+// SkillListInput is the request to skill.list.
+type SkillListInput = wire.SkillListInput
+
+// SkillListOutput is the response from skill.list.
+type SkillListOutput = wire.SkillListOutput
+
 // SkillNote is a model used by Loom operations.
 type SkillNote = wire.SkillNote
 
 // SkillOperation is a model used by Loom operations.
 type SkillOperation = wire.SkillOperation
+
+// SkillOrigin is a model used by Loom operations.
+type SkillOrigin = wire.SkillOrigin
+
+// SkillRow is a model used by Loom operations.
+type SkillRow = wire.SkillRow
+
+// SkillSource is a model used by Loom operations.
+type SkillSource = wire.SkillSource
 
 // SnapshotAuditRow is a model used by Loom operations.
 type SnapshotAuditRow = wire.SnapshotAuditRow
@@ -3331,6 +3364,15 @@ type WebhookRemoveInput = wire.WebhookRemoveInput
 
 // WebhookRemoveOutput is the response from webhook.remove.
 type WebhookRemoveOutput = wire.WebhookRemoveOutput
+
+// WorkerAccountChoice is a model used by Loom operations.
+type WorkerAccountChoice = wire.WorkerAccountChoice
+
+// WorkerAccountsInput is a model used by Loom operations.
+type WorkerAccountsInput = wire.WorkerAccountsInput
+
+// WorkerAccountsOutput is a model used by Loom operations.
+type WorkerAccountsOutput = wire.WorkerAccountsOutput
 
 // WorkerApproveInput is a model used by Loom operations.
 type WorkerApproveInput = wire.WorkerApproveInput
@@ -6070,6 +6112,19 @@ func (s KnowledgeService) SourceUpdate(ctx context.Context, name string, opts ..
 	return callOperation[KnowledgeSourceUpdateOutput](s.client, ctx, "knowledge.source.update", in)
 }
 
+// SourceWorkerAccounts calls knowledge.source.worker_accounts.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceWorkerAccounts(ctx context.Context, opts ...Option[KnowledgeSourceWorkerAccountsInput]) (*KnowledgeSourceWorkerAccountsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerAccountsOutput](s.client, ctx, "knowledge.source.worker_accounts", in)
+}
+
 // SourceWorkerApprove calls knowledge.source.worker_approve.
 func (s KnowledgeService) SourceWorkerApprove(ctx context.Context, in KnowledgeSourceWorkerApproveInput) (*KnowledgeSourceWorkerApproveOutput, error) {
 	if in.Namespace == "" {
@@ -8425,6 +8480,33 @@ func (s SkillService) Check(ctx context.Context, in SkillCheckInput) (*SkillChec
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[SkillCheckOutput](s.client, ctx, "skill.check", in)
+}
+
+// Get calls skill.get.
+// Use WithInput to supply additional request fields.
+func (s SkillService) Get(ctx context.Context, name string, opts ...Option[SkillGetInput]) (*SkillGetOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillGetOutput](s.client, ctx, "skill.get", in)
+}
+
+// List calls skill.list.
+// Use WithInput to supply additional request fields.
+func (s SkillService) List(ctx context.Context, opts ...Option[SkillListInput]) (*SkillListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[SkillListOutput](s.client, ctx, "skill.list", in)
 }
 
 // Accept calls task.accept.

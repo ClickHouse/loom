@@ -2060,6 +2060,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_approve", &request, options)
     }
+    /// Call `knowledge.source.worker_accounts`.
+    pub fn knowledge_source_worker_accounts(
+        &self,
+        request: crate::WorkerAccountsInput,
+    ) -> Result<crate::WorkerAccountsOutput, crate::Error> {
+        self.knowledge_source_worker_accounts_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_accounts` with per-request options and metadata.
+    pub fn knowledge_source_worker_accounts_with_options(
+        &self,
+        request: crate::WorkerAccountsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerAccountsOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_accounts", &request, options)
+    }
     /// Call `knowledge.source.worker_enroll`.
     pub fn knowledge_source_worker_enroll(
         &self,
@@ -6685,5 +6702,39 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::SkillCheckOutput>, crate::CallFailure> {
         self.call("skill.check", &request, options)
+    }
+    /// Call `skill.list`.
+    pub fn skill_list(
+        &self,
+        request: crate::SkillListInput,
+    ) -> Result<crate::SkillListOutput, crate::Error> {
+        self.skill_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.list` with per-request options and metadata.
+    pub fn skill_list_with_options(
+        &self,
+        request: crate::SkillListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillListOutput>, crate::CallFailure> {
+        self.call("skill.list", &request, options)
+    }
+    /// Call `skill.get`.
+    pub fn skill_get(
+        &self,
+        request: crate::SkillGetInput,
+    ) -> Result<crate::SkillGetOutput, crate::Error> {
+        self.skill_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.get` with per-request options and metadata.
+    pub fn skill_get_with_options(
+        &self,
+        request: crate::SkillGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillGetOutput>, crate::CallFailure> {
+        self.call("skill.get", &request, options)
     }
 }

@@ -939,6 +939,25 @@ Add items to a registered document source or remove them, or change a gdrive sou
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
 | `probe` | `KnowledgeSourceProbe` | What the probe of the added items found, or with none added, of the kept file items a changed `include` probes; nothing checked when neither ran. |
 
+## `knowledge.source.worker_accounts`
+
+List the worker profiles the collection approves, with the caller's own account.
+
+`POST /v1/knowledge.source.worker_accounts` · MCP `loom_knowledge_source_worker_accounts` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection whose approved profiles are read. |
+| `limit` | `int` | `20` | Profiles per page, 1 to 50; 20 by default. |
+| `after` | `WorkerProfileCursor \| None` | `None` | The previous page's `next_page`; omit for the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'unavailable']` | `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers. |
+| `profiles` | `list[WorkerAccountChoice]` | Approved, still provisioned profiles, by worker and digest. |
+| `next_page` | `WorkerProfileCursor \| None` | Cursor of the next page; none on the last. |
+
 ## `knowledge.source.worker_approve`
 
 Set or revoke the collection's approval of one provisioned worker profile.
