@@ -4,12 +4,16 @@
 Runs in the source worker's own environment (its wheel and lock), not Loom's:
 
     python -I bench/source_worker_copies_fixture.py prepare --dir DIR --org ORG --collections 4
+    python -I bench/source_worker_copies_fixture.py prepare --dir DIR --org ORG --orgs 3
     python -I bench/source_worker_copies_fixture.py serve --dir DIR
 
 `prepare` writes synthetic keys and certificates under one fixture CA, the worker's
 configuration with two profiles (one read with `resources/read`, one through a mapped
-`read_document` tool), a Loom routes file for that worker, one synthetic account per
+`read_document` tool), a Loom routes file for that worker, one synthetic account per org,
 collection and profile, and `harness.json`, the driver's inputs (no credential in it).
+With `--orgs N` the one worker serves N orgs (`org_names`): each profile permits all of
+them, the routes file provisions both profiles for each, and the worker's
+`concurrent_per_org` limits each org's reads apart from the others'.
 
 `serve` runs, in one process until SIGTERM:
 
@@ -170,7 +174,19 @@ def _certificate(
     return key, builder.sign(signer, hashes.SHA256())
 
 
-def _profile(org: str, kind: str, port: int) -> dict[str, Any]:
+def org_names(org: str, orgs: int) -> list[str]:
+    """The orgs one fixture serves: `org` itself first, so one org is named as given."""
+    return [org, *(f"{org}-{k:02d}" for k in range(1, orgs))]
+
+
+def owner_name(org_index: int, collection: int) -> str:
+    """A collection's owner, distinct across orgs, as the contact address the driver
+    derives from it must be: sign-in looks a contact address up in every org."""
+    suffix = f"-{org_index:02d}" if org_index else ""
+    return f"capacity-owner-{collection:03d}{suffix}"
+
+
+def _profile(orgs: list[str], kind: str, port: int) -> dict[str, Any]:
     endpoint = f"https://{HOSTS[kind]}:{port}/mcp"
     config: dict[str, Any] = {
         "endpoint": endpoint,
@@ -184,7 +200,7 @@ def _profile(org: str, kind: str, port: int) -> dict[str, Any]:
             "input_schema": INPUT_SCHEMA,
             "output_schema": OUTPUT_SCHEMA,
         }
-    return {"organizations": [org], "config": config}
+    return {"organizations": orgs, "config": config}
 
 
 def prepare(args: argparse.Namespace) -> None:
@@ -220,6 +236,7 @@ def prepare(args: argparse.Namespace) -> None:
     _write(worker / "enrollment-key.pem", _private_pem(enrollment_key))
 
     worker_id = str(uuid4())
+    orgs = org_names(args.org, args.orgs)
     ports = {"resource": args.resource_port, "mapped": args.mapped_port}
     settings = {
         "transport": "tls_proxy_unix",
@@ -234,7 +251,7 @@ def prepare(args: argparse.Namespace) -> None:
             "content_bytes": 100_000,
         },
         "enrollment": True,
-        "profiles": [_profile(args.org, kind, ports[kind]) for kind in KINDS],
+        "profiles": [_profile(orgs, kind, ports[kind]) for kind in KINDS],
     }
     raw = json.dumps(settings).encode()
     digests = dict(zip(KINDS, (p.digest for p in _parse_settings(raw).profiles), strict=True))
@@ -252,11 +269,13 @@ def prepare(args: argparse.Namespace) -> None:
                 "client_key_file": "client-key.pem",
                 "grant_key_file": "grant-key.pem",
                 "enrollment_verifier_file": "enrollment-verifier.pem",
+                # The same two profiles for each org the worker serves.
                 "profiles": {
-                    args.org: [
+                    org: [
                         {"digest": digests[kind], "modes": ["live", "snapshot", "selected_refresh"]}
                         for kind in KINDS
                     ]
+                    for org in orgs
                 },
                 "max_live_requests": 8,
             }
@@ -266,17 +285,19 @@ def prepare(args: argparse.Namespace) -> None:
 
     accounts = [
         {
+            "org": org,
             "collection": index,
-            "owner": f"capacity-owner-{index:03d}",
+            "owner": owner_name(k, index),
             "kind": kind,
             "connection_id": str(uuid4()),
         }
+        for k, org in enumerate(orgs)
         for index in range(args.collections)
         for kind in KINDS
     ]
     _write(worker / "accounts.json", json.dumps(accounts).encode())
     harness = {
-        "org": args.org,
+        "orgs": orgs,
         "worker_id": worker_id,
         "profiles": digests,
         "accounts": accounts,
@@ -315,7 +336,7 @@ class _Accounts:
 
 
 def _records(
-    root: Path, org: str, worker_id: UUID, digests: dict[str, str], ports: dict[str, int]
+    root: Path, worker_id: UUID, digests: dict[str, str], ports: dict[str, int]
 ) -> dict[UUID, CredentialRecord]:
     records = {}
     for account in json.loads((root / "worker/accounts.json").read_text()):
@@ -324,7 +345,7 @@ def _records(
         records[connection] = CredentialRecord(
             binding=ConnectionBinding(
                 worker_id=worker_id,
-                org=org,
+                org=account["org"],
                 owner=account["owner"],
                 connection_id=connection,
                 generation=1,
@@ -559,7 +580,7 @@ async def serve(args: argparse.Namespace) -> None:
     assert isinstance(signer, Ed25519PrivateKey) and isinstance(verifier, Ed25519PublicKey)
     ports = harness["worker"]["ports"]
     store = _Accounts(
-        _records(root, harness["org"], settings.worker_id, harness["profiles"], ports),
+        _records(root, settings.worker_id, harness["profiles"], ports),
         args.credential_latency_ms / 1000,
     )
     backend = DirectBackend(store, settings.profiles)
@@ -656,7 +677,8 @@ def main() -> None:
     p = sub.add_parser("prepare", help="Write the keys, configuration and harness inputs")
     p.add_argument("--dir", required=True, help="A new directory for the fixture files")
     p.add_argument("--org", required=True)
-    p.add_argument("--collections", type=int, default=4)
+    p.add_argument("--collections", type=int, default=4, help="Collections in each org")
+    p.add_argument("--orgs", type=int, default=1, help="Orgs the worker serves, 1 to 16")
     p.add_argument("--concurrent", type=int, default=8, help="worker read_limits.concurrent")
     p.add_argument("--concurrent-per-org", type=int, default=4)
     p.add_argument("--read-timeout-seconds", type=int, default=6)
@@ -673,6 +695,8 @@ def main() -> None:
     if args.command == "prepare":
         if not 1 <= args.collections <= 64:
             parser.error("--collections must be 1 to 64")
+        if not 1 <= args.orgs <= 16:
+            parser.error("--orgs must be 1 to 16")
         # Setup's selection proof runs two checks at once; the wire budget caps it at 16.
         if not 2 <= args.concurrent_per_org <= args.concurrent <= 16:
             parser.error("need 2 <= --concurrent-per-org <= --concurrent <= 16")
