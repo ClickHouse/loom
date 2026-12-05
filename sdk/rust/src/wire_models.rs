@@ -52272,6 +52272,10 @@ pub struct WorklistItem {
     pub last_served_at: Option<String>,
     pub used_count: Integer,
     pub harm_count: Integer,
+    #[serde(default = "default_worklist_item_verified_by")]
+    pub verified_by: String,
+    #[serde(default = "default_worklist_item_verified_at")]
+    pub verified_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72449,6 +72453,12 @@ fn default_namespace_validate_output_skipped() -> Vec<String> {
 }
 fn default_namespace_validate_output_keys_scoped() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_worklist_item_verified_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_item_verified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_observe_crystallize_output_enqueued() -> Integer {
     serde_json::from_str("0").expect("schema default")

@@ -9577,6 +9577,8 @@ export interface WorklistItem {
   last_served_at: string | null;
   used_count: number;
   harm_count: number;
+  verified_by?: string;
+  verified_at?: string | null;
 }
 
 export interface NamespaceWorklistOutput {
