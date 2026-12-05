@@ -21,11 +21,11 @@ on:
         type: number
         default: 4
       passes:
-        description: Sync passes to run (1 to 100)
+        description: Sync passes to run (1 to 100; passes times pass_interval at most 3600 s)
         type: number
         default: 8
       pass_interval:
-        description: Seconds from one pass's start to the next (0 runs them back to back)
+        description: Seconds from one pass's start to the next (0 back to back; see passes)
         type: number
         default: 60
       max_pass_seconds:
@@ -196,6 +196,8 @@ jobs:
           echo "the server never became healthy" >&2
           tail -100 server.log >&2
           exit 1
+      # STEP_BUDGET_SECONDS in the driver: it refuses passes that cannot fit, and writes its
+      # document after each pass so a run this limit stops keeps the passes it finished.
       - name: Measure
         timeout-minutes: 75
         run: |

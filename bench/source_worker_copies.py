@@ -21,26 +21,32 @@ profile when `i // 2` is even and the mapped-tool profile otherwise; each select
 `--resources` resources.
 
 After setup the driver writes the fixture's fault table (`--faults`, at most one fault per
-resource, never on a source's first resource when another source can take it) and runs
-`--passes` sync passes in this process, each the pass the `knowledge_source_sync` worker
-runs (`run_sync()` over every source), `--pass-interval` seconds apart from start to start
-or back to back when a pass overruns. The server runs with that worker off, so these are
-the only passes. Per pass it records:
+resource: the first resource of sources 1, 2, ... in turn, then of source 0, then each
+source's second resource, so source 0's first resource is the last first resource to take
+one) and runs `--passes` sync passes in this process, each the pass the
+`knowledge_source_sync` worker runs (`run_sync()` over every source), `--pass-interval`
+seconds apart from start to start or back to back when a pass overruns. The server runs
+with that worker off, so these are the only passes. `passes * pass_interval` may be at
+most `PASS_BUDGET_SECONDS`, the workflow step's time less `SETUP_ALLOWANCE_SECONDS` for
+setup; a pass that runs past its interval extends the run. Per pass it records:
 
 - every worker request a turn makes, timed from its authority read to its last check
   (`copy` reads content, `check` confirms access), and its answer: confirmed, or the
   refusal reason (`overloaded` is the worker's 429 or this process's channel share);
-- each source's turn: its status, whether the pass bound cut it, and the listing it
-  recorded;
+- each source's turn: its status, whether the pass bound cut it, its time, the copies it
+  wrote and retired, and the listing it recorded; a source with no turn in the pass is one
+  the pass did not reach, and a pass with such a source or a cut turn is cut;
 - listing lapses: a source is served while its recorded listing is younger than
   `knowledge_source_acl_stale_seconds` at the pass's end; a lapse is a source that was
   served and is not;
 - the worker's own request counts by route and HTTP status, and its request durations.
 
 It writes one JSON document of fixed shape (`SCHEMA`, checked by `validate_metrics`) to
-`--out`. It exits 1 only on a harness error (a setup step that did not answer `ok`, a
-pass that raised, a fixture that could not be read) and records the error in the
-document; capacity figures never fail the run.
+`--out` after every pass, replacing the last one whole, and once more at the end, so a run
+stopped by its time limit keeps the passes it finished. It exits 1 only on a harness error
+(a setup step that did not answer `ok`, an HTTP failure, a pass that raised, a fixture that
+could not be read) and records the error in the document; capacity figures never fail the
+run.
 
     PYTHONPATH=$PWD .venv/bin/python bench/source_worker_copies.py \\
         --base-url http://127.0.0.1:7777 --harness "$FIXTURE/harness.json" \\
@@ -53,6 +59,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import sys
 import time
 import uuid
@@ -62,6 +69,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 SCHEMA = "loom.bench.source_worker_copies.v1"
 FAULT_KINDS = ("denied", "unsupported", "timeout", "unavailable", "slow")
@@ -81,6 +90,10 @@ _SETUP_ATTEMPTS = 5
 _ADMIN = "capacity-admin"
 # Every percentile summary has exactly these keys.
 SUMMARY_KEYS = ("count", "mean", "p50", "p90", "p99", "max")
+# The workflow's Measure step runs 75 minutes; setup gets 15 of them, the passes the rest.
+STEP_BUDGET_SECONDS = 75 * 60
+SETUP_ALLOWANCE_SECONDS = 15 * 60
+PASS_BUDGET_SECONDS = STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS
 
 
 # --- pure parts ------------------------------------------------------------------------
@@ -154,6 +167,11 @@ def parse_config(argv: list[str] | None = None) -> Config:
         (
             sum(faults.values()) <= args.sources * args.resources,
             "--faults names more resources than the sources select",
+        ),
+        (
+            args.passes * args.pass_interval <= PASS_BUDGET_SECONDS,
+            f"--passes times --pass-interval must be at most {PASS_BUDGET_SECONDS} seconds "
+            f"(the {STEP_BUDGET_SECONDS} s step less {SETUP_ALLOWANCE_SECONDS} s for setup)",
         ),
     )
     for ok, message in checks:
@@ -274,7 +292,6 @@ def listing_state(
 class Exchange:
     """One worker request a turn made."""
 
-    source: str
     operation: str  # "copy" or "check"
     ms: float
     outcome: str  # "confirmed" or the refusal reason
@@ -285,10 +302,8 @@ class TurnRecord:
     source: str
     status: str
     cut: bool
-    seen: int
     changed: int
     removed: int
-    note: str
     seconds: float
 
 
@@ -297,9 +312,10 @@ class PassRecord:
     index: int
     started_s: float
     seconds: float
+    # The sources the pass had to visit: one without a turn is one it did not reach.
+    sources: int
     exchanges: list[Exchange] = field(default_factory=list)
     turns: list[TurnRecord] = field(default_factory=list)
-    cut: bool = False
     errors: int = 0
     listing: dict[str, list[str]] = field(default_factory=dict)
     lapsed: list[str] = field(default_factory=list)
@@ -321,15 +337,28 @@ def _worker_429(counts: dict[str, dict[str, int]]) -> int:
     return sum(statuses.get("429", 0) for statuses in counts.values())
 
 
+def not_reached(record: PassRecord) -> int:
+    """Sources the pass ended before: every source is mirrored, and the mirrored phase stops
+    starting turns once its budget is spent, which `PassResult.cut` does not record."""
+    return max(0, record.sources - len({t.source for t in record.turns}))
+
+
+def pass_cut(record: PassRecord) -> bool:
+    """The pass bound stopped the pass: a source it did not reach, or a turn it cut."""
+    return not_reached(record) > 0 or any(t.cut for t in record.turns)
+
+
 def pass_metrics(record: PassRecord) -> dict[str, Any]:
     exchanges = record.exchanges
     return {
         "index": record.index,
         "started_s": round(record.started_s, 3),
         "seconds": round(record.seconds, 3),
-        "cut": record.cut,
+        "cut": pass_cut(record),
+        "sources_not_reached": not_reached(record),
         "errors": record.errors,
         "turns": len(record.turns),
+        "turn_seconds": summarize(t.seconds for t in record.turns),
         "turn_statuses": dict(sorted(Counter(t.status for t in record.turns).items())),
         "pass_bound_marks": sum(t.cut for t in record.turns),
         "copies": _exchange_summary(exchanges, "copy"),
@@ -392,7 +421,9 @@ def build_metrics(
                 route: summarize(values) for route, values in sorted(worker_ms.items())
             },
             "pass_bound_marks": sum(t.cut for p in passes for t in p.turns),
-            "passes_cut": sum(p.cut for p in passes),
+            "passes_cut": sum(pass_cut(p) for p in passes),
+            "sources_not_reached": sum(not_reached(p) for p in passes),
+            "turn_seconds": summarize(t.seconds for p in passes for t in p.turns),
             "lapses": sum(len(p.lapsed) for p in passes),
         },
         "harness_errors": list(errors),
@@ -413,8 +444,10 @@ _PASS = {
     "started_s": float,
     "seconds": float,
     "cut": bool,
+    "sources_not_reached": int,
     "errors": int,
     "turns": int,
+    "turn_seconds": dict,
     "turn_statuses": dict,
     "pass_bound_marks": int,
     "copies": dict,
@@ -437,6 +470,8 @@ _TOTALS = {
     "worker_latency_ms": dict,
     "pass_bound_marks": int,
     "passes_cut": int,
+    "sources_not_reached": int,
+    "turn_seconds": dict,
     "lapses": int,
 }
 
@@ -481,6 +516,7 @@ def validate_metrics(doc: Any) -> list[str]:
         problems += found
         if found:
             continue
+        problems += _check_summary(f"{where}.turn_seconds", entry["turn_seconds"])
         for part in ("copies", "checks"):
             problems += _check_summary(f"{where}.{part}.latency_ms", entry[part].get("latency_ms"))
         for route, summary in entry["worker"].get("latency_ms", {}).items():
@@ -488,7 +524,7 @@ def validate_metrics(doc: Any) -> list[str]:
     totals = doc["totals"]
     problems += _check_fields("totals", totals, _TOTALS)
     if not problems:
-        for name in ("copy_latency_ms", "check_latency_ms"):
+        for name in ("copy_latency_ms", "check_latency_ms", "turn_seconds"):
             problems += _check_summary(f"totals.{name}", totals[name])
         if totals["passes"] != len(doc["passes"]):
             problems.append("totals.passes: does not match the pass list")
@@ -707,7 +743,6 @@ class _Recorder:
                 if recorder.current is not None:
                     recorder.current.exchanges.append(
                         Exchange(
-                            self.src.name,
                             "copy" if content else "check",
                             (time.perf_counter() - started) * 1000,
                             outcome,
@@ -726,10 +761,8 @@ class _Recorder:
                         src.name,
                         result.status,
                         result.cut,
-                        result.documents_seen,
                         result.changed,
                         result.removed,
-                        result.note,
                         time.perf_counter() - started,
                     )
                 )
@@ -752,8 +785,14 @@ async def _worker_stats(client: Any, url: str) -> dict[str, Any]:
 
 
 async def run_passes(
-    config: Config, harness: dict[str, Any], plans: list[SourcePlan], client: Any
-) -> list[PassRecord]:
+    config: Config,
+    harness: dict[str, Any],
+    plans: list[SourcePlan],
+    client: Any,
+    passes: list[PassRecord],
+    on_pass: Callable[[], None],
+) -> None:
+    """Run the passes, appending each to `passes` and calling `on_pass` after it."""
     from server.core.ch import set_query_tag
     from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
     from server.knowledge.app.source_sync import run_sync
@@ -763,7 +802,6 @@ async def run_passes(
     recorder = _Recorder()
     restore = recorder.install()
     names = [plan.name for plan in plans]
-    passes: list[PassRecord] = []
     served_before: set[str] = set()
     counts = (await _worker_stats(client, harness["stats_url"]))["counts"]
     try:
@@ -773,7 +811,12 @@ async def run_passes(
                 wait = origin + index * config.pass_interval - time.monotonic()
                 if wait > 0:
                     await asyncio.sleep(wait)
-                record = PassRecord(index=index, started_s=time.monotonic() - origin, seconds=0)
+                record = PassRecord(
+                    index=index,
+                    started_s=time.monotonic() - origin,
+                    seconds=0,
+                    sources=len(plans),
+                )
                 recorder.current = record
                 started = time.monotonic()
                 try:
@@ -785,7 +828,7 @@ async def run_passes(
                 finally:
                     recorder.current = None
                 record.seconds = time.monotonic() - started
-                record.cut, record.errors = result.cut, len(result.errors)
+                record.errors = len(result.errors)
                 record.listing = listing_state(
                     recorder.listed,
                     names,
@@ -800,10 +843,10 @@ async def run_passes(
                 record.worker_ms = stats["duration_ms"]
                 counts = stats["counts"]
                 passes.append(record)
+                on_pass()
                 print(json.dumps(pass_metrics(record)["listing"] | {"pass": index}), flush=True)
     finally:
         restore()
-    return passes
 
 
 def _environment(harness: dict[str, Any]) -> dict[str, Any]:
@@ -824,14 +867,29 @@ def _environment(harness: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _run(config: Config) -> dict[str, Any]:
-    import httpx
+def write_metrics(path: Path, doc: dict[str, Any]) -> None:
+    """Replace `path` whole with `doc`: a reader, or a run stopped mid-write, sees the
+    previous document or this one, never part of one."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(doc, indent=2) + "\n")
+    os.replace(temporary, path)
 
+
+async def _run(config: Config) -> dict[str, Any]:
     errors: list[str] = []
-    harness: dict[str, Any] = {}
     environment: dict[str, Any] = {}
     setup_report: dict[str, Any] = {}
     passes: list[PassRecord] = []
+
+    def snapshot() -> dict[str, Any]:
+        return build_metrics(
+            config=config,
+            environment=environment,
+            setup=setup_report,
+            passes=passes,
+            errors=errors,
+        )
+
     try:
         harness = json.loads(config.harness.read_text())
         environment = _environment(harness)
@@ -847,27 +905,46 @@ async def _run(config: Config) -> dict[str, Any]:
             Path(harness["faults_file"]).write_text(
                 json.dumps(plan_faults(plans, config.faults), indent=2)
             )
-            passes = await run_passes(config, harness, plans, client)
-    except (HarnessError, OSError, ValueError, KeyError) as error:
+            await run_passes(
+                config,
+                harness,
+                plans,
+                client,
+                passes,
+                lambda: write_metrics(config.out, snapshot()),
+            )
+    except (HarnessError, httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as error:
         errors.append(f"{type(error).__name__}: {error}")
-    return build_metrics(
-        config=config, environment=environment, setup=setup_report, passes=passes, errors=errors
-    )
+    return snapshot()
 
 
-def main(argv: list[str] | None = None) -> int:
-    config = parse_config(argv)
-    from server.cli._ch import run_connected
-
-    harness_org = json.loads(config.harness.read_text())["org"]
-    metrics = run_connected(lambda _ch: _run(config), orgs=(harness_org,))
+def finish(config: Config, metrics: dict[str, Any]) -> int:
+    """Write the final document, with any shape problem as a harness error; 1 on an error."""
     problems = validate_metrics(metrics)
     metrics["harness_errors"] += [f"metrics shape: {p}" for p in problems]
-    config.out.write_text(json.dumps(metrics, indent=2, sort_keys=False) + "\n")
+    write_metrics(config.out, metrics)
     print(json.dumps(metrics["totals"], indent=2))
     for error in metrics["harness_errors"]:
         print(f"harness error: {error}", file=sys.stderr)
     return 1 if metrics["harness_errors"] else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    config = parse_config(argv)
+    try:
+        org = str(json.loads(config.harness.read_text())["org"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        failed = f"harness file: {type(error).__name__}: {error}"
+        metrics = build_metrics(config=config, environment={}, setup={}, passes=[], errors=[failed])
+        return finish(config, metrics)
+    from server.cli._ch import run_connected
+
+    try:
+        metrics = run_connected(lambda _ch: _run(config), orgs=(org,))
+    except Exception as error:  # noqa: BLE001 — a store that cannot be reached is recorded
+        failed = f"connection: {type(error).__name__}: {error}"
+        metrics = build_metrics(config=config, environment={}, setup={}, passes=[], errors=[failed])
+    return finish(config, metrics)
 
 
 if __name__ == "__main__":

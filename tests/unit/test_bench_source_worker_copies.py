@@ -3,17 +3,23 @@ fault layout, the percentile math, the listing state and the fixed metrics shape
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 
+import bench.source_worker_copies as swc
 from bench.source_worker_copies import (
     FAULT_KINDS,
+    PASS_BUDGET_SECONDS,
     SCHEMA,
+    SETUP_ALLOWANCE_SECONDS,
     SETUP_OPS,
+    STEP_BUDGET_SECONDS,
     SUMMARY_KEYS,
     Config,
     Exchange,
@@ -22,13 +28,17 @@ from bench.source_worker_copies import (
     build_metrics,
     count_diff,
     listing_state,
+    main,
+    not_reached,
     parse_config,
     parse_faults,
+    pass_cut,
     percentile,
     plan_faults,
     plan_sources,
     summarize,
     validate_metrics,
+    write_metrics,
 )
 
 _REQUIRED = ["--base-url", "http://127.0.0.1:7777", "--harness", "h.json", "--out", "m.json"]
@@ -72,9 +82,18 @@ def test_config_defaults():
     )
 
 
+def test_passes_fit_the_step_budget():
+    assert PASS_BUDGET_SECONDS == STEP_BUDGET_SECONDS - SETUP_ALLOWANCE_SECONDS == 3600
+    assert parse_config([*_REQUIRED, "--passes", "60", "--pass-interval", "60"]).passes == 60
+    assert parse_config([*_REQUIRED, "--passes", "100", "--pass-interval", "0"]).passes == 100
+    assert parse_config([*_REQUIRED, "--passes", "1", "--pass-interval", "3600"]).passes == 1
+
+
 @pytest.mark.parametrize(
     "extra",
     [
+        ["--passes", "61", "--pass-interval", "60"],
+        ["--passes", "2", "--pass-interval", "3600"],
         ["--sources", "0"],
         ["--sources", "2001"],
         ["--resources", "241"],
@@ -180,16 +199,16 @@ def _config() -> Config:
 
 
 def _record() -> PassRecord:
-    record = PassRecord(index=0, started_s=0.0, seconds=12.5)
+    record = PassRecord(index=0, started_s=0.0, seconds=12.5, sources=3)
     record.exchanges = [
-        Exchange("cap00000", "copy", 40.0, "confirmed"),
-        Exchange("cap00000", "check", 10.0, "confirmed"),
-        Exchange("cap00001", "check", 30.0, "overloaded"),
-        Exchange("cap00001", "check", 20.0, "denied_upstream"),
+        Exchange("copy", 40.0, "confirmed"),
+        Exchange("check", 10.0, "confirmed"),
+        Exchange("check", 30.0, "overloaded"),
+        Exchange("check", 20.0, "denied_upstream"),
     ]
     record.turns = [
-        TurnRecord("cap00000", "ok", False, 2, 1, 0, "", 1.0),
-        TurnRecord("cap00001", "overloaded", True, 2, 0, 1, "", 2.0),
+        TurnRecord("cap00000", "ok", False, 1, 0, 1.0),
+        TurnRecord("cap00001", "overloaded", True, 0, 1, 2.0),
     ]
     record.listing = {"served": ["cap00000"], "unserved": ["cap00001"], "never": []}
     record.lapsed = ["cap00001"]
@@ -215,6 +234,28 @@ def test_metrics_carry_the_fixed_shape_and_the_pass_figures():
     totals = metrics["totals"]
     assert totals["confirmed"] == 2 and totals["worker_429"] == 1 and totals["lapses"] == 1
     assert totals["worker_latency_ms"]["/v1/check-access"]["p50"] == 4.0
+    assert entry["turn_seconds"]["count"] == 2 and entry["turn_seconds"]["max"] == 2.0
+    assert totals["turn_seconds"]["p50"] == 1.0
+
+
+def test_a_pass_that_leaves_a_source_unreached_is_cut():
+    record = _record()  # three sources, two turns, one of them cut
+    assert not_reached(record) == 1 and pass_cut(record)
+    record.turns = [TurnRecord(f"cap{i:05d}", "ok", False, 0, 0, 1.0) for i in range(3)]
+    assert not_reached(record) == 0 and not pass_cut(record)
+    record.turns[1].cut = True
+    assert pass_cut(record)
+    # A source with two recorded turns counts once.
+    record.turns = [TurnRecord("cap00000", "ok", False, 0, 0, 1.0)] * 2
+    assert not_reached(record) == 2
+    metrics = build_metrics(
+        config=_config(), environment={}, setup={}, passes=[_record(), record], errors=[]
+    )
+    assert validate_metrics(metrics) == []
+    assert [p["sources_not_reached"] for p in metrics["passes"]] == [1, 2]
+    assert [p["cut"] for p in metrics["passes"]] == [True, True]
+    assert metrics["totals"]["sources_not_reached"] == 3
+    assert metrics["totals"]["passes_cut"] == 2
 
 
 def test_metrics_without_passes_still_conform():
@@ -261,6 +302,112 @@ def test_the_timed_sync_seams_exist():
         "only",
         "full",
     ]
+
+
+def test_metrics_replace_the_file_whole(tmp_path):
+    out = tmp_path / "m.json"
+    write_metrics(out, {"first": 1})
+    write_metrics(out, {"second": 2})
+    assert json.loads(out.read_text()) == {"second": 2}
+    assert [p.name for p in tmp_path.iterdir()] == ["m.json"]  # no temporary left behind
+
+
+def _paths(tmp_path) -> list[str]:
+    harness = tmp_path / "harness.json"
+    return [
+        "--base-url",
+        "http://127.0.0.1:9",
+        "--harness",
+        str(harness),
+        "--out",
+        str(tmp_path / "m.json"),
+        "--sources",
+        "2",
+        "--resources",
+        "1",
+        "--faults",
+        "none",
+    ]
+
+
+def test_an_unreadable_harness_file_is_a_recorded_harness_error(tmp_path, capsys):
+    assert main(_paths(tmp_path)) == 1
+    metrics = json.loads((tmp_path / "m.json").read_text())
+    assert validate_metrics(metrics) == []
+    [error] = metrics["harness_errors"]
+    assert error.startswith("harness file: FileNotFoundError")
+    assert "harness error" in capsys.readouterr().err
+
+
+def _harness(tmp_path) -> None:
+    (tmp_path / "harness.json").write_text(
+        json.dumps(
+            {
+                "org": "o",
+                "collections": 1,
+                "faults_file": str(tmp_path / "faults.json"),
+                "worker": {},
+            }
+        )
+    )
+
+
+def _copies_on(_harness: dict) -> dict:
+    return {"loom": {"knowledge_source_worker_copies_enabled": True}, "worker": {}}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("refused"),
+        httpx.ReadTimeout("slow"),
+        httpx.HTTPStatusError(
+            "bad",
+            request=httpx.Request("GET", "http://x"),
+            response=httpx.Response(500, request=httpx.Request("GET", "http://x")),
+        ),
+    ],
+)
+def test_an_http_failure_is_a_recorded_harness_error(tmp_path, monkeypatch, failure):
+    _harness(tmp_path)
+
+    async def fail(*_args):
+        raise failure
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", fail)
+    metrics = asyncio.run(swc._run(parse_config(_paths(tmp_path))))
+    assert validate_metrics(metrics) == []
+    assert metrics["harness_errors"] == [f"{type(failure).__name__}: {failure}"]
+
+
+def test_the_document_is_written_after_every_pass(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+    seen: list[int] = []
+
+    class _Done:
+        def report(self, *_args):
+            return {"seconds": 0.0}
+
+    async def setup(*_args):
+        return _Done()
+
+    async def passes(_config, _harness, plans, _client, records, on_pass):
+        for index in range(2):
+            records.append(PassRecord(index=index, started_s=0.0, seconds=1.0, sources=2))
+            on_pass()
+            seen.append(len(json.loads(config.out.read_text())["passes"]))
+        raise swc.HarnessError("stopped after two passes")
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", setup)
+    monkeypatch.setattr(swc, "run_passes", passes)
+    metrics = asyncio.run(swc._run(config))
+    assert seen == [1, 2]
+    assert len(metrics["passes"]) == 2
+    assert metrics["harness_errors"] == ["HarnessError: stopped after two passes"]
+    assert json.loads((tmp_path / "faults.json").read_text()) == {}
 
 
 def test_setup_ops_are_served():

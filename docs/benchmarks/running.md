@@ -369,15 +369,18 @@ Dispatch it from the Actions tab, or with
 `gh workflow run mcp-source-worker-capacity.yml -f sources=200 -f resources=20`. The inputs
 set the number of sources, resources per source, collections and passes, the time between
 passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
-`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`,
-the refresh interval of the `selected_refresh` sources, the upstream and credential
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
+`LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the `selected_refresh` sources, the upstream and credential
 latencies, the worker's read limits and the faults (resources whose upstream denies the
 read, returns an empty document, stalls past the read deadline, answers 503 or answers
 slowly; each applies once setup is done). The defaults shorten the stale window and the
-pass bound so a run reaches both within its time limit.
+pass bound so a run reaches both within its time limit. The measuring step has 75 minutes,
+15 of them kept for setup, so the driver refuses a run whose passes times the time between
+passes exceeds 3,600 seconds; a pass that runs past its interval extends the run.
 
 The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
-with the server and fixture logs. Per pass, and in total:
+with the server and fixture logs. The driver rewrites the file whole after every pass, so
+a run stopped by the step's limit keeps the passes it finished. Per pass, and in total:
 
 - `copies` and `checks`: the worker requests the sync made, each timed in Loom from its
   authority read to the check after the reply, with latency percentiles over the
@@ -385,7 +388,10 @@ with the server and fixture logs. Per pass, and in total:
   `unsupported`, `timeout`, `overloaded`, `unavailable`, `reconnect`).
 - `confirmed`: copies written or rechecked and checks that confirmed access.
 - `written` and `retired`: copies stored and removed.
-- `pass_bound_marks` and `cut`: turns the pass bound stopped, and passes it cut.
+- `turn_seconds`: percentiles of the time each source's turn took.
+- `pass_bound_marks`: turns the pass bound stopped. `sources_not_reached`: sources with no
+  turn in the pass, which the mirrored phase's time ran out before. `cut` (`passes_cut` in
+  total): a pass with a source not reached or a turn the bound stopped.
 - `listing`: sources whose recorded listing is younger than the stale window at the end of
   the pass (`served`), older (`unserved`) or never recorded (`never`); `lapses` counts
   sources served at the previous pass and not at this one.
