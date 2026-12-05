@@ -144,13 +144,13 @@ class _HistoryWorld:
             )
             orgs = sorted({r["org"] for r in self.sources if r["credential_mode"] == "crawl"})
             return [{"org": org} for org in orgs[: params["limit"]]]
-        if compact.startswith("SELECT DISTINCT " + source_store._COLUMNS):
+        if compact.startswith("SELECT DISTINCT " + source_store._HISTORY_COLUMNS):
             assert " FINAL " not in compact and set(params) == {"org", "limit"}
             assert params["limit"] == settings.knowledge_crawl_registry_scan_limit + 1
             assert compact.endswith(
                 "AND credential_mode = 'crawl' ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}"
             )
-            columns = source_store._COLUMNS.split(", ")
+            columns = source_store._HISTORY_COLUMNS.split(", ")
             unique = {tuple(row[k] for k in columns) for row in self._crawl_rows(params["org"])}
             rows = [dict(zip(columns, values, strict=True)) for values in unique]
             return sorted(

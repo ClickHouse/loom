@@ -165,8 +165,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min
-    # One worker subject polls its own namespace; a claim names none, so the org
-    # bucket is the one a fleet draws (`DEFAULT_ORG_LIMITS`).
+    # One worker subject polls its own home namespace. A claim names no namespace, so
+    # its handler draws these buckets, not the transport; a fleet shares the org's
+    # (`DEFAULT_ORG_LIMITS`).
     "source.worker.poll": Limit(capacity=20, rate=2),
     # A turn commits a checkpoint every few seconds at most and ends within its bound.
     "source.worker.write": Limit(capacity=40, rate=0.5),

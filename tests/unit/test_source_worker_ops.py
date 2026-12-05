@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ratelimit
 from server.core.errors import LoomServerError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -62,6 +63,8 @@ class _World:
         self.leases: dict[str, tuple[str, datetime, float]] = {}
         self.retiring: set[str] = set()
         self.reads: list[tuple[str, str, str]] = []
+        # The buckets a poll draws, refilled by the same clock.
+        self.limiter = Limiter(clock=lambda: (self.now - START).total_seconds())
         self._version = 100
 
     def assign(self, name: str = "notes", **changes: Any) -> KnowledgeSource:
@@ -172,12 +175,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def retiring(src: KnowledgeSource) -> bool:
         return src.source_id in fake.retiring
 
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(turns.leases, "Lease", Lease)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_retirement_pending", retiring)
-    monkeypatch.setattr(source_ops, "now", lambda: fake.now)
+    monkeypatch.setattr(turns, "utc_now", lambda: fake.now)
+    monkeypatch.setattr(source_ops, "utc_now", lambda: fake.now)
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", BOUND)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", INTERVAL)
     monkeypatch.setattr(settings, "knowledge_source_sync_full_interval_seconds", 86_400)
@@ -369,6 +374,99 @@ def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:
     assert _claim().status == "none"
 
 
+def test_a_claim_answers_from_the_state_read_under_its_lease(world: _World) -> None:
+    """Fails when a claim that read a source as due, and won its lease only after
+    another replica of the worker ended the source's turn, starts a turn from what it
+    read before: on a source that is no longer due, or with the cursor of the turn
+    before."""
+    read_states = world.read_states
+
+    def ends_after_the_next_read(claim: str, **last: Any) -> None:
+        """The other replica's last commit lands between the next claim's read of the
+        states and its try at the lease."""
+        sent: list[bool] = []
+
+        async def read(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
+            found = await read_states(org, namespace, names)
+            if not sent:
+                sent.append(True)
+                await turns.handle_knowledge_source_worker_commit(
+                    KnowledgeSourceWorkerCommitInput(
+                        org=ORG, namespace=HOME, name="notes", claim=claim, seq=2, done=True, **last
+                    )
+                )
+            return found
+
+        world.read_states = read  # type: ignore[method-assign]
+
+    world.assign()
+    held = _claim().claim
+    _commit(held, 1, checkpoint="page-1")
+    # A turn that ended complete: the source is not due, and the lease is given back.
+    ends_after_the_next_read(held, listing="complete", checkpoint="page-2")
+    waiting = _claim()
+    assert (waiting.status, waiting.claim, world.leases) == ("none", "", {})
+    assert waiting.retry_after_s == INTERVAL
+    # A turn that ended part-way is due at once: the next turn has its cursor.
+    world.tick(INTERVAL)
+    held = _claim().claim
+    ends_after_the_next_read(held, listing="partial", checkpoint="page-3")
+    following = _claim()
+    assert (following.status, following.source.checkpoint) == ("claimed", "page-3")
+    # A turn that ended waiting for a person starts no other, and the claim says so.
+    ends_after_the_next_read(following.claim, listing="partial", error="mapping_changed")
+    blocked = _claim()
+    assert (blocked.status, world.leases) == ("none", {})
+    assert [(a.name, a.status) for a in blocked.attention] == [("notes", "blocked")]
+
+
+def test_a_claim_that_fails_or_is_cancelled_keeps_no_lease(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim whose lease row landed, and which then failed or was
+    cancelled, leaves the row: nobody was told the claim, and the source would be
+    unclaimable for the turn's whole bound."""
+    world.assign()
+    attempt = turns.leases.Lease.attempt
+    for stopped, raised in (
+        (asyncio.CancelledError(), asyncio.CancelledError),
+        (OSError("the lease store did not answer"), LoomServerError),
+    ):
+
+        async def lands_then_stops(self: Any, stopped: BaseException = stopped) -> bool:
+            assert await attempt(self)
+            raise stopped
+
+        with monkeypatch.context() as patched:
+            patched.setattr(turns.leases.Lease, "attempt", lands_then_stops)
+            with pytest.raises(raised):
+                _claim()
+        assert world.leases == {}
+    # The read under the lease that fails or is cancelled gives the lease back too.
+    read_states = world.read_states
+    for stopped in (asyncio.CancelledError(), OSError("the state read did not answer")):
+        reads: list[list[str]] = []
+
+        async def stops_under_the_lease(
+            org: str,
+            namespace: str,
+            names: list[str],
+            stopped: BaseException = stopped,
+            reads: list[list[str]] = reads,
+        ) -> dict[str, Any]:
+            reads.append(names)
+            if len(reads) == 2:
+                raise stopped
+            return await read_states(org, namespace, names)
+
+        world.read_states = stops_under_the_lease  # type: ignore[method-assign]
+        with pytest.raises(type(stopped)):
+            _claim()
+        assert world.leases == {} and len(reads) == 2
+    world.read_states = read_states  # type: ignore[method-assign]
+    assert _claim().status == "claimed"
+
+
 def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -431,6 +529,9 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
         lambda: world.assign(paused=True),
         lambda: world.write(dataclasses.replace(world.rows["notes"], active=False)),
         lambda: world.write(world.rows["notes"]),
+        lambda: world.write(
+            dataclasses.replace(world.rows["notes"], worker_subject="sa:fleet:other")
+        ),
     ]
     for rewrite in rewrites:
         world.write(row)
@@ -440,6 +541,9 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
         writes = world.state_writes
         rewrite()
         _lost(claim, 2, checkpoint="after")
+        # The refused commit gave the turn's lease up, after a removal too: the source's
+        # retirement and its next turn do not wait for the bound.
+        assert world.leases == {}
         _lost(claim, 3, done=True, listing="complete")
         assert world.state_writes == writes and world.detail()["checkpoint"] == "before"
     # A rewrite that left the row active also gave the turn's lease up.
@@ -505,6 +609,8 @@ def test_a_replayed_done_commit_changes_no_backoff(world: _World) -> None:
     again = _done(claim, 2, listing="partial", error="timeout")
     assert (first.status, again.status) == ("ok", "ok")
     assert world.detail() == before and world.state_writes == writes
+    # The retry is told when the next turn is due, as the first answer was.
+    assert (first.next_due_s, again.next_due_s) == (2 * INTERVAL, 2 * INTERVAL - 30)
     # A turn that did not end is not answered from the state: its lease decides.
     world.tick(INTERVAL * 2)
     open_claim = _claim().claim
@@ -768,3 +874,59 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     commits = [limiter.check(HOME, "knowledge.source.worker.commit").allowed for _ in range(45)]
     assert (sum(polls), sum(commits)) == (20, 40)
     assert sum(limiter.check(HOME, "knowledge.add").allowed for _ in range(12)) == 10
+
+
+def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a worker's polls are served without drawing the `source.worker.poll`
+    buckets: a claim names no namespace, so the transport's gate draws none for it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import mint_token
+    from server.transport import http as http_mod
+
+    limiter = world.limiter
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    token = mint_token(
+        subject=WORKER,
+        org=ORG,
+        namespaces=[HOME],
+        roles=[],
+        ns_roles={HOME: "writer"},
+        ttl_seconds=300,
+        is_service_account=True,
+    )
+    world.assign()
+    body = {"org": ORG, "readers": ["pages"], "profile_digests": [DIGEST]}
+    client = TestClient(app)
+    answers = [
+        client.post(
+            "/v1/knowledge.source.worker.claim",
+            json=body,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        for _ in range(21)
+    ]
+    assert [r.status_code for r in answers] == [200] * 20 + [429]
+    assert answers[0].json()["status"] == "claimed"  # the sentinel: the polls ran
+    refusal = answers[-1]
+    assert refusal.json()["detail"]["code"] == "RATE_LIMITED"
+    assert refusal.headers["Retry-After"] == str(refusal.json()["detail"]["retry_after_s"]) == "1"
+    # The refused poll read nothing: the draw comes before the registry read.
+    assert len(world.reads) == 20
+    # The namespace's bucket is the caller's home, and no other class was drawn.
+    assert not limiter.check(HOME, "knowledge.source.worker.claim", org=ORG).allowed
+    assert sum(limiter.check(HOME, "knowledge.add", org=ORG).allowed for _ in range(12)) == 10
+    # A caller that is no worker subject reads nothing and draws nothing.
+    assert _claim(principal("writer", subject="wes", namespaces=(HOME,))).status == "none"
+    assert len(world.reads) == 20
+    # The bucket refills at two polls a second.
+    world.tick(1)
+    assert [_claim().status, _claim().status] == ["none", "none"]
+    with pytest.raises(LoomServerError) as refused:
+        _claim()
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (429, "RATE_LIMITED")

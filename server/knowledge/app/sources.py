@@ -43,7 +43,7 @@ from server.auth.sharing import is_collection
 from server.clients._checked_access import Credential
 from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
@@ -122,12 +122,6 @@ def _iso(value: Any) -> str:
 
 def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
-
-
-def now() -> datetime:
-    """The clock an assigned source's schedule reads: the turn ops and this module's
-    request and sync block share it."""
-    return datetime.now(UTC)
 
 
 def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
@@ -524,7 +518,7 @@ def _assigned_sync(src: KnowledgeSource, state: dict[str, str] | None) -> Knowle
         domain.json_object((state or {}).get("detail", "")),
         version=src.version,
         interval=assigned_interval(config),
-        now=now(),
+        now=utc_now(),
     )
     if config.paused:
         shown["next_due_at"] = ""
@@ -1502,7 +1496,7 @@ async def _request_assigned_sync(
                 fresh,
                 state,
                 # To the microsecond: a turn compares it with when its lease was taken.
-                {"requested_at": now().isoformat(), "full": bool(input.full)},
+                {"requested_at": utc_now().isoformat(), "full": bool(input.full)},
             )
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True)
 

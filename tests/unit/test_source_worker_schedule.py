@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCounts
 from server.knowledge.domain import source_worker_schedule as schedule
 
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
@@ -150,7 +151,8 @@ def test_the_table_holds_every_error_code_and_no_refusal_of_looms_own() -> None:
     assert not {"over_document_cap", "over_budget"} & set(schedule.ERROR_CODES)
     with pytest.raises(KeyError):
         schedule.outcome("over_budget", "partial")
-    assert {"over_cap", "over_budget"} <= set(schedule.COUNTS)
+    # They are counts of the turn, which never stop a source: its status stays `ok`.
+    assert {"over_cap", "over_budget"} <= set(KnowledgeSourceWorkerCounts.model_fields)
 
 
 def test_a_failed_turn_backs_off_to_six_hours_at_most() -> None:

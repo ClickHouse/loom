@@ -2,12 +2,12 @@
 opens and closes a turn of an assigned document source with. Their wire models are in
 `models_source_worker`.
 
-Both authorize by assignment in the handler: the caller's subject is the row's
-`worker_subject`, and anyone else is answered as for a source that does not exist. A
-claim names no namespace, so the gate admits a scoped token on its best role in the org
-(`row_scoped`) and the handler reads only the caller's home namespace; a commit names
-its namespace, so the gate requires the writer role there first. Neither is idempotent:
-a cached answer would keep a claim."""
+A claim is answered by assignment alone: it names no namespace, so the gate admits a
+scoped token on its best role in the org (`row_scoped`), and the handler reads only the
+caller's home namespace and keeps the rows whose `worker_subject` is the caller. A
+commit names its namespace, so the gate requires the writer role there first, and the
+handler then requires the assignment. Anyone else is answered as for a source that does
+not exist. Neither is idempotent: a cached answer would keep a claim."""
 
 from __future__ import annotations
 

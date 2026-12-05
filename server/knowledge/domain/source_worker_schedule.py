@@ -41,9 +41,6 @@ _ERRORS: dict[str, tuple[str, bool]] = {
 ERROR_CODES = tuple(sorted(_ERRORS))
 MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
 MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
-# What a turn counts. `over_cap` and `over_budget` are documents Loom refused, which
-# never stop a source: its status stays `ok`.
-COUNTS = ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget")
 
 
 def _text(value: Any) -> str:
@@ -268,7 +265,6 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
 
 __all__ = [
     "BLOCKED",
-    "COUNTS",
     "ERROR_CODES",
     "FAILED",
     "IMPORTING",

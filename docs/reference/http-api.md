@@ -515,6 +515,9 @@ and **op class**: `memory`, `memory.read` (exact-key reads such as
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
+- `knowledge.source.worker.claim` names no namespace: it draws its buckets on the
+  calling agent's own namespace, and its 429 carries `Retry-After` and
+  `detail.retry_after_s` without the `X-RateLimit-*` headers.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).

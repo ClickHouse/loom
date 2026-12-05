@@ -215,8 +215,7 @@ export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string
   const overCap = sync.unconverted_reasons.over_cap ?? 0;
   const overBudget = sync.unconverted_reasons.over_budget ?? 0;
   const lines: string[] = [];
-  if (overCap)
-    lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
+  if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
   if (overBudget) lines.push(`${docs(overBudget)}: the namespace's document budget is spent.`);
   return lines;
 }

@@ -289,7 +289,8 @@ async def test_a_claim_reads_only_the_callers_home(
         for r in reads
         if {"loom.knowledge_sources", "loom.code_index_state"} & set(r["tables"])
     ]
-    # The registry rows, their states, and the retirement entry of the one due source.
-    assert len(scoped) == 3, scoped
+    # The registry rows, their states, the retirement entry of the one due source, and
+    # that source's state once more under its turn lease.
+    assert len(scoped) == 4, scoped
     for query in scoped:
         assert f"(org = '{org}') AND (namespace = '{HOME}')" in query, query

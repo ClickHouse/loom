@@ -142,9 +142,10 @@ The worker subject syncs its sources one turn at a time. `knowledge.source.worke
 ended. Loom runs no reader and holds no credential: the worker lists and fetches, and
 uploads each document through the document ops.
 
-**Who is answered.** Both ops authorize by assignment, not by namespace role. The caller
-is a worker subject when its verified token is a service account's own token, carries
-no impersonation and no read narrowing, and belongs to the body's `org`. A claim reads
+**Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
+commit needs the writer role on the source's namespace and then the assignment. The
+caller is a worker subject when its verified token is a service account's own token,
+carries no impersonation and no read narrowing, and belongs to the body's `org`. A claim reads
 only the caller's home namespace, with one bounded statement over the registry on the
 sorting key prefix `(org, namespace)` and one over the sync states of that namespace,
 and keeps the active rows whose `worker_subject` is the caller. A caller that is no
@@ -162,7 +163,10 @@ read scope is refused both ops.
 held for `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` and never renewed. The claim is
 `w1.<row version>.<32 random bytes>`, a bearer secret of that one turn: the lease's
 holder is a digest of it, and Loom stores the claim nowhere. A claim is answered only
-after the lease is taken, so two concurrent claims give one turn. Each commit reads the
+after the lease is taken, so two concurrent claims give one turn. Under the lease the
+claim reads the source's sync state once more and answers from that read: when another
+replica of the worker ended the source's turn meanwhile and the source is no longer due,
+the claim gives the lease back and tries the next source. Each commit reads the
 registry row fresh: any rewrite of the row since the claim (an item change, a pause, a
 removal, a rewrite by an older build) changes its version, which ends the turn and
 releases its lease. A commit also needs the lease row to name the claim's holder and not
@@ -184,7 +188,8 @@ error code.
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
 never ran, when its last listing stopped part-way, when its registration changed since
 its last turn, or when `sync_now` set a request; otherwise one interval after its last
-turn ended. The interval is `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, or
+turn ended. A `failed` source's back-off still holds when its registration changes;
+`sync_now` does not wait for it. The interval is `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, or
 `LOOM_KNOWLEDGE_SOURCE_FULL_SYNC_INTERVAL_SECONDS` for a listed container whose reader
 cannot ask for changes since a time. A turn is `full` when a request asked for it, the
 registration changed, or no full listing completed within the full interval; a full
@@ -215,7 +220,9 @@ The two ops have their own rate classes, apart from the knowledge buckets a read
 draws from: `source.worker.poll` (20 burst, 2 per second per namespace; 200 and 40 per
 org) and `source.worker.write` (40 burst, one per two seconds per namespace; 200 and 20
 per org), so a fleet of agents that each poll one namespace is bounded by the org and
-never by one agent's readers.
+never by one agent's readers. A claim names no namespace, so its handler draws the
+poll's buckets on the caller's home namespace before it reads anything; a commit's are
+drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 

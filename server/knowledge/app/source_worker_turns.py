@@ -7,9 +7,10 @@ longest and takes the source's turn lease, the one a native sync turn of the nam
 hold, for the turn's whole bound; `commit` records progress and, with `done`, the outcome
 that schedules the next turn (`domain.source_worker_schedule`). No document moves here.
 
-Both ops authorize by assignment: the caller is a service account calling as itself whose
+Both ops require the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
-not exist: `none` by claim, CLAIM_LOST by commit.
+not exist: `none` by claim, CLAIM_LOST by commit. A claim needs nothing more; a commit
+names its namespace, so the transport requires the writer role there first.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -31,7 +32,10 @@ from server.auth import agents
 from server.auth.context import current_auth, current_caller
 from server.core import leases
 from server.core.ch import sequential_reads
+from server.core.datetimes import utc_now
 from server.core.errors import ClaimLostError, ValidationError
+from server.core.ratelimit import admit_route
+from server.core.shielded import finish_cleanup
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerAttention,
     KnowledgeSourceWorkerClaimInput,
@@ -52,6 +56,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
+from server.observability.traffic_class import current_traffic_class
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -121,15 +126,45 @@ async def handle_knowledge_source_worker_claim(
     home = agents.home_of(subject) if subject else ""
     if not home:
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
+    # A claim names no namespace, so the transport draws no bucket for it: the poll's
+    # buckets are drawn here, on the caller's home, before the first read.
+    admit_route(
+        "knowledge.source.worker.claim",
+        home,
+        org=input.org,
+        actor=subject,
+        traffic_class=current_traffic_class(),
+    )
     with sequential_reads():  # a registration another replica just wrote is the current one
         rows = await store.assigned_to(
             input.org, home, subject, limit=int(settings.knowledge_sources_max_per_namespace)
         )
         states = await store.read_states(input.org, home, [row.name for row in rows])
-    now = source_ops.now()
+    now = utc_now()
     due: list[_Due] = []
     waiting: list[KnowledgeSourceWorkerAttention] = []
     next_due: datetime | None = None
+
+    def claimable(found: _Due) -> bool:
+        """Whether `found` may start a turn now; one that may not is counted among the
+        sources that wait for a person, or towards the earliest due time."""
+        nonlocal next_due
+        src, config, _items, state = found
+        if schedule.needs_person(state, src.version):
+            waiting.append(
+                KnowledgeSourceWorkerAttention(
+                    namespace=src.namespace, name=src.name, status=state.status, reason=state.reason
+                )
+            )
+            return False
+        at = schedule.due_at(
+            state, version=src.version, interval=source_ops.assigned_interval(config), now=now
+        )
+        if at > now:
+            next_due = at if next_due is None else min(next_due, at)
+            return False
+        return True
+
     for src in rows:
         try:
             config, items = decode_assigned_source(src)
@@ -142,26 +177,34 @@ async def handle_knowledge_source_worker_claim(
         ):
             continue
         detail = domain.json_object((states.get(src.name) or {}).get("detail", ""))
-        state = schedule.turn_state(detail)
-        if schedule.needs_person(state, src.version):
-            waiting.append(
-                KnowledgeSourceWorkerAttention(
-                    namespace=src.namespace, name=src.name, status=state.status, reason=state.reason
-                )
-            )
-            continue
-        at = schedule.due_at(
-            state, version=src.version, interval=source_ops.assigned_interval(config), now=now
-        )
-        if at > now:
-            next_due = at if next_due is None else min(next_due, at)
-            continue
-        due.append(_Due(src, config, items, state))
+        found = _Due(src, config, items, schedule.turn_state(detail))
+        if claimable(found):
+            due.append(found)
     # The turn that ended longest ago first, so a busy source hides no other.
     for found in sorted(due, key=lambda d: d.state.turn_ended_at):
-        claim = await _take(found.src)
-        if claim:
-            return _claimed(found, claim, now)
+        src = found.src
+        claim = await _take(src)
+        if not claim:
+            continue
+        lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
+        # Another replica of the caller may have ended the source's turn between the
+        # read above and the lease: the state read under the lease decides whether a
+        # turn starts, and is the one the answer is built from.
+        try:
+            stored = await source_ops._read_state(src)
+        except BaseException:
+            # Nobody was told this claim: its lease is given back, to the end even when
+            # the request was cancelled.
+            await finish_cleanup(
+                _release(lease_name, _holder(claim)), name="knowledge.source.worker.claim.release"
+            )
+            raise
+        fresh = found._replace(
+            state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
+        )
+        if claimable(fresh):
+            return _claimed(fresh, claim, now)
+        await _release(lease_name, _holder(claim))
     retry = idle
     if next_due is not None:
         retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
@@ -179,17 +222,14 @@ async def _take(src: KnowledgeSource) -> str:
         if await source_ops._retirement_pending(src):
             return ""
     claim = _new_claim(src.version)
-    name = domain.turn_lease_name(src.org, src.namespace, src.name)
-    lease = leases.Lease(
-        name, ttl_s=float(settings.knowledge_source_sync_max_pass_seconds), holder=_holder(claim)
+    # An attempt that failed or was cancelled may have landed: `take` deletes a key
+    # nobody was told of.
+    lease = await leases.take(
+        domain.turn_lease_name(src.org, src.namespace, src.name),
+        ttl_s=float(settings.knowledge_source_sync_max_pass_seconds),
+        holder=_holder(claim),
     )
-    try:
-        won = await lease.attempt()
-    except Exception as e:
-        # A statement that failed may have landed: a key nobody was told of is deleted.
-        await lease.release()
-        raise leases.LeaseUnavailable("the lease store did not answer", operation=name) from e
-    return claim if won else ""
+    return claim if lease is not None else ""
 
 
 def _claimed(found: _Due, claim: str, now: datetime) -> KnowledgeSourceWorkerClaimOutput:
@@ -241,7 +281,8 @@ async def current(
     """Prove `claim` is the current turn of the caller's source, in order: the caller
     rule; the row read fresh still names the caller and has the version inside the
     claim; one read of the lease row shows the claim's digest holds it and the hold has
-    not lapsed. Any failure: CLAIM_LOST, and a version mismatch also releases the lease.
+    not lapsed. Any failure: CLAIM_LOST, and a row that is gone or has another version
+    also releases the lease.
     `ended_ok`: a turn the state records as ended by this claim passes without its
     lease, which its last commit released. The caller holds `sources_lease`, so no
     rewrite of the row lands between this proof and the caller's write."""
@@ -253,10 +294,12 @@ async def current(
     lease_name = domain.turn_lease_name(org, namespace, name)
     with sequential_reads():
         src = await store.get_source(org, namespace, name)
-        if src is None or not domain.is_assigned(src) or src.worker_subject != subject:
-            raise _lost()
-        if src.version != version:
+        if src is None or src.version != version:
+            # The row the claim names is gone or rewritten: its turn ended. The release
+            # is keyed by the claim's digest, so it frees no lease another claim holds.
             await _release(lease_name, holder)
+            raise _lost()
+        if not domain.is_assigned(src) or src.worker_subject != subject:
             raise _lost()
         try:
             config, _items = decode_assigned_source(src)
@@ -308,16 +351,18 @@ async def handle_knowledge_source_worker_commit(
         detail = domain.json_object(turn.stored.get("detail", ""))
         state = schedule.turn_state(detail)
         turn_id = _turn_id(src.version, turn.holder)
+        now = utc_now()
+        interval = source_ops.assigned_interval(turn.config)
         if turn.claimed_at is None:
-            # The turn's last commit landed and this is its retry: the release is too.
+            # The turn's last commit landed and this is its retry: the release is too,
+            # and the answer names the next turn as the first one did.
             await _release(lease_name, turn.holder)
+            answer.next_due_s = _next_due_s(detail, src.version, interval, now)
             return answer
         if state.turn == turn_id and input.seq <= state.turn_seq:
             return answer  # a replay: an older commit moves nothing back
         if state.status == schedule.REVOKED and state.decided_version == src.version:
             raise _lost()  # no commit clears `revoked`: only a new row version does
-        now = source_ops.now()
-        interval = source_ops.assigned_interval(turn.config)
         after = dict(detail)
         if input.done:
             after = schedule.ended(
