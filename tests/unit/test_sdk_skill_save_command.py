@@ -25,6 +25,7 @@ from server.identity.api.models_skills import (
 )
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
+from server.identity.domain import skill_drafts
 from tests.unit import skill_store
 from tests.unit.principals import acting_as, principal
 from tests.unit.skill_store import Skills
@@ -132,6 +133,22 @@ def test_without_apply_the_revision_a_save_would_replace_is_named(
     assert server.ops() == ["skill.check", "skill.list", "skill.get"]
     assert {sent["namespace"] for _, sent in server.calls} == {"team"}
     assert len(server.store.rows) == 1
+
+
+def test_the_plan_finds_the_skill_among_every_skill_a_namespace_may_hold(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The listing keeps each skill whose name or description holds the name, so the
+    skill itself can be the last of them."""
+    for i in range(skill_drafts.SKILLS_MAX - 1):
+        row = {"org": "dev", "namespace": "team", "description": "Read before deploy-notes."}
+        server.store.add(f"a-{i:03}", 1, "save", 1, "a" * 64, **row)
+    assert _save(folder, "--apply") == 0
+    capsys.readouterr()
+    assert _save(folder) == 0
+    out = capsys.readouterr().out
+    assert "next revision: 2\n" in out
+    assert out.endswith("--namespace team --apply --expected-revision 1\n")
 
 
 def test_apply_sends_zero_when_no_revision_is_given_and_prints_the_conflict(
@@ -268,9 +285,10 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
     )
     ((_, sent),) = server.calls
     assert (sent["revision"], sent["history"]) == (1, True)
-    # With no revision named and nothing published, the state and the waiting draft.
+    # With no revision named and nothing published, the state and the open draft.
     assert cli.main(["skill", "show", "team/deploy-notes"]) == 0
     assert capsys.readouterr().out == (
-        "unpublished: no revision is published.\nDraft revision 1 waits: --revision shows it.\n"
+        "unpublished: no revision is published.\n"
+        "Revision 1 is an open draft: --revision shows it.\n"
     )
     assert not {"revision", "history"} & set(server.calls[-1][1])

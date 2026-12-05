@@ -167,7 +167,7 @@ class SkillRow(BaseModel):
     # Whether the skill may appear in a session's listing: false when its frontmatter
     # sets `disable-model-invocation`.
     listed: bool = True
-    # The latest revision when no decision names it; None when no draft waits.
+    # The latest revision when no decision names it; None when the skill has no open draft.
     open_draft: SkillOpenDraft | None = None
     # When the last act on the skill was recorded; None for a built-in.
     updated_at: datetime | None = None
@@ -304,7 +304,7 @@ class SkillGetOutput(BaseModel):
     # Everyone who saved part of the answered revision's unpublished text: each saver's
     # subject and the principal that created its token.
     contributors: list[str] = Field(default_factory=list)
-    # The latest revision when no decision names it; None when no draft waits.
+    # The latest revision when no decision names it; None when the skill has no open draft.
     open_draft: SkillOpenDraft | None = None
     # The operations and MCP tools the answered revision named when it was saved,
     # against this build's registry.

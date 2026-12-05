@@ -150,7 +150,7 @@ def add_parser(sub: Any) -> None:
         help="keep the skills in this state (default: published)",
     )
     listing.add_argument(
-        "--open-drafts", action="store_true", help="keep only the skills a draft waits on"
+        "--open-drafts", action="store_true", help="keep only the skills with an open draft"
     )
     _caller_flags(listing)
     show = _action(actions, "show", "print one skill: its notice, SKILL.md and files", _SHOW_HELP)
@@ -268,8 +268,8 @@ def render_list(answer: dict[str, Any]) -> str:
         # A server that holds no drafts answers no state.
         if skill.get("kind") == "team" and skill.get("state"):
             draft = skill.get("open_draft") or {}
-            waits = f", draft revision {draft.get('revision')}" if draft else ""
-            line += f"  [{skill.get('state')}{waits}]"
+            open_draft = f", draft revision {draft.get('revision')}" if draft else ""
+            line += f"  [{skill.get('state')}{open_draft}]"
         lines.append(line)
     total = answer.get("total", 0)
     lines.append(f"{total} skills" if len(skills) == total else f"{len(skills)} of {total} skills")
@@ -296,14 +296,14 @@ def render_show(answer: dict[str, Any]) -> str:
     """One skill as text: the notice, `SKILL.md`, then each file's path, size and digest,
     and its text where the answer carries it. The text of a revision that is not
     published follows a line that says so; a skill with nothing published and no
-    revision named prints its state and the draft that waits."""
+    revision named prints its state and its open draft."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))
         if draft:
             parts.append(
-                _shown(f"Draft revision {draft.get('revision')} waits: --revision shows it.")
+                _shown(f"Revision {draft.get('revision')} is an open draft: --revision shows it.")
             )
     if answer.get("content"):
         parts += ["", _text(answer.get("content"))]
@@ -435,7 +435,16 @@ def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[s
     """The skill's latest revision as the server answers it to this caller: its number,
     state, author and when it was saved. An empty mapping when the namespace holds no
     such skill; None when the server does not serve a read."""
-    listing = {"namespace_scope": "this", "kind": "team", "state": "all", "query": name}
+    # One page holds every skill of a namespace: the query keeps each skill whose name
+    # or description holds `name`, and 200 is the op's largest page and the most skills
+    # a namespace holds.
+    listing = {
+        "namespace_scope": "this",
+        "kind": "team",
+        "state": "all",
+        "query": name,
+        "limit": 200,
+    }
     listed, _ = _ask(args, server, LIST_OP, listing, args.namespace)
     if listed is None:
         return None

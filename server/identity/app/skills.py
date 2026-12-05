@@ -274,8 +274,8 @@ TEAM: Literal["team"] = "team"
 
 
 class _Team(NamedTuple):
-    """The team rows a listing may answer: the rows in their order, the namespaces
-    that order follows, and the namespaces the fan-out's cap left unread."""
+    """The team rows a listing may answer: the rows, the namespaces their order
+    follows, and the namespaces the fan-out's cap left unread."""
 
     rows: list[SkillRow]
     order: list[str]
@@ -340,10 +340,8 @@ async def _team_rows(input: SkillListInput) -> _Team:
     order = await _writable(input.org, split.read)
     with own_write_reads():  # a writer lists right after a save, on any replica
         acts = await repo.namespace_acts(input.org, order)
-    place = {namespace: at for at, namespace in enumerate(order)}
     found = [_team_row(ns, name, rows) for (ns, name), rows in by_skill(acts).items()]
-    rows = sorted((r for r in found if r), key=lambda r: (place[r.namespace], r.name))
-    return _Team(rows, order, split.skipped)
+    return _Team([r for r in found if r], order, split.skipped)
 
 
 async def handle_skill_list(input: SkillListInput) -> SkillListOutput:

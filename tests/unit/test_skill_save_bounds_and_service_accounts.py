@@ -1,10 +1,11 @@
 """skill.save refuses what a namespace's bounds do not hold.
 
 A namespace holds at most 200 skills, a skill at most 500 saved revisions, and a
-namespace at most 20 drafts saved by service accounts that wait for review; a service
-account never replaces a person's waiting draft. Each refusal names its bound and
-writes nothing. These tests fail when the 201st skill, the 501st revision, a service
-account's save over a person's open draft, or its 21st open draft is written.
+namespace at most 20 open drafts saved by service accounts; a service account never
+replaces an open draft a person saved. Each refusal names its bound and writes nothing.
+A service-account refusal calls the draft open, never waiting: nothing reviews a draft.
+These tests fail when the 201st skill, the 501st revision, a service account's save
+over a person's open draft, or its 21st open draft is written.
 """
 
 from __future__ import annotations
@@ -71,7 +72,7 @@ async def test_a_service_account_does_not_replace_a_persons_open_draft(store: Sk
     with acting_as(ALICE):
         await handle_skill_save(save_input(folder(body="Alice's draft.")))
     message = await _refused(store, ROBOT, "person_draft_open", expected=1)
-    assert "a person's draft" in message
+    assert "a person saved the open draft" in message and "wait" not in message
     # A person replaces it, and a service account replaces its own draft.
     with acting_as(ALICE):
         assert (await handle_skill_save(save_input(folder(body="Again."), 1))).written
@@ -82,7 +83,7 @@ async def test_a_service_account_does_not_replace_a_persons_open_draft(store: Sk
 
 
 async def test_a_service_account_saves_over_a_persons_decided_revision(store: Skills) -> None:
-    """Only a draft that waits is protected: a rejected revision is no open draft."""
+    """Only an open draft is protected: a rejected revision is not one."""
     with acting_as(ALICE):
         first = await handle_skill_save(save_input(folder()))
     store.add("deploy-notes", 2, "reject", 1, first.content_sha256)
@@ -95,7 +96,7 @@ async def test_the_21st_open_draft_of_service_accounts_is_refused(store: Skills)
     for i in range(skill_drafts.SERVICE_DRAFTS_MAX):
         store.add(f"skill-{i}", 1, "save", 1, SHA, actor="process:sa:robot")
     message = await _refused(store, ROBOT, "service_drafts_max")
-    assert "20 drafts saved by service accounts" in message
+    assert "20 open drafts saved by service accounts" in message and "wait" not in message
     # A person's save is not bound by it.
     with acting_as(ALICE):
         assert (await handle_skill_save(save_input(folder()))).written
@@ -106,7 +107,7 @@ async def test_a_decided_or_a_persons_draft_does_not_count_as_a_service_draft(
 ) -> None:
     for i in range(skill_drafts.SERVICE_DRAFTS_MAX):
         store.add(f"skill-{i}", 1, "save", 1, SHA, actor="process:sa:robot")
-    # One of the twenty is rejected, so nineteen wait.
+    # One of the twenty is rejected, so nineteen are open.
     store.add("skill-0", 2, "reject", 1, SHA)
     store.add("by-a-person", 1, "save", 1, SHA, actor="human:alice@example.com")
     with acting_as(ROBOT):

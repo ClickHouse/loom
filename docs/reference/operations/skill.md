@@ -70,7 +70,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `unserved_files` | `list[SkillFileEntry]` | The other files of a revision that is not published, as `files` lists them. |
 | `author` | `str` | The actor that saved the answered revision; empty when sign-in is off. |
 | `contributors` | `list[str]` | Everyone who saved part of the answered revision's unpublished text: each saver's subject and the principal that created its token. |
-| `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when no draft waits. |
+| `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
 | `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first. |
 

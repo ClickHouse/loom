@@ -47,16 +47,15 @@ def page[T](
     *,
     cursor: str,
     limit: int,
-    order: Callable[[Key], Any] | None = None,
+    order: Callable[[Key], Any],
 ) -> tuple[list[T], str]:
     """The `limit` rows after `cursor`, and the cursor of the page after them: empty
     when no row follows. The rows are answered by `order` of their keys, which gives
-    every key, a cursor's included, one place; by the keys themselves when it is None."""
-    place = order or (lambda k: k)
-    ordered = sorted(rows, key=lambda row: place(key(row)))
+    every key, a cursor's included, one place."""
+    ordered = sorted(rows, key=lambda row: order(key(row)))
     if cursor:
-        after = place(decode_cursor(cursor))
-        ordered = [row for row in ordered if place(key(row)) > after]
+        after = order(decode_cursor(cursor))
+        ordered = [row for row in ordered if order(key(row)) > after]
     answered = ordered[:limit]
     more = len(ordered) > limit
     return answered, encode_cursor(key(answered[-1])) if more else ""

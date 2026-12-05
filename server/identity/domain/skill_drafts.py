@@ -80,8 +80,8 @@ def bound_refusal(
         if saved_by_person(state.revisions[state.open_draft].row):
             return Refusal(
                 "person_draft_open",
-                "a person's draft of this skill waits for review; a service account "
-                "does not replace it",
+                "a person saved the open draft of this skill; a service account does "
+                "not replace it",
             )
     drafts = sum(
         1
@@ -91,8 +91,8 @@ def bound_refusal(
     if drafts >= SERVICE_DRAFTS_MAX:
         return Refusal(
             "service_drafts_max",
-            f"the namespace holds {SERVICE_DRAFTS_MAX} drafts saved by service accounts "
-            "that wait for review, the most it may",
+            f"the namespace holds {SERVICE_DRAFTS_MAX} open drafts saved by service "
+            "accounts, the most it may",
         )
     return None
 
