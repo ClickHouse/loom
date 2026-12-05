@@ -636,9 +636,11 @@ the public fallback. No reranking provider receives the provisional pools.
   source's status, a worker's pass notes, logs, spans and metrics, the extractor
   service's logs and traces) carries codes only (exceptions 3 and 4 apart).
   Worker pass summaries exclude mirrored turns' completed-source counts, document
-  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED`, for
-  every cause; returned turn details remain private. Mirrored per-file failures emit
-  no log record, since the number of records would disclose a document figure.
+  figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
+  counts as failed in the pass's per-org tally of turns, for every cause, a refused
+  credential included; returned turn details remain private. `ops.incidents`'
+  `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
+  since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
   listing files; retirement enters it before reading its queue. That scope suppresses
   client and provider instrumentation, database

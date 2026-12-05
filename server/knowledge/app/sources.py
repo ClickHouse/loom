@@ -107,13 +107,13 @@ def _now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
-def credential_of(src: KnowledgeSource) -> str:
+def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
     """The source's credential, '' when it no longer opens."""
     if src.credential_mode != "shared":
         return ""  # A connected source never falls back to an ingestion credential.
     if src.secret_enc:
-        return unseal(_SECRET_PURPOSE, src.secret_enc)
-    return unseal(_CREDENTIAL_PURPOSE, src.credential_enc)
+        return unseal(_SECRET_PURPOSE, src.secret_enc, warn=warn)
+    return unseal(_CREDENTIAL_PURPOSE, src.credential_enc, warn=warn)
 
 
 async def credential_for(src: KnowledgeSource, *, deadline: float) -> Credential:
@@ -521,6 +521,16 @@ async def handle_knowledge_source_list(
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=bool(settings.knowledge_source_self_service_enabled),
     )
+
+
+async def failing_sources(
+    org: str, *, sample: int, scope: str, scope_params: dict[str, Any]
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources that every reader of their namespace sees ended their
+    last sync turn failing, and `sample` of them ({namespace, name, status}), the latest
+    failure first. A mirrored source is not counted. The caller decides who may read
+    them: they span every namespace of the org."""
+    return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
 
 
 async def handle_knowledge_source_inspect(
@@ -1445,6 +1455,7 @@ def source_rotate_audit_subject(input: KnowledgeSourceRotateInput, response: Any
 __all__ = [
     "credential_of",
     "deactivate_namespace_sources",
+    "failing_sources",
     "retire_sources_of",
     "request_full_sync",
     "sources_lease",

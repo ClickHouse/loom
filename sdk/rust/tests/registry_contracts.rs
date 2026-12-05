@@ -6948,6 +6948,14 @@ fn ops_incidents() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.incidents:incidents"
     );
+    assert_eq!(
+        encoded["sources"],
+        serde_json::from_str::<serde_json::Value>(
+            "{\"failing\":0,\"sample\":[],\"read\":\"unread\"}"
+        )
+        .unwrap(),
+        "ops.incidents:sources"
+    );
 }
 #[test]
 fn ops_projection_failures_list() {
@@ -13297,5 +13305,30 @@ fn ui_vitals() {
         encoded["route"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "ui.vitals:route"
+    );
+}
+#[test]
+fn curator_status() {
+    let value: clickhouse_loom::CuratorStatusInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CuratorStatusOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:proposals"
+    );
+    assert_eq!(
+        encoded["flagged"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:flagged"
+    );
+    assert_eq!(
+        encoded["stale"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "curator.status:stale"
     );
 }

@@ -2822,7 +2822,8 @@ def test_a_failed_read_of_a_source_s_documents_is_that_source_s_error(
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": failures.append(what))
     result = asyncio.run(source_sync.run_sync())
     assert result.errors == [f"{ORG}/{NS}/decks: extraction ConnectionError"]
-    assert result.failed == 1 and failures == [f"{ORG}/{NS}/decks"]
+    # One source of two: its own failure, in the leg's tally, and no failure of the pass.
+    assert result.failed == 1 and failures == []
     # The leg goes on: the other source's document is mined.
     assert [uri for uri, _, _ in world.mined] == [DOC2]
 
@@ -3437,7 +3438,13 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     run = source_sync.Pass(source_sync._budget(), left=5)
     turn = asyncio.run(source_sync._sync_turn(src, world.states[src.name], run, result))
     assert turn is not None and turn.status == status and not turn.complete
-    assert result.failed == len(result.errors) == len(failures) == expected_failures
+    assert result.failed == len(result.errors) == expected_failures
+    # A refused credential is its org's to rotate: it is left out of the tally.
+    if status == "credential_invalid":
+        assert (result.turns.ran, result.refused_orgs) == ({}, {ORG})
+    else:
+        assert (result.turns.ran, result.turns.failed[ORG]) == ({ORG: 1}, expected_failures)
+    assert failures == []  # the pass notes its tally, not the turn
     assert (result.changed, result.removed, result.unconverted, result.skipped) == (0, 0, 0, 0)
     assert world.states[src.name]["state_value"] == "old-stamp"
     detail = _detail(world, src.name)
