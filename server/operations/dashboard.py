@@ -284,6 +284,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
         "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
+        "skill.get": "Experimental skills library; the dashboard has no Skills page yet",
+        "skill.list": "Experimental skills library; the dashboard has no Skills page yet",
         **dict.fromkeys(
             ("memory.copy_rule.set", "memory.copy_rule.list", "memory.copy_rule.delete"),
             "copy rules are kept through the API, an SDK or the CLI; the dashboard has no "
