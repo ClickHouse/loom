@@ -10,6 +10,15 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesListOutput,
     KnowledgeSuitesPublishInput,
     KnowledgeSuitesPublishOutput,
+    KnowledgeSuitesResultsInput,
+    KnowledgeSuitesResultsOutput,
+    KnowledgeSuitesSubmitResultsInput,
+    KnowledgeSuitesSubmitResultsOutput,
+)
+from server.knowledge.app.suite_results import (
+    handle_knowledge_suites_results,
+    handle_knowledge_suites_submit_results,
+    submit_audit_subject,
 )
 from server.knowledge.app.suites import (
     handle_knowledge_suites_get,
@@ -54,4 +63,35 @@ knowledge_suites_list = Operation(
     required_role=Role.ADMIN,
 )
 
-OPERATIONS = [knowledge_suites_publish, knowledge_suites_get, knowledge_suites_list]
+# Admin on both: a result names the suite's case ids, and a result set a writer could
+# record would let the agent under test state its own outcome.
+knowledge_suites_submit_results = Operation(
+    name="knowledge.suites.submit_results",
+    maturity="experimental",
+    input_model=KnowledgeSuitesSubmitResultsInput,
+    output_model=KnowledgeSuitesSubmitResultsOutput,
+    handler=handle_knowledge_suites_submit_results,
+    # Each call stores one set; a retry under one `Idempotency-Key` replays the answer.
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=submit_audit_subject,
+)
+
+knowledge_suites_results = Operation(
+    name="knowledge.suites.results",
+    maturity="experimental",
+    input_model=KnowledgeSuitesResultsInput,
+    output_model=KnowledgeSuitesResultsOutput,
+    handler=handle_knowledge_suites_results,
+    idempotent=True,
+    required_role=Role.ADMIN,
+)
+
+OPERATIONS = [
+    knowledge_suites_publish,
+    knowledge_suites_get,
+    knowledge_suites_list,
+    knowledge_suites_submit_results,
+    knowledge_suites_results,
+]

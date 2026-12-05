@@ -434,6 +434,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # A namespace's regression suites: cases its administrators wrote, which quote the
     # expected answers. No user axis: a user's erasure does not reach a case.
     Substrate("loom.knowledge_suites", "1", None, "knowledge_suites.delete", None),
+    # The results a runner recorded for a suite's cases: no case text, but `config`
+    # values are free text the runner wrote. No user axis.
+    Substrate("loom.knowledge_suite_results", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),

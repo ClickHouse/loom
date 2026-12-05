@@ -3,7 +3,9 @@
 A regression suite is a record of one namespace: a name, the memory keys and key prefixes
 it covers, and a set of cases that a change to those keys must not break. Each publish
 writes one frozen revision. Loom stores suites and serves them to the namespace's
-administrators; the job that runs the cases and grades the answers is outside Loom.
+administrators; the job that runs the cases and grades the answers is outside Loom. The
+job records how each case went for one content of a covered key, and Loom derives the
+state of that content from what was recorded.
 [Regression suites](../features/regression-suites.md) in the features section is the
 maintainer's guide.
 
@@ -12,6 +14,8 @@ flowchart LR
     F["suite file"] -->|"knowledge.suites.publish<br/>(admin)"| T["loom.knowledge_suites<br/>one row per revision"]
     T -->|"knowledge.suites.get<br/>(admin)"| J["evaluation job"]
     T -->|"knowledge.suites.list<br/>(admin)"| L["names, coverage, counts"]
+    J -->|"knowledge.suites.submit_results<br/>(admin)"| R["loom.knowledge_suite_results<br/>one row per result set"]
+    R -->|"knowledge.suites.results<br/>(admin)"| V["state and comparison"]
 ```
 
 A suite is a record about memory, not a memory: it changes no served fact and takes no
@@ -117,12 +121,89 @@ counts by kind, who published and when.
 Both run inside `own_write_reads()`, so a read that follows a publish on another replica
 sees the publish.
 
+## Results
+
+A result set records, for one memory key a suite covers and one exact content of it
+(`content_sha256`), how every case of one suite revision went with that content as the
+candidate and, when the runner sent it, on the published state in the same run
+(`baseline`). A result set is evidence about a proposal. It changes no fact and takes
+no part in belief revision, a pass grants nothing, and no decision reads it.
+
+`loom.knowledge_suite_results` is a plain `MergeTree` ordered by
+`(org, namespace, memory_key, suite, recorded_at)`, insert only, with no partition and
+no TTL, at `index_granularity = 256`.
+
+| Column                              | Holds                                                                                                                                                                  |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `namespace`, `suite`         | The suite.                                                                                                                                                             |
+| `memory_key`, `content_sha256`      | What was run: the key, and the hash of the candidate content.                                                                                                          |
+| `suite_revision`                    | The revision whose cases were run.                                                                                                                                     |
+| `case_ids`, `candidate`, `baseline` | Parallel arrays in case id order: each case's outcome with the candidate (`pass`, `fail`, `unavailable`) and on the published state (the same, or `''` when not sent). |
+| `config`                            | What the runner said produced the outcomes; `model` is always present.                                                                                                 |
+| `runner`, `recorded_at`             | The actor of the token (`writer_actor`), and the serving replica's clock.                                                                                              |
+
+The table holds no case text. A set has no agent, user or session axis: like the suite,
+it is a record of the namespace.
+
+### Recording a set
+
+`knowledge.suites.submit_results`, in order:
+
+1. Checks without a read (`server/knowledge/domain/suite_state.py`): each case named
+   once, and a `config` with a non-empty `model` and pairs in shape.
+2. The fleet gate: 503 unless every live replica can erase a result set
+   ([rolling upgrades](#rolling-upgrades)).
+3. One read of the suite's current revision: what it covers and its case ids, no case
+   text. It runs inside `own_write_reads()`.
+4. The refusals: 404 when the suite has no revision, 409 when `revision` is not the
+   current one, 422 when the suite does not cover the key or the outcomes do not name
+   every case of the revision exactly once.
+5. One insert. The answer is the state and counts of the set as sent.
+
+The submit reads no memory row, so a set for a hash that no proposal holds is stored. A
+set is complete by construction: a case that could not run is sent as `unavailable`,
+and a revision is frozen, so a stored set names every case of its revision. That is why
+the state needs only counts. No claim is taken: a publish that lands between the read
+and the insert leaves a set for the revision before it, which reads `outdated`.
+
+### The state
+
+The state is derived on every read by one pure function and is never stored. For a key
+covered by suite S at current revision N and a content hash H, with C the newest set
+for `(key, S, H, N)`:
+
+| State       | When                                                                                 | Counts served  |
+| ----------- | ------------------------------------------------------------------------------------ | -------------- |
+| `satisfied` | C exists, no case failed and none was unavailable                                    | of C           |
+| `failed`    | C exists and a case failed                                                           | of C           |
+| `missing`   | C exists with no failed case and an unavailable one, or no set names the key under S | of C, or zeros |
+| `outdated`  | No C, and a set names the key under S with another hash or another revision          | zeros          |
+
+No evidence is no verdict: an unavailable case and an absent set read `missing`, never
+`satisfied`.
+
+`knowledge.suites.results` reads the namespace's suite heads (coverage and case ids),
+then one aggregate over the sets of the key under S, grouped by content hash and
+revision (`server/knowledge/store/suite_results.py`). The group of `(H, N)` is ordered
+first and the read takes two rows, so it learns C and whether any other group exists
+without reading every group. Inside a group the deciding set is
+`argMax(columns, (recorded_at, has a failed case, has an unavailable case))`: the
+newest set, and of sets with one `recorded_at` the worse one. `recorded_at` is the
+serving replica's clock, and the skew between replicas is below the length of a run.
+`earlier` is the group's size less one, and `earlier_failed` its sets with a failed
+case, less the deciding set when it has one.
+
+Each case of C carries a `change`, derived inside the set: `fixed` (baseline `fail`,
+candidate `pass`), `regressed` (the reverse), `same`, `unavailable` (either side, so an
+outage is never a fix or a regression) and `no_baseline`. Loom computes no rate,
+threshold or statistic; the runner states its trial rule in `config`.
+
 ## Who reads a suite
 
 A case states the answer an agent is expected to give, so the agents under test must not
-read it:
+read it, and must not record or read how they did on it:
 
-- The three ops need `admin` on the namespace.
+- The five ops need `admin` on the namespace.
 - A token narrowed below the namespace (to a user or a session) is refused at the gate:
   a suite row carries no user to filter by.
 - The ops are hidden from MCP, under every toolset.
@@ -137,13 +218,17 @@ read it:
   the deployment's signing secret because the audit log is read by every reader of the
   namespace and outlives the suite: a plain hash would let a reader confirm a guessed
   case.
+- The audit row of a submit holds the suite's name, the revision, the memory key, the
+  content hash, the number of cases by outcome and the names of the `config` pairs. It
+  holds no case id and no `config` value.
 
 ## Erasure
 
-The table is in the erasure census at namespace scope. A namespace erasure deletes the
-namespace's rows in the `knowledge_suites.delete` step, a mutation. A user's erasure has
-no step for the table: a case belongs to the namespace and names no user. Nothing short
-of erasing the namespace removes a revision.
+Both tables are in the erasure census at namespace scope. A namespace erasure deletes
+the namespace's rows of both in the `knowledge_suites.delete` step, one mutation a
+table. A user's erasure has no step for either table: a case and a result set belong to
+the namespace and name no user. Nothing short of erasing the namespace removes a
+revision or a result set.
 
 ## Rolling upgrades
 
@@ -156,6 +241,12 @@ again once the newer build serves
 ([rule 86](rolling-upgrades.md#the-rules), the
 [rollback note](../operations/upgrades.md#rollback)).
 
+The results table follows the same rule one migration later. A build without it serves
+neither results op, and its `knowledge_suites.delete` step deletes the suites and
+leaves the result sets. `knowledge.suites.submit_results` therefore answers 503
+`OVERLOADED` until every live replica runs the migration that adds the results table;
+`knowledge.suites.results` is not held ([rule 87](rolling-upgrades.md#the-rules)).
+
 ## Limits
 
 | Limit                                 | Value |
@@ -166,6 +257,8 @@ again once the newer build serves
 | Key prefixes in a revision            | 50    |
 | Origin entries in a case              | 8     |
 | Origin namespaces named in a revision | 16    |
+| Outcomes in a result set              | 200   |
+| Pairs in a result set's `config`      | 16    |
 
 The limits are fixed, not settings: they bound the size of one row and of the coverage
 read a publish makes under its claim.

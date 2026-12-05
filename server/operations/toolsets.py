@@ -125,6 +125,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "knowledge.suites.publish",
         "knowledge.suites.get",
         "knowledge.suites.list",
+        # Nor does it record how it did on them, or read which cases it failed.
+        "knowledge.suites.submit_results",
+        "knowledge.suites.results",
     }
 )
 

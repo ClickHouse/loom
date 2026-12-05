@@ -1259,6 +1259,16 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
 
 
+async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads behind a suite's results: the heads with their case ids (every suite,
+    one suite) and the sets of one memory key under its suite."""
+    from server.knowledge.store import suite_results, suites
+
+    await suites.heads_with_ids(ORG, NS, ch=ch)
+    await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
+    await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+
+
 def cases() -> list[Case]:
     out = [
         Case(
@@ -1461,6 +1471,7 @@ def cases() -> list[Case]:
         ),
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
+        Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

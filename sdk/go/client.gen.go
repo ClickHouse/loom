@@ -1598,6 +1598,18 @@ type KnowledgeSuitesPublishInput = wire.KnowledgeSuitesPublishInput
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
 type KnowledgeSuitesPublishOutput = wire.KnowledgeSuitesPublishOutput
 
+// KnowledgeSuitesResultsInput is the request to knowledge.suites.results.
+type KnowledgeSuitesResultsInput = wire.KnowledgeSuitesResultsInput
+
+// KnowledgeSuitesResultsOutput is the response from knowledge.suites.results.
+type KnowledgeSuitesResultsOutput = wire.KnowledgeSuitesResultsOutput
+
+// KnowledgeSuitesSubmitResultsInput is the request to knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsInput = wire.KnowledgeSuitesSubmitResultsInput
+
+// KnowledgeSuitesSubmitResultsOutput is the response from knowledge.suites.submit_results.
+type KnowledgeSuitesSubmitResultsOutput = wire.KnowledgeSuitesSubmitResultsOutput
+
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
 type KnowledgeSynthesizeInput = wire.KnowledgeSynthesizeInput
 
@@ -3088,6 +3100,12 @@ type StackEntry = wire.StackEntry
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
+
+// SuiteCaseOutcome is a model used by Loom operations.
+type SuiteCaseOutcome = wire.SuiteCaseOutcome
+
+// SuiteCaseResult is a model used by Loom operations.
+type SuiteCaseResult = wire.SuiteCaseResult
 
 // SuiteHead is a model used by Loom operations.
 type SuiteHead = wire.SuiteHead
@@ -6286,6 +6304,28 @@ func (s KnowledgeService) SuitesPublish(ctx context.Context, in KnowledgeSuitesP
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSuitesPublishOutput](s.client, ctx, "knowledge.suites.publish", in)
+}
+
+// SuitesResults calls knowledge.suites.results.
+func (s KnowledgeService) SuitesResults(ctx context.Context, in KnowledgeSuitesResultsInput) (*KnowledgeSuitesResultsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesResultsOutput](s.client, ctx, "knowledge.suites.results", in)
+}
+
+// SuitesSubmitResults calls knowledge.suites.submit_results.
+func (s KnowledgeService) SuitesSubmitResults(ctx context.Context, in KnowledgeSuitesSubmitResultsInput) (*KnowledgeSuitesSubmitResultsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesSubmitResultsOutput](s.client, ctx, "knowledge.suites.submit_results", in)
 }
 
 // Synthesize calls knowledge.synthesize.
