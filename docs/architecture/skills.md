@@ -91,12 +91,12 @@ Allowed keys and their values:
 | `description`                                | Required. A string, not empty, at most 1,024 characters | Yes                     |
 | `license`                                    | A string                                                | Yes                     |
 | `compatibility`                              | A string of at most 500 characters                      | Yes                     |
-| `metadata`                                   | A map of string to string                               | Yes                     |
+| `metadata`                                   | A map of string to a string, a number or a boolean      | Yes                     |
 | `when_to_use`, `argument-hint`               | A string                                                | No                      |
 | `arguments`, `paths`                         | A string or a list of strings                           | No                      |
 | `disable-model-invocation`, `user-invocable` | Written `true` or `false`                               | No                      |
 
-A value is judged as YAML types it. `metadata: {internal: true}` holds a boolean and `version: 1.10` a number, and two YAML versions type such values differently, so the refusal says to quote them. The two flag keys are judged as written, because YAML also reads `yes`, `on` and `True` as a boolean and another reader of the same file does not.
+A value is judged as YAML types it: `license: 2` holds a number, and the refusal says to quote it. A `metadata` value is a string, a number or a boolean, accepted as written with no finding. The open format says string to string; the hosts that load a skill read `metadata: {internal: true}` as a boolean and `version: 1.10` as a number, so a rule that took strings only would refuse packages they accept. A null, a list, a map and a date written without quotes are refused under `metadata`. The two flag keys are judged as written, because YAML also reads `yes`, `on` and `True` as a boolean and another reader of the same file does not.
 
 The keys refused by name configure the host that runs the skill: its tools, hooks, shell and model. A package in a shared library carries none of a host's permissions. `allowed-tools` is a key of the open format; refusing it is Loom's rule.
 

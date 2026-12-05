@@ -4157,6 +4157,21 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:access_rule"
     );
+    assert_eq!(
+        encoded["worker_subject"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:worker_subject"
+    );
+    assert_eq!(
+        encoded["reader"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:reader"
+    );
+    assert_eq!(
+        encoded["managed_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:managed_by"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -4389,6 +4404,26 @@ fn knowledge_source_sync_now() {
         encoded["enabled"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.sync_now:enabled"
+    );
+}
+#[test]
+fn knowledge_source_worker_assign() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerAssignInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"worker_subject\":\"sample\",\"reader\":\"sample\",\"ref\":\"sample\",\"generation\":1,\"profile_digest\":\"sample\",\"selection\":\"sample\",\"items\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerAssignOutput =
+        serde_json::from_str("{\"name\":\"sample\",\"source_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["created"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.worker_assign:created"
+    );
+    assert_eq!(
+        encoded["changed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.worker_assign:changed"
     );
 }
 #[test]
