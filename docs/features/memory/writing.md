@@ -415,6 +415,16 @@ proposed again.
 A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
+An administrator can also tick rows and decide them in one call. **Reject…** takes any
+number of the listed rows: its plan shows each row's key, proposer and preview, takes one
+optional reason for all of them, and sends the hashes the list served. **Accept…** takes
+at most 20: its plan reads each text whole, shows it with format and bidirectional
+control characters drawn as code points, says which proposals land in Conflicts, leaves
+out a text it could not read, and sends the hash of each read. A `high` row and a key
+that more than one listed proposal holds have no checkbox and are decided from their own
+review. The result counts the proposals decided and gives one line for each one left
+pending, worded from its `code`, or with its `reason` sentence when the dashboard does
+not know the code or the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
 
@@ -423,12 +433,12 @@ Learnings have a review of their own:
 A decision is three calls: list the proposals, read each chosen text whole, decide with
 the hashes of those reads. Every surface reaches the same three operations.
 
-| Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           |
-| -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- |
-| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       |
-| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       |
-| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` |
-| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  |
+| Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           | Dashboard                                        |
+| -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- | ------------------------------------------------ |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
+| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
 
 An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
 read the whole text. A rejection sends that hash or the one `memory.proposals` listed

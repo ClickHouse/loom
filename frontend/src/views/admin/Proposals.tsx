@@ -1,15 +1,25 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { decideProposals, getMemoryById, listProposals, type MemoryProposal, type MemoryById } from "../../api";
+import {
+  decideProposals,
+  getMemoryById,
+  listProposals,
+  type MemoryProposal,
+  type MemoryById,
+  type ProposalDecision,
+  type Scope,
+} from "../../api";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useRowNav } from "../../lib/useRowNav";
+import { useRowSelection } from "../../lib/useRowSelection";
 import { actorKind, actorName } from "../../lib/tasks";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
@@ -17,6 +27,7 @@ import { Alert } from "../../components/ui/Alert";
 import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
+import { ListToolbar } from "../../components/ui/ListToolbar";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -29,25 +40,68 @@ const HEADERS = [
   { label: "Graded runs", width: "200px" },
   { label: "Written", width: "110px" },
 ];
+// For a caller who can decide: the rows lead with their checkbox.
+const SELECT_HEADERS = [{ label: <span className="sr-only">Select</span>, width: "40px" }, ...HEADERS];
 
 const SHARED_KEY =
   "More than one proposal holds this key; a decision names only the key, so it cannot choose between them.";
+// The list serves neither the text nor the hash of a sensitive row.
+const SENSITIVE_ALONE = "Sensitive proposals are decided one at a time.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
 
+/** The most proposals one acceptance takes: each is read and shown whole before it is sent. */
+const ACCEPT_MAX = 20;
+const ACCEPT_OVER = `Accept at most ${ACCEPT_MAX} proposals at a time: each is shown in full.`;
+
 const ADVICE_TEXT = { accept: "Ready to accept", reject: "Suggest rejecting" } as const;
 
-/** The proposal under review, the complete row once it is read, and why it cannot be shown. */
-interface Review {
-  proposal: MemoryProposal;
+/** The complete row of a proposal once it is read, and why it cannot be shown. */
+interface Read {
   row?: MemoryById;
   error?: string;
 }
 
+/** The proposal under review and its read. */
+interface Review extends Read {
+  proposal: MemoryProposal;
+}
+
+/** A decision on the selected rows, as the list held them when its plan opened. */
+interface Batch {
+  decision: "accept" | "reject";
+  proposals: MemoryProposal[];
+}
+
+/** The read behind a review and behind each text of an acceptance: the complete row of
+ *  `proposal`, whose hash goes with the decision on the text it served. */
+async function readProposal(scope: Scope, proposal: MemoryProposal): Promise<Read> {
+  try {
+    const row = await getMemoryById(scope.org, proposal.memory_id);
+    const gone =
+      !row.found || row.namespace !== scope.namespace || row.memory_key !== proposal.memory_key || !row.content_sha256;
+    return { row, error: gone ? "This proposal is no longer available. Refresh the list." : undefined };
+  } catch {
+    return { error: "Could not read the full proposal. Close and try again." };
+  }
+}
+
+/** Why a row is decided from its own review and takes no checkbox; null where it takes one.
+ *  `perKey` counts the listed proposals of each key. */
+function aloneReason(proposal: MemoryProposal, perKey: Map<string, number>): string | null {
+  if (proposal.sensitivity === "high") return SENSITIVE_ALONE;
+  return (perKey.get(proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
+}
+
+/** "1 proposal", "37 proposals". */
+const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
+
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
- *  it to retire it. The address names the proposal under review (`?key=`). */
+ *  it to retire it. The address names the proposal under review (`?key=`). A caller who can
+ *  decide ticks rows and rejects or accepts them in one batch, from a plan that shows what
+ *  is sent. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
@@ -86,30 +140,8 @@ export function ProposalsPanel() {
     setReason("");
     setReview({ proposal });
     setViewParam("key", proposal.memory_key);
-    try {
-      const row = await getMemoryById(identity.org, proposal.memory_id);
-      setReview((current) =>
-        current?.proposal === proposal
-          ? {
-              proposal,
-              row,
-              error:
-                !row.found ||
-                row.namespace !== identity.namespace ||
-                row.memory_key !== proposal.memory_key ||
-                !row.content_sha256
-                  ? "This proposal is no longer available. Refresh the list."
-                  : undefined,
-            }
-          : current,
-      );
-    } catch {
-      setReview((current) =>
-        current?.proposal === proposal
-          ? { proposal, error: "Could not read the full proposal. Close and try again." }
-          : current,
-      );
-    }
+    const read = await readProposal(scope, proposal);
+    setReview((current) => (current?.proposal === proposal ? { proposal, ...read } : current));
   };
   const closeReview = () => {
     setReview(null);
@@ -184,6 +216,8 @@ export function ProposalsPanel() {
     try {
       const r = await decideProposals(scope, [key], decision, read, reason.trim());
       const result = r.results[0];
+      // A row decided from its review leaves a selection that held it.
+      if (r.decided > 0) selection.drop([review.proposal.memory_id]);
       // The sidebar reads its counts again now, not at its next minute.
       useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
       if (r.decided === 0)
@@ -210,13 +244,43 @@ export function ProposalsPanel() {
   const held = busy || reading;
   // memory.proposal_decide names a proposal by key and decides the newest row of it, so a
   // key more than one proposal holds cannot be decided for one of them.
-  const perKey = new Map<string, number>();
-  for (const p of rows ?? []) perKey.set(p.memory_key, (perKey.get(p.memory_key) ?? 0) + 1);
+  const perKey = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of rows ?? []) counts.set(p.memory_key, (counts.get(p.memory_key) ?? 0) + 1);
+    return counts;
+  }, [rows]);
   const shared = review !== null && (perKey.get(review.proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
   const rejectReason = decideReason ?? shared;
   const unread = !review?.row || !!review.error;
-  // The rows are one tab stop; the review over them owns the keys while it is open.
-  const rowNav = useRowNav({ enabled: review === null && (rows?.length ?? 0) > 0 });
+
+  // A batch names each row by the hash served with it, so it takes the rows the caller can
+  // decide whose text and hash the list serves, one per key. Checkboxes show on the same
+  // condition; the server authorizes the call whatever the page offers.
+  const canDecide = decideReason === null;
+  const batchable = useMemo(
+    () => (canDecide ? (rows ?? []).filter((p) => aloneReason(p, perKey) === null).map((p) => p.memory_id) : []),
+    [rows, perKey, canDecide],
+  );
+  const inBatch = useMemo(() => new Set(batchable), [batchable]);
+  const [batch, setBatch] = useState<Batch | null>(null);
+  // Counts the plans opened: each starts with no reason typed, no text read and no result.
+  const [batchNo, setBatchNo] = useState(0);
+  // Escape clears the selection only while no dialog is over the list.
+  const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
+  const selected = selection.selected;
+  const openBatch = (decision: Batch["decision"]) => {
+    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
+    setBatchNo((n) => n + 1);
+  };
+  const batchAnswered = (decided: string[]) => {
+    // Decided rows leave the selection at once; the rows left pending stay selected.
+    selection.drop(decided);
+    useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
+    setReading(true);
+    setReload((n) => n + 1);
+  };
+  // The rows are one tab stop; the dialog over them owns the keys while it is open.
+  const rowNav = useRowNav({ enabled: review === null && batch === null && (rows?.length ?? 0) > 0 });
 
   // One wrapper in every state, so the focus a decision gives it survives an empty answer.
   return (
@@ -243,7 +307,7 @@ export function ProposalsPanel() {
           <p role="status">Loading full proposal…</p>
         ) : (
           <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">
-            {typeof review.row.value === "string" ? review.row.value : JSON.stringify(review.row.value, null, 2)}
+            {valueText(review.row.value)}
           </pre>
         )}
         <div className="mt-4">
@@ -276,6 +340,20 @@ export function ProposalsPanel() {
           </Unavailable>
         </ModalFooter>
       </Modal>
+      <BatchDialog
+        key={batchNo}
+        batch={batch}
+        scope={scope}
+        reader={whoami?.subject ?? ""}
+        onAnswered={batchAnswered}
+        onClose={() => setBatch(null)}
+        onCloseAutoFocus={(e) => {
+          // The selection bar leaves with its last row, and the button pressed with it.
+          if (selected.size > 0) return;
+          e.preventDefault();
+          panel.current?.focus();
+        }}
+      />
       {notice && (
         <Alert
           role="status"
@@ -301,61 +379,108 @@ export function ProposalsPanel() {
           description="A fact an agent writes as proposed waits here until it is accepted or rejected."
         />
       ) : (
-        <div ref={rowNav}>
-          <Table
-            aria-label="Proposals"
-            aria-busy={rows === null || reading || undefined}
-            noDataMessage={rows === null ? <TableSkeleton label="Loading proposals" /> : undefined}
-            size="sm"
-            headers={HEADERS}
-            rows={(rows ?? []).map((p) => ({
-              id: p.memory_id,
-              items: [
-                {
-                  label: (
-                    <div className="min-w-0">
-                      <Link
-                        component="button"
-                        type="button"
-                        data-row-open=""
-                        size="sm"
-                        weight="mono"
-                        className="min-w-0 max-w-full truncate text-left"
-                        // Held while a decision or a read is out: the row may be leaving.
-                        aria-disabled={held || undefined}
-                        onClick={() => !held && void openReview(p)}
-                      >
-                        {p.memory_key}
-                      </Link>
-                      {p.sensitivity === "high" ? (
-                        <Badge text="sensitive" state="neutral" size="sm" />
-                      ) : (
-                        <div className="text-sm line-clamp-2">{p.value_preview}</div>
-                      )}
-                      {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
-                    </div>
-                  ),
-                  overflowMode: "wrap",
-                },
-                { label: <AgentBadge agent={p.agent} /> },
-                { label: p.actor ? <NameBadge name={actorName(p.actor)} quiet /> : null },
-                {
-                  label: (
-                    <span className="tabular">
-                      {p.graded_passes} passed · {p.graded_fails} failed
-                    </span>
-                  ),
-                },
-                { label: <ListTime time={p.created_at} quiet /> },
-              ],
-            }))}
-          />
-          {rows !== null && total > rows.length && (
-            <p className="mt-2 text-xs text-text-muted">
-              The newest {rows.length} proposals are listed; decide some to see the rest.
-            </p>
-          )}
-        </div>
+        <>
+          <ListToolbar
+            label="Proposal count and selection"
+            search={false}
+            // A cut list says how much of the whole it shows.
+            count={
+              rows === null
+                ? undefined
+                : total > rows.length
+                  ? `the newest ${rows.length.toLocaleString()} of ${counted(total)}`
+                  : counted(rows.length)
+            }
+            selection={
+              selected.size > 0
+                ? {
+                    count: selected.size,
+                    onClear: selection.clear,
+                    all: { total: batchable.length, checked: selection.allSelected, onToggle: selection.toggleAll },
+                    actions: [
+                      { label: "Reject…", icon: "cross", danger: true, onClick: () => openBatch("reject") },
+                      {
+                        label: "Accept…",
+                        icon: "check",
+                        reason: acceptReason ?? (selected.size > ACCEPT_MAX ? ACCEPT_OVER : null),
+                        onClick: () => openBatch("accept"),
+                      },
+                    ],
+                  }
+                : null
+            }
+          >
+            {null}
+          </ListToolbar>
+          <div ref={rowNav}>
+            <Table
+              aria-label="Proposals"
+              aria-busy={rows === null || reading || undefined}
+              noDataMessage={rows === null ? <TableSkeleton label="Loading proposals" /> : undefined}
+              size="sm"
+              headers={canDecide ? SELECT_HEADERS : HEADERS}
+              rows={(rows ?? []).map((p) => ({
+                id: p.memory_id,
+                isActive: selected.has(p.memory_id),
+                items: [
+                  ...(canDecide
+                    ? [
+                        {
+                          // Never a tab stop: Space on the row's key reaches it.
+                          label: inBatch.has(p.memory_id) ? (
+                            <Checkbox
+                              checked={selected.has(p.memory_id)}
+                              aria-label={`Select ${p.memory_key}`}
+                              onClick={(e) => selection.toggle(p.memory_id, e.shiftKey)}
+                            />
+                          ) : null,
+                        },
+                      ]
+                    : []),
+                  {
+                    label: (
+                      <div className="min-w-0">
+                        <Link
+                          component="button"
+                          type="button"
+                          data-row-open=""
+                          size="sm"
+                          weight="mono"
+                          className="min-w-0 max-w-full truncate text-left"
+                          // Held while a decision or a read is out: the row may be leaving.
+                          aria-disabled={held || undefined}
+                          onClick={() => !held && void openReview(p)}
+                        >
+                          {p.memory_key}
+                        </Link>
+                        {p.sensitivity === "high" ? (
+                          <Badge text="sensitive" state="neutral" size="sm" />
+                        ) : (
+                          <div className="text-sm line-clamp-2">{p.value_preview}</div>
+                        )}
+                        {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
+                        {canDecide && !inBatch.has(p.memory_id) && (
+                          <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
+                        )}
+                      </div>
+                    ),
+                    overflowMode: "wrap",
+                  },
+                  { label: <AgentBadge agent={p.agent} /> },
+                  { label: p.actor ? <NameBadge name={actorName(p.actor)} quiet /> : null },
+                  {
+                    label: (
+                      <span className="tabular">
+                        {p.graded_passes} passed · {p.graded_fails} failed
+                      </span>
+                    ),
+                  },
+                  { label: <ListTime time={p.created_at} quiet /> },
+                ],
+              }))}
+            />
+          </div>
+        </>
       )}
     </div>
   );
@@ -385,8 +510,6 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
  *  advice on it. */
 function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader: string }) {
   const actor = proposal.actor ?? "";
-  // A hint only: the server knows the reviewer's linked identities and decides.
-  const own = reader !== "" && actor.replace(/^(human|process):/, "").toLowerCase() === reader.toLowerCase();
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
   return (
     <MetaList className="mb-4">
@@ -395,11 +518,7 @@ function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader:
       </MetaRow>
       {actor && (
         <MetaRow label="Proposed by">
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            <NameBadge name={actorName(actor)} />
-            {actorKind(actor) === "human" ? "a person" : "an agent"}
-          </span>
-          {own && <span className="block">You proposed this, so another administrator accepts it.</span>}
+          <Proposer actor={actor} reader={reader} />
         </MetaRow>
       )}
       <MetaRow label="Agent">
@@ -424,5 +543,294 @@ function ProposalFacts({ proposal, reader }: { proposal: MemoryProposal; reader:
         </MetaRow>
       )}
     </MetaList>
+  );
+}
+
+/** Who proposed it, and whether that is a person or an agent. With `reader`, the line for a
+ *  reviewer who proposed it: a hint only, since the server knows the reviewer's linked
+ *  identities and decides. */
+function Proposer({ actor, reader = "" }: { actor: string; reader?: string }) {
+  const own = reader !== "" && actor.replace(/^(human|process):/, "").toLowerCase() === reader.toLowerCase();
+  return (
+    <>
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <NameBadge name={actorName(actor)} />
+        {actorKind(actor) === "human" ? "a person" : "an agent"}
+      </span>
+      {own && <span className="block basis-full">You proposed this, so another administrator accepts it.</span>}
+    </>
+  );
+}
+
+/** A stored value as the text a reviewer reads. */
+function valueText(value: unknown): string {
+  return typeof value === "string" ? value : (JSON.stringify(value, null, 2) ?? "");
+}
+
+// A format character (Unicode category Cf: the bidirectional controls, the zero-width
+// characters, the tags). It draws nothing, or reorders the text after it.
+const FORMAT = /\p{Cf}/gu;
+
+/** `text` with each format character drawn as its code point, so a reviewer sees every
+ *  character of a text and reads it in the order it is stored. */
+function VisibleText({ text }: { text: string }) {
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const m of text.matchAll(FORMAT)) {
+    const i = m.index ?? 0;
+    if (i > at) parts.push(text.slice(at, i));
+    const code = (m[0].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+    parts.push(
+      <span key={i} className="rounded border border-border-strong px-0.5 text-xs text-text-muted">
+        {`U+${code}`}
+      </span>,
+    );
+    at = i + m[0].length;
+  }
+  parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
+// The dashboard's words for each code that leaves a proposal undecided: the closed set of
+// `server/memory/domain/proposal_triage.py`.
+const UNDECIDED = new Map([
+  ["not_found", "No proposal holds this key."],
+  ["not_proposed", "Not a pending proposal."],
+  ["hash_required", "Not decided: the request named no text."],
+  ["changed", "Changed since you read it. Read it again."],
+  ["ambiguous", "Several proposals of this key hold the same text."],
+  ["not_independent", "You proposed this. Another administrator accepts it."],
+  ["proposer_unknown", "No proposer is recorded, so it cannot be accepted. Reject it and propose it again."],
+  ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
+]);
+
+/** Why a proposal was left undecided: the words of its result's code, or the server's
+ *  sentence for a code this build does not know and for a server a release behind, which
+ *  sends none. */
+function undecidedWords(result: ProposalDecision | undefined): string {
+  if (result?.code === "not_proposed") {
+    // Someone decided it before this call reached it.
+    if (result.status === "active" || result.status === "conflicted") return "Already accepted.";
+    if (result.status === "rejected") return "Already rejected.";
+  }
+  return UNDECIDED.get(result?.code ?? "") ?? (result?.reason || "Not decided.");
+}
+
+/** What a batch's answer left: how many of the proposals sent were decided, and each one
+ *  left pending with the reason. */
+interface BatchResult {
+  decided: number;
+  sent: number;
+  undecided: { key: string; why: string }[];
+}
+
+// A plan's list scrolls inside the dialog, which stays within the window.
+const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-md border border-border";
+
+/** The plan of a batch and, once it is sent, its result. A rejection lists each row as the
+ *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
+ *  is bound to the hashes of those reads, and leaves out a text it could not read. A plan
+ *  shows the key, the proposer and the text, and nothing else of the row. */
+function BatchDialog({
+  batch,
+  scope,
+  reader,
+  onAnswered,
+  onClose,
+  onCloseAutoFocus,
+}: {
+  /** Null closes the dialog. The panel mounts one dialog per plan, by its `key`. */
+  batch: Batch | null;
+  scope: Scope;
+  /** The reviewer's subject, for the hint on a proposal of their own. */
+  reader: string;
+  /** The batch was answered: the ids of the rows it decided. */
+  onAnswered: (decided: string[]) => void;
+  onClose: () => void;
+  onCloseAutoFocus: (e: Event) => void;
+}) {
+  // The plan this dialog was mounted with: it is drawn until the dialog has closed.
+  const [plan] = useState(batch);
+  const accept = plan?.decision === "accept";
+  const proposals = plan?.proposals ?? [];
+  const [reads, setReads] = useState<Record<string, Read>>({});
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<BatchResult | null>(null);
+  const reasonHint = useId();
+  const cancel = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+
+  // An acceptance reads every text whole as its plan opens, through the review's read.
+  const { org, namespace } = scope;
+  useEffect(() => {
+    if (plan?.decision !== "accept") return;
+    let live = true;
+    for (const p of plan.proposals)
+      void readProposal({ org, namespace }, p).then(
+        (read) => live && setReads((prev) => ({ ...prev, [p.memory_id]: read })),
+      );
+    return () => {
+      live = false;
+    };
+  }, [plan, org, namespace]);
+
+  const loading = accept && proposals.some((p) => !reads[p.memory_id]);
+  // What the button counts and the call sends: every row of a rejection, and of an
+  // acceptance every text but those that could not be read.
+  const sending = proposals.filter((p) => !(accept && reads[p.memory_id]?.error));
+
+  const apply = async () => {
+    if (!plan || busy || loading || sending.length === 0) return;
+    // A rejection is bound to each row as it was listed, an acceptance to each full read.
+    const hashes = Object.fromEntries(
+      sending.map((p) => [p.memory_key, (accept ? reads[p.memory_id]?.row?.content_sha256 : p.content_sha256) ?? ""]),
+    );
+    setBusy(true);
+    try {
+      const answer = await decideProposals(
+        scope,
+        sending.map((p) => p.memory_key),
+        plan.decision,
+        hashes,
+        reason.trim(),
+      );
+      const byKey = new Map(answer.results.map((one) => [one.memory_key, one]));
+      const decided = sending.filter((p) => byKey.get(p.memory_key)?.decided);
+      setResult({
+        decided: decided.length,
+        sent: sending.length,
+        undecided: sending
+          .filter((p) => !byKey.get(p.memory_key)?.decided)
+          .map((p) => ({ key: p.memory_key, why: undecidedWords(byKey.get(p.memory_key)) })),
+      });
+      onAnswered(decided.map((p) => p.memory_id));
+    } catch (e) {
+      // No answer, so nothing is known to be decided: the plan stays open for another try.
+      toastError("Decision failed", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The plan's buttons leave with the plan: Close takes the focus they held.
+  useEffect(() => {
+    if (result) close.current?.focus();
+  }, [result]);
+
+  const verb = accept ? "Accept" : "Reject";
+  return (
+    <Modal
+      open={batch !== null}
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title={`${verb} proposals`}
+      description={
+        accept ? "Read each complete fact before accepting." : "Each proposal is rejected as the list shows it."
+      }
+      className="w-full max-w-[720px]"
+      // Enter on a plan that has just opened does not send it.
+      onOpenAutoFocus={(e) => {
+        e.preventDefault();
+        cancel.current?.focus();
+      }}
+      onCloseAutoFocus={onCloseAutoFocus}
+    >
+      {/* Mounted with the plan, so the result is said when it lands. */}
+      <p role="status" className={`m-0 text-sm ${result ? "mb-3" : ""}`}>
+        {result && `${accept ? "Accepted" : "Rejected"} ${result.decided} of ${result.sent}`}
+      </p>
+      {result ? (
+        result.undecided.length > 0 && (
+          <ul
+            aria-label="Not decided"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the list scrolls and holds nothing focusable, so a keyboard scrolls it from here
+            tabIndex={0}
+            className={PLAN_LIST}
+          >
+            {result.undecided.map((left) => (
+              <li key={left.key} className="px-3 py-2 text-sm">
+                <span className="block font-mono text-xs break-all">{left.key}</span>
+                {left.why}
+              </li>
+            ))}
+          </ul>
+        )
+      ) : (
+        <>
+          <ul
+            aria-label={accept ? "Proposals to accept" : "Proposals to reject"}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the list scrolls, so a keyboard scrolls it from here
+            tabIndex={0}
+            className={PLAN_LIST}
+          >
+            {proposals.map((p) => {
+              const read = reads[p.memory_id];
+              return (
+                <li key={p.memory_id} className="px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                    <span className="font-mono break-all">{p.memory_key}</span>
+                    {p.actor && <Proposer actor={p.actor} reader={accept ? reader : ""} />}
+                    {accept && (p.conflict_with ?? []).length > 0 && (
+                      <Badge text="Lands in Conflicts when accepted" state="neutral" size="sm" />
+                    )}
+                  </div>
+                  {!accept ? (
+                    <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                  ) : !read ? (
+                    <p className="m-0 mt-1 text-sm text-text-muted">Loading full proposal…</p>
+                  ) : read.error ? (
+                    <p className="m-0 mt-1 text-sm">Left out. {read.error}</p>
+                  ) : (
+                    <pre className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">
+                      <VisibleText text={valueText(read.row?.value)} />
+                    </pre>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {!accept && (
+            <div className="mt-4">
+              <TextAreaField
+                label="Reason for rejecting"
+                value={reason}
+                onChange={setReason}
+                disabled={busy}
+                maxLength={REASON_MAX}
+                rows={2}
+                aria-describedby={reasonHint}
+              />
+              <p id={reasonHint} className="m-0 mt-1 text-xs text-text-muted">
+                Optional. Kept on each rejected fact.
+              </p>
+              <p className="m-0 mt-3 text-sm">
+                A rejection cannot be undone: a rejected fact has to be proposed again.
+              </p>
+            </div>
+          )}
+        </>
+      )}
+      <ModalFooter>
+        {result ? (
+          <Button ref={close} type="secondary" htmlType="button" onClick={onClose}>
+            Close
+          </Button>
+        ) : (
+          <>
+            <Button ref={cancel} type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              type={accept ? "primary" : "danger"}
+              htmlType="button"
+              disabled={busy || loading || sending.length === 0}
+              onClick={() => void apply()}
+            >
+              {verb} {counted(sending.length)}
+            </Button>
+          </>
+        )}
+      </ModalFooter>
+    </Modal>
   );
 }
