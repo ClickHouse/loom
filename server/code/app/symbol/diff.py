@@ -43,7 +43,7 @@ def is_blank(text: str) -> bool:
 # case, or holding `_`) or as an operator or qualifier, and an end no expression has. A
 # continued expression or declarator (`* factor`, `* sizeof(T)`, `* a + b`, `* x, y);`,
 # `* a and b`, `* co_await x`, `* limits. rows`, `* NONNULL p`, `* p MAYBE_UNUSED`,
-# `* \u03C0`, an identifier spelled by its character name) is code.
+# `* \u03C0` or `* \N{...}`, an identifier spelled by an escape) is code.
 _COMMENT_BODY = re.compile(
     r"\* (?:[A-Za-z][\w']*(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
 )
@@ -84,8 +84,8 @@ def inert_lines(
     unseen: frozenset[int] = frozenset(),
 ) -> set[int]:
     """The lines of one side of `path` the diff changes (`lines`, by line) that change
-    nothing a program does: blank lines (`is_blank`), and in C++ a comment line that
-    holds no `/*` or `*/` (`_comment_line`). A blank or comment line after a line that
+    nothing a program does: blank lines (`is_blank`), and in C++ a `//` or prose comment
+    line (`_comment_line`). A blank or comment line after a line that
     continues (`_CONTINUES`: a changed line above it, or the hunk's line above its run,
     `continued`) ends that line's macro or statement, so it is a change; so is a comment
     that starts a run the hunk shows no line above (`unseen`), which may sit below such

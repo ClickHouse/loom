@@ -642,8 +642,8 @@ A line the diff removes sits in a function the index holds. A line it adds sits 
 function of the diff's new side, which `code.impact` reads for an open pull request
 (`pr_number`) from its overlay: one the index holds, found by the name the parser gives
 it there, or one the pull request adds, which holds its own lines. Without a new side, a
-line the diff adds that is neither blank nor a C++ comment line holding no `/*` or `*/`
-([history and PRs](history-and-prs.md)) sits in no function, and so does each line of a
+line the diff adds that is neither blank nor a C++ `//` or prose comment line the brief
+exempts ([history and PRs](history-and-prs.md)) sits in no function, and so does each line of a
 hunk sent with its header alone that replaces lines: `causes` holds `unmapped_changes`
 and `epistemic` is `lower_bound`.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default

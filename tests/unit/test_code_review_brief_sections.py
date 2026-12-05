@@ -1961,10 +1961,10 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
-    """A line in no function that is neither blank nor a C++ comment line holding no
-    `/*` or `*/` stays `unmapped_changes`, and the brief cannot settle: a comment in
-    another language can be one the compiler reads or sit inside a string, and a
-    prototype or a call in a class body can change what the class holds."""
+    """A line in no function that is neither blank nor a C++ `//` or prose comment line
+    stays `unmapped_changes`, and the brief cannot settle: a comment in another language
+    can be one the compiler reads or sit inside a string, and a prototype or a call in a
+    class body can change what the class holds."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert sym["causes"] == ["unmapped_changes"]
 
@@ -1985,8 +1985,8 @@ async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: st
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_holds_no_code_is_no_change(change: str) -> None:
     """The controls of the test above, one change each below a line the hunk shows:
-    blank lines in any language, and a C++ comment line holding no `/*` or `*/`, leave
-    no cause."""
+    blank lines in any language, and a C++ `//` or prose comment line, leave no
+    cause."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
 
