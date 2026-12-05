@@ -251,13 +251,13 @@ revision was saved: a skill's history is its writers'.
 
 The page names each [state](skills.md#a-namespaces-skills) in its own words. A draft is
 **Waiting for review** and a rejected revision is **Sent back**, as the button that rejects
-it reads. The notice above a sent-back revision's text is the page's own and says it was
-sent back, where the server's notice says rejected. A **Superseded** revision was replaced
-by a newer published one, and a **Withdrawn** one was published before the skill was
-archived. A skill that is **Not published** says what it waits for: an administrator other
-than its author, signed in as a person. A revision that declares a source shows the
-repository, the path and the commit, marked as declared by the author: Loom did not fetch
-it.
+it reads. The notice above a sent-back revision's text is the server's, with one word
+changed: it says the revision was sent back, where the server's notice says rejected. A
+**Superseded** revision was replaced by a newer published one, and a **Withdrawn** one was
+published before the skill was archived. A skill that is **Not published** says what it
+waits for: an administrator other than its author, signed in as a person. A revision that
+declares a source shows the repository, the path and the commit, marked as declared by the
+author: Loom did not fetch it.
 
 To a writer of the namespace the page is also the review of the revision it shows. It adds
 the last decision on that revision (who decided, when, and the note they left) and three
@@ -296,8 +296,9 @@ Under the tabs, **Decision** holds the review of a draft:
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
-- The server decides who publishes. When it refuses a decision, the page shows the
-  server's words and reads the skill again. After a decision or a refusal the keyboard's
+- The server decides who publishes. When it refuses a decision, the page reads the skill
+  again and shows the server's words under the **Decision** heading, or above the text
+  when the revision has no decision left. After a decision or a refusal the keyboard's
   focus is on the **Decision** heading, or on the page's heading when the revision has no
   decision left.
 - A draft that declares a source, over a published revision that declares none, is marked:

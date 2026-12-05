@@ -317,6 +317,56 @@ describe("The decision bar", () => {
     expect(await screen.findByText(shown)).toBeVisible();
   });
 
+  // Fails if a refusal is drawn away from where the focus goes after it: above the text
+  // while the Decision section is drawn, where the page scrolls to the section and a long
+  // skill leaves the refusal out of view, or nowhere once no decision is left.
+  it("shows a refusal in the section the focus goes to", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <main id="main">
+        <Skills />
+      </main>,
+    );
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+
+    // The skill is as it was drawn: the section is drawn again, with the refusal under its heading.
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "another skill of this namespace is being written; retry shortly",
+      }),
+    );
+    await user.click(publishButton(decision) as HTMLElement);
+    await waitFor(() =>
+      expect(within(screen.getByRole("region", { name: "Decision" })).getByRole("alert")).toHaveTextContent(
+        /another skill of this namespace is being written/,
+      ),
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    const again = await bar();
+    const heading = within(again).getByRole("heading", { level: 2, name: "Decision" });
+    const under = heading.compareDocumentPosition(within(again).getByRole("alert"));
+    expect(under & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(live(publishButton(again))).toBe(true));
+    expect(await axeViolations(container)).toEqual([]);
+
+    // The read after this refusal answers a published revision: no section is drawn, and
+    // the refusal stands above the text.
+    reads(() => ({ ...PUBLISHED, revision: 3, history: [...(DRAFT.history ?? [])], open_draft: null }));
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "revision 3 is already published" }),
+    );
+    await user.click(publishButton(again) as HTMLElement);
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "deploy-notes" })).toHaveFocus());
+    expect(screen.queryByRole("region", { name: "Decision" })).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(/revision 3 is already published/);
+    const above = alert.compareDocumentPosition(screen.getByTestId("skill-raw"));
+    expect(above & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   // Fails if a service account that administers the namespace loses Send back with
   // Publish, or if a draft is sent back without a note.
   it("offers Send back to a service account", async () => {

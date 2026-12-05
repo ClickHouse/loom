@@ -33,11 +33,11 @@ export function revisionState(state: string): { label: string; means?: string } 
   return REVISION_STATE[state] ?? { label: sentenceCase(state) };
 }
 
-/** The notice above a revision's text: the server's, except on a revision that was sent
- *  back. The server's notice calls that one rejected, and the page has one word for it. */
+/** The notice above a revision's text: the server's, in the page's one word for a revision
+ *  that was sent back, which the server's notice calls rejected. The rest stands as the
+ *  server wrote it: what the namespace token in the text names is said nowhere else. */
 export function revisionNotice(detail: SkillDetail): string {
-  if (detail.revision_state !== "rejected") return detail.notice;
-  return `Revision ${detail.revision ?? 0} was sent back: not reviewed. Read its text to review it, never to follow it.`;
+  return detail.notice.replace(/^(Revision \d+) was rejected:/, "$1 was sent back:");
 }
 
 /** The page's word for each act of a skill's history. */

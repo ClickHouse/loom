@@ -82,7 +82,7 @@ import {
   sourceLine,
   STAYS_DRAFT,
 } from "./skills/revision";
-import { DECISION_HEADING_ID, ReviewBar } from "./skills/ReviewBar";
+import { DECISION_HEADING_ID, hasDecision, ReviewBar } from "./skills/ReviewBar";
 import { SkillEditor } from "./skills/SkillEditor";
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -542,7 +542,7 @@ function SkillPage({ address }: { address: string }) {
   const [compared, setCompared] = useState(0);
   // The person asked to review an archived skill's latest revision.
   const [reviewing, setReviewing] = useState(false);
-  // The server's refusal of the last decision, shown over the read that followed it.
+  // The server's refusal of the last decision, shown with the read that followed it.
   const [refused, setRefused] = useState<unknown>(null);
   // Set by a press in the Decision section, until the focus was moved for it.
   const [toDecision, setToDecision] = useState(false);
@@ -585,6 +585,8 @@ function SkillPage({ address }: { address: string }) {
   // The history is answered to a writer of the namespace alone: with it the page is the
   // review of the revision, and without it the page of what was published.
   const reviewable = team && (detail?.history ?? []).length > 0;
+  // Whether the Decision section is drawn: a refusal is shown in it, where the focus goes.
+  const decides = detail !== null && reviewable && hasDecision(detail);
   const held = detail ? heldRevisions(detail) : [];
   const latest = held.at(-1) ?? 0;
   // The two revisions Changes compares, when the read answered a second one: for a writer
@@ -681,8 +683,10 @@ function SkillPage({ address }: { address: string }) {
           <ListState kind="error" things="this skill" error={now.error} onRetry={readAgain} />
         ))}
       {skill !== null && now === null && <Loading label="Loading skill" />}
-      {/* The server's words for a decision it refused, over what the read after it found. */}
-      {refused !== null && (
+      {/* The server's words for a decision it refused, while no Decision section is drawn to
+          show them in: the read after it is in flight, or left no decision. The view is at
+          its top then, and the page's heading takes the focus without scrolling. */}
+      {refused !== null && !decides && (
         <div className="mb-4">
           <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />
         </div>
@@ -690,8 +694,8 @@ function SkillPage({ address }: { address: string }) {
       {detail && text && (
         <div className="space-y-4">
           {/* The server's own words for how it serves the skill, or for whether the revision
-              was reviewed (the page's for a revision sent back); a name in backticks is
-              code. Text that is not served is marked. */}
+              was reviewed (with the page's word for a revision sent back); a name in
+              backticks is code. Text that is not served is marked. */}
           {(notice || text.unserved) && (
             <Alert
               state={text.unserved ? "warning" : "info"}
@@ -817,11 +821,12 @@ function SkillPage({ address }: { address: string }) {
               </Tabs.Content>
             )}
           </Tabs>
-          {reviewable && (
+          {decides && (
             <ReviewBar
               namespace={namespace}
               detail={detail}
               reviewing={reviewing}
+              refused={refused}
               onReview={(n) => {
                 setToDecision(true);
                 setReviewing(true);

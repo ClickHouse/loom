@@ -26,6 +26,10 @@ const NOTE_CHARS_MAX = 500;
 /** The id of the section's heading, which the page focuses after a decision. */
 export const DECISION_HEADING_ID = "skill-decision";
 
+/** Whether a revision's page holds a Decision section: on a draft, and on any revision
+ *  of an archived skill. */
+export const hasDecision = (detail: SkillDetail) => detail.revision_state === "draft" || detail.state === "archived";
+
 /** The refusals that say the skill is no longer as the page drew it: the revision moved
  *  or is gone, or the caller may not decide on it. */
 const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
@@ -61,12 +65,14 @@ type Served = { key: string } & ({ source: string } | { error: unknown });
  * `detail` is the answer the page drew, from a read with its history: a publish approves
  * that answer's hash and no other. `reviewing` says the person asked to review an archived
  * skill's latest revision; `onReview` asks for it. `onDecided` and `onRefused` make the
- * page read again, the second with the server's refusal to show.
+ * page read again, the second with the server's refusal. The page hands that refusal back
+ * as `refused`, shown under the heading: the focus goes there, and the page scrolls with it.
  */
 export function ReviewBar({
   namespace,
   detail,
   reviewing,
+  refused,
   onReview,
   onDecided,
   onRefused,
@@ -74,6 +80,7 @@ export function ReviewBar({
   namespace: string;
   detail: SkillDetail;
   reviewing: boolean;
+  refused: unknown;
   onReview: (revision: number) => void;
   onDecided: () => void;
   onRefused: (error: unknown) => void;
@@ -116,7 +123,7 @@ export function ReviewBar({
     [org, namespace, name, compares],
   );
 
-  if (!draft && !archived) return null;
+  if (!hasDecision(detail)) return null;
 
   const stale =
     draft && !waiting ? `Revision ${latest} was saved after this one, so this draft no longer waits for review.` : null;
@@ -176,6 +183,7 @@ export function ReviewBar({
   return (
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
+      {refused !== null && <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />}
       {archived && (
         <p className="m-0 text-sm">
           This skill is archived: no revision of it is served.

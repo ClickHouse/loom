@@ -137,6 +137,7 @@ async function installSkills(
       name: held.name,
       kind: "team",
       description: held.description,
+      notice: "",
       state: held.published ? "published" : "unpublished",
       ...(sent.history === true ? { history: held.history } : {}),
     };
@@ -150,7 +151,14 @@ async function installSkills(
       author: held.author,
       contributors: [held.author],
     };
-    if (served) return json(route, { ...revision, revision_state: "published", content: held.content, files: [] });
+    if (served)
+      return json(route, {
+        ...revision,
+        notice: `Revision ${held.revision} is the published revision of this skill.`,
+        revision_state: "published",
+        content: held.content,
+        files: [],
+      });
     if (!writer) return json(route, { found: false });
     return json(route, {
       ...revision,
@@ -360,8 +368,40 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   for (const page of [author, second, viewer]) await page.context().close();
 });
 
+// Fails when the server's words for a publish it refused are out of view once the focus
+// took the page to the Decision section, on a skill taller than the window.
+test("a refused publish is in view on a skill taller than the window", async ({ page }) => {
+  const server = newServer();
+  server.held = {
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    revision: 1,
+    content: `${TEXT}${"A step of the deploy.\n".repeat(200)}`,
+    author: "author@example.com",
+    published: 0,
+    history: [{ act: "save", revision: 1, actor: "author@example.com", at: SAVED_AT }],
+  };
+  await installApi(page);
+  await installSkills(page, server);
+  // Registered last, so it answers in place of the in-memory server's decision.
+  const busy = "another skill of this namespace is being written; retry shortly";
+  await page.route("**/v1/skill.decide", (route) =>
+    route.fulfill({ status: 503, json: { detail: { code: "OVERLOADED", message: busy } } }),
+  );
+  await page.goto(`/skills?skill=${NAMESPACE}/deploy-notes`, { waitUntil: "domcontentloaded" });
+
+  const decision = page.getByRole("region", { name: "Decision" });
+  const publish = decision.getByRole("button", { name: "Publish", exact: true });
+  await expect(publish).not.toHaveAttribute("aria-disabled", "true");
+  await publish.click();
+  await expect(decision.getByRole("heading", { name: "Decision" })).toBeFocused();
+  await expect(page.getByRole("alert").filter({ hasText: busy })).toBeInViewport();
+  // The skill is as it was drawn, so the publish is offered again.
+  await expect(publish).not.toHaveAttribute("aria-disabled", "true");
+});
+
 // axe on a draft's page as its reviewer reads it, at desktop and phone width: the Decision
-// section with a live Publish under the reach list, then each tab of the review open. The
+// section with a live Publish under the reach list, then Checks and History open. The
 // sweep of every route (a11y.spec.ts) opens the list of skills, never a skill's page.
 for (const width of [1400, 375]) {
   test.describe(`${width} px`, () => {

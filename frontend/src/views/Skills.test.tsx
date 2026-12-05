@@ -306,8 +306,9 @@ describe("Skills", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if a skill's page drops what the server's notice says of the namespace token, or
-  // the checks beside a draft leave out the finding for a namespace's name written out.
+  // Fails if a skill's page drops what the server's notice says of the namespace token, on
+  // a published revision or on one sent back, or the checks beside a draft leave out the
+  // finding for a namespace's name written out.
   it("shows what the namespace token means for this reader", async () => {
     const token = "{{loom.skill_namespace}}";
     const text = `${TEAM_TEXT}Save the tag to ${token}.\n`;
@@ -331,6 +332,24 @@ describe("Skills", () => {
     expect(notice.textContent).toContain(`${token} in its text names ns, the namespace that holds this skill.`);
     // The text is the stored one: the token is drawn as written.
     expect(screen.getByTestId("skill-raw").textContent).toBe(text);
+    cleanup();
+
+    // A revision that was sent back keeps the sentence, after the page's word for its state.
+    vi.mocked(getSkill).mockResolvedValue({
+      ...DRAFT,
+      revision_state: "rejected",
+      open_draft: null,
+      notice:
+        "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it. " +
+        `\`${token}\` in its text names \`ns\`, the namespace that holds this skill.`,
+      unserved_content: text,
+    });
+    at("/skills?skill=ns/deploy-notes&revision=3");
+    render(<Skills />);
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
+    const sentBack = screen.getByText(/^Revision 3 was sent back: not reviewed\./);
+    expect(sentBack.textContent).toContain(`${token} in its text names ns, the namespace that holds this skill.`);
+    expect(screen.queryByText(/was rejected/)).toBeNull();
     cleanup();
 
     const finding = {
