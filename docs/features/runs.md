@@ -497,6 +497,24 @@ may read the namespace's runs. The row is no agent's work, so three reads leave 
 `run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
 manifest of a context pack.
 
+### Curator passes
+
+The curator's worker writes one row for each [scheduled pass](../architecture/curator.md#the-scheduled-pass)
+over a namespace, so the ledger shows when the curator looked and how the pass ended.
+`run.list(agent="loom-curator")` lists a namespace's passes, newest first by default.
+
+| Field                               | A pass's row                                                                                                     |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `run_id`                            | `cur-` and the pass's start in epoch seconds.                                                                    |
+| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                           |
+| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                            |
+| `status`                            | `active` while the pass runs, then `completed` or `failed`.                                                      |
+| `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a pass out.                                           |
+| `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, and `duration_ms`. It holds no key, value or question. |
+
+`agent` is a label any caller's `run.begin` can carry. A row is a pass when its
+`run_id` has the reserved shape.
+
 ## A link to a run
 
 In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's replay. The
@@ -591,6 +609,7 @@ rather than merged.
 | `LOOM_SEARCH_TRACE_LOG_ENABLED`                               | Records every search under its `run_id`, which `recalled` is derived from. Off by default because it logs query text. |
 | `LOOM_USAGE_FOLD_ENABLED`                                     | The `usage_fold` worker that turns used / evidence / harm events into ranking.                                        |
 | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT`, `…_HALF_LIFE_DAYS` | How much, and for how long, reliance lifts a row in search.                                                           |
+| `LOOM_CURATOR_ENABLED`, `LOOM_CURATOR_CADENCE_SECONDS`        | The worker that writes [curator pass](#curator-passes) rows (off), and the seconds between a namespace's passes.      |
 
 See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-expiry),
 [workers](../reference/configuration.md#workers) and

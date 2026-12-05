@@ -1367,6 +1367,13 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_CODE_LINKS_MIRROR_NAMING_FILES` | `int` | `200` |  | Changed files that may hold a lost link's name (its callers count) for the mirror's answer to be used; from this many on, the code index alone decides. |
 | `LOOM_MEMORY_CODE_LINKS_MIRROR_CHANGED_FILES` | `int` | `5000` |  | Files under the entry's prefixes a lost link's commit range may change for the mirror to be searched, for its name and, in a range of more than 32 files, for its lines (at most 20,000: each is an argument to git); past it, the code index alone decides. |
 
+### Curator
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_CURATOR_ENABLED` | `bool` | `False` |  | The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass. |
+| `LOOM_CURATOR_CADENCE_SECONDS` | `int` | `86400` | live | Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due. |
+
 ### Memory chunks
 
 | Variable | Type | Default | Live | Meaning |
