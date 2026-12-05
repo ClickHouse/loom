@@ -256,14 +256,6 @@ export function absoluteTime(time: string | null | undefined): string {
   return d ? fmt("abs", { dateStyle: "medium", timeStyle: "short" }).format(d) : (time ?? "");
 }
 
-/** A `code.refresh` caller line without the fields the caller left empty (`expected_head=`). */
-export function refreshDetail(detail: string): string {
-  return (detail || "")
-    .split(/\s+/)
-    .filter((part) => part && !part.endsWith("="))
-    .join(" ");
-}
-
 /** What a card shows for a high row, which the list sends without its value. */
 export const SENSITIVE_LABEL = "Sensitive: open it to read";
 /** The same, where the view cannot open the row itself. */

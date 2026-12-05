@@ -217,10 +217,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
         ),
-        "memory.definitions.list": (
-            "an admin's check of which shared definitions are governed, read by an agent or a "
-            "script"
-        ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
         "memory.touch": (
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
@@ -235,12 +231,20 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
+        "namespace.worklist": (
+            "the Review queue lists the same conflicts and proposals with conflicts.list and "
+            "memory.proposals"
+        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
         "search.query": (
             "each page searches its own plane: Memories memory.search, the Library "
             "knowledge.search, Conversations conversation.search"
+        ),
+        "curator.status": (
+            "read from the command line with `loom curator status`; the Review queue lists "
+            "proposals with memory.proposals and conflicts with conflicts.list"
         ),
         "assistant.ask": (
             "the assistant for agents and scripts, one whole answer; the Assistant page's "
@@ -263,8 +267,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
+        "knowledge.source.worker_preview": (
+            "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
+        ),
+        "knowledge.source.worker_register": (
+            "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
     },
 )

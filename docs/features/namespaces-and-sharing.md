@@ -23,7 +23,8 @@ a live grant on the name.
 
 Re-registering is a partial update: an omitted field keeps its stored value. `tags` is replaced whole. For
 `conflict_threshold`, `capture_generation_io` and `coverage_sweep`, omitted keeps the stored choice and an explicit
-`null` returns to the server default.
+`null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
+`proposal_policy` and `coverage_sweep` too.
 
 | Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -31,7 +32,7 @@ Re-registering is a partial update: an omitted field keeps its stored value. `ta
 | `visibility`, `join_policy`, `requires_approval`                | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                      |
 | `default_conflict_policy`                                       | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                         |
 | `conflict_threshold`                                            | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                      |
-| `proposal_policy`                                               | How facts on trial are decided; only an owner-set `auto` lets Loom decide them on graded runs. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                      |
+| `proposal_policy`                                               | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. No policy accepts one: a human administrator who is not its proposer does. See [writing memory](memory/writing.md).                                                                                                                                      |
 | `retrieval_defaults`                                            | What an unpinned `memory.search` runs with (`search_mode`, `top_k`, `min_similarity`, `floor_mode`, `recency_pool_weight`, …); `{}` clears it. See [search and ask](memory/search-and-ask.md).                                                                                                                                                                                                                                                               |
 | `rerank_endpoint`, `classify_endpoint`                          | Optional reranker (a builtin or a `LOOM_RERANK_ENDPOINTS_JSON` name, never a URL) and classifier URL (https at a public address, or a host `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` names; at a `LOOM_INFERENCE_GATEWAY_HOSTS` host while the gateway is required; at a listed gateway host, https at the default port even while it is not), with their prompt templates. Both fail open, except that a gateway refusal of the call's identity fails the write. |
 | `retention_days`, `warm_days`, `tag_registry`                   | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                 |
@@ -133,11 +134,104 @@ halfway leaves the source intact and the target without the row. The learnings q
 (`learnings.*`), which proposes rows worth promoting, is covered in
 [procedures and learnings](memory/procedures-and-learnings.md).
 
+## A namespace a team shares
+
+A team that keeps its conventions, decisions and runbooks in one namespace registers it
+once, picks the conflict policy that fits several writers, and grants each member a role:
+
+```python
+from loom import Agent
+
+async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
+    await agent.namespaces.register(
+        owner_email="platform@acme.example",
+        description="Conventions, decisions and runbooks of the platform team",
+        default_conflict_policy="newest_wins",
+    )
+    for subject in ("dev-one@acme.example", "dev-two@acme.example"):
+        await agent.grants.create(subject, "writer")
+```
+
+What its members can then count on:
+
+- **Whose row a write is.** Over MCP a row's `agent` defaults to the slug of the client's
+  name (`Claude Code` writes as `claude-code`, `Cursor` as `cursor`), and its `user_id`
+  and `session_id` to `-`. The person is the row's `actor`: `human:<subject>`, or
+  `process:<subject>` for a service account. Two people on one client who save one key
+  therefore write one row, the later save a new version of it, and one key saved from two
+  clients is a row for each.
+- **`newest_wins` serves the latest write of a key.** A write for a key retires every
+  older live row of that key, whoever wrote it, so the two clients above leave one served
+  row. Under the default `auto_reinforce` both rows stay and are served as peers
+  ([namespace conflict policy](memory/conflicts-and-refusal.md#namespace-conflict-policy)).
+- **A kind is a tag.** A row's kind is its `kind:<name>` tag, such as `kind:decision` or
+  `kind:runbook`. A search's `tags` filter serves only the named kinds, and `kinds_first`
+  puts them ahead of the rest ([kinds](memory/search-and-ask.md#kinds)).
+- **A later settings change is another `namespace.register`.** It needs admin and
+  `owner_email` again, and it replaces the namespace's `tags` whole: send back the tags
+  `namespace.get` returns, with the change
+  ([registering a namespace](#registering-a-namespace)).
+
+Two figures say whether the team uses it, and both need `viewer`. The writers and new
+memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
+over the `memory` table:
+
+```python
+from loom import Agent
+
+WRITERS_BY_WEEK = """
+SELECT toStartOfWeek(created_at, 1) AS week, uniqExact(actor) AS writers, count() AS memories
+FROM memory
+WHERE status IN ('active', 'conflicted')
+GROUP BY week
+ORDER BY week DESC
+"""
+
+async with Agent(org="acme", namespace="platform-team", agent="report") as agent:
+    result = await agent.call("insights.query", sql=WRITERS_BY_WEEK)
+    for week, writers, memories in result["rows"]:
+        print(week, writers, memories)
+```
+
+A row counts in the week of its first write (`created_at`), under the `actor` of its
+current version, and an accepted proposal keeps its proposer as `actor`.
+
+The share of proposals the team accepts comes from the audit trail. An administrator's
+`memory.proposal_decide` leaves one `memory.proposal_accept` or `memory.proposal_reject`
+row for each proposal it decides, and the owner's automatic policy, which only rejects,
+one `memory.proposal_reject` row for each proposal it rejects
+([reading the trail](observability/audit.md#reading-the-trail)):
+
+```python
+from datetime import UTC, datetime, timedelta
+
+from loom import Agent
+
+
+async def decided(agent: Agent, event_type: str, since: datetime) -> int:
+    count, cursor = 0, None
+    while True:
+        page = await agent.audit.list(event_type=event_type, since=since, limit=500, cursor=cursor)
+        count += len(page["rows"])
+        cursor = page.get("next_cursor")
+        if not cursor:
+            return count
+
+
+async with Agent(org="acme", namespace="platform-team", agent="report") as agent:
+    since = datetime.now(UTC) - timedelta(days=30)
+    accepted = await decided(agent, "memory.proposal_accept", since)
+    rejected = await decided(agent, "memory.proposal_reject", since)
+    if accepted + rejected:
+        print(f"{accepted} of {accepted + rejected} proposals accepted")
+```
+
 ## Reading a namespace's health
 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                       |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -216,6 +310,42 @@ it searchable with that model.
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
 [history and provenance](memory/history-and-provenance.md).
+
+### The worklist
+
+`namespace.worklist` (viewer) lists the live memories of one namespace that wait for a
+person's decision, in sections called kinds: `conflict` (rows marked `conflicted`) and
+`proposal` (rows written with `proposed`). These are the two counts of the Review queue
+badge. A kind carries its whole count (`total`), `truncated` when it holds more rows than
+`limit` lists (10 per kind by default, at most 100), why its rows wait (`reason`), and
+the operation and role that settle one (`settle_op`, `settle_role`). An item names one
+row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
+`updated_at`, and never carries its value. A key with several live copies lists each
+copy.
+
+Inside a kind the order is `served_count`, most first, then the oldest write.
+`served_count` is the number of retrieval reads that returned any live copy of the row's
+key in the namespace over `window_days` UTC days, today included (30 by default, 1 to
+90); the copies of a key share it. `served_agents` is the distinct agents among those
+reads and `last_served_at` the newest. The count holds reads by a named agent or
+consumer. It leaves out key lookups (`memory.get`, `memory.bulk_get`, `memory.list`),
+dashboard and assistant reads, evaluation reads (`memory.search` with `auto_touch:
+false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that name neither
+an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
+only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
+such a read returns it, or a read returns a fact another identity wrote under its key.
+`served_recorded: false` says the namespace recorded no served read in the window: every
+count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
+own all-time totals.
+
+```bash
+loom call namespace.worklist namespace=<ns> limit:=5
+```
+
+The call writes nothing. A token whose read scope is narrower than the namespace is
+refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
+by. Under the Postgres authority it reads at the published barrier, as the inventory does
+([storage authority](../architecture/storage-authority.md)).
 
 ## Inspecting one user, agent or session
 
@@ -406,15 +536,22 @@ current one, and an empty `content` clears the guide. An end user's personal col
 The guide reaches agents without being asked for:
 
 - **At session start,** `context.pack` renders a `namespace_guide` section: the guide's
-  revision, writer and summary, then its text cut to the section budget (200 tokens).
-  The text is recalled data, escaped and indented under one item like any other
-  writer's text.
+  revision, writer and summary, then its text cut to the section budget. The budget is
+  200 tokens in every mode, which is 800 characters with that head line counted. A guide
+  that does not fit is cut there, and its head line then names `namespace.guide_get`,
+  which returns the whole text. A call raises the budget with `section_token_budgets`:
+  `{"namespace_guide": 600}` allows 2,400 characters. The `loom_context_pack` tool takes
+  the field without listing it. The text is recalled data, escaped and indented under one
+  item like any other writer's text.
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+
+The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
+session reads it in a pack or with `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and
@@ -432,9 +569,12 @@ erasure deletes every revision of its guide.
 ## The mentor
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
-the planes the namespace offers, and each hint with the counts that fired it. `context.pack` renders up to three hints
-at session start, and a successful response carries at most one (`hint` on MCP, `X-Loom-Hint` on HTTP), capped by
-`LOOM_MENTOR_MAX_HINTS_PER_SESSION`. `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
+the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
+leave out a coding-agent plugin's read of a repository's test cost row (key `repo:<id>/test-cost/pytest`), which its
+prompt hook sends under the session's agent; the ladder below counts it, as a row the ledger records under the agent.
+`context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
+MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
+`loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with

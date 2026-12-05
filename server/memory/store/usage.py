@@ -15,7 +15,7 @@ import logging
 import math
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings
+from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
@@ -298,18 +298,20 @@ async def record_usage_event(
     """
 
     _ensure_usage_flusher_started()
-    event = {
-        "memory_id": memory_id,
-        "org": org,
-        "namespace": namespace,
-        "event_type": event_type,
-        "event_count": int(event_count),
-        "agent": agent,
-        "consumer": _event_consumer(consumer),
-        "run_id": run_id,
-        "actor": actor,
-        "ts": naive_utc_now(),
-    }
+    event = encodable_row(
+        {
+            "memory_id": memory_id,
+            "org": org,
+            "namespace": namespace,
+            "event_type": event_type,
+            "event_count": int(event_count),
+            "agent": agent,
+            "consumer": _event_consumer(consumer),
+            "run_id": run_id,
+            "actor": actor,
+            "ts": naive_utc_now(),
+        }
+    )
     should_flush = False
     async with _buffer_lock():
         _USAGE_BUFFER.append(event)
@@ -394,3 +396,24 @@ async def newest_key_ids(
     )
     # the same key in another namespace is not what was read
     return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def used_harm_totals(
+    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, int]]:
+    """(used, harm) per memory id: each row's own all-time totals, for the ids that have
+    any. No id, no statement. A failed read raises: the caller decides what an answer
+    without the counts is worth."""
+    if not memory_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT toString(memory_id) AS mid, sum(used_count) AS used, sum(harm_count) AS harm
+        FROM loom.memory_usage_totals
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_id IN {ids:Array(UUID)}
+        GROUP BY memory_id
+        """,
+        params={"org": org, "ns": namespace, "ids": memory_ids},
+    )
+    return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}

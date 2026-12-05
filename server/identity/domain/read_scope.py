@@ -410,7 +410,8 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "ops.capabilities": "the deployment's capabilities",
     "ops.health": "deployment health",
     "ops.incidents": (
-        "the deployment's incidents; a narrowed token reads no request counts, no memory"
+        "the deployment's incidents; a narrowed token reads no request counts or failing"
+        " sources, no memory"
     ),
     "mentor.guide": "the deployment's static agent guide, no memory",
     "help.search": "the deployment's shipped documentation, no memory",
@@ -518,7 +519,9 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.live",
         "knowledge.source.worker_approve",
         "knowledge.source.worker_enroll",
+        "knowledge.source.worker_preview",
         "knowledge.source.worker_profiles",
+        "knowledge.source.worker_register",
     }
 )
 

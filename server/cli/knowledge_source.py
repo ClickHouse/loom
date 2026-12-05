@@ -1,7 +1,8 @@
-"""`loom knowledge source list|add|update`: a namespace's document sources over a
-running server's `knowledge.source.*` ops, as the token's principal. Items are
+"""`loom knowledge source list|add|update|worker-*`: a namespace's document sources over
+a running server's `knowledge.source.*` ops, as the token's principal. Items are
 given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
-is read from a file, never from the command line."""
+is read from a file, never from the command line. The `worker-*` commands call the
+source worker setup ops; a selection and a preview's answer are read from JSON files."""
 
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from server.cli._client import (
     refused_for_agent,
     resolve_token,
 )
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 
 def register_knowledge_source_cli(ksub: Any) -> None:
@@ -32,7 +34,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_add = ssub.add_parser(
         "add",
         help="Register a source from links or items, probed with the credential before "
-        "anything is stored (knowledge.source.add).",
+        "anything is stored; a source added with a credential file is read by every reader "
+        "of the namespace (knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -57,12 +60,96 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
     p_update.set_defaults(func=_cmd_update)
+    _register_worker_setup(ssub)
 
 
-def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--namespace", required=True, help="The namespace the source's documents live in"
+# The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
+# A test holds the two equal: importing the op here would load its handlers.
+PREVIEW_TIMEOUT_S = PUBLISHER_WAIT_TIMEOUT_S
+
+_COLLECTION = "The collection (namespace)"
+
+
+def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
+    # The CLI declares no session protection, so each summary says the op answers it denied.
+    op = "knowledge.source." + name.replace("-", "_")
+    refused = "experimental, answered denied until the CLI declares session protection"
+    text = f"{summary} ({op}; {refused})."
+    parser: argparse.ArgumentParser = ssub.add_parser(name, help=text, description=text)
+    return parser
+
+
+def _register_worker_setup(ssub: Any) -> None:
+    p_profiles = _worker_parser(
+        ssub,
+        "worker-profiles",
+        "List the provisioned source worker profiles and the collection's approval of each",
     )
+    _common(p_profiles, _COLLECTION)
+    p_profiles.add_argument(
+        "--limit", type=int, default=None, help="Profiles per page, 1-50; 20 by default"
+    )
+    p_profiles.add_argument(
+        "--after-json", default=None, help="The previous page's next_page, as JSON"
+    )
+    p_profiles.set_defaults(func=_cmd_worker_profiles)
+    p_approve = _worker_parser(
+        ssub,
+        "worker-approve",
+        "Set or revoke the collection's approval of one worker profile",
+    )
+    _common(p_approve, _COLLECTION)
+    _profile(p_approve)
+    modes = p_approve.add_mutually_exclusive_group(required=True)
+    modes.add_argument(
+        "--mode",
+        action="append",
+        help="A mode to approve (live, snapshot, selected_refresh); repeatable",
+    )
+    modes.add_argument("--revoke", action="store_true", help="Revoke the approval")
+    p_approve.add_argument("--team-access", action="store_true", help="Approve team reads")
+    p_approve.add_argument(
+        "--expected-generation", required=True, help="The approval_generation last read"
+    )
+    p_approve.set_defaults(func=_cmd_worker_approve)
+    p_enroll = _worker_parser(
+        ssub,
+        "worker-enroll",
+        "Link your own worker account to an approved profile",
+    )
+    _common(p_enroll, _COLLECTION)
+    _profile(p_enroll)
+    p_enroll.add_argument("--connection-id", required=True, help="Your worker account's ID")
+    p_enroll.add_argument(
+        "--connection-generation", required=True, help="That account's generation"
+    )
+    p_enroll.set_defaults(func=_cmd_worker_enroll)
+    p_preview = _worker_parser(
+        ssub,
+        "worker-preview",
+        "Check a worker source's selection through your linked account; nothing is written",
+    )
+    _worker_source(p_preview)
+    p_preview.set_defaults(func=_cmd_worker_preview)
+    p_register = _worker_parser(
+        ssub,
+        "worker-register",
+        "Register the worker source a preview showed",
+    )
+    _worker_source(p_register)
+    p_register.add_argument(
+        "--preview-file",
+        required=True,
+        help="The file holding worker-preview's answer; - reads it from stdin",
+    )
+    p_register.set_defaults(func=_cmd_worker_register)
+
+
+def _common(
+    p: argparse.ArgumentParser,
+    namespace_help: str = "The namespace the source's documents live in",
+) -> None:
+    p.add_argument("--namespace", required=True, help=namespace_help)
     p.add_argument("--org", default="", help="Default: the token's org")
     p.add_argument(
         "--server-url",
@@ -93,6 +180,41 @@ def _include(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _profile(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--worker-id", required=True, help="The profile's worker ID")
+    p.add_argument("--profile-digest", required=True, help="The profile's digest")
+
+
+def _worker_source(p: argparse.ArgumentParser) -> None:
+    _common(p, _COLLECTION)
+    p.add_argument("--name", required=True, help="The source's name in the namespace")
+    _profile(p)
+    p.add_argument("--connection-id", required=True, help="Your linked worker account's ID")
+    p.add_argument(
+        "--mode",
+        required=True,
+        help="live, snapshot or selected_refresh; the last two answer unavailable unless the "
+        "server keeps worker copies",
+    )
+    p.add_argument(
+        "--interval-seconds",
+        type=int,
+        default=None,
+        help="selected_refresh: the least seconds between a resource's copies, 300-86400",
+    )
+    p.add_argument(
+        "--team-access",
+        action="store_true",
+        help="Let other members read; answers unavailable, since no operation links a team reader",
+    )
+    p.add_argument(
+        "--selection-file",
+        required=True,
+        help='A JSON list of the resources to read, such as [{"type": "resource", "id": '
+        '"..."}]; - reads it from stdin',
+    )
+
+
 def _item_objects(values: list[str], flag: str = "--item-json") -> list[dict[str, Any]] | None:
     """The items as objects, or None (with the reason printed) when one is not one."""
     out = []
@@ -108,6 +230,23 @@ def _item_objects(values: list[str], flag: str = "--item-json") -> list[dict[str
     return out
 
 
+def _json_file(path: str, flag: str, kind: type, wrong: str) -> Any:
+    """The file's JSON value of type `kind`, or None with the reason printed: the file's
+    read error, or `wrong` for a value of another type."""
+    try:
+        text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+        value = json.loads(text)
+    except (OSError, ValueError) as e:
+        # UnicodeDecodeError is a ValueError too.
+        why = e.strerror if isinstance(e, OSError) else "not UTF-8 JSON"
+        print(f"{flag}: cannot read {path} ({why})", file=sys.stderr)
+        return None
+    if not isinstance(value, kind):
+        print(f"{flag}: {wrong}", file=sys.stderr)
+        return None
+    return value
+
+
 def _phrase(status: int) -> str:
     try:
         return HTTPStatus(status).phrase
@@ -115,7 +254,13 @@ def _phrase(status: int) -> str:
         return ""
 
 
-def _call(args: argparse.Namespace, op: str, body: dict[str, Any]) -> int:
+def _call(
+    args: argparse.Namespace,
+    op: str,
+    body: dict[str, Any],
+    timeout: float | None = None,
+    has_status: bool = False,
+) -> int:
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2
@@ -123,9 +268,12 @@ def _call(args: argparse.Namespace, op: str, body: dict[str, Any]) -> int:
     if not org:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
         return 2
-    status, out = post_op(
-        args.server_url, op, {"org": org, "namespace": args.namespace, **body}, token
-    )
+    request = {"org": org, "namespace": args.namespace, **body}
+    # Only a command with its own wait passes one; the rest keep `post_op`'s.
+    if timeout is None:
+        status, out = post_op(args.server_url, op, request, token)
+    else:
+        status, out = post_op(args.server_url, op, request, token, timeout)
     if status == 0:
         print(f"{op} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
         return 1
@@ -137,6 +285,10 @@ def _call(args: argparse.Namespace, op: str, body: dict[str, Any]) -> int:
         print(f"{op} → {line}", file=sys.stderr)
         return 1
     print(json.dumps(out, indent=2, sort_keys=True))
+    # A worker setup op answers a refusal as a 200 carrying its `status`.
+    if has_status and out.get("status") != "ok":
+        print(f"{op} → {out.get('status')}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -188,6 +340,87 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.include:
         body["include"] = args.include
     return _call(args, "knowledge.source.update", body)
+
+
+def _cmd_worker_profiles(args: argparse.Namespace) -> int:
+    body: dict[str, Any] = {}
+    if args.limit is not None:
+        body["limit"] = args.limit
+    if args.after_json is not None:
+        after = _item_objects([args.after_json], "--after-json")
+        if after is None:
+            return 2
+        body["after"] = after[0]
+    return _call(args, "knowledge.source.worker_profiles", body, has_status=True)
+
+
+def _cmd_worker_approve(args: argparse.Namespace) -> int:
+    if args.revoke and args.team_access:
+        # A revocation approves nothing, team access included.
+        print("--team-access cannot go with --revoke", file=sys.stderr)
+        return 2
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "modes": [] if args.revoke else args.mode,
+        "team_access": args.team_access,
+        "expected_generation": args.expected_generation,
+    }
+    return _call(args, "knowledge.source.worker_approve", body, has_status=True)
+
+
+def _cmd_worker_enroll(args: argparse.Namespace) -> int:
+    body = {
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+        "connection_generation": args.connection_generation,
+    }
+    return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
+
+
+def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The fields preview and register share, or None when the selection is unreadable."""
+    selection = _json_file(args.selection_file, "--selection-file", list, "not a JSON list")
+    if selection is None:
+        return None
+    return {
+        "name": args.name,
+        "worker_id": args.worker_id,
+        "profile_digest": args.profile_digest,
+        "connection_id": args.connection_id,
+        "mode": args.mode,
+        "team_access": args.team_access,
+        "selection": selection,
+        **({} if args.interval_seconds is None else {"interval_seconds": args.interval_seconds}),
+    }
+
+
+def _cmd_worker_preview(args: argparse.Namespace) -> int:
+    body = _worker_source_body(args)
+    if body is None:
+        return 2
+    op = "knowledge.source.worker_preview"
+    return _call(args, op, body, timeout=PREVIEW_TIMEOUT_S, has_status=True)
+
+
+def _cmd_worker_register(args: argparse.Namespace) -> int:
+    if args.selection_file == "-" and args.preview_file == "-":
+        print("--selection-file and --preview-file cannot both read stdin", file=sys.stderr)
+        return 2
+    body = _worker_source_body(args)
+    if body is None:
+        return 2
+    wrong = "not an ok worker-preview answer"
+    preview = _json_file(args.preview_file, "--preview-file", dict, wrong)
+    if preview is None:
+        return 2
+    if preview.get("status") != "ok":
+        print(f"--preview-file: {wrong}", file=sys.stderr)
+        return 2
+    body["fingerprint"] = preview.get("fingerprint")
+    body["evidence"] = preview.get("evidence")
+    return _call(args, "knowledge.source.worker_register", body, has_status=True)
 
 
 __all__ = ["register_knowledge_source_cli"]

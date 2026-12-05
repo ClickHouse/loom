@@ -275,23 +275,24 @@ async def host_round() -> None:
     """One round of the host loop: clone what was added (within the concurrency),
     fetch and gc each present mirror whose turn it is, then sweep."""
     room = max(1, int(settings.code_mirror_warmup_concurrency))
-    for cfg in await _clone_candidates():
-        if room <= 0:
-            break
-        room -= 1
-        await mirror_job("clone", clone_and_pin, cfg, 0)
-    for git_dir, cfgs in _groups(repos.configured_repos()).items():
-        if not await asyncio.to_thread(os.path.isdir, git_dir):
-            continue
-        for cfg in cfgs:
-            await restrict_if_restricted(cfg)
-        async with _host_lock(fetch_lock_path(git_dir)) as held:
-            if held:
-                await _fetch_round(git_dir, cfgs)
-        async with _host_lock(f"{git_dir}.gc-lock") as held:
-            if held:
-                await gc_if_due(git_dir)
-    await sweep()
+    with repos.derived_once():  # each entry is asked whether it is restricted
+        for cfg in await _clone_candidates():
+            if room <= 0:
+                break
+            room -= 1
+            await mirror_job("clone", clone_and_pin, cfg, 0)
+        for git_dir, cfgs in _groups(repos.configured_repos()).items():
+            if not await asyncio.to_thread(os.path.isdir, git_dir):
+                continue
+            for cfg in cfgs:
+                await restrict_if_restricted(cfg)
+            async with _host_lock(fetch_lock_path(git_dir)) as held:
+                if held:
+                    await _fetch_round(git_dir, cfgs)
+            async with _host_lock(f"{git_dir}.gc-lock") as held:
+                if held:
+                    await gc_if_due(git_dir)
+    await sweep()  # derives the entries itself: it reads the errors of that derivation
 
 
 @contextlib.asynccontextmanager

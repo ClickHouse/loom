@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
+from server.code.domain.index.repos import derived_once
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import as_valid_unicode
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
@@ -22,6 +24,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import relocated
+from server.memory.app.read_receipts import note_selected
 from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -94,7 +97,7 @@ SELECT
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
     memory_id, conflict_with, source_resource_id,
-    verified_by, verified_sha256, content_sha256,
+    verified_by, verified_sha256, content_sha256, version, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -144,7 +147,7 @@ def value_text(hit: dict[str, Any]) -> str:
             value = json.loads(raw)
         except ValueError:
             return raw  # memory.set always stores JSON; any other text prints as stored
-        return _encodable(
+        return as_valid_unicode(
             value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         )
     if not raw.startswith('"'):
@@ -158,13 +161,8 @@ def value_text(hit: dict[str, Any]) -> str:
         # A cut between the two escapes of a surrogate pair leaves half of one.
         text = text[:-1] if text and "\ud800" <= text[-1] <= "\udbff" else text
         # Escaped text decodes to far fewer characters than the line holds: mark the cut.
-        return _encodable(text.rstrip()) + "…"
+        return as_valid_unicode(text.rstrip()) + "…"
     return raw
-
-
-def _encodable(text: str) -> str:
-    """`text` with any lone surrogate (JSON can hold one; UTF-8 cannot) as `?`."""
-    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -1075,15 +1073,18 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
-    # The rows the caller wrote in their other namespaces are read beside the request's
-    # own and take the places `top_k` leaves after them: a wider read never costs a row
-    # the narrower one served.
-    (rows, _skipped), others = await asyncio.gather(
-        _merged_rows(input, path), _own_rows(input, path)
-    )
+    # each extra namespace, each link and each trunk is asked for its entry and its gate
+    with derived_once():
+        # The rows the caller wrote in their other namespaces are read beside the request's
+        # own and take the places `top_k` leaves after them: a wider read never costs a row
+        # the narrower one served.
+        (rows, _skipped), others = await asyncio.gather(
+            _merged_rows(input, path), _own_rows(input, path)
+        )
     if others is not None:
         note_budget_shape("own_namespaces")
         rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
+    note_selected(input.namespace, rows)  # each row carries its namespace
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []

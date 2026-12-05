@@ -78,6 +78,25 @@ Soft-delete multiple documents by source_uri, in one commit.
 | `deleted` | `list[_KnowledgeBulkDeleteResult]` | One result per input URI, in input order, with its tombstoned chunk count (0 if none). |
 | `total_chunks_tombstoned` | `int` | Sum of each source's count, a source named twice counted once (`deleted` repeats it). |
 
+## `knowledge.citations.check`
+
+Check, without a model, whether each quote is in the document revision it cites.
+
+`POST /v1/knowledge.citations.check` · MCP `loom_knowledge_citations_check` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The request's namespace; it holds a reference that names none. |
+| `citations` | `list[Citation]` | required | The citations to check, 1 to 50; each answers at the same position. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `citations` | `list[CitationAnswer]` | One answer per input citation, in the same order. |
+| `verdict_counts` | `dict[str, int]` | How many citations got each verdict: always the three verdicts as keys, summing to the number of citations. |
+| `reason_counts` | `dict[str, int]` | How many citations got each reason that occurred; empty when no answer carries one. |
+| `note` | `str` | What the verdicts mean and do not mean; fixed text. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.
@@ -640,6 +659,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the credential found. |
 | `dry_run` | `bool` | True when the call only probed. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.check`
 
@@ -667,7 +687,7 @@ Probe a registered document source with its stored credential or its owner's con
 
 ## `knowledge.source.inspect`
 
-One registered document source: its items, its sync state and the documents it wrote (the 200 most recently ingested).
+One document source: its items, sync state, documents and who reads its copies.
 
 `POST /v1/knowledge.source.inspect` · MCP `loom_knowledge_source_inspect` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -693,10 +713,11 @@ One registered document source: its items, its sync state and the documents it w
 | `created_at` | `str` | When it was added, ISO UTC. |
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
+| `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 
 ## `knowledge.source.list`
 
-The document sources registered on a namespace, with each one's sync state.
+A namespace's document sources, each with its sync state and who reads its copies.
 
 `POST /v1/knowledge.source.list` · MCP `loom_knowledge_source_list` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -846,7 +867,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source because its counts are withheld, without `delete_documents` for a namespace source, or for a worker source. |
+| `documents_pending` | `int` | Live documents queued for retirement; always zero for a mirrored source (a worker source included) because its counts are withheld, and without `delete_documents` for a namespace source. |
 
 ## `knowledge.source.rotate`
 
@@ -957,6 +978,36 @@ Link the caller's own operator-provisioned worker account to an approved profile
 | `connection_id` | `UUID \| None` | The linked account's opaque ID when `status` is `ok`. |
 | `connection_generation` | `str \| None` | Its exact decimal generation when `status` is `ok`. |
 
+## `knowledge.source.worker_preview`
+
+Preview a worker source on the caller's linked account; nothing is written.
+
+`POST /v1/knowledge.source.worker_preview` · MCP `loom_knowledge_source_worker_preview` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
+| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
+| `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
+| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
+| `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller. |
+| `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
+| `disclosure` | `str \| None` | What the mode reads and keeps. |
+| `selected` | `int \| None` | Resources the selection names. |
+| `fingerprint` | `str \| None` | What the registration will be; send it to register. |
+| `evidence` | `str \| None` | Opaque proof of the selection check; send it to register. |
+| `expires_at` | `int \| None` | Unix seconds when the evidence expires; register before. |
+
 ## `knowledge.source.worker_profiles`
 
 List provisioned source worker profiles and their current collection approval.
@@ -975,6 +1026,33 @@ List provisioned source worker profiles and their current collection approval.
 | `status` | `Literal['ok', 'denied', 'unavailable']` | `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. |
 | `profiles` | `list[WorkerProfileChoice]` | Provisioned profiles and approvals of removed ones, by worker and digest. |
 | `next_page` | `WorkerProfileCursor \| None` | Cursor of the next page; none on the last. |
+
+## `knowledge.source.worker_register`
+
+Register the worker source a preview showed, with its fingerprint and evidence.
+
+`POST /v1/knowledge.source.worker_register` · MCP `loom_knowledge_source_worker_register` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
+| `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
+| `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
+| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `fingerprint` | `str` | required | The preview's `fingerprint`. |
+| `evidence` | `str` | required | The preview's `evidence`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
+| `source_id` | `UUID \| None` | The new source's ID on `ok`. |
+| `name` | `str \| None` | The new source's name on `ok`. |
 
 ## `knowledge.synthesize`
 

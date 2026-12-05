@@ -1,5 +1,5 @@
-"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.list`,
-`run.grade`, `run.retract_credit`).
+"""Run ledger handlers (`run.begin`, `run.complete`, `run.get`, `run.reliance`,
+`run.list`, `run.grade`, `run.retract_credit`).
 
 One row per agent execution in `loom.agent_runs` (ReplacingMergeTree on
 org/namespace/run_id). begin inserts it active; complete re-inserts the same
@@ -38,6 +38,7 @@ from server.core.naming import SENTINEL, named, names_session
 from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.app import run_feedback, run_retention
+from server.observability.run_context import current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
 from server.tasks.api.models_run import (
     RunBeginInput,
@@ -51,12 +52,22 @@ from server.tasks.api.models_run import (
     RunGradeProposal,
     RunListInput,
     RunListOutput,
+    RunRelianceInput,
+    RunRelianceItem,
+    RunRelianceOutput,
+    RunRelianceRevision,
     RunRetractCreditInput,
     RunRetractCreditOutput,
     RunRow,
 )
 from server.tasks.domain.budgets import budgets_exceeded
-from server.tasks.domain.session_runs import is_session_run_id
+from server.tasks.domain.reliance import Reported, reliance
+from server.tasks.domain.session_runs import (
+    SESSION_RUN,
+    is_pass_run_id,
+    is_session_run_id,
+    session_run_of,
+)
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
 
@@ -89,16 +100,41 @@ def _metadata_json(meta: dict[str, Any]) -> str:
     text = _dumps(meta)
     keys = meta.get("recalled_keys")
     if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys, not the run's own keys (`implicit`, `subject`).
+        # Drop the last recalled keys first: the marker below keeps three keys only
+        # (`_kept_when_cut`).
         over = len(text) - _METADATA_LIMIT
         kept = list(keys)
         while kept and over > 0:
             over -= len(_dumps(kept.pop())) + 1
         text = _dumps({**meta, "recalled_keys": kept})
     if len(text) > _METADATA_LIMIT:
-        session_keys = {k: meta[k] for k in ("implicit", "subject") if k in meta}
-        return _dumps({"_truncated": True, "_bytes": len(text), **session_keys})
+        return _dumps({"_truncated": True, "_bytes": len(text), **_kept_when_cut(meta)})
     return text
+
+
+def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
+    """The three keys a cut metadata keeps: `implicit` and `subject`, by which a
+    session's run is found and closed, and `session_run` in its session-run form, which
+    ties a run to the reads of the session it was opened in. Every other key goes,
+    `role` and `recalled_keys` included, which the server also reads from the row."""
+    kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
+    if session_run := session_run_of(meta):
+        kept[SESSION_RUN] = session_run
+    return kept
+
+
+def _begin_metadata(input: RunBeginInput, prior: RunLedgerRow) -> dict[str, Any]:
+    """The metadata a begin stores: the client's, with its role, and the session run.
+    Only the server writes `session_run`, so one the client sent is dropped: it is the
+    run of the MCP session the call came in, else the one the run's row already names
+    (a begin re-sent outside the session keeps it)."""
+    metadata = {k: v for k, v in input.metadata.items() if k != SESSION_RUN}
+    if input.role.strip():
+        metadata["role"] = input.role.strip().lower()
+    session_run = current_session_run() or session_run_of(_parse_metadata(prior.get("metadata")))
+    if session_run:
+        metadata[SESSION_RUN] = session_run
+    return metadata
 
 
 def _dumps(value: Any) -> str:
@@ -388,8 +424,9 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     if named(supplied) is None:
         # A server-made id cannot collide: nothing to claim or check.
         return await _open_run(ch, input, uuid.uuid4().hex, None)
-    if is_session_run_id(supplied):
-        # The MCP transport's session runs open only through begin_session_run.
+    if is_session_run_id(supplied) or is_pass_run_id(supplied):
+        # The MCP transport's session runs open only through begin_session_run, and a
+        # curator pass's row is the server's alone.
         run_id, existing = await _own_run(ch, input, supplied)
         return await _open_run(ch, input, run_id, existing)
     claim = await runs_store.claim_run(
@@ -426,8 +463,6 @@ async def _open_run(
     # The begin row in the ledger carries the run it opened, so begin and complete join
     # on `run_id` (the body names none; the transport's fallback is the header run, empty
     # for a bare client).
-    from server.observability.run_context import set_ledger_run
-
     set_ledger_run(run_id)
     started = started_at or _now()
     if existing is not None and existing.get("started_at"):
@@ -457,11 +492,7 @@ async def _open_run(
         "memories_written": [],
         # A re-sent begin keeps a grade the run already has.
         **_grade_columns(existing),
-        "metadata": _metadata_json(
-            {**input.metadata, "role": input.role.strip().lower()}
-            if input.role.strip()
-            else input.metadata
-        ),
+        "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
     }
@@ -594,8 +625,9 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     # synchronous insert that preceded it.
     with sequential_reads():
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
-    # Another user's run answers like a missing one.
-    if existing is None or not _run_in_scope(existing):
+    # Another user's run answers like a missing one, and so does a curator pass's row,
+    # which the server alone closes.
+    if existing is None or is_pass_run_id(input.run_id) or not _run_in_scope(existing):
         raise NotFoundError(
             f"run {input.run_id!r} not found in {input.org}/{input.namespace}; "
             "call run.begin first",
@@ -671,8 +703,8 @@ async def _complete(
     retain_mode, retention = await _retain_run_rows(ch, input, now)
 
     meta = _parse_metadata(existing.get("metadata"))
-    if input.metadata:
-        meta.update(input.metadata)
+    # `session_run` is the server's, written at the begin: a close cannot set or change it.
+    meta.update({k: v for k, v in input.metadata.items() if k != SESSION_RUN})
     if input.recalled_keys:
         # What the session's tools served, kept beside the run for run.get's `recalled`;
         # never a usage event.
@@ -884,8 +916,9 @@ _GRADE_SESSION_LIMIT = 200
 
 
 async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
-    """The run addressed by `run_id`, or the session's runs, newest first."""
-    return await runs_store.runs_to_grade(
+    """The run addressed by `run_id`, or the session's runs, newest first. A curator
+    pass's row is never among them: no caller grades one, by its id or by its session."""
+    rows = await runs_store.runs_to_grade(
         ch,
         input.org,
         input.namespace,
@@ -893,6 +926,7 @@ async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
         session_id=input.session_id,
         limit=1 if input.run_id else _GRADE_SESSION_LIMIT,
     )
+    return [r for r in rows if not is_pass_run_id(str(r["run_id"]))]
 
 
 async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
@@ -1175,6 +1209,38 @@ def _run_window(row: RunLedgerRow) -> tuple[datetime, datetime]:
     return row["started_at"], row.get("completed_at") or _now()
 
 
+async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
+    """What the run was served under its own id in the namespace, beside what its last
+    `run.complete` kept as relied on. A failed receipt read fails the op: a partial answer
+    would print a report as having no record."""
+    ch = get_client()
+    existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
+    if existing is None:
+        return RunRelianceOutput(found=False)
+    reported = [str(k) for k in (existing.get("memories_used") or [])]
+    # Refused to narrowed tokens, as run.get: a run's receipts name rows other users wrote.
+    served, truncated = await runs_store.receipted_items(
+        ch, input.org, input.namespace, str(existing["run_id"]), reported
+    )
+    return RunRelianceOutput(
+        found=True,
+        items=[
+            RunRelianceItem(
+                kind=item.kind,
+                key=item.key,
+                state=item.state,
+                revisions=[
+                    RunRelianceRevision(versions=[str(v) for v in revision.versions])
+                    for revision in item.revisions
+                ],
+                last_served_at=_iso(item.last_served),
+            )
+            for item in reliance(served, [Reported(key) for key in reported])
+        ],
+        truncated=truncated,
+    )
+
+
 async def handle_run_list(input: RunListInput) -> RunListOutput:
     """A page of a namespace's agent runs and their match count (`total`), filtered and sorted."""
 
@@ -1195,9 +1261,9 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
         where.append("(notEmpty(memories_used) OR notEmpty(memories_written))")
     elif input.memory_activity == "without":
         where.append("(empty(memories_used) AND empty(memories_written))")
-    # A grader pages the runs it has not graded yet.
+    # A grader pages the runs it has not graded yet. A curator pass is not one of them.
     if input.grade == "ungraded":
-        where.append("grade = ''")
+        where += ["grade = ''", runs_store.NOT_A_PASS]
     elif input.grade == "graded":
         where.append("grade != ''")
     elif input.grade:

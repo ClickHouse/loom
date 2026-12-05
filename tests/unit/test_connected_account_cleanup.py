@@ -214,6 +214,7 @@ class _WorkerRows:
         monkeypatch.setattr(connections.source_store, "connected_owner_namespaces", self.none)
         monkeypatch.setattr(connections.source_store, "worker_owner_namespaces", self.namespaces)
         monkeypatch.setattr(connections.source_store, "erase_worker_owner", self.erase)
+        monkeypatch.setattr(connections.source_store, "worker_owner_sources", self.sources)
         monkeypatch.setattr(erasure_accounts, "worker_source_residue", self.residue)
         monkeypatch.setattr(connections.aliases, "verified_spellings", self.own_spelling)
         monkeypatch.setattr(connections.revocation, "cutoffs", self.outright)
@@ -237,6 +238,16 @@ class _WorkerRows:
         self.rows += self.late
         self.late = []
         return found
+
+    async def sources(self, org, namespace, owner, *, before):
+        # One registration per matching row, named after its creation stamp.
+        return [
+            KnowledgeSource(
+                org=org, namespace=namespace, name=f"w{r[3]}", kind="mcp", source_id=str(r[3])
+            )
+            for r in self._matching(org, owner, before)
+            if r[1] == namespace
+        ]
 
     async def erase(self, org, namespace, owner, *, before):
         assert self.world.depth > 0, "a worker row was erased outside its source lease"
@@ -273,6 +284,11 @@ async def test_owner_erasure_erases_worker_rows_after_the_revocations(monkeypatc
     first_worker = world.events.index(("worker", "elsewhere"))
     last_erase = max(i for i, event in enumerate(world.events) if event == ("erase", "gdrive"))
     assert provider < first_worker < last_erase
+    # Each erased registration's copies are queued for retirement before its rows go.
+    for namespace, stamp in (("elsewhere", 2), ("shared-space", 1)):
+        queued = world.events.index(("retire", str(stamp)))
+        assert queued < world.events.index(("worker", namespace))
+    assert ("retire", "3") not in world.events
 
 
 @pytest.mark.asyncio
