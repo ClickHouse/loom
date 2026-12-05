@@ -860,6 +860,11 @@ module ClickHouse
       CODE = "SIGNUP_UNAVAILABLE"
     end
 
+    # `SOURCE_ADDRESS_TAKEN`: HTTP 409. 409 — a document that a worker subject uploads for its source has an address another writer's live document already holds.
+    class SourceAddressTaken < Error
+      CODE = "SOURCE_ADDRESS_TAKEN"
+    end
+
     # `SOURCE_DELETE_PENDING`: Server code
     class SourceDeletePending < Error
       CODE = "SOURCE_DELETE_PENDING"
@@ -1025,7 +1030,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (204 codes); a code not
+    # The Error subclass for each server code (205 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1199,6 +1204,7 @@ module ClickHouse
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
       "SIGNUP_ORG_FIXED" => SignupOrgFixed,
       "SIGNUP_UNAVAILABLE" => SignupUnavailable,
+      "SOURCE_ADDRESS_TAKEN" => SourceAddressTaken,
       "SOURCE_DELETE_PENDING" => SourceDeletePending,
       "SOURCE_DOCUMENTS_KEPT" => SourceDocumentsKept,
       "SOURCE_EXISTS" => SourceExists,

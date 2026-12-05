@@ -63,7 +63,8 @@ _UNBUILDABLE = {
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
-# its host ids, a copy rule's conditions, a review's content hash).
+# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
+# text hash and type).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -85,6 +86,10 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
+    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
+    # of two types, so its model accepts the body and the answer is the gate's.
+    "text_sha256": {str: "a" * 64},
+    "mime_type": {str: "text/plain"},
 }
 
 

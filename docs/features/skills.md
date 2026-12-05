@@ -54,6 +54,20 @@ A reader below `writer` is served what was published and nothing else. Its list 
 
 A collection holds no skill: `skill.save` refuses one.
 
+### Name the namespace in a skill
+
+A team's skill usually says where to write: "save the decision to our namespace". Write that namespace as the token `{{loom.skill_namespace}}`, never as its name:
+
+```markdown
+Save each decision with `memory.set` in the namespace `{{loom.skill_namespace}}`.
+```
+
+The token always means the namespace that holds the skill, so the same text is right in every namespace that saves a copy. Loom stores and serves the token as written and never fills it in: the text a session reads is the text an administrator approved, under the same `content_sha256`. The reader replaces it. `skill.get` answers `binding.namespace`, the namespace the token names, and `binding.writable`, whether the caller may write there. When the text holds the token, `notice` says the same in words, and tells a caller who only reads that namespace that a step writing there is refused.
+
+`skill.check` and `skill.save` report the finding `literal_namespace` when the text holds the checked namespace's own name as a whole word, with the file and the line of up to five such lines. It refuses nothing. A namespace name under four characters is not searched for.
+
+The token is the only one. Other values of a team, such as a channel or a tracker project, belong in the [namespace's guide](namespaces-and-sharing.md#a-namespaces-guide): the skill tells the agent to read it with `namespace.guide_get` on `{{loom.skill_namespace}}`.
+
 ## Operations by surface
 
 | Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
@@ -61,13 +75,13 @@ A collection holds no skill: `skill.save` refuses one.
 | [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`                         | The Skills page's list |
 | [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`                         | A skill's own page     |
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
-| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | None                   |
-| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | None                   |
+| [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | The editor, the import |
+| [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
 | [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives             | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | None                   |
 
 The three reads need `viewer` on the namespace the call names, also for a built-in skill, `skill.save` needs `writer`, and `skill.delete` and `skill.decide` need `admin`: a caller outside the namespace is refused as on any op. A token bounded below its namespace, to one user or one session, is refused. No MCP toolset lists the reads and the save as tools; `loom_op` calls them by name. MCP does not serve `skill.delete` or `skill.decide`: a session must not remove a team's reviewed text, and a session that read a draft must not publish it, so `loom_op` refuses both and names no other operation. Every generated SDK carries the six, at the same names. The [status page](../reference/status.md) gives their maturity.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the skills the server holds, never a namespace's draft, opens a built-in skill on its own page, and checks a folder picked in the browser.
+The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator.
 
 ## List the skills
 
@@ -156,6 +170,7 @@ loom skill show loom-memory --builtin --files
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `found`                               | `false` when there is no such skill; every other field is then empty                                                        |
 | `notice`                              | For a built-in: the server's version and how this server serves the skill                                                   |
+| `binding`                             | For a namespace's skill: the namespace `{{loom.skill_namespace}}` names, and whether the caller may write there             |
 | `content`                             | `SKILL.md`, as stored                                                                                                       |
 | `frontmatter`                         | The mapping the frontmatter loads to; `description` is its `description`                                                    |
 | `files`                               | Every other file: `path`, `bytes`, `sha256`, and `text` when asked for                                                      |

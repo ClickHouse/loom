@@ -572,6 +572,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.worker.claim": ("sdk_method",),
     "knowledge.source.worker.commit": ("sdk_method",),
+    "knowledge.source.worker.put": ("sdk_method",),
+    "knowledge.source.worker.stored": ("sdk_method",),
     "knowledge.source.worker_accounts": ("sdk_method",),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
@@ -591,7 +593,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.suites.results": ("sdk_method",),
+    "knowledge.suites.results": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.suites.submit_results": ("sdk_method",),
     "knowledge.synthesize": ("sdk_method",),
     "knowledge.update_metadata": (
@@ -1140,7 +1145,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "skill.decide": ("sdk_method",),
-    "skill.delete": ("sdk_method",),
+    "skill.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
     "skill.get": (
         "sdk_method",
         "dashboard",
@@ -1149,7 +1157,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "skill.save": ("sdk_method",),
+    "skill.save": (
+        "sdk_method",
+        "dashboard",
+    ),
     "stewardship.assign": (
         "sdk_method",
         "dashboard",

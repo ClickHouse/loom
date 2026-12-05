@@ -1718,8 +1718,9 @@ textarea[aria-invalid="true"]:focus-visible {
   }
 }
 
-/* A field of chips (a tracker source's repositories): Click UI's text field frame around
-   the chips and an input, since Click UI has no multi-value field. */
+/* A field of chips (a tracker source's repositories, a regression suite's memory keys and
+   key prefixes): Click UI's text field frame around the chips and an input, since Click UI
+   has no multi-value field. */
 @layer components {
   .chip-field {
     gap: var(--click-field-space-gap);

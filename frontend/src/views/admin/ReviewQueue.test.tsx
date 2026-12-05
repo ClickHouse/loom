@@ -71,6 +71,8 @@ vi.mock("../../api/definitions", () => ({
 }));
 // The Curator tab's read, which no other tab makes.
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
+// A proposal's review reads its suite checks: no suite covers the key.
+vi.mock("../../api/suiteResults", () => ({ readSuiteResults: vi.fn(async () => ({ covered: false })) }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: async () => true }));
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../components/Toast", async (importOriginal) => ({

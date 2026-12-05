@@ -114,8 +114,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
   // opens on one agent's runs.
   runs: ["run", "agent"],
-  // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
-  skills: ["skill", "tab"],
+  // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
+  // with the revision shown), and the tab open on it.
+  skills: ["skill", "tab", "revision"],
   // The regression suite whose page is open.
   "admin:suites": ["suite"],
 };
@@ -414,6 +415,9 @@ export interface AppState {
   inspectedOwner: InspectedOwner | null;
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
+  /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
+   *  Optional, with no initial value: one card's hand-off adds nothing to the index chunk. */
+  pendingMemoriesSearch?: string;
   // Header-search document target; Documents.tsx opens its preview dialog.
   pendingDocSourceUri: string | null;
   /** A thread to open on Conversations. */

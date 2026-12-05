@@ -12,7 +12,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -179,8 +179,12 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         {"org": org, "namespace": ns, "name": name, "full": True},
     )
     assert asked.status_code == 200, asked.text
-    # The server under test runs no workers: the request waits.
-    assert asked.json() == {"name": name, "enabled": False}
+    # The server under test runs no workers: the request waits. The source was never
+    # synced, so its turn may start at once.
+    answer = asked.json()
+    starts = datetime.fromisoformat(answer.pop("starts_after"))
+    assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
+    assert answer == {"name": name, "enabled": False}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "

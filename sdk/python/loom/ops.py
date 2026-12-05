@@ -212,6 +212,8 @@ OpName = Literal[
     "knowledge.source.update",
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
@@ -629,6 +631,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.update",
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
@@ -2947,6 +2951,30 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1000,
         True,
+        False,
+    ),
+    "knowledge.source.worker.put": OpSpec(
+        "knowledge.source.worker.put",
+        "KnowledgeSourceWorkerPutInput",
+        "KnowledgeSourceWorkerPutBody",
+        "KnowledgeSourceWorkerPutOutput",
+        False,
+        "writer",
+        "experimental",
+        3000,
+        False,
+        False,
+    ),
+    "knowledge.source.worker.stored": OpSpec(
+        "knowledge.source.worker.stored",
+        "KnowledgeSourceWorkerStoredInput",
+        "KnowledgeSourceWorkerStoredBody",
+        "KnowledgeSourceWorkerStoredOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        False,
         False,
     ),
     "knowledge.source.worker_accounts": OpSpec(
@@ -10204,8 +10232,11 @@ class CuratorStatusInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
+    sections: NotRequired[
+        list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]]
+    ]
     limit: NotRequired[int]
+    memory_ids: NotRequired[list[str]]
 
 
 class CuratorStatusBody(TypedDict, total=False):
@@ -10213,8 +10244,11 @@ class CuratorStatusBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    sections: NotRequired[list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]]]
+    sections: NotRequired[
+        list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]]
+    ]
     limit: NotRequired[int]
+    memory_ids: NotRequired[list[str]]
 
 
 class CuratorStatusOutput(TypedDict, total=False):
@@ -10232,6 +10266,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
     unpin: NotRequired[Optional["CuratorFindings"]]
+    opinions: NotRequired[Optional["CuratorOpinions"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -10244,6 +10279,9 @@ class CuratorLastPass(TypedDict, total=False):
     duration_ms: Required[int]
     mode: Required[str]
     counts: NotRequired[dict[str, int]]
+    model: NotRequired[str]
+    llm_calls: NotRequired[int]
+    spend_usd: NotRequired[float]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -10254,6 +10292,7 @@ class CuratorProposals(TypedDict, total=False):
     filed_7d: NotRequired[int]
     decided_7d: NotRequired[int]
     over_scan_cap: NotRequired[bool]
+    with_opinion: NotRequired[int]
     unavailable: NotRequired[str]
 
 
@@ -10297,6 +10336,32 @@ class CuratorPrimer(TypedDict, total=False):
     pinned_budget_tokens: Required[int]
     over: Required[bool]
     unavailable: NotRequired[str]
+
+
+class CuratorOpinions(TypedDict, total=False):
+    "The opinions on the namespace's pending proposals, the newest proposal first."
+
+    items: NotRequired[list["CuratorOpinion"]]
+    unavailable: NotRequired[str]
+
+
+class CuratorOpinion(TypedDict, total=False):
+    "What the deployment's model answered about one pending proposal: whether it fits"
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+    verdict: Required["CuratorCode"]
+    reason: Required["CuratorCode"]
+    guide_revision: Required[int]
+    prompt_version: Required[int]
+    earlier_guide: NotRequired[bool]
+
+
+class CuratorCode(TypedDict, total=False):
+    "A code of a closed set and the words for it, the same on every surface."
+
+    code: Required[str]
+    title: Required[str]
 
 
 class DecisionChainInput(TypedDict, total=False):
@@ -13093,7 +13158,7 @@ class KnowledgeSourceRotateOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceSyncNowInput(TypedDict, total=False):
-    "Record a request to sync one document source in its sync state: the sync"
+    "Record a request to sync one document source in its sync state. Nothing is"
 
     org: Required[str]
     namespace: Required[str]
@@ -13102,7 +13167,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
-    "Record a request to sync one document source in its sync state: the sync"
+    "Record a request to sync one document source in its sync state. Nothing is"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -13113,6 +13178,7 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
     name: Required[str]
     enabled: NotRequired[bool]
+    starts_after: NotRequired[str]
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
@@ -13223,6 +13289,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -13235,6 +13302,13 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     failed: NotRequired[int]
     over_cap: NotRequired[int]
     over_budget: NotRequired[int]
+
+
+class KnowledgeSourceWorkerObservation(TypedDict, total=False):
+    "One document the upstream no longer serves to the source's connection."
+
+    document_id: Required[str]
+    kind: Required[Literal["gone", "absent", "denied"]]
 
 
 class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
@@ -13250,12 +13324,89 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     done: NotRequired[bool]
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
+    observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     status: Required[str]
     next_due_s: NotRequired[int]
     source_id: NotRequired[str]
+    retired: NotRequired[int]
+
+
+class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
+    "Upload one document of a claimed source: its text becomes the source's copy of"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    document_id: Required[str]
+    revision: Required[str]
+    text_sha256: Required[str]
+    title: Required[str]
+    source_link: NotRequired[str]
+    mime_type: Required[str]
+    modified_at: NotRequired[str]
+    payload: Required[str]
+    payload_encoding: NotRequired[Literal["identity", "gzip"]]
+
+
+class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
+    "Upload one document of a claimed source: its text becomes the source's copy of"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    document_id: Required[str]
+    revision: Required[str]
+    text_sha256: Required[str]
+    title: Required[str]
+    source_link: NotRequired[str]
+    mime_type: Required[str]
+    modified_at: NotRequired[str]
+    payload: Required[str]
+    payload_encoding: NotRequired[Literal["identity", "gzip"]]
+
+
+class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
+    status: Required[str]
+    source_uri: NotRequired[str]
+
+
+class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
+    "Read one page of what a claimed source holds: for each copy the host's document"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
+    "Read one page of what a claimed source holds: for each copy the host's document"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    after: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
+    items: NotRequired[list["KnowledgeSourceWorkerStoredItem"]]
+    next: NotRequired[str]
+
+
+class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
+    document_id: Required[str]
+    revision: Required[str]
+    content_sha256: Required[str]
+    searchable: Required[bool]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -19148,7 +19299,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
-    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -19224,7 +19375,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     ]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
-    curator_mode: NotRequired[Optional[Literal["off", "findings"]]]
+    curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -21662,6 +21813,7 @@ class SkillGetOutput(TypedDict, total=False):
     description: NotRequired[str]
     frontmatter: NotRequired[dict[str, Any]]
     notice: NotRequired[str]
+    binding: NotRequired["SkillBinding"]
     content: NotRequired[str]
     files: NotRequired[list["SkillFileEntry"]]
     origin: NotRequired["SkillOrigin"]
@@ -21681,6 +21833,11 @@ class SkillGetOutput(TypedDict, total=False):
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
     history: NotRequired[list["SkillHistoryEntry"]]
+
+
+class SkillBinding(TypedDict, total=False):
+    namespace: NotRequired[str]
+    writable: NotRequired[bool]
 
 
 class SkillFileEntry(TypedDict, total=False):

@@ -656,6 +656,39 @@ all pins share. The same report lists the candidates:
   `unavailable: "no_usage_labels"` and names no pin: nothing there says which pins are
   used.
 
+### A model's opinion on a proposal
+
+A namespace whose curator mode is `assist` also gets a model's opinion on each pending
+proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
+`unclear`) and why (`in_scope`, `outside_scope`, `not_durable`, `sensitive` or
+`unclear`). The scheduled pass asks once for each content of a proposal and each
+revision of the guide, and `curator.status` serves the answers in its `opinions`
+section, with how many pending proposals have one in `proposals.with_opinion`.
+
+In this mode the curator sends content of this namespace to the deployment's model
+provider: the namespace's guide and the text of each pending proposal of its shared
+scope that is not marked `high`, cut to 2,000 characters. A namespace with no guide gets
+no opinion.
+
+An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
+and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
+was edited since is not served.
+
+```console
+$ loom curator status --namespace support
+curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
+model: ok; the model answered; 2 calls, $0.0004
+proposals: 2 pending, oldest 3 days; 2 filed and 0 decided in the last 7 days
+opinions: 2
+  Fits the guide (The guide covers it): refund-window
+  Does not fit the guide (True for a moment, a task or one person only): lunch-order
+```
+
+The calls are the namespace's spend, under the operation `worker.curator`, and stop at
+`LOOM_CURATOR_CAP_SHARE` of its daily cost cap
+([the model step](../../architecture/curator.md#the-model-step)).
+
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes. In the dashboard the same findings are on the **Review queue**'s
 [Curator tab](../../architecture/curator.md#the-dashboard-tab), where each finding opens

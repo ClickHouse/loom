@@ -141,19 +141,45 @@ who holds `viewer` on the entry's namespace, and only while the run still exists
 leaves the others out without a marker. Publishing a file as `get` served it therefore
 loses no stored entry and, with nothing else changed, writes nothing.
 
-## Review suites in the dashboard
+## Maintain a suite in the dashboard
 
 An administrator of the namespace finds its suites on the dashboard's
 [Regression suites](dashboard.md#regression-suites) page (`/admin/suites`, in the admin
 drawer's Review group on a memory namespace). The page lists each suite with what it
-covers, its cases by kind and its revision, and marks a suite that covers nothing. A
-suite's own page shows its keys, its prefixes and its cases; a case opens to its expected
-behaviour or rubric, its withdrawn statement and the origin runs the reader was served.
+covers, its cases by kind and its revision, and marks a suite that covers nothing.
+
+**New suite** creates a suite from a name, at least one memory key or key prefix, and a
+first case. The name cannot be changed afterwards. A name the namespace already uses is
+refused in the dialog.
+
+A suite's own page shows its keys, its prefixes and its cases, and edits them: add or
+remove a key or a prefix, add a case, open a case to change it, or remove one. A case
+made in the page has no origin run, and an edited case keeps the origin it was stored
+with. The id of a case that a published revision holds cannot be changed, as
+[What a suite holds](#what-a-suite-holds) explains.
+
+Edits are unpublished changes until **Publish**, which lists them and sends them
+together: a session of edits writes one revision, not one for each field. Publishing a
+revision makes the result sets recorded for the revision before it `outdated`, as
+[Read the results of a proposal](#read-the-results-of-a-proposal) describes. The
+confirmation says so, and a session of edits published together outdates them once. The
+publish is made from the revision the page read. When someone published the suite in
+between, nothing is written: the page reads the newer revision, applies the unpublished
+changes to it, names the cases that were changed on both sides, and publishes only when
+**Publish** is chosen again. A refusal from the table in
+[Maintain a suite from a file](#maintain-a-suite-from-a-file) is shown in the server's
+words and the changes are kept.
+
+Unpublished changes exist only in the open page. Leaving the page or switching the
+namespace asks before it discards them, and a reload discards them after the browser's
+own prompt.
 
 **Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
-as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. A suite
-published after the list was read is not retired, and the page reads the list again. The
-page does not create or edit a suite: publish it from a file.
+as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. Its
+confirmation says that the results recorded for that revision stop counting. A suite
+published after the list was read is not retired, and the page reads the list again. A
+retired suite is edited like any other: adding a key or a prefix and publishing makes it
+cover keys again.
 
 ## Record results from a runner
 
@@ -266,6 +292,42 @@ A pass says the candidate did not break these cases, and nothing about other que
 The graded runs of a proposal are a different measure: they count the runs that relied
 on the key and were graded with `run.grade`, for whatever content the key held then.
 Results are the suite's cases for this exact content.
+
+### Suite checks in a proposal's review
+
+The dashboard shows these results to an administrator of the namespace. A proposal's
+review, in the [Review queue](dashboard.md#the-admin-drawer), holds **Suite checks**
+between the fact's text and the reason field. The panel reads the results for the
+`content_sha256` the review read with the text it shows, which is the hash an accept
+sends. A role below `admin` gets no panel.
+
+The panel opens with the state, then names the suite and its current revision:
+
+| State       | The panel says                                                                    |
+| ----------- | --------------------------------------------------------------------------------- |
+| `satisfied` | **4 of 4 passed · revision 5**, drawn as a neutral mark and never as a success.   |
+| `failed`    | **1 failed**                                                                      |
+| `missing`   | **No results yet**, or **1 could not run** when the newest set holds such a case. |
+| `outdated`  | **Results are for other content or an earlier revision**                          |
+
+With a deciding set it shows who recorded the set, the `model` of its `config` and when,
+and "2 earlier result sets, 1 failed" when older sets exist. A table then lists the
+cases, 20 at a time: regressed first, then failed, could not run, fixed and unchanged.
+A row gives the case's id and prompt, its kind, the baseline and the candidate outcome
+as **Passed**, **Failed** or **Could not run**, and the change: **Regressed**,
+**Fixed**, **Unchanged** (the case does not tell the two apart), **Could not run** or
+**No baseline**. A case's id opens the row to its expected behaviour or rubric, or to
+the statement it withdraws, read from the revision the results name.
+
+Under the table the panel names each kind the suite holds no case of, and says what a
+pass does and does not say. Without a deciding set it says that a runner records
+results and links to [Record results from a runner](#record-results-from-a-runner). For
+a key no suite covers it says **No regression suite covers this key** and links to the
+Regression suites page.
+
+The panel decides nothing: both decisions work the same whatever it shows. When its
+read fails it says so in its own line, and on a server that does not serve the results
+the review shows no panel.
 
 ## What others can see
 
