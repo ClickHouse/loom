@@ -2019,6 +2019,34 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     ]
 
 
+@pytest.mark.claim_cap
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_gate_fold_matches_a_person_as_the_grant_map_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`gate_fold` is the gate's fold of a stored subject: in the grant map the gate
+    reads, a live row admits a spelling exactly when the row's subject, folded, is the
+    spelling lowered."""
+    from server.cli.instance_plan import gate_fold
+    from server.core import ch as ch_module
+    from server.core import grant_cache
+    from tests.unit.clickhouse_local import KeptCH
+
+    names = ["alice", "Alice", "ÉMILE@X.TEST", "émile@x.test", "\u212aATE", "kate"]
+    ch = KeptCH(tmp_path, ddl("namespace_grants"), ddl("namespaces"), ddl("sso_links"))
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
+        "VALUES "
+        + ", ".join(f"('t', 'n{i}', '{s}', 'writer', 'active', 1)" for i, s in enumerate(names))
+    )
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    for spelling in names:
+        ranks = (await grant_cache._read("t", spelling.lower())).ranks
+        admitted = {ns for ns, rank in ranks.items() if rank > 0}
+        folded = {f"n{i}" for i, s in enumerate(names) if gate_fold(s) == spelling.lower()}
+        assert admitted == folded, spelling
+
+
 async def test_the_dry_run_names_a_memory_the_target_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

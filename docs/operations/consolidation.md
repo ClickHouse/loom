@@ -232,13 +232,14 @@ subjects: # "<org>/<subject>": rule
   grants on collections only, so the plan refuses one on a moved namespace until the map
   drops it or maps it to a person's subject, and refuses a mapping onto one. `sa:`
   subjects are dropped, and `keep` on one is refused. A grant or owner that spells
-  exactly one account of the bundle in another case is that account, as the source's
-  gate folds case: the map may drop that spelling, and any other entry for it refuses
-  the plan. Any other subject needs a mapping or `drop`. No grant of a subject the
-  source revoked outright lands (an end user's revocation is `<org>/user:<id>`), and the
-  plan refuses mapping one onto a target subject, who would gain its content. The target
-  does not carry the revocation, so an end user the source revoked needs `keep` or
-  `drop`: under `keep` the target's end-user tokens for its id read its rows again.
+  exactly one account of the bundle with its ASCII letters in another case is that
+  account, as the source's gate folds them: the map may drop that spelling, and any
+  other entry for it refuses the plan. Any other subject needs a mapping or `drop`. No
+  grant of a subject the source revoked outright lands (an end user's revocation is
+  `<org>/user:<id>`), and the plan refuses mapping one onto a target subject, who would
+  gain its content. The target does not carry the revocation, so an end user the source
+  revoked needs `keep` or `drop`: under `keep` the target's end-user tokens for its id
+  read its rows again.
 - **Grants.** A grant lands under the subject `grants.create` would write it under (a
   verified email's account handle). It is left out when the person already holds that
   role or higher there under a verified spelling, or a target admin revoked them there

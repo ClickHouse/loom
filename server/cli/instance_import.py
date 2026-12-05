@@ -693,16 +693,16 @@ async def _grants(run: _Run) -> None:
     """Each live source grant under its mapped subject, by the import: on a created
     namespace, and on a merged one when the map carries its grants. Never written: a
     dropped subject's, a subject's the source revoked, one the person already holds at
-    that role or higher, one a target admin revoked from them. The person is matched as the
-    gate matches them (`gate_fold`): a grant under a verified spelling admits, and a
+    that role or higher, one a target admin revoked from them. The person is matched as
+    the gate matches them (`gate_fold`): a grant under a verified spelling admits, and a
     revocation under any spelling the directory ties to the subject reaches them, as
-    does the row the import would write, whatever its case. A
-    grant is written as `grants.create` writes one: under its subject for the target (a
-    verified email's handle), with a request on that row to raise a grant the person
-    holds past the new role still pending; it answers any other request on the row, a
-    request to join included. One under another spelling stays for the target's admins.
-    Its version is above the row's as read and as this run last wrote it, so a change made
-    since the run began does not outrank it, while one made after the read does."""
+    does the row the import would write, whatever its case. A grant is written as
+    `grants.create` writes one: under its subject for the target (a verified email's
+    handle), with a request on that row to raise a grant the person holds past the new
+    role still pending; it answers any other request on the row, a request to join
+    included. One under another spelling stays for the target's admins. Its version is
+    above the row's as read and as this run last wrote it, so a change made since the
+    run began does not outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
