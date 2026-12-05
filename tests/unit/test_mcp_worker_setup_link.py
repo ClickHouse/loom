@@ -125,6 +125,15 @@ class _Links:
         self.rows[key.parameters()] = (link, origin)
         return link.link_generation
 
+    async def active_spelled_on(self, conn, org, namespace, source_id, spellings):
+        assert (conn.org, conn.namespace) == (org, namespace)
+        lowered = {spelling.lower() for spelling in spellings}
+        return {
+            key[3]: link
+            for key, (link, _) in self.rows.items()
+            if key[:3] == (org, namespace, source_id) and link.active and key[3].lower() in lowered
+        }
+
     async def revoke_on(self, conn, key, *, expected_link_generation, origin):
         self.writes.append("revoke")
         current = self.rows.get(key.parameters())
@@ -174,14 +183,23 @@ class _Team:
         monkeypatch.setattr(m.readers, "current_on", self.links.current_on)
         monkeypatch.setattr(m.readers, "set_on", self.links.set_on)
         monkeypatch.setattr(m.readers, "revoke_on", self.links.revoke_on)
-        # A verified alias spelling of a reader folds onto their canonical subject.
-        self.spellings = {"bob@example.test": "bob"}
-        monkeypatch.setattr(m.aliases, "canonical_subject", self._canonical)
+        monkeypatch.setattr(m.readers, "active_spelled_on", self.links.active_spelled_on)
+        # The directory's people, each by every verified spelling.
+        self.people = [
+            ["bob", "bob@example.test"],
+            ["erin@corp.example", "erin.personal@example.org"],
+        ]
+        monkeypatch.setattr(m.aliases, "verified_spellings", self._spellings)
 
-    async def _canonical(self, org: str, subject: str) -> str:
+    async def _spellings(self, org: str, subject: str) -> list[str]:
+        """As `aliases.verified_spellings`: the spelling given first, then the others
+        the directory ties to it, matched whatever the case."""
         assert org == "org"
-        self.events.append("canonical")
-        return self.spellings.get(subject, subject)
+        self.events.append("spellings")
+        for person in self.people:
+            if subject.lower() in {spelling.lower() for spelling in person}:
+                return [subject, *(s for s in person if s.lower() != subject.lower())]
+        return [subject]
 
     async def _member(self, auth, org, namespace) -> str:
         assert auth is self.auth and (org, namespace) == ("org", "team")
@@ -454,19 +472,17 @@ async def test_a_busy_row_or_a_lost_race_answers_overloaded(team, monkeypatch) -
 @pytest.mark.asyncio
 async def test_an_unlink_that_loses_a_race_answers_overloaded(team, monkeypatch) -> None:
     await team.link()
-    original = team.links.current_on
+    original = team.links.active_spelled_on
 
-    async def stale(conn, key, *, lock=False):
+    async def stale(conn, org, namespace, source_id, spellings):
         # Bob links again between the unlink's read and its write.
-        current = await original(conn, key, lock=lock)
-        row, rest = team.links.rows[key.parameters()]
-        team.links.rows[key.parameters()] = (
-            replace(row, link_generation=row.link_generation + 1),
-            rest,
-        )
+        current = await original(conn, org, namespace, source_id, spellings)
+        key = (org, namespace, source_id, "bob")
+        row, rest = team.links.rows[key]
+        team.links.rows[key] = (replace(row, link_generation=row.link_generation + 1), rest)
         return current
 
-    monkeypatch.setattr(link_module.readers, "current_on", stale)
+    monkeypatch.setattr(link_module.readers, "active_spelled_on", stale)
     assert (await team.unlink()).status == "overloaded"
     assert team.link_of().active
 
@@ -480,7 +496,14 @@ async def test_a_reader_unlinks_themselves_and_reads_stop(team) -> None:
     assert link is not None and not link.active
     assert link.link_generation > int(linked.link_generation)
     # The caller check runs again after the source read; no admin check for one's own link.
-    assert team.events == ["member", "source", "member", "transaction"]
+    assert team.events == [
+        "member",
+        "spellings",
+        "source",
+        "member",
+        "spellings",
+        "transaction",
+    ]
     # Unlinking again, or with no link at all, answers ok and writes nothing.
     assert (await team.unlink()).status == "ok"
     assert team.links.writes == ["set", "revoke"]
@@ -502,11 +525,11 @@ async def test_an_administrator_unlinks_any_reader_and_a_member_cannot(team) -> 
     assert not team.link_of().active
     assert team.events == [
         "member",
-        "canonical",
+        "spellings",
         "admin",
         "source",
         "member",
-        "canonical",
+        "spellings",
         "admin",
         "transaction",
     ]
@@ -523,13 +546,60 @@ async def test_an_administrator_unlinks_a_reader_named_by_a_verified_alias(team)
     team.events.clear()
     assert (await team.unlink(reader="bob@example.test")).status == "ok"
     assert not team.link_of().active
-    assert team.events.count("canonical") == 2
+    assert team.events.count("spellings") == 2
     # A reader naming themselves by an alias needs no administrator.
     team.subject, team.auth, team.admin = "bob", _auth(), False
     assert (await team.link()).status == "ok"
     team.events.clear()
     assert (await team.unlink(reader="bob@example.test")).status == "ok"
     assert not team.link_of().active and "admin" not in team.events
+
+
+def _erin_linked(team: _Team, subject: str = "erin@corp.example") -> None:
+    """Erin, who signs in with an email, linked under it; and a stranger linked too."""
+    for reader in (subject, "frank@corp.example"):
+        team.links.rows[("org", "team", _SOURCE, reader)] = (
+            readers.Link(1, _BOB_CONNECTION, 5, 41, True),
+            None,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "named",
+    ["erin.personal@example.org", "ERIN@Corp.Example", "Erin.Personal@Example.org"],
+    ids=["verified-alias", "other-case", "alias-other-case"],
+)
+async def test_an_email_reader_is_unlinked_by_any_verified_spelling_and_case(team, named) -> None:
+    _erin_linked(team)
+    team.subject, team.auth, team.admin = "dana", _auth("dana", Role.ADMIN), True
+    assert (await team.unlink(reader=named)).status == "ok"
+    assert not team.link_of("erin@corp.example").active
+    # A stranger's link in the same collection is never matched.
+    assert team.link_of("frank@corp.example").active
+    assert team.links.writes == ["revoke"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_stored_under_another_case_of_the_readers_subject_is_unlinked(
+    team,
+) -> None:
+    _erin_linked(team, "Erin@Corp.Example")
+    team.subject, team.auth, team.admin = "dana", _auth("dana", Role.ADMIN), True
+    assert (await team.unlink(reader="erin@corp.example")).status == "ok"
+    assert not team.link_of("Erin@Corp.Example").active
+    assert team.link_of("frank@corp.example").active
+
+
+@pytest.mark.asyncio
+async def test_a_member_naming_another_reader_by_an_unrelated_spelling_needs_an_admin(
+    team,
+) -> None:
+    _erin_linked(team)
+    # Bob names Erin: no spelling of Erin is Bob's, so the administrator check refuses.
+    assert (await team.unlink(reader="erin.personal@example.org")).status == "denied"
+    assert "admin" in team.events
+    assert team.link_of("erin@corp.example").active and team.links.writes == []
 
 
 @pytest.mark.asyncio
@@ -559,19 +629,10 @@ async def test_unlink_refuses_an_unknown_source_and_works_with_team_reads_off(
 
 
 @pytest.mark.asyncio
-async def test_unlink_during_an_erasure_or_a_busy_link_does_not_answer_ok(
-    team, monkeypatch
-) -> None:
+async def test_unlink_during_an_erasure_does_not_answer_ok(team) -> None:
     await team.link()
     team.erasing = True
     assert (await team.unlink()).status == "denied"
-    team.erasing = False
-
-    async def busy(conn, key, *, lock=False):
-        raise WorkerRowBusy()
-
-    monkeypatch.setattr(link_module.readers, "current_on", busy)
-    assert (await team.unlink()).status == "overloaded"
     assert team.link_of().active
 
 
@@ -635,3 +696,11 @@ async def test_a_team_read_needs_the_owners_directory_standing_and_writer_grant(
     routes = Mock(spec=WorkerRoutes)
     directory = mcp_worker_pg_directory.live_directory(routes)
     assert directory.owner_standing is connected_accounts.team_owner_standing
+
+
+@pytest.mark.asyncio
+async def test_a_reader_naming_themselves_in_another_case_needs_no_administrator(team) -> None:
+    await team.link()
+    team.events.clear()
+    assert (await team.unlink(reader="BOB")).status == "ok"
+    assert not team.link_of().active and "admin" not in team.events

@@ -219,53 +219,48 @@ async def handle_worker_unlink(input: WorkerUnlinkInput) -> WorkerUnlinkOutput:
         if auth is None:
             return WorkerUnlinkOutput(status="denied")
         try:
-            reader = await _unlinker(auth, input)
+            spellings = await _unlinker(auth, input)
             if current_routes() is None:
                 return WorkerUnlinkOutput(status="unavailable")
             src, _ = await _worker_source(input.org, input.namespace, input.name)
             # The caller check again, after the source read it may have outlasted.
-            if await _unlinker(auth, input) != reader:
+            if await _unlinker(auth, input) != spellings:
                 return WorkerUnlinkOutput(status="denied")
             async with row_lock.scope_transaction(input.org, input.namespace) as conn:
-                await _unlink_on(conn, input, src, reader, auth)
+                await _unlink_on(conn, input, src, spellings, auth)
         except WorkerSetupRefused:
             return WorkerUnlinkOutput(status="denied")
         except _Refused as refusal:
             return WorkerUnlinkOutput(status=refusal.status)
-        except WorkerRowBusy:
-            return WorkerUnlinkOutput(status="overloaded")
     return WorkerUnlinkOutput(status="ok")
 
 
-async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> str:
-    """The reader whose link the caller may remove: the caller themselves, a member, or the
-    named reader when the caller administers the collection."""
+async def _unlinker(auth: AuthInfo, input: WorkerUnlinkInput) -> list[str]:
+    """Every verified spelling of the reader whose link the caller may remove: the caller
+    themselves, a member, or the named reader when the caller administers the collection.
+    A link is keyed by the subject its writer signed in as, which may be any of them."""
     subject = await require_worker_member(auth, input.org, input.namespace)
-    if input.reader is None:
-        return subject
-    # Links are keyed by the canonical sign-in subject; a verified alias spelling names
-    # the same reader.
-    reader = await aliases.canonical_subject(input.org, input.reader)
-    if reader == subject:
-        return subject
-    await require_worker_setup_admin(auth, input.org, input.namespace)
-    return reader
+    spellings = await aliases.verified_spellings(input.org, input.reader or subject)
+    if subject.lower() not in {spelling.lower() for spelling in spellings}:
+        await require_worker_setup_admin(auth, input.org, input.namespace)
+    return sorted(spellings)
 
 
 async def _unlink_on(
     conn: Connection,
     input: WorkerUnlinkInput,
     src: KnowledgeSource,
-    reader: str,
+    spellings: list[str],
     auth: AuthInfo,
 ) -> None:
+    """Revoke the reader's active link under each of their spellings."""
     if await namespace_erasing(conn, input.org, input.namespace):
         raise _Refused("denied")
-    key = readers.LinkKey(input.org, input.namespace, UUID(src.source_id), reader)
-    link = await readers.current_on(conn, key)
-    if link is None or not link.active:
-        return
-    if not await readers.revoke_on(
-        conn, key, expected_link_generation=link.link_generation, origin=write_origin(auth)
-    ):
-        raise _Refused("overloaded")  # the link changed after it was read
+    source_id = UUID(src.source_id)
+    found = await readers.active_spelled_on(conn, input.org, input.namespace, source_id, spellings)
+    for subject, link in found.items():
+        key = readers.LinkKey(input.org, input.namespace, source_id, subject)
+        if not await readers.revoke_on(
+            conn, key, expected_link_generation=link.link_generation, origin=write_origin(auth)
+        ):
+            raise _Refused("overloaded")  # the link changed after it was read

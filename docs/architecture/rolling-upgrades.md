@@ -1477,14 +1477,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     previews again, and it answers `knowledge.source.worker_link` and
     `knowledge.source.worker_unlink` as unknown operations. N-1's `knowledge.source.live`
     serves a team read from the source and link rows N writes with every check N makes but
-    one: the owner's standing. On an N-1 replica a reader keeps reading, through their
-    own account only, after the owner was deactivated, revoked or lost the writer role,
-    until owner erasure deletes the registration. So the operator turns the setting on
-    only once every replica runs N; it is off by default, so the rollout itself writes no
-    team source or link. Whatever the setting, N's `knowledge.source.worker_unlink`
-    unlinks a reader. With the setting off, N serves no team read either, so turning it off
-    stops every team read on N replicas at its next check. Before a rollback to N-1, remove
-    every team source with N or accept the gap above while N-1 serves.
+    two: the owner's standing and the setting. On an N-1 replica a reader keeps reading,
+    through their own account only, after the owner was deactivated, revoked or lost the
+    writer role, until owner erasure deletes the registration, and whether or not the
+    setting is on. So the operator turns the setting on only once every replica runs N;
+    it is off by default, so the rollout itself writes no team source or link. Whatever
+    the setting, N's `knowledge.source.worker_unlink` unlinks a reader. With the setting
+    off, N serves no team read either, so turning it off stops every team read on N
+    replicas at its next check, and none on an N-1 replica. Before a rollback to N-1,
+    remove every team source with N, or unlink every reader, since neither the setting nor
+    the owner's standing stops a team read there; otherwise accept both gaps while N-1
+    serves.
     `tests/unit/test_mcp_worker_setup_link.py`,
     `tests/unit/test_mcp_worker_setup_register.py` and
     `tests/unit/test_mcp_worker_authority.py` check N's side, and the mixed-version gate

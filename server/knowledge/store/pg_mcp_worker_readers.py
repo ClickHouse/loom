@@ -43,6 +43,16 @@ _GET = f"""
 SELECT selection_generation, connection_id, connection_generation, link_generation, active
 FROM loom.mcp_worker_source_readers WHERE {_SCOPE}
 """
+# A source's active links under any of one person's spellings, matched as the directory
+# matches an email, whatever its case.
+_ACTIVE_SPELLED = """
+SELECT subject, selection_generation, connection_id, connection_generation, link_generation,
+       active
+FROM loom.mcp_worker_source_readers
+WHERE org = $1 AND namespace = $2 AND source_id = $3 AND active
+  AND lower(subject) = ANY($4::text[])
+ORDER BY subject
+"""
 _INSERT = """
 INSERT INTO loom.mcp_worker_source_readers
     (org, namespace, source_id, subject, selection_generation, connection_id,
@@ -80,6 +90,18 @@ async def current_on(conn: Connection, key: LinkKey, *, lock: bool = False) -> L
     if lock:
         return _link(await fetchrow_for_share(conn, _GET, *key.parameters()))
     return _link(await conn.fetchrow(_GET, *key.parameters()))
+
+
+async def active_spelled_on(
+    conn: Connection, org: str, namespace: str, source_id: UUID, spellings: list[str]
+) -> dict[str, Link]:
+    """The source's active links, by subject, whose subject is one of `spellings` in any
+    case, read in the caller's authority transaction."""
+    require_authority_transaction(conn)
+    lowered = sorted({spelling.lower() for spelling in spellings})
+    rows = await conn.fetch(_ACTIVE_SPELLED, org, namespace, source_id, lowered)
+    links = {row["subject"]: _link(row) for row in rows}
+    return {subject: link for subject, link in links.items() if link is not None}
 
 
 def _link(row: Record | None) -> Link | None:

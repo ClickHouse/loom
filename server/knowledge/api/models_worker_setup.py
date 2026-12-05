@@ -279,7 +279,8 @@ class WorkerUnlinkOutput(BaseModel):
         description=(
             "`ok`: the reader holds no link to the source, whether or not one was removed;"
             " `denied`: the caller cannot unlink that reader here, or no worker source has"
-            " the name; `overloaded`: a writer holds the link, so retry; `unavailable`: no"
+            " the name; `overloaded`: another write to the link landed first, so retry;"
+            " `unavailable`: no"
             " source workers are provisioned."
         )
     )

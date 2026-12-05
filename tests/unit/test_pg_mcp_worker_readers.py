@@ -69,3 +69,29 @@ class TestWorkerReaderDirectory(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(revoked)
         self.assertIn("agent = $6, session_id = $7, actor = $8, source_class = $9", query)
         self.assertEqual(tuple(bound), (*self.key.parameters(), 7, "agent", "-", "bob", "asserted"))
+
+    async def test_a_readers_links_are_read_by_every_spelling_in_any_case(self) -> None:
+        row = {
+            "subject": "Erin@Corp.Example",
+            "selection_generation": 1,
+            "connection_id": self.connection,
+            "connection_generation": 2,
+            "link_generation": 9,
+            "active": True,
+        }
+        conn = Mock(is_in_transaction=Mock(return_value=True), fetch=AsyncMock(return_value=[row]))
+        found = await readers.active_spelled_on(
+            conn, "org", "team", self.source, ["erin@corp.example", "Erin.Personal@Example.org"]
+        )
+        query, *bound = conn.fetch.await_args.args
+        self.assertEqual(found, {"Erin@Corp.Example": readers.Link(1, self.connection, 2, 9, True)})
+        self.assertIn("org = $1 AND namespace = $2 AND source_id = $3 AND active", query)
+        self.assertIn("lower(subject) = ANY($4::text[])", query)
+        self.assertEqual(
+            bound, ["org", "team", self.source, ["erin.personal@example.org", "erin@corp.example"]]
+        )
+        # Outside an authority transaction it reads nothing.
+        idle = Mock(is_in_transaction=Mock(return_value=False), fetch=AsyncMock())
+        with self.assertRaises(RuntimeError):
+            await readers.active_spelled_on(idle, "org", "team", self.source, ["erin"])
+        idle.fetch.assert_not_awaited()

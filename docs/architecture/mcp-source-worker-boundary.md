@@ -389,76 +389,79 @@ restricted to one user or session.
 
 ## Team sources
 
-A writer shares a `live` source with the collection by registering it with
-`team_access`. The preview and the registration answer `unavailable` for it unless
+A writer shares a `live` source with the collection by registering it with `team_access`.
+The preview and the registration answer `unavailable` for it unless
 `LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` is on, the routes file provisions the
-profile's `live` mode with team access, the collection's approval has team access, and
-the owner's account attests a resource realm. A `snapshot` or `selected_refresh`
-registration with `team_access` answers `unavailable` whatever the settings: a team source
-keeps no copy. The preview's disclosure says that another member reads only through
-their own account. The owner reads the source as an owner-only one.
+profile's `live` mode with team access, the collection's approval has team access, and the
+owner's account attests a resource realm. A `snapshot` or `selected_refresh` registration
+with `team_access` answers `unavailable` whatever the settings: a team source keeps no copy.
+The preview's disclosure says that another member reads only through their own account. The
+owner reads the source as an owner-only one.
 
-Another member reads it through their own account only. The operator provisions that
-account for them, with their own upstream credential and the realm of the owner's
-account ([source worker](../../source_worker/README.md)). The member enrolls it in the
-collection on the source's worker and profile with `knowledge.source.worker_enroll`, then
-links it to the source with the experimental
+Another member reads it through their own account only. The operator provisions that account
+for them, with their own upstream credential and the realm of the owner's account ([source
+worker](../../source_worker/README.md)). The member enrolls it in the collection on the
+source's worker and profile with `knowledge.source.worker_enroll`, then links it to the
+source with the experimental
 [`knowledge.source.worker_link`](../reference/operations/knowledge.md#knowledgesourceworker_link),
 which names the collection, the source name and the account's connection ID. The caller
-check is the one `knowledge.source.worker_enroll` runs, at the viewer role. Then Loom
-reads the source row and requires an active, unpaused `live` registration with the
+check is the one `knowledge.source.worker_enroll` runs, at the viewer role. Then Loom reads
+the source row and requires an active, unpaused `live` registration with the
 `current_team_access` policy that the caller does not own, whose profile the routes file
-still provisions for team reads, and the owner's standing. It runs the caller check
-again. In one Postgres authority transaction that holds the namespace's knowledge lock
-shared, it reads the erasure ledger, then the approval, the owner's account and the
-caller's account with their rows locked. The approval must be active, approve `live`
-with team access and carry the registration's generation. The owner's account must be
-active at the registered generation. The caller's account must be active on the same
-worker and profile, with the same resource realm as the owner's. Loom then writes the
-caller's link (`loom.mcp_worker_source_readers`) at the source's selection generation,
-naming that account and its generation. It answers `ok` with the link's generation; the
-same link sent again is answered as it stands, so reads in flight keep their scope, and a
-link after the reader enrolled a newer account generation replaces the old link. `denied`
-covers every refusal of the caller, of the source and of either account, a realm
-mismatch included, so it shows nothing about other subjects' accounts. `overloaded`
-means a writer holds a row it reads, or another link of the caller's landed first;
-either may be retried. `unavailable` comes only after the caller check: the deployment
-has no routes file or Postgres authority, or serves no team reads.
+still provisions for team reads, and the owner's standing. It runs the caller check again.
+In one Postgres authority transaction that holds the namespace's knowledge lock shared, it
+reads the erasure ledger, then the approval, the owner's account and the caller's account
+with their rows locked. The approval must be active, approve `live` with team access and
+carry the registration's generation. The owner's account must be active at the registered
+generation. The caller's account must be active on the same worker and profile, with the
+same resource realm as the owner's. Loom then writes the caller's link
+(`loom.mcp_worker_source_readers`) at the source's selection generation, naming that account
+and its generation. It answers `ok` with the link's generation; the same link sent again is
+answered as it stands, so reads in flight keep their scope, and a link after the reader
+enrolled a newer account generation replaces the old link. `denied` covers every refusal of
+the caller, of the source and of either account, a realm mismatch included, so it shows
+nothing about other subjects' accounts. `overloaded` means a writer holds a row it reads, or
+another link of the caller's landed first; either may be retried. `unavailable` comes only
+after the caller check: the deployment has no routes file or Postgres authority, or serves
+no team reads.
 
 A linked reader reads the owner's exact selection live with `knowledge.source.live`, which
 checks for every read and frame: the reader's standing; that the deployment serves team
-reads; the `current_team_access` policy;
-the reader's active link at the source's selection generation; the reader's and the
-owner's accounts, active at their generations on the source's profile, with the same
-non-empty realm; the owner's standing; and the approval with team access at the
-registered generation. Only then does it check the selected resource, so a member
-without that authority gets the same `denied` for a selected and an unselected ID. The
-worker reads with the reader's own connection; the owner's account answers no request
+reads; the `current_team_access` policy; the reader's active link at the source's selection
+generation; the reader's and the owner's accounts, active at their generations on the
+source's profile, with the same non-empty realm; the owner's standing; and the approval with
+team access at the registered generation. Only then does it check the selected resource, so
+a member without that authority gets the same `denied` for a selected and an unselected ID.
+The worker reads with the reader's own connection; the owner's account answers no request
 made for a reader. A reader sees only what their own upstream account returns, and never
-another reader or the owner's connection. The owner's standing is checked as the
-reader's is, before the worker request, after its reply and before each frame of the
-response, so a revocation of either stops the next frame. Its directory reads are those
-of a copy turn, and its writer grant is read through the alias cache, as the reader's role
-is, so a grant held under a departed alias counts for at most `grant_cache_ttl_seconds`.
+another reader or the owner's connection. The owner's standing is checked as the reader's
+is, before the worker request, after its reply and before each frame of the response, so a
+revocation of either stops the next frame. Its directory reads are those of a copy turn, and
+its writer grant is read through the alias cache, as the reader's role is, so a grant held
+under a departed alias counts for at most `grant_cache_ttl_seconds`.
 
 [`knowledge.source.worker_unlink`](../reference/operations/knowledge.md#knowledgesourceworker_unlink)
-ends a link. A member unlinks their own; a collection administrator unlinks any reader's
-by naming their sign-in subject or a verified alias of it, which ends that reader's team reads without changing the
-approval, whose every write moves its generation and so ends every registration on the
-profile. The caller check runs again after the source read, and the link is written
-inactive in an authority transaction as above. It answers `ok` once the reader holds no
-active link, whether or not this call removed it, even while team reads are off, and
-`denied` for a caller who may not unlink that reader, a name no worker source holds, or
-an erasure that may still reach the collection.
+ends a link. A member unlinks their own; a collection administrator unlinks any reader's by
+naming any verified spelling of them, in any case, which ends that reader's team reads
+without changing the approval, whose every write moves its generation and so ends every
+registration on the profile. Loom reads every spelling the directory verifies for the named
+reader, and a caller is that reader when one of them is the caller's own subject; anyone
+else needs the administrator role. The caller check runs again after the source read. In an
+authority transaction as above, Loom finds the source's active links whose subject is one of
+those spellings in any case, and writes each inactive, comparing its generation; a link that
+changed meanwhile answers `overloaded`, which may be retried. It answers `ok` once the
+reader holds no active link, whether or not this call removed it, even while team reads are
+off, and `denied` for a caller who may not unlink that reader, a name no worker source
+holds, or an erasure that may still reach the collection.
 
-A team reader's reads stop at the next check when any of these happens: the reader
-unlinks or is unlinked, loses the viewer role, is deactivated, or has a token revoked;
-the operator revokes or changes the reader's connection record, which the worker refuses
-or Loom's generation check refuses; the reader's upstream access ends, which the worker
-answers `denied`; the owner loses standing; the administrator turns team access off or
-revokes the approval; the source is removed; the operator turns
-`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` off. A SCIM deletion of the reader removes their
-accounts and links in every namespace, and one of the owner removes the registration
+A team reader's reads stop at the next check when any of these happens: the reader unlinks
+or is unlinked, loses the viewer role, is deactivated, or has a token revoked; the operator
+revokes or changes the reader's connection record, which the worker refuses or Loom's
+generation check refuses; the reader's upstream access ends, which the worker answers
+`denied`; the owner loses standing; the administrator turns team access off or revokes the
+approval; the source is removed; the operator turns
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` off. A SCIM deletion of the reader removes
+their accounts and links in every namespace, and one of the owner removes the registration
 ([Worker account stores](#worker-account-stores)).
 
 ## Command line
