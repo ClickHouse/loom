@@ -1,6 +1,7 @@
 """The dashboard keeps within each op's input bounds: its pagers offer no page that starts
-past the largest `offset` an op serves, and its Runs search is cut to the longest `q`. Each
-constant in frontend/src/api must equal the model's bound, or the request is a 422."""
+past the largest `offset` an op serves, its Runs search is cut to the longest `q`, and its
+quote check refuses a quote outside the lengths a citation takes. Each constant in
+frontend/src/api must equal the model's bound, or the request is a 422."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
 from server.tasks.api.models_run import RunListInput
 
@@ -47,3 +49,8 @@ def test_the_runs_search_limit_is_run_list_q_max_length() -> None:
         if hasattr(m, "max_length")
     )
     assert _constant("runs.ts", "RUN_LIST_MAX_Q") == bound
+
+
+def test_the_quote_bounds_are_the_citation_checks() -> None:
+    assert _constant("knowledge.ts", "QUOTE_MIN") == MIN_QUOTE_CHARS
+    assert _constant("knowledge.ts", "QUOTE_MAX") == MAX_QUOTE_CHARS

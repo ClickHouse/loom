@@ -345,6 +345,18 @@ Latency, throughput and storage at scale.
 - **`ch_cost_by_op.py`** — ClickHouse cost per loom operation from
   `system.query_log`, joined through the `log_comment` tag every loom query
   carries (`"<op> <request_id>"` / `"worker.<name>"`).
+- **`knowledge_citations_cost.py`** — `knowledge.citations.check` at its bounds
+  (one document at 512 KiB; 50 documents that share granules, and 50 with a
+  granule each; 50 past the request's 2 MiB; 50 over the per-document bound;
+  four namespaces): p50 and p99 at the client and in the ledger, what each
+  request's statements read, and the event-loop wait while the compared form
+  runs. Seeds its document rows straight into ClickHouse under a per-run org
+  and deletes them when it ends, so point it at a private one. Against a server
+  of the Postgres authority it writes the cited documents with `knowledge.add`,
+  so that they have heads, and leaves their heads and chunks behind. Calls are
+  paced at the op's rate limit. Needs no provider under the ClickHouse
+  authority. Under the Postgres authority the cited documents go through the
+  server's embedder: run it against a server on the fake or a local embedder.
 - **`vector_precision.py`**, **`vector_index_health.py`**,
   **`vector_tenant_recall.py`**, **`ann_final_staleness.py`** — does a
   narrower vector change results; would an HNSW index prune anything (no
