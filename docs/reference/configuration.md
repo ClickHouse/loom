@@ -186,7 +186,7 @@ ClickHouse connection, query shaping and vector storage.
 | `LOOM_CH_BATCHED_INSERTS` | `bool` | `True` | live | Batch the inserts written on every request into shared parts; false commits them, and the waited async inserts keep their bounds (docs/architecture/clickhouse.md#batched-inserts). |
 | `LOOM_CH_BATCHED_INSERT_WAIT_MIN_MS` | `int` | `10` | live | Shortest wait, ms, of a batched or waited async insert: what a lone insert waits when writes are sparse; capped at ch_batched_insert_wait_max_ms (or the background bound). |
 | `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` | `int` | `50` | live | Longest wait, ms, of a batched or waited async insert a request waits on; it holds a pooled connection meanwhile. |
-| `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` | `int` | `200` | live | Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the write-mark timer's flush, which no request waits on, except run.retract_credit while a tick is already sending. |
+| `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` | `int` | `200` | live | Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit while a tick is already sending. |
 | `LOOM_CH_POOL_WAIT_MS` | `int` | `500` |  | Max wait, ms, for a pool slot before failing fast with 503 OVERLOADED. 0 = no slot gate. |
 | `LOOM_CH_REPLICA_BOUND_RETRIES` | `int` | `2` |  | Fresh connections a statement tries after a replica-bound error (a replica that lost its Keeper session, a replica's read-only table). Behind a load balancer one reconnect can land on the replica that just failed, so a single retry is not enough. |
 
@@ -710,7 +710,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SEARCH_ABSTAIN_CARD_BELOW` | `float` | `0.0` |  | A prose question whose nearest file card's cosine is below this abstains `off_domain`; independent of the card leg. 0 = off. |
 | `LOOM_CODE_SEARCH_ABSTAIN_CONFIDENCE_BELOW` | `float` | `0.35` |  | The abstain score below which a code.search result is flagged `low_calibrated_confidence` (still returned). The score is not `retrieval_confidence`: it blends the top cosine, its margin over the second hit, route agreement and the pool size. The deployment sets 0.30. |
 | `LOOM_CODE_SEARCH_MEDIUM_RISK_FROM` | `float` | `0.35` |  | The `retrieval_confidence` from which a code.search result reads `retrieval_risk` "medium"; below it the result reads "high". In the measurement behind the default about half of the prompts sent to another repository's index scored under it. |
-| `LOOM_CODE_SEARCH_LOW_RISK_FROM` | `float` | `0.7` |  | The `retrieval_confidence` from which a code.search result reads `retrieval_risk` "low": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. The coding-agent plugins send their prompt pointers from it. |
+| `LOOM_CODE_SEARCH_LOW_RISK_FROM` | `float` | `0.7` |  | The `retrieval_confidence` from which a code.search result reads `retrieval_risk` "low": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`. |
 | `LOOM_CODE_SEARCH_HYDE_KINDS` | `str` | `'responsibility'` |  | The question kinds the hypothetical answer votes on. |
 | `LOOM_CODE_SEARCH_HYDE_CAP` | `float` | `1.0` |  | Cap on the hypothetical-answer (HyDE) leg's candidate list, as a multiple of the two-leg top (the history rule). |
 | `LOOM_CODE_SEARCH_HYDE_MAX_TOKENS` | `int` | `220` |  | Tokens the hypothetical-answer (HyDE) passage may run to. |
@@ -1050,9 +1050,9 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_CRAWL_REGISTRY_PAGE_SIZE` | `int` | `256` |  | Crawl sources per root-secret reseal page. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_TIMEOUT_S` | `float` | `30.0` |  | Seconds one connected-account OAuth request may take, including its response. The caller's remaining deadline can shorten this bound. |
 | `LOOM_KNOWLEDGE_CONNECTED_OAUTH_RESPONSE_MAX_BYTES` | `int` | `65536` |  | Bytes read from a connected-account token or identity response; larger metadata replies are refused before parsing. |
-| `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` | `int` | `8` | live | Active document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA. |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | `int` | `64` | live | Active connected sources per namespace, separate from the shared/crawl quota. |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` | `int` | `8` | live | Active connected sources one canonical person may register in one namespace. |
+| `LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE` | `int` | `8` | live | Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA. |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | `int` | `64` | live | Active connected and worker sources per namespace, separate from the shared/crawl quota. |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON` | `int` | `8` | live | Active connected and worker sources one canonical person may register in one namespace. |
 | `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` | `float` | `20.0` | live | Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false; on a crawl source each of them answers BACKEND_UNAVAILABLE. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | `bool` | `False` |  | The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential, spends embedding calls on every changed document and model calls mining it for decisions. |
 | `LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED` | `bool` | `True` | live | Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth is separate: it stays on for each provider whose connect_*_client_id is set. |
@@ -1061,6 +1061,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_LIVE_TIMEOUT_S` | `float` | `8.0` |  | Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_PUBLICATION_TIMEOUT_S` | `float` | `2.0` |  | Seconds reserved after a live read for accounting and delivery. At most 2, the default: a value can only shorten it. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_FRAME_TIMEOUT_S` | `float` | `1.0` |  | Seconds one response frame may spend acquiring authority locks and sending. At most 1, the default; the remaining publication deadline can shorten it further. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` | `bool` | `False` |  | Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
@@ -1539,6 +1540,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_SET_EXPANSION_MIN_SIMILARITY` | `float` | `0.5` | live | Similarity a set-expansion leg's row must exceed to join the pool. |
 | `LOOM_MEMORY_SEARCH_SET_EXPANSION_MAX_ADDED` | `int` | `5` | live | Most rows the set-expansion legs add to one search. |
 | `LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` | `bool` | `True` | live | Read-side exposure ledger in loom.memory_exposures: one row per read (token subject, returned keys, query digest never the text, scope) plus an hourly per-actor roll-up. Carries no user content. |
+| `LOOM_READ_RECEIPTS_ENABLED` | `bool` | `True` | live | Read receipts in loom.read_receipts: one row per memory row or document chunk a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL. |
 | `LOOM_MEMORY_SEARCH_MIN_SIMILARITY` | `float` | `0.22` |  | Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The backstop when rerank is bypassed or fails. |
 | `LOOM_MEMORY_SEARCH_FLOOR_MODE` | `'readmit' \| 'ids_only' \| 'drop'` | `'readmit'` | live | Sub-floor handling when the caller sets top_k: "readmit" (fill k, tag below_floor), "ids_only" (fill k with empty bodies), "drop". A request's floor_mode overrides. |
 | `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` | `float` | `2.5` | live | Per-attempt bound (seconds) on the query embedding; after the retries the search answers 503 EMBED_TIMEOUT. 0 = unbounded. |
@@ -1911,7 +1913,7 @@ Process shape, deployment, event stream and cost budgets.
 | --- | --- | --- | --- | --- |
 | `LOOM_WORKER_BACKOFF_BASE_S` | `float` | `1.0` | live | First wait, in seconds, after a worker's pass fails; it doubles per failure up to worker_backoff_cap_s. |
 | `LOOM_WORKER_BACKOFF_CAP_S` | `float` | `60.0` | live | Longest wait, in seconds, between a failing worker's passes (the wait doubles from worker_backoff_base_s). |
-| `LOOM_WORKER_PARTIAL_RETRY_S` | `float` | `3600.0` | live | A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further such pass, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week. |
+| `LOOM_WORKER_PARTIAL_RETRY_S` | `float` | `3600.0` | live | A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week. |
 | `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. |
 
 ## Storage

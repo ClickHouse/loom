@@ -30,6 +30,7 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.memory.app.log_once import LogOnce
+from server.memory.app.read_receipts import note_document
 from server.observability import degradations
 from server.settings import settings
 
@@ -579,6 +580,8 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
+            # The revision this search read, for a receipt of a hit the answer keeps.
+            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
             hit = _SearchHit(
                 source_uri=h.source_uri,
                 chunk_idx=h.chunk_idx,

@@ -16,7 +16,9 @@ a memory).
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Any
+
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.memory.api.models_common import _Identity
 
@@ -47,6 +49,10 @@ class MemoryBriefInput(_Identity):
 
 
 class MemoryBriefOutput(BaseModel):
+    # Not on the wire: the search hits `evidence` was made from, for the read receipts
+    # (an evidence entry names a key, not the row or its version).
+    _evidence_hits: list[Any] = PrivateAttr(default_factory=list)
+
     # Echo of the request's query.
     query: str = ""
     # The answer `memory.ask` synthesised from the memories; '' when none.

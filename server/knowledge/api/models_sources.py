@@ -555,11 +555,10 @@ class KnowledgeSourceRemoveInput(BaseModel):
     those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
     namespace admin may, a connected or worker source's owner with writer, and for a
     crawl source only an admin who also holds the org-wide role; `confirm` must equal
-    the name. A worker source keeps its stored registration and queues nothing,
-    answering `documents_pending` 0 even with `delete_documents`. A mirrored source
-    always queues retirement of its own copies, regardless of `delete_documents`, and
-    answers no document count. A crawl source an offline restore retired answers
-    CREDENTIAL_REFUSED: the restore already queued its copies."""
+    the name. A worker source keeps its stored registration. A mirrored source, a
+    worker source included, always queues retirement of its own copies, regardless of
+    `delete_documents`, and answers no document count. A crawl source an offline restore
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -576,9 +575,9 @@ class KnowledgeSourceRemoveInput(BaseModel):
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents queued for retirement; always zero for a mirrored source because its
-    # counts are withheld, without `delete_documents` for a namespace source, or for a
-    # worker source.
+    # Live documents queued for retirement; always zero for a mirrored source (a worker
+    # source included) because its counts are withheld, and without `delete_documents`
+    # for a namespace source.
     documents_pending: int = 0
 
 

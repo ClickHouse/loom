@@ -410,6 +410,14 @@ def sent_under_lease() -> bool:
     return _lease_end.get() is not None
 
 
+def lease_writes_end() -> float | None:
+    """When (monotonic) a send made under the current lease can no longer be running on
+    the server: the lease's end, the latest a send may start, plus `send_bound_s`; None
+    outside a lease."""
+    end = _lease_end.get()
+    return None if end is None else end + send_bound_s()
+
+
 async def _refresh_skew(ch: Any) -> None:
     if time.monotonic() - _skew_at > _SKEW_REFRESH_S:
         with contextlib.suppress(Exception):  # the last measure stays

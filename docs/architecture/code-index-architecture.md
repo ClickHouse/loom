@@ -86,8 +86,8 @@ it on the host that served the call; every other host's sweep removes its own co
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
-repository) derives them all. These calls make one for every entry, or for every memory
-of a namespace, and run that loop inside `repos.derived_once()`:
+repository) derives them all. These calls and passes make one for every entry, memory,
+search hit or directory row, and run that loop inside `repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
@@ -95,11 +95,29 @@ of a namespace, and run that loop inside `repos.derived_once()`:
 - `namespace_resolve.suggestable`, the namespaces a refusal may name, which asks each
   entry for its classification;
 - the reads behind `namespace.validate`'s code checks (`code_unlinked.unlinked`,
-  `code_renames.planned`), which ask each memory for its repository's trunk.
+  `code_renames.planned`), which ask each memory for its repository's trunk;
+- the reads that keep a memory's links only while they are of it as it is now
+  (`annotate_hits` on a search, `hit_memories` on the code grounding of `memory.ask`,
+  `current_links`), which ask each memory for its repository's trunk, and
+  `annotate_hits`' gate for each link's repository;
+- `namespace.browse`, which asks each code row for its entry;
+- the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
+  searched, each lesson namespace and each linked memory for their trunk;
+- the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory
+  for its trunk and each repository that holds a link for its entry;
+- the watch notifier (`watches.notify_once`) and the embed pass
+  (`embed_recovery.run_pass`), which ask each namespace with work for its entry;
+- the ingest pass and a host's mirror round (`mirrors.host_round`), which ask each entry
+  whether it is restricted. The round's sweep runs after the block: it reads the
+  configuration errors of its own derivation;
+- the failing-tier read on the registry's refresh timer (`tier_health.refresh_failing`)
+  and the health problem's read of it (`tier_health.problem_rows`), which ask each
+  failing tier's entry whether it is restricted.
 
 Within the block the task derives the entries once. A registry snapshot that replaces
-the one the block read is read at the next call. No task reads what a block held once it
-has ended. A lookup outside a block derives them each time.
+the one the block read is read at the next call, so a branch added from the page or a
+maintainer's restriction made while a pass runs applies to the rest of it. No task reads
+what a block held once it has ended. A lookup outside a block derives them each time.
 
 ### A repository's branches
 
@@ -772,9 +790,12 @@ word for how sure it is:
   of them. Saturation spreads the units after the last pick.
 - **`pick_confidence`** in the reply is the model's word: `high` when it is confident
   its first pick is a definition the fix changes, `medium` when one of its picks
-  probably is, `low` when probably none is. The coding-agent plugins' prompt hook
-  sends the picks on `high` or `medium`, nothing on `low`, and a reply with no word as
-  any other answer. The word is of the
+  probably is, `low` when probably none is. On `high` or `medium` the coding-agent
+  plugins' prompt hook sends at most the first three results, which open with the
+  picks, or the first pick alone where only the word admits the answer; it sends
+  nothing on `low`, and a reply with no word as any other answer
+  ([the hook's rule](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
+  The word is of the
   ranking the pick handed on, its first pick first: a reply whose first result is
   another unit (a history anchor, or a request's `exclude_unit_ids`, `min_fan_in` or
   `sort_by: "fan_in"`) carries none, with or without a pick, and neither does a later

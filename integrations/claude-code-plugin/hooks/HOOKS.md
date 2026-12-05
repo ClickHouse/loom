@@ -842,7 +842,9 @@ in.
   only when the index is not abstaining and labels its own answer low-risk
   (`retrieval_risk`, banded by the deployment's settings); with
   `LOOM_PROMPT_PACK_MIN_CONF` set, when retrieval_confidence is at least that
-  value instead. The search reads the request as one line, cut at 2,000
+  value instead. An answer the pick model worded `high` or `medium`
+  (**The listwise pick**, below) is not held to the label: with the variable
+  unset and a label that is not low it sends its first pick alone. The search reads the request as one line, cut at 2,000
   characters. A request that holds three or more Markdown heading lines (`#`
   to `######`, then text) outside fenced blocks is a filled-in form, and the
   search reads it without those lines and without the `_No response_` lines
@@ -931,8 +933,9 @@ in.
   answer that holds only other places is sent.
   A search with no semantic leg (a server with no embedding
   model, a vector leg that failed or missed its deadline) reads `medium` at
-  confidence 0.5 and sends no pointers; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
-  them there too. The pointers are candidates: the text never tells the
+  confidence 0.5 and sends no pointer but the first pick of an answer the pick
+  worded `high` or `medium`; `LOOM_PROMPT_PACK_MIN_CONF=0.5` sends
+  pointers there for every answer but one the pick worded `low`. The pointers are candidates: the text never tells the
   model to stop searching. The repository lookup and the answer share one
   bound (`LOOM_PROMPT_PACK_TIMEOUT_MS`, 2,500 ms; for a bug report
   `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS`, **The listwise pick** below): when the
@@ -1003,13 +1006,28 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   model (`LOOM_CODE_SEARCH_PICK_MODEL`) one call of it reads the request
   against one line for each of the first 100 ranked units and puts the
   definitions it would change first, with one word for how sure it is
-  (`pick_confidence`). The hook reads that word, under the conditions above.
+  (`pick_confidence`). The hook reads that word.
   `high` (the first pick is a definition the fix changes) or `medium` (one of
-  the picks probably is): at most 3 of those pointers are sent, and none
+  the picks probably is): at most its first 3 results, which open with the
+  picks, are sent, and none
   when the first is no place to edit. `medium` does not say that much of its
-  first pick; both words are held to the one rule by choice. `low`
+  first pick; both words are held to the one rule by choice. Such an answer
+  is sent at a `medium` or `high` `retrieval_risk` too, as its first pick
+  alone: the risk bands the scores of the search, which ran before any model
+  read the candidates, and the pick model read them against the request, so
+  its word is the later reading. The reply holds the picks first and the rest
+  of the search's ranking after them. No field of it names how many picks
+  there are and no unit is marked as one: the count in its
+  `score_explanation` text is taken before the server gives each definition one
+  slot and cuts the page at `top_k`, so it does not say which units of
+  the page are picks. The first unit is the one the reply proves a pick, and
+  the units after it are sent only where the low-risk label, or a set
+  `LOOM_PROMPT_PACK_MIN_CONF` the answer meets, admits them. An answer that
+  abstains is not sent, and with `LOOM_PROMPT_PACK_MIN_CONF` set that
+  confidence is a floor under a picked answer as under any other. `low`
   (probably none is): none is sent, the ranking the pick replaced included.
-  No word: the answer is sent as any other request's. A server with no pick
+  No word, which is any other value of the field: the answer is sent as any
+  other request's. A server with no pick
   model says none and answers with its ranking in the search's own time; so
   does one whose call failed, one whose inference gateway refused the call
   for the caller, and one that skipped the call or cut it at the request's
@@ -1028,17 +1046,19 @@ default 120 s timeout of a shell call. A run filtered with -k takes about
   points), the most the server serves, is dropped and not cut. The model reads no fix: the
   sentence is a candidate to check, as the pointers are. It is written from
   the reply's picks and the block can list fewer of them: a pick that fails
-  the place test has no pointer, and a range and the ranges inside it send
-  one. So the sentence can name a definition that has no pointer above it.
+  the place test has no pointer, a range and the ranges inside it send
+  one, and where only the pick's word admits the answer only the first pick
+  is listed. So the sentence can name a definition that has no pointer above it.
   A reply with no
   sentence leaves
   the block as it is: the model could not tell from the code, the call
   failed or the server's inference gateway refused it, the server skipped
   it or cut it at the request's deadline, or the server sends none.
   The server makes the call for a `high` reply at a medium or high
-  `retrieval_risk` too, as it makes the pick: a reply the gate above drops
-  for that risk (with no `LOOM_PROMPT_PACK_MIN_CONF` set) has waited for
-  both calls and prints nothing. A reply that abstains gets no call, and
+  `retrieval_risk` too, as it makes the pick, and the hook prints the
+  sentence under that reply's pointer. With `LOOM_PROMPT_PACK_MIN_CONF`
+  set, a reply under that confidence has waited for both calls and prints
+  nothing. A reply that abstains gets no call, and
   the hook prints nothing for it under either gate.
   When the call runs the prompt waits for it too, the time of one more
   model call that reads at most 6,000 characters of the request and 9,000
@@ -1769,7 +1789,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-recall    | off: the plugin adds nothing to a prompt, neither code pointers nor recall                      |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                 | first, on or off; a value that names none is off; off leaves the memory search to the primer    |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                 | the confidence bar, hits per plane, pack budget, injected cap                                   |
-| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk), `LOOM_PROMPT_PACK_TOP_K` (3)                                        | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
+| `LOOM_PROMPT_PACK` (auto), `LOOM_PROMPT_PACK_MIN_CONF` (unset: low-risk, or a pick worded `high` or `medium`), `LOOM_PROMPT_PACK_TOP_K` (3)   | prompt-pack                   | per-prompt code pointers (`auto`, `on`, `off`); their confidence gate and count                 |
 | `LOOM_PROMPT_PACK_TIMEOUT_MS` (2500)                                                                                                          | prompt-pack                   | the bound for a prompt that asks for no pick: its repository lookup and its answer, together    |
 | `LOOM_PROMPT_PACK_PICK_TIMEOUT_MS` (6000)                                                                                                     | prompt-pack                   | a searched bug report's bound, in place of the one above: its search asks for the listwise pick |
 | `LOOM_RUN_LEDGER` (on), `LOOM_PLUGIN_RUN_RETAIN` (server default)                                                                             | run                           | the run ledger; keep, demote or expire the run's rows                                           |
