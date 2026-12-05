@@ -1127,6 +1127,24 @@ Link the caller's own operator-provisioned worker account to an approved profile
 | `connection_id` | `UUID \| None` | The linked account's opaque ID when `status` is `ok`. |
 | `connection_generation` | `str \| None` | Its exact decimal generation when `status` is `ok`. |
 
+## `knowledge.source.worker_link`
+
+Link the caller's own enrolled worker account to a collection's team worker source.
+
+`POST /v1/knowledge.source.worker_link` · MCP `loom_knowledge_source_worker_link` · role `viewer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Name of the team worker source to read. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's worker account enrolled in this collection, on the source's worker and profile. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: the caller reads the source live through that account; `denied`: the caller, the source or the account cannot be linked here; `overloaded`: a writer holds a row it reads, so retry; `unavailable`: the deployment has no source workers… |
+| `link_generation` | `str \| None` | Exact decimal generation of the link when `status` is `ok`. |
+
 ## `knowledge.source.worker_preview`
 
 Preview a worker source on the caller's linked account; nothing is written.
@@ -1143,13 +1161,13 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
 | `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
-| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
-| `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller. |
+| `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. |
 | `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
 | `disclosure` | `str \| None` | What the mode reads and keeps. |
 | `selected` | `int \| None` | Resources the selection names. |
@@ -1192,7 +1210,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `connection_id` | `UUID` | required | Opaque ID of the caller's worker account linked in this collection. |
 | `mode` | `Literal['live', 'snapshot', 'selected_refresh']` | required | `live` keeps no copy; `snapshot` and `selected_refresh` keep one for the owner, and answer `unavailable` while the deployment keeps no worker copies. |
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
-| `team_access` | `bool` | `False` | Let other members read through their own accounts; `true` answers `unavailable`, since no operation links a team reader. |
+| `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |
 | `evidence` | `str` | required | The preview's `evidence`. |
@@ -1202,6 +1220,23 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
 | `source_id` | `UUID \| None` | The new source's ID on `ok`. |
 | `name` | `str \| None` | The new source's name on `ok`. |
+
+## `knowledge.source.worker_unlink`
+
+Unlink a reader's worker account from a worker source.
+
+`POST /v1/knowledge.source.worker_unlink` · MCP `loom_knowledge_source_worker_unlink` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the source is registered in. |
+| `name` | `str` | required | Name of the worker source. |
+| `reader` | `str \| None` | `None` | Any verified spelling of the reader to unlink (sign-in subject or email); omit for the caller. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the name; `overloaded`: another write to the link landed first, so retry… |
 
 ## `knowledge.suites.get`
 
