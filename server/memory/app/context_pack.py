@@ -536,11 +536,14 @@ async def _pack_startup_recall(st: _PackState) -> None:
     )
 
 
-# The other namespaces one pack serves, and the pinned rows of each. Three bounds what
-# the section adds to a pack at a guide read and a pin read each; a namespace's share of
-# the section's budget holds about five one-line rows beside its guide.
+# The other namespaces one pack serves, and the pinned rows of each. The section's budget
+# is split between the namespaces served: one served alone has room for five one-line
+# rows beside its guide, and each of three that have a guide for about two.
 _OTHER_NAMESPACES = 3  # not a setting: the section's token budget is the caller's knob
 _OTHER_NAMESPACE_PINS = 5  # not a setting: the section's token budget is the caller's knob
+# The taken-up namespaces one pack reads to find the ones to serve, at a guide read and
+# a pin read each.
+_OTHER_NAMESPACES_READ = 9  # not a setting: bounds the section at eighteen statements
 # The namespaces the section's last line names of those it does not serve.
 _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section short
 
@@ -568,18 +571,43 @@ class _OtherNamespace:
 async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _OtherNamespace:
     """The guide and the newest pinned rows of `namespace`, listed as the home
     namespace's startup recall lists its own (`_startup_listing`): no high-sensitivity
-    row, no transcript, inside the request's read scope."""
+    row, no transcript, inside the request's read scope. The statement leaves out the
+    duplicate, superseded and proposed rows, so the limit counts `active` and
+    `conflicted` rows only."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
     ident, shape = _startup_listing(input, namespace)
     guide = await current_guide(input.org, namespace)
     pins = await memory_repo.list_by_namespace(
-        ident, pinned_only=True, limit=_OTHER_NAMESPACE_PINS, **shape
+        ident,
+        pinned_only=True,
+        limit=_OTHER_NAMESPACE_PINS,
+        include_duplicates=False,
+        include_superseded=False,
+        include_proposed=False,
+        **shape,
     )
-    return _OtherNamespace(
-        namespace, guide, [r for r in pins if r.status in ("active", "conflicted")]
-    )
+    return _OtherNamespace(namespace, guide, pins)
+
+
+async def _other_namespaces_to_serve(
+    input: ContextPackInput, taken: list[str]
+) -> tuple[list[_OtherNamespace], list[str]]:
+    """The first three of `taken`, in its order, that have a guide or a pinned row, and
+    the namespaces left for the section's last line: the ones after them that have
+    either, and the ones not read. Reads three at a time and stops at three found or
+    nine read, so a caller whose first three have something pays for those alone."""
+    readable = taken[:_OTHER_NAMESPACES_READ]
+    found: list[_OtherNamespace] = []
+    read = 0
+    while len(found) < _OTHER_NAMESPACES and read < len(readable):
+        batch = readable[read : read + _OTHER_NAMESPACES]
+        others = await gather_or_cancel(*(_read_other_namespace(input, ns) for ns in batch))
+        found += [other for other in others if other.guide.found or other.pins]
+        read += len(batch)
+    rest = [other.namespace for other in found[_OTHER_NAMESPACES:]] + taken[read:]
+    return found[:_OTHER_NAMESPACES], rest
 
 
 def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
@@ -637,34 +665,33 @@ def _more_namespaces(rest: list[str]) -> str:
 
 async def _pack_other_namespaces(st: _PackState) -> None:
     """The guide and the pinned rows of the first three other memory namespaces the
-    caller took up (`_PackState.taken_up_others`): what a shared namespace's members
-    agreed every session starts with. Pins only, never the newest rows, so the bytes
-    change only when someone pins, unpins or edits a guide. The section's budget is
-    split evenly between the namespaces that have a guide or a pin, and a guide takes at
-    most half of its namespace's share. Nothing for a request narrowed to one user or
-    session. A failed read raises, and the section is left out whole."""
+    caller took up (`_PackState.taken_up_others`) that have either
+    (`_other_namespaces_to_serve`): what a shared namespace's members agreed every
+    session starts with. Pins only, never the newest rows, so the bytes change only when
+    someone pins, unpins or edits a guide. The section's budget is split evenly between
+    the namespaces served, and a guide takes at most half of its namespace's share; the
+    namespaces whose pinned rows did not all fit are named in the section's `pins_cut`.
+    Nothing for a request narrowed to one user or session. A failed read raises, and the
+    section is left out whole."""
     from server.identity.app.request_scope import request_narrowed
 
     input = st.input
     if not st.wanted("other_namespaces") or request_narrowed():
         return
-    taken = await st.taken_up_others()
-    read = await gather_or_cancel(
-        *(_read_other_namespace(input, ns) for ns in taken[:_OTHER_NAMESPACES])
-    )
-    served = [other for other in read if other.guide.found or other.pins]
+    served, rest = await _other_namespaces_to_serve(input, await st.taken_up_others())
     if not served:
         return
     budget = _section_budget(
         input, "other_namespaces", st.default_section_tokens["other_namespaces"]
     )
-    more = _more_namespaces(taken[_OTHER_NAMESPACES:])
+    more = _more_namespaces(rest)
     # A share ends with the newline that joins it to the next part.
     room = (budget - len(more)) // len(served) - 1
     parts: list[str] = []
     citations: list[str] = []
     rows: list[tuple[str, str] | None] = []
     shown: list[str] = []
+    pins_cut: list[str] = []
     for other in served:
         guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
         packed = _other_pins(other.namespace, other.pins, room - (len(guide) + 1 if guide else 0))
@@ -684,6 +711,8 @@ async def _pack_other_namespaces(st: _PackState) -> None:
                 rows.append((other.namespace, str(row_of[cite].memory_key)))
         if guide or packed.rendered:
             shown.append(other.namespace)
+        if packed.truncated:
+            pins_cut.append(other.namespace)
     if not parts:
         return
     st.put(
@@ -692,7 +721,7 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         citations=citations,
         rows=rows,
         source_count=len(rows),
-        extra_meta={"namespaces": shown},
+        extra_meta={"namespaces": shown, "pins_cut": pins_cut},
     )
 
 

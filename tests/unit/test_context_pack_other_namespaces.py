@@ -100,6 +100,13 @@ class _World:
                 rows = [r for r in rows if not r.transcript]
             if scope == request_scope():
                 rows = [r for r in rows if not r.outside_scope]
+            for flag, status in (
+                ("include_duplicates", "duplicate"),
+                ("include_superseded", "superseded"),
+                ("include_proposed", "proposed"),
+            ):
+                if not kw.get(flag, True):
+                    rows = [r for r in rows if r.status != status]
             rows = sorted(rows, key=lambda r: r.created_at, reverse=True)
             return rows[: kw.get("limit", 200)]
 
@@ -368,6 +375,87 @@ def test_a_namespace_with_no_guide_and_no_pin_takes_no_share(world: _World) -> N
     assert "team-empty" not in out.rendered
     guide_item = out.sections["other_namespaces"].split("\n- [memory:")[0]
     assert 700 < len(guide_item) <= 800
+
+
+def test_a_namespace_with_nothing_to_serve_takes_none_of_the_three_places(
+    world: _World,
+) -> None:
+    """Fails when a taken-up namespace with no guide and no pin counts toward the three,
+    so one after it that has either is left out or only named."""
+    for name in ("empty-a", "empty-b", "empty-c"):
+        world.take_up(name)
+    world.take_up("team", rows=[_row("team", "rule", "A team rule.")])
+    out = world.pack()
+    assert out.section_meta["other_namespaces"]["namespaces"] == ["team"]
+    assert out._served_rows == [("team", "rule")]
+    assert "more:" not in out.sections["other_namespaces"]
+    assert "empty-" not in out.rendered
+
+    for name in ("team-x", "team-y", "team-z"):
+        world.take_up(name, rows=[_row(name, "rule", f"The rule of {name}.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert out.section_meta["other_namespaces"]["namespaces"] == ["team", "team-x", "team-y"]
+    assert body.splitlines()[-1] == "(1 more: team-z; ask with namespace=team-z)"
+    assert "The rule of team-z" not in body and "empty-" not in out.rendered
+
+
+def test_at_most_nine_namespaces_are_read(world: _World) -> None:
+    """Fails when the walk for three namespaces that have something reads past the ninth
+    taken-up namespace, or leaves the unread ones unnamed."""
+    world.take_up("team-a", rows=[_row("team-a", "rule", "The rule of team-a.")])
+    empty = [f"empty-{n}" for n in range(8)]
+    for name in empty:
+        world.take_up(name)
+    for name in ("team-j", "team-k"):
+        world.take_up(name, rows=[_row(name, "rule", f"The rule of {name}.")])
+    out = world.pack()
+    body = out.sections["other_namespaces"]
+    assert sorted(set(world.listed) - {HOME}) == sorted(["team-a", *empty])
+    assert out.section_meta["other_namespaces"]["namespaces"] == ["team-a"]
+    assert body.splitlines()[-1] == "(2 more: team-j, team-k; ask with namespace=team-j)"
+    assert "The rule of team-j" not in body and "empty-" not in out.rendered
+
+
+def test_a_retired_or_proposed_pin_takes_none_of_the_five_places(world: _World) -> None:
+    """Fails when the five rows the pin read is limited to count a duplicate, superseded
+    or proposed row: the statement leaves them out, so older served pins are not lost."""
+    retired = [
+        _row("team", f"old/{n}", f"Retired {n}.", day=20 + n, status=status)
+        for n, status in enumerate(["superseded", "duplicate", "proposed", "superseded"])
+    ]
+    retired.append(_row("team", "old/4", "Retired 4.", day=24, status="duplicate"))
+    live = [
+        _row("team", "rule/a", "Rule A.", day=2),
+        _row("team", "rule/b", "Rule B, disputed.", day=1, status="conflicted"),
+    ]
+    world.take_up("team", rows=[*retired, *live])
+    out = world.pack()
+    assert out._served_rows == [("team", "rule/a"), ("team", "rule/b")]
+    assert "Retired" not in out.rendered
+    assert "conflict=true] Rule B, disputed." in out.sections["other_namespaces"]
+
+
+def test_a_namespace_whose_pins_were_cut_is_named_in_section_meta(world: _World) -> None:
+    """Fails when a pinned row left out for size leaves no mark: `pins_cut` names the
+    namespace, and is empty when every pin read is served."""
+    world.take_up(
+        "team-a",
+        rows=[
+            _row("team-a", "long", "A pin longer than its share. " * 40, day=2),
+            _row("team-a", "short", "An older pin that would fit.", day=1),
+        ],
+    )
+    world.take_up("team-b", rows=[_row("team-b", "rule", "Rule B.")])
+    out = world.pack()
+    meta = out.section_meta["other_namespaces"]
+    assert meta["namespaces"] == ["team-b"]
+    assert meta["pins_cut"] == ["team-a"]
+    assert out._served_rows == [("team-b", "rule")]
+
+    world.rows["team-a"] = world.rows["team-a"][1:]
+    meta = world.pack().section_meta["other_namespaces"]
+    assert meta["namespaces"] == ["team-a", "team-b"] and meta["pins_cut"] == []
 
 
 def test_the_guide_takes_at_most_half_a_namespace_share(world: _World) -> None:

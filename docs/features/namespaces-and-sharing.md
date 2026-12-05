@@ -244,24 +244,32 @@ member's own namespace starts with the team's standing rules without asking for 
   token that reads through its creator takes up what its creator did, restricted
   namespaces excepted. A grant alone is its sender's act and puts nothing in a session;
   it still lets the member read the namespace by naming it.
-- **How many.** The first three in the search's order (a scoped token's namespace order,
-  otherwise by name). One with neither a guide nor a pinned row takes no share of the
-  section. The rest are named on a last line, the first five by name:
+- **How many.** The first three, in the search's order (a scoped token's namespace
+  order, otherwise by name), that have a guide or a pinned row. One with neither takes
+  none of the three places and is not named. The pack reads the namespaces three at a
+  time and stops at three found or nine read, so the section serves none after the
+  ninth. The rest, which are the ones after the third that have a guide or a pinned row
+  and the ones not read, are named on a last line, the first five by name:
   `(2 more: team-data, team-web; ask with namespace=team-data)`.
 - **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
   <summary>` with the text indented under it, then its pinned rows, newest first, at most
   five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
-- **What is never served.** A row that is not pinned, a high-sensitivity row, a
-  transcript row, a row of a type an unfiltered search leaves out (session replays,
-  profiles, reflections), and a row outside the request's read scope. A token narrowed
-  to one user or session gets no section at all. When one of the section's reads fails
-  the section is left out, the rest of the pack is served, and `degraded` names
-  `other_namespaces_dropped`.
+- **What is never served.** A row that is not pinned, a duplicate, superseded or
+  proposed row, a high-sensitivity row, a transcript row, a row of a type an unfiltered
+  search leaves out (session replays, profiles, reflections), and a row outside the
+  request's read scope. A pack that names a `user_id` is served each guide and, of the
+  pinned rows, only the ones filed under that user: none a teammate pinned under another
+  user or under no user. A token narrowed to one user or session gets no section at all.
+  When one of the section's reads fails the section is left out, the rest of the pack is
+  served, and `degraded` names `other_namespaces_dropped`.
 - **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
   namespaces served. A guide takes at most half of its namespace's share; a cut one ends
   with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it.
-  `section_token_budgets` changes the size: `{"other_namespaces": 800}`.
+  not fit in what is left of the share is not served, nor are the rows after it, and
+  `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
+  holds five rows of a line each beside its guide; with three namespaces that each have
+  a guide, a share holds about two. `section_token_budgets` changes the size:
+  `{"other_namespaces": 800}`.
 - **It costs the session's own context nothing.** The section is served on top of the
   pack's `token_budget`, so every other section is the same bytes with and without it
   ([`context.pack`](unified-search.md#contextpack) has the arithmetic and its two

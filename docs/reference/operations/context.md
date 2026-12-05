@@ -83,7 +83,7 @@ Retrieve task context by passing the task as `query`.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
-| `user_id` | `str` | `'-'` | The user the pack reads for; "-" reads every user in the memories, profile, procedures and runs sections, and the rows filed under no user in the stack and working-memory sections. |
+| `user_id` | `str` | `'-'` | The user the pack reads for; "-" reads every user in the memories, profile, procedures, runs and other_namespaces sections, and the rows filed under no user in the stack and working-memory sections. |
 | `session_id` | `str` | `'-'` | The session that reads: its rows fill the stack and working-memory sections ("-": the rows under no session), and bound the memories, decisions and procedures sections only when `read_scope` is "own_session". |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `query` | `str` | `''` | Optional task/question used to select relevant memories and docs. |
@@ -107,7 +107,7 @@ Retrieve task context by passing the task as `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget`. |
+| `rendered` | `str` | The pack as one text: each non-empty section in a `<name>` tag, in block order, cut to `token_budget` plus the `other_namespaces` section. |
 | `sections` | `dict[str, str]` | Each section's body by name, in block order; sections that rendered nothing are absent. |
 | `blocks` | `list[ContextBlock]` | One entry per non-empty section: label, body, token estimate, citations, source count, and `priority` (its position in block order). |
 | `section_meta` | `dict[str, dict[str, Any]]` | Per-section details by name: source count, citations, whether it was cut, its size, its token budget and fill ratio (above 1.0 means it was cut). |

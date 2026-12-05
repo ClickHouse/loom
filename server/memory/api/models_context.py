@@ -19,8 +19,8 @@ from server.operations.base import MCP_HIDDEN
 
 class ContextPackInput(_Identity):
     # The user the pack reads for; "-" reads every user in the memories, profile,
-    # procedures and runs sections, and the rows filed under no user in the stack and
-    # working-memory sections.
+    # procedures, runs and other_namespaces sections, and the rows filed under no user
+    # in the stack and working-memory sections.
     user_id: str = Field(default=SENTINEL)
     # The session that reads: its rows fill the stack and working-memory sections ("-":
     # the rows under no session), and bound the memories, decisions and procedures
@@ -136,7 +136,7 @@ class ContextPackOutput(BaseModel):
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
-    # cut to `token_budget`.
+    # cut to `token_budget` plus the `other_namespaces` section.
     rendered: str
     # Each section's body by name, in block order; sections that rendered nothing are absent.
     sections: dict[str, str]
@@ -145,8 +145,9 @@ class ContextPackOutput(BaseModel):
     blocks: list[ContextBlock] = Field(default_factory=list)
     # Per-section details by name: source count, citations, whether it was cut, its
     # size, its token budget and fill ratio (above 1.0 means it was cut). The
-    # `other_namespaces` entry also names the `namespaces` it serves and its
-    # `added_chars`, the characters the pack may exceed `token_budget * 4` by.
+    # `other_namespaces` entry also names the `namespaces` it serves, the ones whose
+    # pinned rows did not all fit (`pins_cut`) and its `added_chars`, the characters
+    # the pack may exceed `token_budget * 4` by.
     section_meta: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # How many sections rendered something.
     section_count: int
