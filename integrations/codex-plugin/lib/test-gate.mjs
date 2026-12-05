@@ -1346,66 +1346,71 @@ const onlySetsUp = (head) =>
     .split(/[;&|(\n]/)
     .slice(0, -1)
     .every((part) => SETS_UP.test(part));
-// Or any other commands, as a session writes them that edits and then checks
-// in one shell call (an inline script, `git diff --stat`, `sed`), where none
-// can pass for the run: a command that starts pytest itself prints a last
-// line and writes the result file, and both are read as the run's where the
-// run outlives its call. So the text before the run names no test runner
-// (`startsRunner`: `make test`, `tox`, a `run_tests` script) and no pytest
-// (`pytest.main` in an inline script), and the run does not wait on what
-// those commands returned: `;` or a line's end stands before its simple
-// command, and the command before that ends in no `&&`, `||`, `&` or pipe,
-// on the run's line or at the end of an earlier one. A comment between the
-// two is read past, as the shell reads past it: a line that is one, and one
-// after the operator (`edit &&  # then`). So is a heredoc's text: an operator
-// at the end of the line that opens one joins the run to that line's command
-// (`git apply <<'P' &&`, the patch, `P`, then the run). Where a heredoc ends
-// is not read, so no line that holds `<<` ends in one of those operators, a
-// line of an inline script's text included. A list that ended before the run
-// decides nothing, whatever joins it (`git stash pop || true; pytest
-// <file>`). The text names nothing that ends the shell where a command
-// fails: `exit`, `errexit`, or a `set` with `-e` in any of its flag words
-// (`set -u -e`), read within 64 characters of the `set` so that a long line
-// costs time in proportion to its length. The shell reads the `;` before
-// the run: no backslash stands before it, and no `#` that starts a word
-// stands before the run on its line, where the run would be a comment's text
-// (`git diff --stat # then; pytest <file>`). Quotes are not read, so the
-// line is read up to its first one: a `#` after it may be an argument's
-// (`sed -i '5a\  # note' src/parser.py; pytest <file>`), and a comment that
-// starts there is not told apart. Nor does `tail`, the run and what follows
-// it, close a parenthesis or a quote it did not open: the run is then in a
-// group that may wait on an earlier command (`edit && (git diff; pytest
-// <file>)`), or is the text of a quoted argument (`git commit -m "fix;
-// pytest <file>"`). The text before the run is not read for an open
-// parenthesis or quote, since an inline script holds quotes and parentheses
-// of its own. A script that starts pytest under another name is not told
-// apart, nor is a shell that ends another way (`exec`). The text is read
-// once from the run backwards and once line by line, so a long one (an
-// inline script of blank lines) costs time in proportion to its length.
+// What ends the shell where a command fails: `exit`, `errexit`, or a `set`
+// with `-e` in any of its flag words (`set -u -e`), read within 64 characters
+// of the `set` so that a long line costs time in proportion to its length.
 const ENDS_SHELL = /\bset[ \t](?:[^;&|\n]{0,64}?[ \t])?-\w*e|errexit|\bexit\b/;
 // A line that ends in `&&`, `||`, `&` or a pipe, with or without a comment
 // after it: the command it holds goes on with the next one.
 const JOINS = /[&|][ \t]*(?:#[^\n]*)?$/;
-// A `#` that starts a word, and with it a comment to the line's end.
-const COMMENT = /(?:^|[\s;&|()])#/;
+// A `#` that starts a word of a shell command, and with it a comment to the
+// line's end.
+const SHELL_COMMENT = /(?:^|[\s;&|()])#/;
+// True where the commands of `head` that are no set-up cannot pass for the
+// run `tail` starts with, as a session writes them that edits and then checks
+// in one shell call (an inline script, `git diff --stat`, `sed`): none starts
+// pytest itself, and the run starts whatever they returned. Quotes are not
+// read. `head` is read once from the run backwards and once line by line, so
+// a long one costs time in proportion to its length.
 const startsNoRun = (head, tail) => {
-  // Where the run's simple command starts, and the last line before it that
-  // is no comment, up to the end of its last command.
+  // `;` or a line's end stands before the run's simple command, not `&&`,
+  // `||`, `&`, a pipe or `(`: the run starts whatever the command before it
+  // returned.
   const start = head.length - head.split(/[;&|(\n]/).pop().length;
   if (!/[;\n]/.test(head[start - 1] || "")) return false;
-  if (head[start - 2] === "\\" || COMMENT.test(head.slice(head.lastIndexOf("\n") + 1).split(/['"]/, 1)[0]))
+  // The shell reads that `;`: no backslash stands before it, and no `#` that
+  // starts a word stands before the run on its line, where the run is a
+  // comment's text (`git diff --stat # then; pytest <file>`). The line is
+  // read up to its first quote: a `#` after one may be an argument's (`sed -i
+  // '5a\  # note' src/parser.py; pytest <file>`), and a comment that starts
+  // there is not told apart.
+  if (head[start - 2] === "\\" || SHELL_COMMENT.test(head.slice(head.lastIndexOf("\n") + 1).split(/['"]/, 1)[0]))
     return false;
+  // The last line before the run that is no comment, up to the end of its
+  // last command: the shell reads past a comment line.
   const before = head.slice(0, start).replace(/^[ \t]*#[^\n]*$/gm, "");
   let end = before.length;
   while (end > 0 && /[;\s]/.test(before[end - 1])) end -= 1;
   const line = before.slice(before.lastIndexOf("\n", end - 1) + 1, end);
   return (
+    // The command before the run ends in no operator, on the run's line or at
+    // the end of an earlier one (`edit &&  # then` above the run). A list that
+    // ended before the run decides nothing (`git stash pop || true; pytest
+    // <file>`).
     !JOINS.test(line) &&
+    // Nor does a line that opens a heredoc: the run under the heredoc's text
+    // waits on that line's command (`git apply <<'P' &&`, the patch, `P`, the
+    // run). Where a heredoc ends is not read, so a line of an inline script's
+    // text that holds `<<` counts too.
     !before.split("\n").some((opens) => opens.includes("<<") && JOINS.test(opens)) &&
+    // `head` names no pytest (`pytest.main` in an inline script): a command
+    // that starts pytest prints a last line and writes the result file, and
+    // both are read as the run's where the run outlives its call.
     !/py\.?test/.test(head) &&
+    // Nor anything that ends the shell before the run starts. A shell that
+    // ends another way (`exec`) is not told apart.
     !ENDS_SHELL.test(head) &&
+    // Nor a test runner, which starts pytest too (`make test`, `tox`, a
+    // `run_tests` script). A script that starts it under another name is not
+    // told apart.
     !startsRunner(head) &&
+    // `tail`, the run and what follows it, closes no parenthesis it did not
+    // open: the run is then in a group that may wait on an earlier command
+    // (`edit && (git diff; pytest <file>)`).
     !closesParen(tail) &&
+    // Nor a quote: the run is then the text of a quoted argument (`git commit
+    // -m "fix; pytest <file>"`). `head` is not read for an open parenthesis
+    // or quote, since an inline script holds its own.
     !['"', "'"].some((quote) => tail.split(quote).length % 2 === 0)
   );
 };
@@ -1493,11 +1498,8 @@ const counted = (line, kinds) =>
  * before which may start pytest too, or after which the run may not start
  * (`make test; pytest <file>`, `python edit.py && pytest <file>`): the last
  * line and the result file are then that command's. What may stand before
- * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or commands
- * that name no test runner and nothing that ends the shell, and are followed
- * by `;` or a line's end that the shell reads (no `;` after a backslash, or
- * in a comment that starts before any quote of its line), before a run that
- * closes no parenthesis and no quote of theirs (`startsNoRun`).
+ * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or other
+ * commands that cannot pass for it (`startsNoRun`).
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run

@@ -373,6 +373,9 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `sleep 600 & pytest ${FILE}`,
     `git stash -q; (pytest ${FILE})`,
     `git stash -q; (\npytest ${FILE})`,
+    // A set-up command after another command joins the run like any other: the run may not start.
+    `sed -i 's/a/b/' src/parser.py; cd pkg && pytest ${FILE}`,
+    `tail -5 /tmp/out.txt; source .venv/bin/activate && pytest ${FILE}`,
     // An operator on the line that opens a heredoc joins the run to that command: the last line
     // before the run is the heredoc's end.
     `git apply <<'P' &&\n--- a/src/parser.py\n+++ b/src/parser.py\n@@ -1 +1 @@\n-a\n+b\nP\npytest ${FILE}`,
