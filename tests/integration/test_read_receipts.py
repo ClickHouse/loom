@@ -437,6 +437,10 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         await a.memory.set("backup_window", FIRST, memory_type="semantic")
         written = await _stored(ch_client, ns, "backup_window")
+        # Postgres can publish the row before its search document.
+        search = {"query": QUERY, "search_mode": "semantic", "key_match": False}
+        _, indexed = await _served_whole(a, "backup_window", **search)
+        assert indexed["version"] == written[0]
         locked = await _read(
             a,
             "memory.lock",
@@ -452,9 +456,7 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
             return now if now[0] == int(locked["version"]) else None
 
         stored = await eventually(lock_published, description="ClickHouse holds the lock revision")
-        rid, hit = await _served_whole(
-            a, "backup_window", query=QUERY, search_mode="semantic", key_match=False
-        )
+        rid, hit = await _served_whole(a, "backup_window", **search)
 
     assert FIRST in hit["content_excerpt"]
     assert hit["version"] == written[0] < stored[0]
