@@ -1478,17 +1478,24 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     redirect of the run to a file aside (`onlyRuns`): a runner started after
     it (`&& make test`, `; tox`) writes the result file and prints the last
     line. So is a run that a command stands before which may start pytest
-    too, or after which the run may not start
-    (`make test || pytest <file>`, `python edit.py && pytest <file>`): the
-    result file and the last line are then that command's. What may stand
+    too, after which the run may not start, or beside which it runs
+    (`make test || pytest <file>`, `python edit.py && pytest <file>`,
+    `sleep 600 & pytest <file>`): the result file and the last line may
+    then be that command's. What may stand
     before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
     the commands of a session that edits and then checks in one shell call
     (an inline script, `git diff --stat`, `sed`): text that names no test
-    runner (`startsRunner`), no pytest and nothing that ends the
+    runner (`startsRunner`), no build tool with a word that starts with
+    `test` after it, whatever stands before the word (`make install test`
+    runs the tests, and `npm install test-utils` counts too:
+    `BUILDS_TEST`), no pytest and nothing that ends the
     shell where a command fails (`exit`, `errexit`, a `set` with `-e`
     among its flags, as `set -e` and `set -u -e`), with `;` or a line's
     end before the run's own command, not `&&`, `||`, `&`, a pipe or a
-    parenthesis, that `;` one the shell reads (none after a backslash,
+    parenthesis (after `&&` or `||` the run waits on what the command
+    before it returned; after `&` or a pipe it always starts, and that
+    command runs beside it: what it prints and writes may come after
+    the run's), that `;` one the shell reads (none after a backslash,
     and no `#` that starts a word before the run on its line, ahead of
     the line's first quote: `git diff --stat # then; pytest <file>` holds
     a comment and no run; quotes are not read, so a `#` after one may be
@@ -1508,7 +1515,9 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     nothing: `git stash pop || true; pytest <file>` is a run. The text
     before the run is not read for an open
     quote or parenthesis: an inline script holds its own. A script that
-    starts pytest under another name is not told apart, nor is a shell
+    starts pytest under another name is not told apart, nor is a command
+    put in the background earlier in the call
+    (`./check.sh & sleep 1; pytest <file>`), nor a shell
     that ends another way (`exec`). Quotes are not read,
     so a `|`, `;`, `&`, `<`, backquote or
     parenthesis inside one counts as if unquoted: a run piped into
@@ -1568,7 +1577,12 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     command, began after it. A run of the file that something else started
     while the pending run was in its call, such as a script in the
     background, began before that time too: its report, read with a command
-    that is not that run, is counted as the pending run's. The launcher
+    that is not that run, is counted as the pending run's. So is the
+    report of a pytest that a command before the pending run started in
+    the same call and that ended after the call returned
+    (`./check.sh; pytest <file>`, where the call times out while the
+    script runs): the 10 s bound is on a report read with its command, and
+    this one is read later. The launcher
     reads the report once more at SessionEnd, before it removes the file,
     without reading a token. A run put in the background at once returns
     before pytest began, and is not counted.

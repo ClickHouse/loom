@@ -1767,26 +1767,33 @@ session's private state, by the file:
   parenthesis inside one counts as if unquoted: a run piped into
   `grep -E "passed|failed"` and one with `-k "parse and (empty or nested)"` count as
   neither;
-- a run counts as neither where a command before it may start pytest too, or where the
-  run may not start after it (`make test || pytest tests/test_big.py`,
-  `make build && pytest tests/test_big.py`): the result file and the summary line are
-  then that command's. What may stand before the run is `cd`, `export`, `source` and `.`,
-  or the commands of a session that edits and then checks in one shell call, such as
+- a run counts as neither where a command before it may start pytest too, where the
+  run may not start after it, or where that command runs beside it
+  (`make test || pytest tests/test_big.py`, `make build && pytest tests/test_big.py`,
+  `sleep 600 & pytest tests/test_big.py`): the result file and the summary line may
+  then be that command's. What may stand before the run is `cd`, `export`, `source` and
+  `.`, or the commands of a session that edits and then checks in one shell call, such as
   `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
   no test runner, no `pytest` and nothing that ends the shell where a command fails
   (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and `set -u -e`),
   and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
-  pipe or a parenthesis. The `;` is one the shell reads: a run after `\;`, or after a
-  `#` that starts a word on its line ahead of the line's first quote, counts as neither
+  pipe or a parenthesis. A build tool with a word that starts with `test` after it
+  counts as a test runner there whatever stands before the word: `make install test`
+  runs the tests, and a package of such a name counts too (`npm install test-utils`).
+  After `&&` or `||` the run waits on what the command before it returned. After `&` or
+  a pipe the run always starts, and that command runs beside it: what it prints and
+  writes may come after the run's. The `;` is one the shell reads: a run after `\;`, or
+  after a `#` that starts a word on its line ahead of the line's first quote, counts as
+  neither
   (`git diff --stat # then; pytest tests/test_big.py` holds a comment and no run). A
   `#` after a quote may be an argument's, as in `sed -i '5a\  # note' src/parser.py`,
-  and decides nothing. A line's end after `&&`, `||`, `&` or a pipe joins the run to
-  that command too, with or without a comment between them (`git diff --stat &&` on the
-  line above the run), and so does one at the end of a line that holds `<<`:
-  `git apply <<'P' &&` joins the run after the patch to `git apply`. Where a heredoc ends
-  is not read, so a line of an inline script's text that holds `<<` and ends in one of
-  them counts too. A list that ended before the run decides nothing:
-  `git stash pop || true; pytest tests/test_big.py` counts. The run and what follows it
+  and decides nothing. One of `&&`, `||`, `&` or a pipe at the end of the line above the
+  run counts as one before the run on its line, with or without a comment between them
+  (`git diff --stat &&` on the line above the run), and so does one at the end of a line
+  that holds `<<`: under `git apply <<'P' &&`, the run after the patch waits on
+  `git apply`. Where a heredoc ends is not read, so a line of an inline script's text
+  that holds `<<` and ends in one of them counts too. A list that ended before the run
+  decides nothing: `git stash pop || true; pytest tests/test_big.py` counts. The run and what follows it
   close no parenthesis and no quote opened before them: a run in a group that waits on an
   earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
   the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
@@ -1919,6 +1926,17 @@ What it does not do:
   before pytest prints one. The same holds of the result file an earlier run left
   unread, where a command prints that run's saved summary and its call returns within
   10 s of the time the file was written;
+- the 10 s bound does not hold where that script's pytest ends after the call returned,
+  as when the call times out while the script runs
+  (`./check.sh; pytest tests/test_big.py`). The run after it shows no summary line and is
+  kept as one that outlives its call, the script's pytest began before the call returned
+  too, and its result file is counted as the run's when a hook reads it before the run's
+  own, where its first case is in the run's test file;
+- a command put in the background earlier in the call is not read
+  (`./check.sh & sleep 1; pytest tests/test_big.py`), nor is a script that leaves its
+  pytest in the background. That pytest runs beside the run: where it ends after the
+  run, its summary line and its result file are the last ones, and are counted as the
+  run's where its first case is in the run's test file;
 - a run that never starts because the shell ends in a way the command's text does not
   name, such as an `exec` before it, is kept as one that outlives its call. So is a run
   in a comment that starts after a quote on its line

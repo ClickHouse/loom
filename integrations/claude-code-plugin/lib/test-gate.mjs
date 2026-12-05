@@ -1169,9 +1169,12 @@ const FETCHED = String.raw`\s(?:(?:un)?install|add|i|ci|get|remove|rm|update|upg
 // build -x test`), and `test.skip`, Maven's property (`mvn package
 // -Dmaven.test.skip=true`).
 const LEFT_OUT = String.raw`\s-x\s+\S*`;
+// A build tool and what stands between it and an argument of its simple
+// command.
+const BUILDS = String.raw`(?:go|cargo|npm|pnpm|yarn|bun|deno|make|mvn|gradle|gradlew|dotnet|swift|bazel|mix|rake|node)\s${SPAN}`;
 const RUNNER = new RegExp(
   String.raw`(?<![\w.-])(?:(?<!import\s)(?:py\.?test|unittest|tox|nox|jest|vitest|mocha|nextest|rspec|phpunit|ctest|clickhouse-test)(?![\w.-])(?<!${FETCHED})` +
-    String.raw`|(?:go|cargo|npm|pnpm|yarn|bun|deno|make|mvn|gradle|gradlew|dotnet|swift|bazel|mix|rake|node)\s${SPAN}(?<![A-Za-z])tests?(?![a-z]|\.skip)(?<!${FETCHED}|${LEFT_OUT})` +
+    String.raw`|${BUILDS}(?<![A-Za-z])tests?(?![a-z]|\.skip)(?<!${FETCHED}|${LEFT_OUT})` +
     String.raw`|(?:make|npm|pnpm|yarn|bun|rake)\s${SPAN}(?<=\s)test[a-z](?<!${FETCHED})` +
     String.raw`|gradlew?\s${SPAN}[a-z]Test(?![A-Za-z])(?<!${LEFT_OUT}))`,
 );
@@ -1351,21 +1354,29 @@ const onlySetsUp = (head) =>
 // of the `set` so that a long line costs time in proportion to its length.
 const ENDS_SHELL = /\bset[ \t](?:[^;&|\n]{0,64}?[ \t])?-\w*e|errexit|\bexit\b/;
 // A line that ends in `&&`, `||`, `&` or a pipe, with or without a comment
-// after it: the command it holds goes on with the next one.
+// after it: the next line's command waits on what the line's command returns
+// (`&&`, `||`), or starts while it runs (`&`, a pipe).
 const JOINS = /[&|][ \t]*(?:#[^\n]*)?$/;
 // A `#` that starts a word of a shell command, and with it a comment to the
 // line's end.
 const SHELL_COMMENT = /(?:^|[\s;&|()])#/;
+// A build tool with a word that starts with `test`, whatever stands before
+// the word: `RUNNER` reads a test target after a target of a verb's name as a
+// package's, and the tool runs it (`make install test`).
+const BUILDS_TEST = new RegExp(String.raw`(?<![\w.-])${BUILDS}(?<![A-Za-z])test`);
 // True where the commands of `head` that are no set-up cannot pass for the
 // run `tail` starts with, as a session writes them that edits and then checks
 // in one shell call (an inline script, `git diff --stat`, `sed`): none starts
-// pytest itself, and the run starts whatever they returned. Quotes are not
-// read. `head` is read once from the run backwards and once line by line, so
-// a long one costs time in proportion to its length.
+// pytest itself, the one before the run has ended when the run starts, and
+// the run starts whatever they returned. Quotes are not read. `head` is read
+// once from the run backwards and once line by line, so a long one costs time
+// in proportion to its length.
 const startsNoRun = (head, tail) => {
-  // `;` or a line's end stands before the run's simple command, not `&&`,
-  // `||`, `&`, a pipe or `(`: the run starts whatever the command before it
-  // returned.
+  // `;` or a line's end stands before the run's simple command: the command
+  // before it has ended, and the run starts whatever it returned. After `&&`
+  // or `||` the run may not start. After `&` or a pipe it always starts, and
+  // that command runs beside it: what it prints and writes may come after
+  // the run's. A `(` opens a group, which is not read.
   const start = head.length - head.split(/[;&|(\n]/).pop().length;
   if (!/[;\n]/.test(head[start - 1] || "")) return false;
   // The shell reads that `;`: no backslash stands before it, and no `#` that
@@ -1386,7 +1397,8 @@ const startsNoRun = (head, tail) => {
     // The command before the run ends in no operator, on the run's line or at
     // the end of an earlier one (`edit &&  # then` above the run). A list that
     // ended before the run decides nothing (`git stash pop || true; pytest
-    // <file>`).
+    // <file>`), and a command put in the background earlier is not read
+    // (`redis-server & sleep 1; pytest <file>`).
     !JOINS.test(line) &&
     // Nor does a line that opens a heredoc: the run under the heredoc's text
     // waits on that line's command (`git apply <<'P' &&`, the patch, `P`, the
@@ -1404,6 +1416,9 @@ const startsNoRun = (head, tail) => {
     // `run_tests` script). A script that starts it under another name is not
     // told apart.
     !startsRunner(head) &&
+    // Nor a build tool's test target that `startsRunner` reads as a package's
+    // name (`make install test`).
+    !BUILDS_TEST.test(head) &&
     // `tail`, the run and what follows it, closes no parenthesis it did not
     // open: the run is then in a group that may wait on an earlier command
     // (`edit && (git diff; pytest <file>)`).
@@ -1495,9 +1510,10 @@ const counted = (line, kinds) =>
  * last line. Quotes are not read there or in the run's words (`PYTEST`), so
  * a run piped into `grep -E "passed|failed"` is none, and neither is one
  * with `-k "parse and (empty or nested)"`. Nor is a run that a command stands
- * before which may start pytest too, or after which the run may not start
- * (`make test; pytest <file>`, `python edit.py && pytest <file>`): the last
- * line and the result file are then that command's. What may stand before
+ * before which may start pytest too, after which the run may not start, or
+ * beside which it runs (`make test; pytest <file>`, `python edit.py && pytest
+ * <file>`, `sleep 600 & pytest <file>`): the last line and the result file
+ * may then be that command's. What may stand before
  * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or other
  * commands that cannot pass for it (`startsNoRun`).
  *

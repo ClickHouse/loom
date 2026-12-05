@@ -151,7 +151,11 @@ function add(state, run, cost) {
  *  not a hook saw it, began its run after that. A run of the file that
  *  something else started while the pending run was in its call began before
  *  it too: its report, read with a command that is not that run, is taken
- *  for the pending run's. A run that began by the time an earlier pending
+ *  for the pending run's. So did the pytest of a command that stands before
+ *  the pending run in its call and ended after the call returned
+ *  (`./check.sh; pytest <file>`, where the call times out in the script):
+ *  `OWN_REPORT_MS` bounds a report read with its command, not this one. A
+ *  run that began by the time an earlier pending
  *  run had (`dropped`) may be that run, whose report is no later run's. The
  *  pending run is then settled; any other report leaves it pending. */
 function settle(state, report) {

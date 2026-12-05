@@ -365,8 +365,9 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `make install test; pytest ${FILE}`,
     `make install testall; pytest ${FILE}`,
     `gradle install test; pytest ${FILE}`,
-    // The run may not start where `&&`, `||`, `&` or a pipe joins it to a command that is no set-up,
-    // on the run's line or at the end of the line before it, with or without a comment between them.
+    // The run may not start where `&&` or `||` joins it to a command that is no set-up, and after `&`
+    // or a pipe that command runs beside it: on the run's line or at the end of the line before it,
+    // with or without a comment between them.
     `python /tmp/edit.py && pytest ${FILE}`,
     `python /tmp/edit.py || pytest ${FILE}`,
     `git diff --stat &&\npytest ${FILE}`,
