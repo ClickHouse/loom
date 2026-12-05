@@ -147,6 +147,41 @@ def test_enroll_sends_the_account_and_its_generation(posted: Server) -> None:
     }
 
 
+def test_link_sends_the_source_and_the_callers_account(posted: Server) -> None:
+    argv = ["worker-link", *COMMON, "--name", "wiki", "--connection-id", CONNECTION]
+    assert _run(argv) == 0
+    assert posted == [
+        {
+            "op": "knowledge.source.worker_link",
+            "body": {
+                "org": "acme",
+                "namespace": "docs",
+                "name": "wiki",
+                "connection_id": CONNECTION,
+            },
+            "timeout": None,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flags", "reader"),
+    [([], {}), (["--reader", "Erin@Corp.Example"], {"reader": "Erin@Corp.Example"})],
+    ids=["self", "named"],
+)
+def test_unlink_sends_the_reader_only_when_named(
+    posted: Server, flags: list[str], reader: dict[str, str]
+) -> None:
+    assert _run(["worker-unlink", *COMMON, "--name", "wiki", *flags]) == 0
+    assert posted[0]["op"] == "knowledge.source.worker_unlink"
+    assert posted[0]["body"] == {"org": "acme", "namespace": "docs", "name": "wiki", **reader}
+
+
+def test_a_refused_unlink_exits_1(posted: Server) -> None:
+    posted.answer = {"status": "denied"}
+    assert _run(["worker-unlink", *COMMON, "--name", "wiki", "--reader", "erin"]) == 1
+
+
 def _source_argv(command: str, selection: str) -> list[str]:
     return [
         command,
@@ -244,7 +279,15 @@ def test_a_selection_file_that_is_not_utf8_is_named(
 
 @pytest.mark.parametrize(
     "name",
-    ["worker-profiles", "worker-approve", "worker-enroll", "worker-preview", "worker-register"],
+    [
+        "worker-profiles",
+        "worker-approve",
+        "worker-enroll",
+        "worker-preview",
+        "worker-register",
+        "worker-link",
+        "worker-unlink",
+    ],
 )
 def test_each_worker_command_says_in_its_own_help_that_it_is_refused(
     name: str, capsys: pytest.CaptureFixture[str]
