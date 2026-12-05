@@ -300,7 +300,8 @@ authenticated call, from `gates.authorize` in both transports:
 8. A flat token's roles apply to every namespace its claims cover. A platform
    administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
    namespace of every org that reaches this step but a repository, whatever its claims
-   name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its writes.
+   name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its checks
+   at writer or above.
    A third-party client's sign-in session (an OAuth session that is not Loom's own,
    `first_party` false) has none of this authority.
    For a viewer check, a repository is an entry this process's configuration or registry
