@@ -480,6 +480,10 @@ async def handle_knowledge_reports_get(
         return KnowledgeReportsGetOutput(found=False)
     target = await _target_now(row, publish=True)
     readable = target is not None
+    changed = _changed(row, target)
+    # A mirrored copy's access list changes with its revisions: reading it now proves
+    # access to the reported revision only while the copy still holds that revision.
+    quotable = readable and not (row["target_copy"] and changed)
     # The reporter wrote the address; anyone else reads it only if they may know of it.
     known = (
         mine
@@ -494,16 +498,16 @@ async def handle_knowledge_reports_get(
         input.org, input.namespace, list(row["related"]), person, admin=admin
     )
     # Words about the target may quote it: the reporter reads their own, and anyone reads
-    # the rest only while they read the target.
+    # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
         **_summary(row, known=known).model_dump(),
-        target_changed=_changed(row, target),
-        problem=row["problem"] if mine or readable else "",
-        suggested_correction=row["suggested_correction"] if mine or readable else "",
+        target_changed=changed,
+        problem=row["problem"] if mine or quotable else "",
+        suggested_correction=row["suggested_correction"] if mine or quotable else "",
         run_id=row["run_id"] if f"run:{row['run_id']}" in cited else "",
         evidence=[ref for ref in row["evidence"] if ref in cited],
         related=[i for i in row["related"] if i in related],
-        reason=row["reason"] if readable else "",
+        reason=row["reason"] if quotable else "",
         resolution_revision=row["resolution_revision"] if known else "",
         target_readable=readable,
     )

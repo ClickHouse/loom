@@ -882,6 +882,44 @@ def test_a_document_report_stays_bound_to_the_copy_it_was_filed_about(
     assert report.target_readable and report.problem != "" and report.target_key == uri
 
 
+def test_a_mirrored_copy_s_words_are_served_only_while_it_holds_the_reported_revision(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "gdrive:plan"
+    copies = _Copies(monkeypatch)
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "mark"})
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    rid = _submit(
+        target_kind="document",
+        target_key=uri,
+        problem="It says $10.",
+        suggested_correction="Q3 price: $12",
+        **copies.read(uri),
+    ).report_id
+    copies.reader = "mark"
+    _as(monkeypatch, "mark", Role.ADMIN)
+    _update(report_id=rid, action="request_evidence", reason="Where is $10 from?")
+    words = ("It says $10.", "Q3 price: $12", "Where is $10 from?")
+    # The access list admits maria to the same revision: she reads the text they quote.
+    copies.mirror(uri, SID_A, "Q3 price: $10", 2, readers={"alice", "mark", "maria"})
+    copies.reader = "maria"
+    _as(monkeypatch, "maria", Role.ADMIN)
+    report = _get(rid).report
+    assert (report.problem, report.suggested_correction, report.reason) == words
+    # The source replaces the copy with revision 3 under another access list. maria reads
+    # revision 3 and never read revision 2, which the words may quote.
+    copies.mirror(uri, SID_A, "Q3 price: $12", 3, readers={"alice", "maria"})
+    hidden = _get(rid).report
+    assert hidden.target_readable and hidden.target_changed and hidden.target_key == uri
+    assert (hidden.problem, hidden.suggested_correction, hidden.reason) == ("", "", "")
+    # The reporter keeps her own words; the reason may quote a revision she never read.
+    copies.reader = "alice"
+    _as(monkeypatch, "alice")
+    own = _get(rid).report
+    assert (own.problem, own.suggested_correction, own.reason) == (*words[:2], "")
+
+
 @pytest.mark.parametrize(
     ("text", "revision"),
     [("Q3 price: $10", 2), ("Q3 price: $12", 2), ("Q3 price: $12", 5)],

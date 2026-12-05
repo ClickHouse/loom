@@ -111,6 +111,15 @@ without the words written about it, which may quote it: the problem, the correct
 a maintainer's reason. The reporter still reads their own problem and correction.
 Evidence and related reports are served only while the caller reads what they point at.
 
+A mirrored copy's access list can change with each revision its source publishes, and no
+copy keeps the list of an earlier revision, so reading the copy now does not prove the
+caller could read the revision reported. Once the copy holds another revision or hash
+(`target_changed`), its report's words are left out for every caller, the reporter's own
+problem and correction aside, while `target_readable` stays true. A change to its access
+list alone keeps the revision, and with it the words: they quote text the caller reads
+now. The namespace's own documents and memory rows have the same readers at every
+version, so a change to one of them keeps the words.
+
 A mirrored document's address belongs to its readers ([document sources](document-sources.md)).
 An admin who may not know of a report's document sees no `target_key`, revision or
 resolution for it: `known_documents` (`server/knowledge/app/document_reads.py`) knows a

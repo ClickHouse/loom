@@ -121,7 +121,7 @@ class KnowledgeReportDetail(KnowledgeReport):
     reason: str = ""
     resolution_revision: str = ""
     # False when the caller cannot read the target now, or it is gone: a maintainer then
-    # sees the report without the problem and the correction.
+    # sees the report without its words, as for a mirrored copy that changed since.
     target_readable: bool = True
 
 
