@@ -532,9 +532,14 @@ async def record_postgres(
     scope_value: str | None = None,
 ) -> None:
     policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
+    for row in policy:
+        row["created_at"] = row["created_at"].replace(tzinfo=UTC)
+    await insert_postgres(conn, policy)
+
+
+async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:
+    """Refusal rows as they are, each with every column; one the table holds is kept."""
     if policy:
-        for row in policy:
-            row["created_at"] = row["created_at"].replace(tzinfo=UTC)
         columns = tuple(policy[0])
         placeholders = ",".join(f"${n}" for n in range(1, len(columns) + 1))
         await conn.executemany(
@@ -560,13 +565,48 @@ def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:
 async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> None:
     """Refuse content its writer deleted before any of it is stored. Each value is checked
     as the write fence checks one row, in one policy read."""
-    policy = [content_policy_row(row, value) for value in values]
+    await check_rows(ch, [content_policy_row(row, value) for value in values])
+
+
+async def check_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse `rows` as the write fence would, before any of them is stored."""
     if pg.enabled():
         async with pg.transaction() as conn:
-            await lock_postgres(conn, policy)
-            await check_postgres(conn, policy)
+            await lock_postgres(conn, rows)
+            await check_postgres(conn, rows)
     else:
-        await check_clickhouse(ch, policy)
+        await check_clickhouse(ch, rows)
+
+
+async def forgotten(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the write fence would refuse one of `rows` because its writer deleted the
+    value, or text it contains. A value too large to verify and an unfinished erasure that
+    may reach the write still raise."""
+    try:
+        await check_rows(ch, rows)
+    except ValidationError as e:
+        if e.extra.get("reason") != "forgotten":
+            raise
+        return True
+    return False
+
+
+async def without_forgotten[T](
+    ch: _CHClient, items: Sequence[T], rows: Sequence[Mapping[str, Any]]
+) -> tuple[list[T], list[T]]:
+    """`items` split into those the fence admits and those whose row in `rows` holds a
+    value its writer deleted. The fence refuses a whole write for one such value; a
+    deletion is a decision, so a caller skips those and writes the rest. One policy read
+    for the call, then one per row only when it matches. The fence still checks what is
+    written: a deletion after this read raises there."""
+    if not items or not await forgotten(ch, rows):
+        return list(items), []
+    # ponytail: one read per row of a call that matches; halve the call if that is slow.
+    kept: list[T] = []
+    gone: list[T] = []
+    for item, row in zip(items, rows, strict=True):
+        (gone if await forgotten(ch, [row]) else kept).append(item)
+    return kept, gone
 
 
 def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:
