@@ -148,6 +148,7 @@ async def _append_turn(
     *,
     ts: datetime | None = None,
     source_class: str = "",
+    once_per_identity: bool = False,
 ) -> ConversationAppendOutput:
     """Shared implementation for `conversation.append` and `conversation.import`."""
     from server.knowledge.store import conversations as conversation_repo
@@ -224,12 +225,12 @@ async def _append_turn(
         reads_high, input.content
     ):
         with traced("ch.insert.conversation", role=input.role):
-            await conversation_repo.append(msg_row)
+            await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
         return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
 
     async def _insert_message() -> None:
         with traced("ch.insert.conversation", role=input.role):
-            await conversation_repo.append(msg_row)
+            await conversation_repo.append(msg_row, once_per_identity=once_per_identity)
 
     # The message insert and the embed are independent, so they run concurrently: run
     # sequentially the ~66 ms insert would sit in front of a ~210 ms embed. The embedding
@@ -287,7 +288,7 @@ async def handle_conversation_import(
     input: ConversationImportInput,
 ) -> ConversationAppendOutput:
     """Import one historical turn with explicit timestamp, retention check, and provenance."""
-    return await _append_turn(input, ts=input.ts, source_class="imported")
+    return await _append_turn(input, ts=input.ts, source_class="imported", once_per_identity=True)
 
 
 class EmbeddedTurn(NamedTuple):

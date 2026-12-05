@@ -699,6 +699,7 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
 ) -> None:
     """conversation.import stores historical ts + imported provenance, dedupes on replay,
     and rejects turns older than namespace retention with no message or embedding row."""
+    import asyncio
     from datetime import UTC, timedelta
 
     ns_info = await agent.call("namespace.get", {})
@@ -783,6 +784,29 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
         parameters=params,
     ).result_rows
     assert [r[0] for r in msg_rows] == ["imp-1"]
+
+    # Overlapping concurrent imports of the same message ID must land one physical row.
+    conc_payload = {
+        "thread_id": tid,
+        "msg_id": "imp-concurrent",
+        "role": "user",
+        "content": "concurrent import turn",
+        "ts": recent_ts.isoformat(),
+        "source_class": "imported",
+    }
+    res_a, res_b = await asyncio.gather(
+        agent.call("conversation.import", conc_payload, idempotency_key=uuid.uuid4().hex),
+        agent.call("conversation.import", conc_payload, idempotency_key=uuid.uuid4().hex),
+    )
+    assert res_a["stored"] is True and res_b["stored"] is True
+
+    conc_rows = ch_client.query(
+        "SELECT msg_id FROM loom.conversations "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND thread_id = {tid:String} AND msg_id = 'imp-concurrent'",
+        parameters=params,
+    ).result_rows
+    assert [r[0] for r in conc_rows] == ["imp-concurrent"]
 
     emb_rows = ch_client.query(
         "SELECT msg_id FROM loom.conversation_embeddings FINAL "
