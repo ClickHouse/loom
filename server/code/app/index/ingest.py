@@ -97,7 +97,7 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
             for i, v in enumerate(vecs):
                 result.vectors[start + i] = v
             continue
-        from server.code.app.index.embed_text import embed_shrinking
+        from server.embedding.documents import embed_shrinking
 
         for i, text in enumerate(batch):
             try:

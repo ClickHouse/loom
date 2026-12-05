@@ -251,7 +251,7 @@ def test_clip_for_embedding_uses_the_token_counter() -> None:
 
 @pytest.mark.asyncio
 async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
-    from server.code.app.index.embed_text import embed_shrinking
+    from server.embedding.documents import embed_shrinking
 
     calls: list[int] = []
 
@@ -272,7 +272,7 @@ async def test_embed_shrinking_halves_on_provider_length_rejection() -> None:
 
 @pytest.mark.asyncio
 async def test_embed_shrinking_propagates_other_errors() -> None:
-    from server.code.app.index.embed_text import embed_shrinking
+    from server.embedding.documents import embed_shrinking
 
     class _E:
         async def embed_many(self, texts: list[str]) -> list[list[float]]:

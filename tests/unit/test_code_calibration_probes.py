@@ -296,23 +296,33 @@ async def test_code_calibrate_caps_abstain_at_the_probes_p10(
     assert result.noise_floor <= result.abstain_threshold <= result.rerank_skip_above
 
 
-async def test_code_calibrate_clips_each_probe_text_to_the_embedders_input_limit(
-    monkeypatch,
-) -> None:
-    """A provider refuses a chunk over its input limit, which would fail the phase on
-    every rerun of the same draw; the probe embeds the chunk's head, as ingest does."""
-    from server.code.api.models_ingest import CodeCalibrateInput
+def _refuses_over_300_tokens(text: str) -> None:
     from server.embedding._provider import check_size
 
-    class _Limited(_Embedder):
-        max_input_tokens = 300
+    check_size(text, 300, "probe-test-embedder")  # a provider that states its limit
 
+
+def _refuses_over_1500_chars(text: str) -> None:
+    # an OpenAI-compatible server that states none and answers 413
+    if len(text) > 1500:
+        raise RuntimeError("Client error '413 Payload Too Large' for url 'http://embed/v1'")
+
+
+@pytest.mark.parametrize("refuse", [_refuses_over_300_tokens, _refuses_over_1500_chars])
+async def test_code_calibrate_shrinks_each_probe_text_the_provider_refuses_as_too_long(
+    monkeypatch, refuse
+) -> None:
+    """A refused chunk would fail the phase on every rerun of the same draw; the probe
+    halves it as ingest did before storing its vector."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    class _Limited(_Embedder):
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             for text in texts:
-                check_size(text, self.max_input_tokens, self.model_name)
+                refuse(text)
             return await super().embed_many(texts)
 
-    body = "    total += 1\n" * 2000
+    body = "    total += 1\n" * 400  # a 6,000-character chunk, the default chunk size
     documented = [dict(r, context_text=r["context_text"] + body) for r in _documented(40)]
     pool = [dict(r, context_text=r["context_text"] + body) for r in _pool(40)]
     admin, _, _ = _calibrate_with(monkeypatch, documented, pool)

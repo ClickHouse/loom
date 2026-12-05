@@ -341,7 +341,7 @@ async def _vectors_for(
             raise
         except Exception as e:  # noqa: BLE001 — fall back per-text
             logger.warning("code_embed_recovery: batch failed (%s), per-text", e)
-    from server.code.app.index.embed_text import embed_shrinking
+    from server.embedding.documents import embed_shrinking
 
     vectors: dict[int, list[float]] = {}
     for i in todo:

@@ -332,6 +332,7 @@ async def calibrate_embedder(
     supplies all three and passes its query/document positives as both positive
     distributions. Ordinary memory paraphrases use document/document vectors.
     """
+    from server.embedding.documents import embed_shrinking
     from server.embedding.embedder import get_embedder
 
     para = paraphrase_pairs if paraphrase_pairs is not None else PARAPHRASE_PAIRS
@@ -366,16 +367,14 @@ async def calibrate_embedder(
 
     async def _embed_pair(a: str, b: str, *, query: bool) -> float:
         # The recalibration worker's fixed pairs are the deployment's; code.calibrate
-        # probes a namespace's corpus under its request's org, which wins.
+        # probes a namespace's corpus under its request's org, which wins. A document
+        # the provider refuses as too long is shrunk as ingest shrank it before storing.
         async with in_flight:
             with customer.system():
-                if query:
-                    va, documents = await asyncio.gather(
-                        embedder.embed(a), embedder.embed_many([b])
-                    )
-                    vb = documents[0]
-                else:
-                    va, vb = await embedder.embed_many([a, b])
+                va, vb = await asyncio.gather(
+                    embedder.embed(a) if query else embed_shrinking(embedder, a),
+                    embed_shrinking(embedder, b),
+                )
         return _cosine(va, vb)
 
     # Code calibration passes its positives as both positive corpora: each pair is
