@@ -892,8 +892,9 @@ settings:
   # none, as does an empty smtp_url or public_base_url (the link needs it). [restart]
   # mail_from: ""
 
-  # Seconds each step of an invitation email may wait on the mail server; past it the
-  # email is reported not sent and the link is shown to pass on. [restart]
+  # Seconds an invitation email's whole send may take; past it the email is reported not
+  # sent and the link is shown to pass on, inside the dashboard's 60 s request.
+  # [restart]
   # smtp_timeout_seconds: 10.0
 
   # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.

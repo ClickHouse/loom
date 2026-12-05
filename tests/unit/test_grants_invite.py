@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import anyio
 import pytest
 
-from server.auth import fail_closed
+from server.auth import fail_closed, revocation
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ch import own_write_reads, sequential_reads_active
@@ -600,6 +600,29 @@ async def test_a_link_whose_maker_no_longer_stands_is_not_listed(world: World, e
     assert (await mod.handle_grants_list_invites(scope)).rows == []
 
 
+@pytest.mark.parametrize(("cut", "stands"), [(60, False), (-60, True)])
+@pytest.mark.asyncio
+async def test_a_makers_cutoff_ends_only_the_links_made_before_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, cut: int, stands: bool
+) -> None:
+    """A cutoff ends the maker's tokens issued before it, and so the links made before it,
+    judged by when the link was made, not by now."""
+    monkeypatch.setattr(mod, "is_revoked", revocation.is_revoked)
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    key = domain.invite_id(secret)
+    made = datetime.fromtimestamp(int(time.time()) - 3600, UTC)
+    world.invites[key] = replace(world.invites[key], created_at=made)
+    monkeypatch.setattr(revocation, "_cut_off", {"admin-ann": int(made.timestamp()) + cut})
+    listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
+    assert len(listed.rows) == (1 if stands else 0)
+    signed_in("robin")
+    if stands:
+        assert (await accept(secret)).role == "writer"
+    else:
+        with pytest.raises(NotFoundError, match="no longer administers"):
+            await accept(secret)
+
+
 @pytest.mark.asyncio
 async def test_an_end_users_links_stop_with_their_revocation(world: World) -> None:
     """An end user's tokens are revoked under `<org>/user:<id>`, and so are their links."""
@@ -741,8 +764,23 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     assert await invite_mail.send_invite("m@example.com", **{**args, "url": "https://x/l#s"})
     assert "https://x/l#s" in sent[0].get_content()
+    assert sent[0]["Date"] and sent[0]["Message-ID"].endswith("@example.com>")
     # A header with a line break is refused by the email library: reported as not sent.
     assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
+
+
+@pytest.mark.asyncio
+async def test_a_send_past_the_timeout_is_reported_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bound is the whole send's: the invite answers only after it."""
+    monkeypatch.setattr(invite_mail, "_send", lambda msg: time.sleep(0.5))
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    monkeypatch.setattr(settings, "smtp_timeout_seconds", 0.05)
+    args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
+    began = time.monotonic()
+    assert await invite_mail.send_invite("m@example.com", **args) is False
+    assert time.monotonic() - began < 0.4
 
 
 def test_a_mail_server_url_of_another_scheme_is_refused_at_load() -> None:

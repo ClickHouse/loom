@@ -470,9 +470,9 @@ class AuthSettings(BaseModel):
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`. Empty
     # sends none, as does an empty smtp_url or public_base_url (the link needs it).
     mail_from: str = ""
-    # Seconds each step of an invitation email may wait on the mail server; past it the
-    # email is reported not sent and the link is shown to pass on.
-    smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    # Seconds an invitation email's whole send may take; past it the email is reported
+    # not sent and the link is shown to pass on, inside the dashboard's 60 s request.
+    smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     # Seconds an invitation link stays valid, at most 30 days: it admits whoever opens it.
     invite_ttl_seconds: int = Field(default=7 * 86400, ge=3600, le=30 * 86400)
 

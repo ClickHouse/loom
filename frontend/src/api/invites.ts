@@ -53,6 +53,9 @@ export function inviteLink(r: Pick<InviteResult, "url" | "link_path">): string {
 /** A person's spelling, which `grants.invite` takes; a service account, a grant principal or
  *  everyone goes to `grants.create`, as the server's `has_aliases` and `is_reserved_subject` say. */
 export function isPersonSpelling(subject: string): boolean {
-  const last = subject.toLowerCase().split("/").pop() ?? "";
-  return subject !== "*" && last !== "everyone" && !/^(sa|user|group|agent):/.test(last);
+  const lowered = subject.toLowerCase();
+  const last = lowered.split("/").pop() ?? "";
+  // has_aliases reads the whole spelling, is_reserved_subject the part after the last `/`.
+  const aliased = !["", "*", "everyone"].includes(lowered) && !/^(sa|user|group|agent):/.test(lowered);
+  return aliased && last !== "everyone" && !/^(user|group|agent):/.test(last);
 }

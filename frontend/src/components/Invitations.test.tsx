@@ -88,8 +88,19 @@ describe("OpenInvitations", () => {
 
 describe("isPersonSpelling", () => {
   it("tells a person from a principal", () => {
-    for (const s of ["robin", "pat@example.com", "Pat"]) expect(isPersonSpelling(s)).toBe(true);
-    for (const s of ["sa:bot", "group:eng", "user:42", "agent:x", "everyone", "Everyone", "*", "acme/user:1"])
+    // As the server's has_aliases (the whole spelling) and is_reserved_subject (after the last `/`).
+    for (const s of ["robin", "pat@example.com", "Pat", "acme/sa:bot"]) expect(isPersonSpelling(s)).toBe(true);
+    for (const s of [
+      "sa:bot",
+      "group:eng",
+      "user:42",
+      "agent:x",
+      "everyone",
+      "Everyone",
+      "*",
+      "acme/user:1",
+      "user:4/x",
+    ])
       expect(isPersonSpelling(s)).toBe(false);
   });
 });

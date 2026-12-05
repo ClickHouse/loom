@@ -10,6 +10,7 @@ import smtplib
 import ssl
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 from urllib.parse import unquote, urlsplit
 
 from server.settings import settings
@@ -29,6 +30,9 @@ def _message(
     msg["From"] = settings.mail_from
     msg["To"] = to
     msg["Subject"] = f"{inviter} invited you to {namespace} on Loom"
+    # Required of every message (RFC 5322); a relay passes a client's message on as sent.
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
     msg.set_content(
         f"{inviter} invited you to the Loom namespace {namespace}, with the role {role}.\n\n"
         f"Open this link, sign in, and accept:\n{url}\n\n"
@@ -72,7 +76,9 @@ async def send_invite(
         msg = _message(
             to, inviter=inviter, namespace=namespace, role=role, url=url, expires_at=expires_at
         )
-        await asyncio.to_thread(_send, msg)
+        # The whole exchange, not each step: the invite answers only after it. A send past
+        # it may still arrive, beside the link the inviter is shown.
+        await asyncio.wait_for(asyncio.to_thread(_send, msg), settings.smtp_timeout_seconds)
     except Exception as e:  # noqa: BLE001 — a failed email leaves the link to copy
         # Not the address: the audit row leaves it out, and no erasure reaches the log.
         log.warning("invite mail: not sent: %s", type(e).__name__)

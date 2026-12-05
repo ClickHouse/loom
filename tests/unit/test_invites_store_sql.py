@@ -24,7 +24,11 @@ LATER = int(time.time()) + 30 * 86400
 
 
 def _invite(
-    invite_id: str, maker: str = "ann", namespace: str = "team", expires_at: int = LATER
+    invite_id: str,
+    maker: str = "ann",
+    namespace: str = "team",
+    expires_at: int = LATER,
+    created_at: datetime = MADE,
 ) -> Invite:
     return Invite(
         org="acme",
@@ -33,7 +37,7 @@ def _invite(
         email="m@example.com",
         role="writer",
         created_by=maker,
-        created_at=MADE,
+        created_at=created_at,
         expires_at=expires_at,
     )
 
@@ -49,14 +53,16 @@ async def test_the_newest_state_wins_and_each_read_finds_what_it_promises(
     soon = int(time.time()) + 3600  # past it for the open list, short of the table's TTL
     await invites_repo.put(_invite("c", expires_at=soon), ch=ch)  # type: ignore[arg-type]
     await invites_repo.put(_invite("d", maker="bea", namespace="other"), ch=ch)  # type: ignore[arg-type]
+    newer = _invite("e", created_at=datetime(2026, 1, 2, tzinfo=UTC))
+    await invites_repo.put(newer, ch=ch)  # type: ignore[arg-type]
 
     got = await invites_repo.get("acme", "team", "a", ch=ch)  # type: ignore[arg-type]
     assert got == _invite("a").accepted("lee", MADE)
     assert await invites_repo.get("acme", "other", "a", ch=ch) is None  # type: ignore[arg-type]
     listed = await invites_repo.open_on("acme", "team", soon + 1, 10, ch=ch)  # type: ignore[arg-type]
-    assert [i.invite_id for i in listed] == ["b"]
+    assert [i.invite_id for i in listed] == ["e", "b"]  # newest first
     made = await invites_repo.made_by("acme", "ann", ch=ch)  # type: ignore[arg-type]
-    assert sorted(i.invite_id for i in made) == ["a", "b", "c"]
+    assert sorted(i.invite_id for i in made) == ["a", "b", "c", "e"]
     assert [i.invite_id for i in await invites_repo.made_by("acme", "bea", ch=ch)] == ["d"]  # type: ignore[arg-type]
     assert await invites_repo.made_by("other-org", "ann", ch=ch) == []  # type: ignore[arg-type]
 
