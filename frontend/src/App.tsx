@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flushView, installVitals, startView } from "./lib/vitals";
 import { ReloadBar } from "./components/ReloadBar";
 import { sharedMine, sharedHealth } from "./lib/sharedReads";
@@ -39,6 +39,7 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey } from "./lib/pendingKey";
+import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { preloadView } from "./views/registry";
 import {
@@ -90,6 +91,7 @@ const Recent = lazy(() => import("./views/Recent").then((m) => ({ default: m.Rec
 const RecallLab = lazy(() => import("./views/RecallLab").then((m) => ({ default: m.RecallLab })));
 const Profile = lazy(() => import("./views/Profile").then((m) => ({ default: m.Profile })));
 const Documents = lazy(() => import("./views/Documents").then((m) => ({ default: m.Documents })));
+const Skills = lazy(() => import("./views/Skills").then((m) => ({ default: m.Skills })));
 const Conversations = lazy(() => import("./views/Conversations").then((m) => ({ default: m.Conversations })));
 const Runs = lazy(() => import("./views/Runs").then((m) => ({ default: m.Runs })));
 const GraphExplorer = lazy(() => import("./views/Graph").then((m) => ({ default: m.GraphExplorer })));
@@ -132,17 +134,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
   default: () => null,
   tokenChangedElsewhere: reloadPage,
 }));
-// A stale chunk the reload handler (lib/staleChunk.ts) takes resolves to nothing: no card.
-const SessionExpiredBar = lazy<() => ReactElement | null>(() =>
-  sessionCard.then((m) => ({ default: m?.default ?? (() => null) })),
+const SessionExpiredBar = optionalLazy(
+  () => sessionCard,
+  (m) => m.default,
 );
-// The health problems banner shows on a degraded deployment only: its own chunk, and none
-// (it is best-effort) when that chunk cannot load.
-const ProblemsBanner = lazy<() => ReactElement | null>(() =>
-  import("./components/ProblemsBanner").then(
-    (m) => ({ default: m?.ProblemsBanner ?? (() => null) }),
-    () => ({ default: () => null }),
-  ),
+// The health problems banner shows on a degraded deployment only, from its own chunk.
+const ProblemsBanner = optionalLazy(
+  () => import("./components/ProblemsBanner"),
+  (m) => m.ProblemsBanner,
 );
 
 // The skip controls, shown on focus.
@@ -722,6 +721,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <Profile />;
     case "knowledge":
       return <Documents />; // file unchanged, just relabelled
+    case "skills":
+      return <Skills />;
     case "sharing":
       return <Sharing />;
     case "sessions":

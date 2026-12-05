@@ -30,8 +30,8 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
-    docs_namespaces,
     repo_for_namespace,
+    repo_members,
 )
 from server.code.store.index import CodeRepo
 from server.settings import settings
@@ -49,7 +49,8 @@ def trunk_namespace(org: str, namespace: str) -> str:
     cfg = repo_for_namespace(org, namespace)
     if cfg is None:
         return ""
-    return docs_namespaces().get((org, cfg.repo), namespace)
+    members = repo_members(org, cfg.repo)
+    return members[0].namespace if members else namespace
 
 
 def namespace_for_tags(org: str, tags: list[str]) -> str:
@@ -476,10 +477,18 @@ async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     read. Links live in a repository's trunk namespace, so no other is listed."""
     marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
     checked = marks[_MARK]
+    # One snapshot of the entries for the pass: deriving them costs a parse and a stat
+    # of every entry, and this runs on the event loop.
+    members: dict[tuple[str, str], list[RepoConfig]] = {}
+    for cfg in configured_repos():
+        members.setdefault((cfg.org, cfg.repo), []).append(cfg)
+    trunks = {
+        (org, repo_members(org, repo, group)[0].namespace) for (org, repo), group in members.items()
+    }
     return {
         entry: checked.get(entry, "")
         for entry, head in marks["git_head"].items()
-        if head and head != checked.get(entry, "") and trunk_namespace(*entry) == entry[1]
+        if head and head != checked.get(entry, "") and entry in trunks
     }
 
 

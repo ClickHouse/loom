@@ -478,8 +478,9 @@ class MemorySearchHit:
     derived_from: tuple[str, ...] = ()
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).
-    # `next` is the call that reads the rest, empty for a shared row other than a governed
-    # definition (whose `next` is the `memory.search` hint) or for a record.
+    # `next` is the call that reads the rest: for a shared row over the body budget the
+    # `memory.search` hint, and empty for a shared row whose copy no read returned or that
+    # the same search at the largest body budget does not serve whole.
     body_truncated: bool = False
     next: str = ""
     # Reliance counters, served when `search(include_usage=True)`: None when
@@ -518,8 +519,9 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``pending_extraction`` — deferred ``set_from_messages`` batches not yet
         extracted in the searched scope; above 0, an empty or thin result is
         not evidence of absence.
-      • ``degraded`` — providers that fell back on this read and what the
-        response did instead (``rerank: input_order_kept (ReadTimeout)``).
+      • ``degraded`` — what this read fell back on or left out (a provider, a
+        store read or a gate), each ``source: effect (kind)``, such as
+        ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
     """
 
@@ -1110,6 +1112,7 @@ class MemoryClient:
         actor: str | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
+        if_match_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Attest to one memory as the calling identity (or revoke).
 
@@ -1120,6 +1123,11 @@ class MemoryClient:
         by a dev-mode server with no auth context.
 
         Address by `memory_key` (with this Agent's identity) or `memory_id`.
+        Pass `if_match_sha256`, the `content_sha256` that `get()` or `get_by_id()`
+        returned for the content being attested or revoked, and the server raises
+        `PreconditionFailed` (409) when the row holds other content. On
+        `PreconditionFailed` read the row again and attest what it says; never
+        resend `.current_sha256` unread.
         Returns the server's `MemoryVerifyOutput` dict: `found`, `changed`,
         `verified_by`, `verified_at`, `verification`
         (human | process | stale | none), `content_sha256`.
@@ -1134,6 +1142,8 @@ class MemoryClient:
             payload["memory_key"] = memory_key
         if actor:
             payload["actor"] = actor
+        if if_match_sha256:
+            payload["if_match_sha256"] = if_match_sha256
         return await self._agent.transport.post("/v1/memory.verify", payload)
 
     async def touch(

@@ -1,15 +1,19 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import type { KnowledgeSource, KnowledgeSourceList } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
+import { entry } from "../test/libraryCollections";
 import { SourcesList } from "./SourcesList";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
 // reads them again; a reader who cannot manage the sources gets no section at all.
 
 const sources = vi.hoisted(() => ({
+  addKnowledgeSource: vi.fn(),
+  inspectKnowledgeSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   updateKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
@@ -17,6 +21,12 @@ const sources = vi.hoisted(() => ({
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
+}));
+const grants = vi.hoisted(() => ({ listGrants: vi.fn() }));
+vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...grants }));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
 }));
 
 const LISTED: KnowledgeSourceList = {
@@ -279,6 +289,66 @@ describe("SourcesList", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual(["Retire"]);
+  });
+
+  it.each([
+    ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
+    ["a shared row carrying the worker kind", { kind: "mcp" }],
+  ])("offers no action on %s", async (_name, change) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, ...change }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    expect(screen.getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+  });
+
+  it("names a worker source's kind in words", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "mcp" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("worker source")).toBeInTheDocument();
+  });
+
+  it("names who syncs and who manages an assigned source, and offers no action on it", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...LISTED.sources[0]!,
+          kind: "mcp",
+          credential_mode: "worker",
+          items: [{ id: "page-1" }],
+          worker_subject: "sa:fleet:scout",
+          managed_by: "sa:host-control",
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const name = await screen.findByRole("button", { name: "design-docs" });
+    const row = name.closest("li")!;
+    expect(row).toHaveTextContent("Synced by sa:fleet:scout. Managed by sa:host-control.");
+    // The row is changed where it was assigned: no Edit, Check, credential or Push item.
+    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Sync state is not shown for worker sources")).not.toBeInTheDocument();
+  });
+
+  it("keeps a worker row that names no manager as an unassigned worker source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "mcp", credential_mode: "worker", worker_subject: "", managed_by: "" }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(await screen.findByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+    expect(screen.queryByText(/Synced by/)).not.toBeInTheDocument();
   });
 
   it("offers a writer no Add where the deployment turned self-service off", async () => {
@@ -750,5 +820,99 @@ describe("SourcesList", () => {
       "own-selection",
       { remove_items: [{ type: "file", id: "remaining-file" }] },
     );
+  });
+
+  it("words a source's details and the add dialog for the place the list belongs to", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const listed = LISTED.sources[0]!;
+    const access_rule = { reader_policy: "collection_wide", stores_copy: true, later_matches: true };
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...listed, access_rule, documents: [] });
+    render(
+      <SourcesList org="acme" namespace="col-research" place={{ label: "Research", noun: "collection" }} manageable />,
+    );
+    // A collection's copy never calls it a namespace or a repository.
+    const rule =
+      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.";
+    await userEvent.click(await screen.findByRole("button", { name: "design-docs" }));
+    expect(await screen.findByText(rule)).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Add a source" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Shared credential" }));
+    expect(screen.getByText(rule)).toBeInTheDocument();
+  });
+
+  it("names the collection in the toast and offers Open when the source lands elsewhere", async () => {
+    // A service account has no connected account of its own: the form opens on a shared credential.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "sa:loader", org: "acme", roles: ["admin"], is_service_account: true },
+    });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+    sources.addKnowledgeSource.mockImplementation(
+      async (id: { namespace: string }, _form: unknown, dry_run: boolean) => ({
+        name: "design-docs",
+        kind: "gdrive",
+        namespace: id.namespace,
+        config: {},
+        probe: { documents: 3, more: false, sample: [] },
+        dry_run,
+        access_rule: { reader_policy: "collection_wide", stores_copy: true, later_matches: true },
+      }),
+    );
+    grants.listGrants.mockResolvedValue({ rows: [], next_cursor: null });
+    const rows = [entry("col-team", { title: "Team library" }), entry("col-research", { title: "Research" })];
+    const onOpenPlace = vi.fn();
+    const destinations = {
+      collections: { kept: { rows, truncated: false }, error: null },
+      repeated: new Set<string>(),
+      byName: new Map(rows.map((c) => [c.namespace, c])),
+      onOpenPlace,
+    };
+    render(
+      <SourcesList
+        org="acme"
+        namespace="col-team"
+        place={{ label: "Team library", noun: "collection" }}
+        manageable
+        destinations={destinations}
+      />,
+    );
+    const addTo = async (label: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+      await userEvent.click(await screen.findByRole("button", { name: /Destination/ }));
+      const item = () =>
+        [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === label);
+      await waitFor(() => expect(item()).toBeTruthy());
+      await userEvent.click(item() as HTMLElement);
+      await userEvent.type(screen.getByLabelText(/^Name/), "design-docs");
+      await userEvent.type(screen.getByLabelText(/^Folders/), "1AbCdEfGhIjKlMnOp");
+      await userEvent.click(screen.getByLabelText(/^Service account key/));
+      await userEvent.paste('{"type": "service_account"}');
+      await waitFor(() => expect(screen.getByRole("button", { name: "Check" })).toBeEnabled());
+      await userEvent.click(screen.getByRole("button", { name: "Check" }));
+      await screen.findByText(/lists 3 documents/);
+      await userEvent.click(screen.getByRole("button", { name: "Add source" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    };
+    const listed = (namespace: string) =>
+      sources.listKnowledgeSources.mock.calls.filter(([id]) => id.namespace === namespace).length;
+
+    await addTo("Research");
+    expect(sources.addKnowledgeSource.mock.calls.map(([id, , dry]) => [id.namespace, dry])).toEqual([
+      ["col-research", true],
+      ["col-research", false],
+    ]);
+    const [message, kind, opts] = vi.mocked(toast).mock.calls.at(-1) ?? [];
+    expect([message, kind, opts?.action?.label]).toEqual(["Added design-docs to Research", "ok", "Open"]);
+    opts?.action?.run();
+    expect(onOpenPlace).toHaveBeenCalledWith("col-research");
+    // The list in view holds nothing new: it was read once, when it opened.
+    expect(listed("col-team")).toBe(1);
+
+    // Added to the place in view: the plain toast, and the list is read again.
+    await addTo("Team library");
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added design-docs", "ok"]);
+    await waitFor(() => expect(listed("col-team")).toBe(2));
   });
 });

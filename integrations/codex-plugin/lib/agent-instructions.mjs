@@ -9,14 +9,29 @@
 // Every request of every session re-reads the block: each line states one
 // fact the agent acts on (when a search of the index is worth a request,
 // which call reads several definitions at once, which tools answer for a
-// definition's callers and tests, where the index's answer to a prompt is
-// when the prompt hook brings one, that results need checking).
+// definition's callers and tests, that results need checking).
+//
+// A checkout whose prompts get the index's pointers (`promptsGetPointers`)
+// holds no block: the prompt hook has searched the index with the prompt
+// before the agent reads it (`lib/prompt-pack.mjs`), and the pointer block of
+// a search answer says of itself that its lines are candidates to check and
+// that a search is for a task none fits. A block there would say that again
+// on every request. A prompt that gets no such block has no line there that
+// names the search. A named definition, callers or impact question is one:
+// its answer opens with a line of its own. So is a prompt the hook sends
+// nothing for: among others a self-contained request, a local-only change, a
+// memory question and a search answer the index does not rate low-risk and
+// no pick worded high or medium, and
+// every prompt of a session with `prompt_context` off unless what started it
+// put the pointers in the prompt. Nothing the hook sends names the read of
+// several definitions. Only the tool listing names it, which an agent rarely
+// acts on alone.
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-import { planeEnabled, pluginMode, promptPointersSetting, realPath } from "./loom-client.mjs";
-import { cachedUnindexed } from "./repo-scope.mjs";
+import { planeEnabled, promptPointersSetting, realPath } from "./loom-client.mjs";
+import { cachedUnindexed, indexStanding, ownIndexed } from "./repo-scope.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 const START = "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->";
@@ -29,51 +44,32 @@ const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- l
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
 
-const CHECK = "- The index holds committed code: check what it returns against the files.";
-// The read both texts name. An agent that can name the definitions it wants
-// spends a request locating them and another reading them; this call returns
-// their bodies and tests in one reply. Only for two or more: a single
+// Nothing has searched the index for the agent: the block says when a search
+// of it is worth a request, and asks for none before the agent's own search.
+// A line that puts the search ahead of that search costs every task a tool
+// lookup and the call, also where the agent's own command finds the code.
+//
+// The second line is the read. An agent that can name the definitions it
+// wants spends a request locating them and another reading them; this call
+// returns their bodies and tests in one reply. Only for two or more: a single
 // definition costs the agent one command of its own, and the reply holds the
 // whole body. The line names the tool, its argument and the two forms a name
 // takes, which an agent that has not loaded the schema cannot see, and no
 // more: the client loads the schema, which says the rest, through its tool
 // search.
-const READ_NAMED =
-  "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, " +
-  "and their tests, in one call.";
-// The block has two texts, one for prompts that get the index's pointers and
-// one for prompts that do not (`blockPointers`). Without them nothing has
-// searched the index for the agent: the block says when a search of it is
-// worth a request, and asks for none before the agent's own search. A line
-// that puts the search ahead of that search costs every task a tool lookup
-// and the call, also where the agent's own command finds the code.
-const SEARCH_LINES = [
+const LINES = [
   "- Call `loom_code_search` only when your own search misses the code or the task names no file or symbol.",
-  READ_NAMED,
+  "- `loom_code_edit_context` with `names` (`symbol` or `path:symbol`) reads two or more definitions you can name, " +
+    "and their tests, in one call.",
   "- `loom_code_callers` and `loom_code_impact` give a symbol's callers and tests.",
-  CHECK,
-];
-// With them, the prompt hook has searched the index with the prompt before the agent
-// reads it (`lib/prompt-pack.mjs`), so the block asks for no first call: a
-// search for the same task is one more request for an answer whose pointers
-// the prompt already carries. It names the search for a task they do not
-// cover, and the read for the named definitions they did not bring. The two
-// lines about the pointers are short: each pointer block says of itself what
-// to do with it, so they only say where it is and name the tool.
-const POINTER_LINES = [
-  "- Loom's code pointers come with a prompt: paths and line ranges to read.",
-  "- Call `loom_code_search` only when none came or none fits.",
-  READ_NAMED,
-  CHECK,
+  "- The index holds committed code: check what it returns against the files.",
 ];
 
-/** The block, markers included, with no final newline: the text for a
- *  session whose prompts get the index's pointers (`pointers`), else the one
- *  that names the search. The blank lines inside the markers are the ones a
- *  Markdown formatter adds, so formatting the file leaves the block as setup
- *  wrote it. */
-export function instructionBlock(pointers = false) {
-  return [START, "", "## Loom", "", ...(pointers ? POINTER_LINES : SEARCH_LINES), "", END].join("\n");
+/** The block, markers included, with no final newline. The blank lines
+ *  inside the markers are the ones a Markdown formatter adds, so formatting
+ *  the file leaves the block as setup wrote it. */
+export function instructionBlock() {
+  return [START, "", "## Loom", "", ...LINES, "", END].join("\n");
 }
 
 /** `text` holding `block`: in place of the block it has, else after its last
@@ -98,15 +94,14 @@ export function withoutBlock(text) {
   return before + (before === "" || /\n\r?\n$/.test(before) ? after.replace(/^\r?\n/, "") : after);
 }
 
-/** Whether `text` holds the block for `pointers`: "current", "outdated" (an
- *  older plugin's wording, the text for the other setting, or an edited one)
- *  or "missing". Whitespace is not compared: a formatter that re-wraps the
- *  lines leaves the block current. */
-export function blockState(text, pointers = false) {
+/** Whether `text` holds the block: "current", "outdated" (an older plugin's
+ *  wording or an edited one) or "missing". Whitespace is not compared: a
+ *  formatter that re-wraps the lines leaves the block current. */
+export function blockState(text) {
   const found = BLOCK_RE.exec(text);
   if (!found) return "missing";
   const words = (t) => t.split(/\s+/).join(" ");
-  return words(found[0]) === words(instructionBlock(pointers)) ? "current" : "outdated";
+  return words(found[0]) === words(instructionBlock()) ? "current" : "outdated";
 }
 
 function read(file) {
@@ -300,14 +295,6 @@ function missingImport(root, client) {
   return { importer: files[0], because, ...(respelled ? { spelled: user } : {}) };
 }
 
-/** The install's mode as a script in the agent's shell knows it. Claude Code
- *  gives the `mode` option to hooks and not to that shell, so the one the
- *  last SessionStart saved (`saved`) stands in for it, above `LOOM_MODE` as
- *  the option is for the hooks (`pluginMode`). */
-export function setupMode(env = process.env, saved = "") {
-  return pluginMode({ LOOM_MODE: env.CLAUDE_PLUGIN_OPTION_MODE || saved || env.LOOM_MODE });
-}
-
 /** The setting of the prompt's code pointers (`auto`, `on` or `off`), as a
  *  script in the agent's shell knows it: what the last SessionStart saved
  *  from the options Claude Code gives hooks alone (`saved`), else the
@@ -316,13 +303,19 @@ export function setupPointers(env = process.env, saved = undefined) {
   return saved ?? promptPointersSetting(env);
 }
 
-/** Whether a checkout's block is the pointers text: under `on`, and under
+/** Whether a checkout's prompts get the index's pointers, where setup
+ *  writes no block and removes the one it finds: under `on`, and under
  *  `auto` where the server holds the checkout's own repository in an index
- *  the session reads (`own`: `ownIndexed`), which is where its prompts get
- *  pointers. `prompt_context` is not asked: it silences a session, and the
- *  block is a committed file. */
-export function blockPointers(setting, own) {
-  return setting === "on" || (setting === "auto" && Boolean(own));
+ *  the session reads (`ownIndexed`). `entry` is the checkout's last lookup,
+ *  null where there is none. An index that is still being built, or whose
+ *  first index stopped on an error (`indexStanding`), is none under either
+ *  setting: its searches are incomplete, so a prompt there may get no
+ *  pointers, and the `pointers` check warns of it
+ *  (`lib/pointers-status.mjs`). `prompt_context` is not asked: it silences a
+ *  session, and the block is a committed file. */
+export function promptsGetPointers(setting, entry) {
+  if (entry?.indexed && indexStanding(entry) !== "ready") return false;
+  return setting === "on" || (setting === "auto" && ownIndexed(entry));
 }
 
 /** Why a checkout gets no block, "" when it gets one. The block names a code
@@ -331,26 +324,33 @@ export function blockPointers(setting, own) {
  *  the checkout; `asked` names the server and token whose lookup is read
  *  (unset, this process's own). */
 export function noBlockReason(dir, mode, asked = {}) {
+  if (mode === null) return "the installed MCP endpoint is invalid";
   if (!planeEnabled("code", { LOOM_MODE: mode }))
     return "this install runs in memory mode, which leaves Loom's code index out";
   return cachedUnindexed(dir, { asked }) ? "no Loom code index holds this checkout" : "";
 }
 
-/** Where the repository's block stands for `client` and for prompts that get
- *  the index's pointers or do not (`blockPointers`): {file, state, client},
+/** Where the repository's block stands for `client`: {file, state, client},
  *  and `because` and `spelled` for "unread" (`missingImport`). The state is
  *  the block's (`blockState`), "alone" for a CLAUDE.md that holds only the
  *  block beside the repository's AGENTS.md (`blockOnlyClaude`), or "unread"
  *  for a current block in an AGENTS.md that Claude Code reads on this
- *  machine only through a CLAUDE.md that imports it. With `either`, the
- *  block of the other text is current too: under `auto` the text follows
- *  each checkout's index, and the file is one the repository's checkouts
- *  share (a clone of it and a clone of a fork of it). */
-export function instructionStatus(root, client, pointers = false, either = false) {
+ *  machine only through a CLAUDE.md that imports it. Where prompts get the
+ *  index's pointers (`pointers`: `promptsGetPointers`) setup writes no block:
+ *  "none" for a file without one and "unneeded" for a file with one. With
+ *  `shared`, a current block there stays "current" unless it is alone in
+ *  its CLAUDE.md: under `auto` the block follows each checkout's index, and
+ *  the file is one the repository's checkouts share (a clone of it and a
+ *  clone of a fork of it, whose prompts get no pointers). */
+export function instructionStatus(root, client, pointers = false, shared = false) {
   const file = instructionFile(root, client);
-  if (blockOnlyClaude(root, client)) return { file, state: "alone", client };
-  const state = blockState(read(file), pointers);
-  if (either && state === "outdated") return instructionStatus(root, client, !pointers);
+  const alone = Boolean(blockOnlyClaude(root, client));
+  const state = blockState(read(file));
+  if (pointers) {
+    if (state === "missing") return { file, state: "none", client };
+    return { file, state: shared && state === "current" && !alone ? "current" : "unneeded", client };
+  }
+  if (alone) return { file, state: "alone", client };
   const unread = state === "current" && missingImport(root, client);
   if (!unread) return { file, state, client };
   const { importer, ...cause } = unread;
@@ -360,22 +360,23 @@ export function instructionStatus(root, client, pointers = false, either = false
 /** What a run that wrote or kept the block did, by the state it found. */
 const ACTION = { current: "unchanged", missing: "written", outdated: "updated" };
 
-/** Write the block for `pointers`, or remove it: {file, action}, with action
+/** Write the block, or remove it: {file, action}, with action
  *  "written", "updated", "unchanged", "moved", "imported", "removed" or
- *  "absent". A file left empty by the removal is deleted. "moved": the
- *  AGENTS.md holds the block and the CLAUDE.md that held only the block
- *  beside it is deleted, so Claude Code reads the repository's instructions
- *  again. "imported": the AGENTS.md holds the block and the root's CLAUDE.md
- *  (`importer`) ends with the line that imports it (`line`, and `because` and
- *  `spelled`, see `missingImport`), in a new file or after the comments the
- *  file held; `deleted` is the other CLAUDE.md that held only the block, when
- *  there was one. A removal leaves that line: a person may have written it.
+ *  "absent". A removal deletes a file it leaves empty and names it in
+ *  `deleted`. "moved": the AGENTS.md holds the block and the CLAUDE.md that
+ *  held only the block beside it is deleted, so Claude Code reads the
+ *  repository's instructions again. "imported": the AGENTS.md holds the
+ *  block and the root's CLAUDE.md (`importer`) ends with the line that
+ *  imports it (`line`, and `because` and `spelled`, see `missingImport`), in
+ *  a new file or after the comments the file held; `deleted` is the other
+ *  CLAUDE.md that held only the block, when there was one. A removal leaves
+ *  that line: a person may have written it.
  *  Throws, with the files untouched, when the block's file holds a marker
  *  outside a whole block (a start marker whose end was lost, or the reverse)
  *  or more than one block: where the block ends, and which one stays, is the
  *  person's to say. Throws when the file cannot be read as UTF-8 text or
  *  cannot be written. */
-export function applyInstructions(root, { client, remove = false, pointers = false }) {
+export function applyInstructions(root, { client, remove = false }) {
   const alone = remove ? "" : blockOnlyClaude(root, client);
   const file = alone ? agentsFile(root) : instructionFile(root, client);
   const text = readWhole(file);
@@ -388,15 +389,18 @@ export function applyInstructions(root, { client, remove = false, pointers = fal
   }
   const count = (text.match(blocks) || []).length;
   if (count > 1) throw new Error(`${file} holds ${count} Loom blocks; delete all but one and run setup again`);
-  const state = blockState(text, pointers);
+  const state = blockState(text);
   if (remove) {
     if (state === "missing") return { file, action: "absent" };
     const rest = withoutBlock(text);
-    if (rest.trim()) writeFileSync(file, rest);
-    else rmSync(file);
-    return { file, action: "removed" };
+    if (rest.trim()) {
+      writeFileSync(file, rest);
+      return { file, action: "removed" };
+    }
+    rmSync(file);
+    return { file, action: "removed", deleted: file };
   }
-  if (state !== "current") writeFileSync(file, withBlock(text, instructionBlock(pointers)));
+  if (state !== "current") writeFileSync(file, withBlock(text, instructionBlock()));
   if (alone) rmSync(alone);
   const missing = missingImport(root, client);
   if (!missing) return { file, action: alone ? "moved" : ACTION[state] };
@@ -425,31 +429,34 @@ export function unreadCause({ because, spelled }) {
     : `${because} holds text`;
 }
 
-/** What a check says about a repository without the current block
- *  (`instructionStatus`), with the command the person types: the skill runs
- *  only when invoked. */
+/** What a check says about a repository whose block is not as setup leaves
+ *  it (`instructionStatus`), with the command the person types: the skill
+ *  runs only when invoked. */
 export function missingBlockMessage(status) {
   const { file, state, client } = status;
   const run = client === "codex" ? "$loom-setup" : "/loom:loom-setup";
+  if (state === "unneeded")
+    return `${file} holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers does not need; \`${run}\` removes it`;
   if (state === "alone")
     return `${file} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; \`${run}\` moves the block into AGENTS.md`;
   if (state === "unread")
     return `${file} holds the Loom instruction block, and Claude Code does not read that file on this machine, where ${unreadCause(status)}; \`${run}\` adds the line that imports it to the root's CLAUDE.md`;
   return state === "outdated"
-    ? `${file} holds a Loom instruction block from an older plugin, for the other state of the prompt's code pointers or with edits; \`${run}\` updates it`
+    ? `${file} holds a Loom instruction block from an older plugin or with edits; \`${run}\` updates it`
     : `${file} has no Loom instruction block, so the agent rarely calls Loom's code tools here; \`${run}\` writes it`;
 }
 
-/** SessionStart's line for a checkout without the current block, at most
- *  once a day for each instruction file (the marker is a state file the
- *  daily sweep removes), so a client that reads another file of the checkout
- *  still hears about its own; "" when the block is current. The hook writes
+/** SessionStart's line for a checkout whose block is not as setup leaves it,
+ *  at most once a day for each instruction file (the marker is a state file
+ *  the daily sweep removes), so a client that reads another file of the
+ *  checkout still hears about its own; "" when the block is current, and
+ *  when prompts get pointers and the file holds none. The hook writes
  *  nothing to the repository: the person runs the skill. */
-export function setupNotice(root, { client, tmp, pointers = false, either = false } = {}) {
+export function setupNotice(root, { client, tmp, pointers = false, shared = false } = {}) {
   if (!root) return "";
-  const status = instructionStatus(root, client, pointers, either);
+  const status = instructionStatus(root, client, pointers, shared);
   const { file, state } = status;
-  if (state === "current") return "";
+  if (state === "current" || state === "none") return "";
   const marker = tmpStatePath("setup-notice", file, { tmp });
   if (readJsonFile(marker, null)) return "";
   writeJsonFile(marker, { state });

@@ -33,6 +33,7 @@ from typing import Any
 
 from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_symbol import CodeSymbolInput, CodeSymbolOutput
+from server.observability import degradations
 from server.settings import settings
 
 MAX_NAMESPACES = 8
@@ -65,6 +66,7 @@ async def symbol_presence(
                 "include_examples": False,
                 "include_lessons": False,
                 "uses": False,
+                "lead": False,
             }
         )
 
@@ -97,6 +99,7 @@ async def grep_presence(
                 "namespaces": [],
                 "mode": "files",
                 "limit": 1,
+                "lead": False,
             }
         )
 
@@ -197,6 +200,7 @@ async def _one(org: str, ns: str, repo: Any, call: Awaitable[Any]) -> Answered:
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — per-namespace, disclosed as unknown
+        degradations.partial("code_index", "namespace_unanswered", e)
         err, as_of = e, {}
     return out, dict(as_of or {}), int((time.monotonic() - t0) * 1000), err
 

@@ -2533,7 +2533,6 @@ async def test_a_high_update_is_fenced_only_when_its_commit_may_have_landed(
             searchable=True,
             high=True,
             record=_never,
-            exact=False,
             op="memory.update",
         )
     assert bool(fences) is fenced
@@ -2574,7 +2573,6 @@ async def test_a_commit_that_may_have_landed_keeps_its_error_when_its_fence_fail
             searchable=True,
             high=True,
             record=_never,
-            exact=False,
             op="memory.update",
         )
     # it may never have committed: the drop says the outcome is unknown
@@ -2618,7 +2616,6 @@ async def test_a_high_update_cancelled_while_publishing_is_recorded_and_fenced(
             searchable=True,
             high=True,
             record=_record,
-            exact=False,
             op="memory.update",
         )
     )
@@ -2674,7 +2671,6 @@ async def test_a_committed_revision_is_recorded_once_and_its_fence_never_its_ans
         searchable=True,
         high=high,
         record=_record,
-        exact=False,
         op="memory.update_by_id",
     )
     assert answer is pending and recorded == ["recorded"]
@@ -2693,7 +2689,7 @@ async def test_an_update_over_a_moved_head_or_policy_answers_contended(
 
     monkeypatch.setattr(pg_publish, "commit", _commit)
     with pytest.raises(pg_memory.AdmissionContendedError):
-        await update._commit_revision(SimpleNamespace(), _row("k"), [], None, exact=False)
+        await update._commit_revision(SimpleNamespace(), _row("k"), [], None)
 
 
 async def test_a_revision_is_published_with_its_document_and_a_pending_one_returned(
@@ -5068,7 +5064,7 @@ async def test_an_update_whose_retirement_fails(
     row |= {"user_id": "-", "session_id": "-"}
     existing = SimpleNamespace(memory_type="semantic", sensitivity="")
     args = (existing, row, [], None, None)
-    kw = {"searchable": False, "high": False, "record": _ok, "exact": False, "op": "memory.update"}
+    kw = {"searchable": False, "high": False, "record": _ok, "op": "memory.update"}
     if authority == "postgres":
         pending = await update._land_revision(*args, **kw)
         assert isinstance(pending, pg_lease.PublicationPending)
@@ -5712,7 +5708,7 @@ def test_a_fallback_that_is_no_providers_stays_out_of_health() -> None:
 
     provider_health.reset()
     degradations.begin()
-    degradations.note("memory.search", "anchor_first_unchecked", "down", health=False)
+    degradations.partial("memory.search", "anchor_first_unchecked", "down")
     assert degradations.current() == ["memory.search: anchor_first_unchecked (down)"]
     assert "memory.search" not in provider_health.status()["providers"]
 

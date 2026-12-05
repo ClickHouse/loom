@@ -61,6 +61,21 @@ async def test_issue_binds_fresh_nonce_and_origin(conn: Mock) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_live_challenge_counts_only_for_the_account_itself(conn: Mock) -> None:
+    assert await enrollment.challenge_live(conn, _ACCOUNT)
+    conn.fetchval.assert_awaited_once_with(enrollment._LIVE_CHALLENGE, *_ACCOUNT_ARGS)
+    sql = enrollment._LIVE_CHALLENGE
+    # The whole account scope, not the connection ID alone that `_ISSUE` refuses on.
+    assert enrollment._ACCOUNT_SCOPE in sql
+    assert "NOT consumed" in sql and "expires_at > extract(epoch FROM statement_timestamp())" in sql
+    conn.fetchval.return_value = None
+    assert not await enrollment.challenge_live(conn, _ACCOUNT)
+    conn.is_in_transaction.return_value = False
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.challenge_live(conn, _ACCOUNT)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("lifetime", [-1, 0, 121])
 async def test_issue_rejects_out_of_range_lifetime(conn: Mock, lifetime: int) -> None:
     challenge = replace(_CHALLENGE, expires_at=_ISSUED + lifetime)
@@ -77,6 +92,8 @@ async def test_writes_require_callers_transaction(conn: Mock) -> None:
         await enrollment.consume_challenge(conn, _CHALLENGE, resource_space=None)
     with pytest.raises(RuntimeError, match="requires an authority transaction"):
         await enrollment.revoke_account(conn, _ACCOUNT, generation=_GENERATION, origin=_ORIGIN)
+    with pytest.raises(RuntimeError, match="requires an authority transaction"):
+        await enrollment.spend_challenge(conn, _CHALLENGE)
     conn.fetchval.assert_not_awaited()
     conn.execute.assert_not_awaited()
 
@@ -129,6 +146,47 @@ async def test_revocation_uses_same_lock_and_preserves_the_generation(conn: Mock
     assert "SET active = false" in sql
     assert "generation = $7 AND active" in sql
     assert "DELETE" not in sql
+
+
+@pytest.mark.asyncio
+async def test_owner_transaction_takes_the_scope_lock_shared_first(
+    conn: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[Mock]:
+        yield conn
+
+    monkeypatch.setattr(enrollment.pg, "transaction", transaction)
+    async with enrollment.owner_transaction(_ACCOUNT) as held:
+        assert held is conn
+        assert _statements(conn) == [
+            call.execute(
+                f"SELECT pg_advisory_xact_lock_shared({enrollment.pg.KNOWLEDGE_LOCK_KEY})",
+                _ORG,
+                _NAMESPACE,
+            )
+        ]
+    monkeypatch.setattr(enrollment.pg, "enabled", lambda: False)
+    with pytest.raises(RuntimeError, match="requires Postgres authority"):
+        async with enrollment.owner_transaction(_ACCOUNT):
+            pytest.fail("an enrollment transaction opened without Postgres")
+
+
+@pytest.mark.asyncio
+async def test_spending_marks_only_that_unspent_challenge_under_the_account_lock(
+    conn: Mock,
+) -> None:
+    assert await enrollment.spend_challenge(conn, _CHALLENGE)
+    assert _statements(conn) == [
+        call.execute(enrollment._LOCK, _ORG, _CONNECTION),
+        call.fetchval(enrollment._SPEND, _ORG, _CONNECTION, _NONCE),
+    ]
+    sql = enrollment._SPEND
+    assert "SET consumed = true" in sql
+    assert "org = $1 AND connection_id = $2 AND nonce = $3 AND NOT consumed" in sql
+    assert "mcp_worker_accounts" not in sql
+    conn.fetchval.return_value = None
+    assert not await enrollment.spend_challenge(conn, _CHALLENGE)
 
 
 def test_migration_is_additive_and_stores_metadata_only() -> None:

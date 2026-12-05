@@ -41,6 +41,7 @@ from server.code.app.search.definitions import (
     literal_definitions,
     named_definitions,
 )
+from server.code.app.search.rerank import _PICK_SYSTEM
 from server.code.app.symbol.trace import _MAX_PATH_PARTS, python_frame_paths
 from server.code.domain.idents import (
     _MAX_LITERAL_CHARS,
@@ -1079,12 +1080,13 @@ def test_frames_and_the_spelled_name_share_the_places_after_the_first_unit() -> 
 
 
 def test_one_lookup_failing_leaves_the_other_served() -> None:
+    # and counts the failure, which makes the answer partial
     assert _framed_leg(_Framed(fail="name")) == (
         ["pkg.query::Query::_merge", "pkg.query::Query::combine"],
-        {"frame_definitions": 2},
+        {"frame_definitions": 2, "definition_leg_failed": 1},
     )
     served, work = _framed_leg(_Framed(fail="frame"))
-    assert work == {"named_definitions": 3}
+    assert work == {"named_definitions": 3, "definition_leg_failed": 1}
     assert sorted(served) == [
         "pkg.query::Query::combine",
         "pkg.query::RawQuery::combine",
@@ -1499,18 +1501,20 @@ def test_a_literal_takes_a_place_the_frames_and_the_names_leave() -> None:
     # each lookup adds to the answer and neither gates the other
     assert _framed_leg(_NoNames(emits, *named), report) == (  # type: ignore[arg-type]
         ["pkg.base::Checker::visit_lambda", "pkg.lint::report"],
-        {"literal_definitions": 2},
+        {"literal_definitions": 2, "definition_leg_failed": 1},
     )
     assert _framed_leg(_NoLiterals(emits, *named), report) == (  # type: ignore[arg-type]
         ["pkg.a::Query::combine", "pkg.b::Raw::combine"],
-        {"named_definitions": 2},
+        {"named_definitions": 2, "definition_leg_failed": 1},
     )
 
 
 def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_names(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.app.search import definitions
     from server.code.app.search.definitions import _definition_leg
+    from server.observability import degradations
 
     class _Slow(_Framed):
         """A literal read that never returns, under the client's own wait."""
@@ -1560,6 +1564,7 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
         ]
     assert result.legs_timed_out == [] and "legs_timed_out" not in work
     assert (work["frame_definitions"], work["named_definitions"]) == (2, 1)
+    assert work["literal_read_cut"] == 1  # so the run is not memoised
     assert repo.seconds == 0.2 and work["leg_phase_ms"] < 400
     # the read reaching its bound is an answer: the client's wait did not end, and
     # nothing is logged as a fault
@@ -1570,6 +1575,18 @@ def test_a_literal_read_slower_than_the_leg_window_leaves_the_frames_and_the_nam
     # without a window, and under a long one, the bound is the read's own
     assert _literal_seconds(None) == _literal_seconds(5000) == _LITERAL_SECONDS
     assert _literal_seconds(1) == 0.0005
+
+    # cut by that fixed bound, the read is still an answer: nothing in `degraded`; the
+    # run counts the cut, since a slow store can cut a rare literal's read too
+    async def noted() -> list[str]:
+        degradations.begin()
+        await served(_Slow(), 5000)
+        return degradations.current()
+
+    monkeypatch.setattr(definitions, "_LITERAL_SECONDS", 0.05)
+    repo, result, work = _Slow(), _Result(), {}
+    assert asyncio.run(noted()) == []
+    assert work["literal_read_cut"] == 1
 
 
 # ---- the leg inside search() --------------------------------------------------------
@@ -1802,9 +1819,12 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         provider, model = "stub", "pick-model"
 
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            self.user = user
+            # the call after the pick's, for the cause sentence, is answered NONE
+            pick = system == _PICK_SYSTEM
+            if pick:
+                self.user = user
             return LLMResult(
-                text='{"picks": [3, 1], "confidence": "high"}',
+                text='{"picks": [3, 1], "confidence": "high"}' if pick else "NONE",
                 tokens_in=1,
                 tokens_out=1,
                 provider="stub",
@@ -1828,7 +1848,7 @@ def test_the_listwise_pick_reads_the_definitions_and_its_picks_go_ahead_of_them(
         "src/b.cpp:1-5",
     ]
     assert [u.unit_id for u in res.units] == ["b", "d", "a", "c"]
-    assert res.pick_confidence == "high"
+    assert (res.pick_confidence, res.pick_cause) == ("high", "")
 
 
 def test_the_askers_directories_do_not_reorder_what_a_reranker_ordered() -> None:

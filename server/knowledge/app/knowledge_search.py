@@ -30,6 +30,8 @@ from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.knowledge.domain.chunking import embedding_text
 from server.memory.app.log_once import LogOnce
+from server.memory.app.read_receipts import note_document
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -119,10 +121,16 @@ class CheckedSearch:
     _ordinary_dropped: int
     lost: bool = False
     ordinary_rerank_possible: bool = False
+    # The served render's notes; the ordinary fallback swaps in its own.
+    held: degradations.Held = dataclasses.field(default_factory=lambda: degradations.hold([]))
+    _noted: list[degradations.Entry] = dataclasses.field(init=False)
     _failed: bool = dataclasses.field(default=False, init=False)
     _checking: asyncio.Lock = dataclasses.field(
         default_factory=asyncio.Lock, init=False, repr=False
     )
+
+    def __post_init__(self) -> None:
+        self._noted = list(self.held.entries)
 
     @property
     def marked(self) -> bool:
@@ -144,11 +152,24 @@ class CheckedSearch:
             source_publication.discard(self.proofs)
             self.proofs, self.lost = None, True
             try:
-                self.output = await self._renderer.render(self._ordinary, self._ordinary_dropped)
+                self.output, self._noted = await _attempt(
+                    self._renderer.render(self._ordinary, self._ordinary_dropped)
+                )
             except BaseException:
                 self._failed = True
+                self.discard()  # nothing of it is served; the caller names the failure
                 raise
+        return self._served()
+
+    def _served(self) -> KnowledgeSearchOutput:
+        # the served render's notes, in place of a discarded render's
+        self.held.swap(self._noted)
         return self.output
+
+    def discard(self) -> None:
+        """Take the served render's notes back: the caller serves nothing of this search
+        until it reads it again."""
+        self.held.swap([])
 
     async def ordinary(self) -> KnowledgeSearchOutput:
         async with self._checking:
@@ -166,7 +187,7 @@ class CheckedSearch:
                         await self.proofs.check()
                     except LostCorpus:
                         return await self._fallback()
-                return self.output
+                return self._served()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -246,9 +267,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     renderer = _SearchRenderer(input, embedder, query_vec, endpoint, pool, skipped, plan.marked)
     lost = False
     try:
-        output = await renderer.render(results_per_ns, dropped.count, proofs)
+        output, noted = await _attempt(renderer.render(results_per_ns, dropped.count, proofs))
     except LostCorpus:
-        output = await renderer.render(ordinary, ordinary_dropped)
+        output, noted = await _attempt(renderer.render(ordinary, ordinary_dropped))
         proofs, lost = None, True
     return CheckedSearch(
         output,
@@ -258,7 +279,20 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         ordinary_dropped,
         lost=lost,
         ordinary_rerank_possible=bool(endpoint) and sum(len(hits) for _, hits in ordinary) > 1,
+        held=degradations.hold(noted),
     )
+
+
+async def _attempt(
+    render: Awaitable[KnowledgeSearchOutput],
+) -> tuple[KnowledgeSearchOutput, list[degradations.Entry]]:
+    """A render's answer and the notes it took, as its scoped list stands (with its held
+    groups and `unkeepable` mark). A render that raises, one that lost a mirrored
+    document among them, takes its notes with it: a rerank or span fallback of an answer
+    not served must not be named."""
+    with degradations.scoped() as noted:
+        output = await render
+    return output, noted
 
 
 # The fields that narrow a knowledge.search to part of the namespace's documents.
@@ -378,8 +412,9 @@ async def _rerank(
                 candidates=candidates,
                 excerpt_chars=chars,
             )
-    except TimeoutError:
+    except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.
+        degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
         return hits, False
     # The service hands back its input on a failure, or an order it could not read in
@@ -545,6 +580,8 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
+            # The revision this search read, for a receipt of a hit the answer keeps.
+            note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
             hit = _SearchHit(
                 source_uri=h.source_uri,
                 chunk_idx=h.chunk_idx,
@@ -618,6 +655,7 @@ async def _narrow_spans(
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — the chunk is still the answer
+        degradations.partial("knowledge", "spans_unnarrowed", e)
         log.debug("knowledge.search span narrowing skipped: %s", e)
 
 

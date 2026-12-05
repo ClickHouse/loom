@@ -15,6 +15,7 @@ from server.erasure.app import replay
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
+from server.knowledge.domain.restore import RestoreRefused
 from server.memory.store import pg_memory
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -115,11 +116,16 @@ def test_a_republished_head_owes_its_document_or_the_retirement_below_it() -> No
 
 
 class _CH:
-    def __init__(self, live: int = 0) -> None:
-        self.live = live
+    def __init__(self, live: int = 0, worker_history: bool | None = False) -> None:
+        # worker_history None: the history read fails.
+        self.live, self.worker_history = live, worker_history
         self.params: Any = None
 
-    async def query_one(self, sql: str, params: Any = None) -> dict[str, int]:
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, int] | None:
+        if sql.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
+            if self.worker_history is None:
+                raise ConnectionError("clickhouse unreachable: secret-marker")
+            return {"present": 1} if self.worker_history else None
         assert "worker_status" in sql
         self.params = params
         return {"n": self.live}
@@ -269,6 +275,120 @@ def test_a_dry_run_writes_nothing(
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
     assert rc == 0
     assert "to ingest again (its datasets may miss rows): org o" in capsys.readouterr().out
+
+
+def test_a_failed_step_prints_its_type_and_code_never_its_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from server.core.errors import ValidationError
+
+    async def failing() -> None:
+        raise ValidationError("a stored value: secret-marker", code="SOURCE_WORKER_OWNED")
+
+    assert asyncio.run(cli_restore._step(failing())) == "failed"
+    err = capsys.readouterr().err
+    assert "ValidationError" in err and "SOURCE_WORKER_OWNED" in err
+    assert "secret-marker" not in err
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("history", [True, None])
+@pytest.mark.parametrize("apply", [False, True])
+def test_worker_source_history_refuses_before_anything_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    apply: bool,
+    history: bool | None,
+    live: bool,
+) -> None:
+    """Held history refuses, and so does a history read that fails, on one line."""
+    from server.memory.app import restore_reconcile
+
+    async def forbidden(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the reconcile went on past its refusal")
+
+    monkeypatch.setattr(replay, "completed_since", forbidden)
+    monkeypatch.setattr(restore_reconcile, "hold", forbidden)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", forbidden)
+    ch = _CH(worker_history=history)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=apply, live=live, ch=ch))
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "source worker history" in err and "secret-marker" not in err
+
+
+@pytest.mark.parametrize("raised", ["refusal", "store", "unavailable"])
+def test_a_dry_run_reports_a_private_source_failure_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raised: str
+) -> None:
+    from server.knowledge.app import connected_restore
+    from server.memory.app import restore_reconcile
+
+    async def none(*a: Any) -> list[Any]:
+        return []
+
+    async def failing(ch: Any, *, apply: bool) -> None:
+        assert not apply
+        if raised == "refusal":
+            # Connected restore's own refusal when a worker ran recently.
+            raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))
+        if raised == "unavailable":
+            from server.knowledge.app.connected_accounts import unavailable
+
+            raise unavailable()
+        raise ValueError("a stored value: secret-marker")
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", none)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=False, live=True, ch=_CH()))
+    err = capsys.readouterr().err
+    assert rc == 1
+    if raised == "refusal":
+        assert "check failed: a worker reported a recent pass" in err
+    elif raised == "unavailable":
+        assert "ValidationError" in err and "CONNECTION_UNAVAILABLE" in err
+    else:
+        # Any other error prints its type only: its message can quote a stored value.
+        assert "ValueError" in err and "secret-marker" not in err
+
+
+@pytest.mark.parametrize("raised", ["refusal", "store"])
+def test_apply_reports_a_private_source_failure_and_holds_publication(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], raised: str
+) -> None:
+    from server.knowledge.app import connected_restore
+    from server.memory.app import restore_reconcile
+
+    async def none(*a: Any, **k: Any) -> list[Any]:
+        return []
+
+    async def zero(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def failing(ch: Any, *, apply: bool) -> None:
+        assert apply
+        if raised == "refusal":
+            raise RestoreRefused(await connected_restore.offline_refusal(_CH(live=1)))
+        raise ValueError("a stored value: secret-marker")
+
+    monkeypatch.setattr(replay, "completed_since", none)
+    monkeypatch.setattr(replay, "still_open", none)
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
+    monkeypatch.setattr(restore_reconcile, "hold", zero)
+    monkeypatch.setattr(restore_reconcile, "hold_heads_behind", zero)
+    monkeypatch.setattr(knowledge_reconcile, "hold", zero)
+    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", zero)
+    monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, live=True, ch=_CH()))
+    err = capsys.readouterr().err
+    assert rc == 1 and "publication remains held" in err
+    if raised == "refusal":
+        assert "cleanup failed: a worker reported a recent pass" in err
+    else:
+        assert "cleanup failed: ValueError" in err and "secret-marker" not in err
 
 
 def test_the_ledger_row_is_written_before_the_clickhouse_checkpoint(
@@ -493,10 +613,12 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     from server.erasure.store import mutations
 
     seen: list[tuple[Any, bool, str]] = []
+    recorded: set[datetime] = set()
 
     def step(name: str) -> Any:
         async def run(org: str, s: Any) -> int:
             seen.append((s, mutations.purge_mode(), name))
+            recorded.add(mutations.recorded())
             return 0
 
         return run
@@ -526,6 +648,8 @@ def test_the_replay_runs_each_step_over_the_scope_its_saga_did(
     entry = _completed(scope_type=scope_type, scope_value=scope_value, purge=purge)
     asyncio.run(replay.replay(entry, "clickhouse", _now()))
     assert seen and all(s == scope and p == purged for s, p, _ in seen)
+    # And at the time its saga did: the code-index purge refuses on work begun before it.
+    assert recorded == {entry["requested_at"].replace(tzinfo=UTC)}
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

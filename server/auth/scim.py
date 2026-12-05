@@ -421,8 +421,8 @@ async def _revoke_tokens(row: dict[str, Any], *, previous_subjects: Sequence[str
             respect_cutoff=True,
         )
     finally:
-        # Service accounts are revoked even when the connection stop or the owner's
-        # worker-row erasure fails.
+        # Service accounts are revoked even when the connection stop or an owner's
+        # erasure fails.
         await service_accounts.revoke_created_by(row["subjects"], revoked_by=_BY)
 
 

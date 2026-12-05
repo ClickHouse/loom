@@ -52,6 +52,7 @@ from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import static_test_files
 from server.code.store.index import CodeRepo, closest_scores
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -169,7 +170,8 @@ async def positive_control(repo: CodeRepo, org: str, ns: str) -> tuple[bool, str
         return cached[0], probe
     try:
         files, _total = await _grep_tests(repo, org, ns, cc.grep_pattern("symbol", probe), limit=3)
-    except Exception:  # noqa: BLE001 — a failed control is a failed control
+    except Exception as e:  # noqa: BLE001 — the claim answers without its positive control
+        degradations.partial("code_index", "coverage_control_unread", e)
         return False, probe
     _control_cache[(org, ns)] = (bool(files), probe, now)
     return bool(files), probe
@@ -550,6 +552,7 @@ async def search_terms(
         )
     except Exception as e:  # noqa: BLE001 — the SQL names are an extra term, never the claim
         logger.info("coverage_claim: sql names read failed: %s", e)
+        degradations.partial("code_index", "sql_name_terms_dropped", e)
         return terms
     for n in names:
         terms[n] = cc.EXACT_SCOPED
@@ -570,6 +573,12 @@ METHOD_CALLS_EDGE = "calls_edge"
 METHOD_CALLS_EDGE_2 = "calls_edge_2"
 METHOD_TEST_NAME = "test_name"
 METHOD_SIBLING = "sibling_file"
+
+
+def unit_control(rows: list[dict[str, Any]]) -> bool:
+    """Whether a test reaches the subject by a call chain or by its name: the control
+    outside the ClickHouse trees, where the probe fails."""
+    return any(m in (METHOD_CALLS_EDGE, METHOD_TEST_NAME) for r in rows for m in r["methods"])
 
 
 def _unit_row(tp: str, method: str, tier: str, confidence: float, evidence: str) -> dict[str, Any]:
@@ -720,6 +729,7 @@ async def _leg(coro: Any, what: str) -> list[dict[str, Any]]:
         return list(await coro)
     except Exception as e:  # noqa: BLE001 — extra evidence, never the claim's failure
         logger.info("coverage_claim: %s leg failed: %s", what, e)
+        degradations.partial("code_index", f"{what}_tests_dropped", e)
         return []
 
 
@@ -838,30 +848,12 @@ async def handle_code_coverage_claim(input: Any) -> Any:
         ordered = merge_test_rows(ordered, units)
     rows_for_epistemic = [{"method": m} for r in ordered for m in r["methods"]]
     control = {"symbol": probe, "ok": control_ok}
-    if not control_ok and any(
-        m in (METHOD_CALLS_EDGE, METHOD_TEST_NAME) for r in units for m in r["methods"]
-    ):
+    if not control_ok and unit_control(units):
         # The ClickHouse probe says nothing about a Go or Python tree; a test unit that
         # reaches the subject is the control.
         control_ok = True
         control = {"symbol": probe, "ok": True, "via": "unit_tests"}
-    verdict = cc.coverage_verdict(
-        ordered,
-        control_ok=control_ok,
-        measured_unexecuted=measured.get("freshness") == "verified"
-        and bool(measured.get("run_current"))
-        and bool(measured.get("measured"))
-        and not measured.get("executed"),
-    )
-    if verdict in {cc.UNCOVERED, cc.WEAK_EVIDENCE} and (
-        (
-            bool(measured)
-            and (measured.get("freshness") != "verified" or not measured.get("run_current"))
-        )
-        or (verdict == cc.UNCOVERED and measured.get("executed"))
-        or any("coverage_history" in r["methods"] for r in ordered)
-    ):
-        verdict = cc.UNKNOWN
+    verdict = cc.claim_verdict(ordered, control_ok=control_ok, measured=measured)
     trace_run_id = new_trace_run_id()
     served = ordered[: input.limit]
     schedule_code_trace(

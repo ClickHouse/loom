@@ -14,6 +14,7 @@ from server.code.app.index.pr_overlay import HEAD_MOVED, note_may_change
 from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
+    FAILED,
     IMPACT_SEED_FILES,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
@@ -60,8 +61,10 @@ from server.code.app.index.review_brief import (
     wiring_kind,
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
+from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
 from server.code.domain.index.test_gate import is_test_path
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +106,7 @@ async def build_brief(
             },
         )
     except Exception as e:  # noqa: BLE001 — every section fails open
+        degradations.partial("code.review_brief", "symbols_failed", e)
         logger.info("review_brief: code.impact failed for PR %s: %s", inp.pr_number, e)
         sections["symbols"] = failed_section("code.impact", e)
 
@@ -136,7 +140,7 @@ async def build_brief(
         claimed_rows,
         key=lambda r: (-int(r.get("callers_hop1") or 0), str(r.get("qualified_name") or "")),
     )
-    # A claim and a record are read by name: overloads and C++ registrations share one
+    # A claim is about a name: overloads and C++ registrations share one.
     names = list(dict.fromkeys(str(r["qualified_name"]) for r in ranked))
     stems = source_stems(paths)
     setting_names = [n for n, _ in facts.settings][:MAX_SETTINGS]
@@ -146,7 +150,8 @@ async def build_brief(
 
     tests_t = _tests_section(call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems)
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
-    history_t = _history_section(call, inp, names[:MAX_HISTORY_SYMBOLS])
+    defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
+    history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, touched, tracker_rows)
     risk_t = _risk_section(inp, paths, repo, now=now)
@@ -158,7 +163,7 @@ async def build_brief(
         len(facts.settings), MAX_COVERAGE_SETTINGS
     )
     _cut(sections["tests"], NOT_CLAIMED, len(names) + len(facts.settings) - claimed)
-    _cut(sections["history"], NOT_READ, len(names) - MAX_HISTORY_SYMBOLS)
+    _cut(sections["history"], NOT_READ, len(defs) - MAX_HISTORY_SYMBOLS)
     _cut(sections["settings"], NOT_READ, len(facts.settings) - MAX_SETTINGS)
     sections["do_not_flag"] = section(
         NOT_BUILT,
@@ -241,6 +246,7 @@ async def _path_kinds(
         try:
             rows = await repo.file_rows_for_paths(inp.org, inp.ns, wanted)
         except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+            degradations.partial("code_index", "file_rows_unread", e)
             logger.info("review_brief: file rows read failed for PR %s: %s", inp.pr_number, e)
             failed.append(failure_cause("file_rows_for_paths", e))
     deny = _denylist(inp)
@@ -251,6 +257,7 @@ async def _path_kinds(
             try:
                 lang = await asyncio.to_thread(detect_lang, p, "\n".join(absent[p]).encode())
             except Exception as e:  # noqa: BLE001 — a later read may answer; the brief is not stored
+                degradations.partial("code.review_brief", "detect_lang_failed", e)
                 logger.info("review_brief: language of %s not read: %s", p, e)
                 if (cause := failure_cause("detect_lang", e)) not in failed:
                     failed.append(cause)
@@ -367,6 +374,7 @@ async def _function_rows(
             inp.org, inp.ns, wanted[:60], limit=400, kinds=(*FUNCTION_KINDS, *_CLASS_KINDS)
         )
     except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+        degradations.partial("code_index", "function_rows_unread", e)
         logger.info("review_brief: functions_for_paths failed for PR %s: %s", inp.pr_number, e)
         failed.append(failure_cause("functions_for_paths", e))
         return []
@@ -398,6 +406,7 @@ async def _symbols_section(
         try:
             ids = await _decorate_callers(rows, inp, repo, fn_rows)
         except Exception as e:  # noqa: BLE001 — the rows stay uncounted; the section names it
+            degradations.partial("code_index", "caller_counts_unread", e)
             logger.info("review_brief: caller counts failed for PR %s: %s", inp.pr_number, e)
             failed.append(failure_cause("caller_counts", e))
     rows.sort(key=lambda r: (-int(r["callers_hop1"]), r["qualified_name"], r["path"]))
@@ -615,6 +624,7 @@ async def _own_class_only(
             limit=2 * OWN_CLASS_SITES * len(asked),
         )
     except Exception as e:  # noqa: BLE001 — the rows stay; the symbols section names it
+        degradations.partial("code_index", "wiring_callers_unread", e)
         logger.info("review_brief: wiring callers read failed for PR %s: %s", inp.pr_number, e)
         failed.append(failure_cause("edges_for_symbols", e))
         return set()
@@ -695,6 +705,7 @@ async def _decorate_callers(
         try:
             stats = await code_fan_in.stats_for(repo, inp.org, inp.ns, wanted)
         except Exception as e:  # noqa: BLE001 — fan-in is decoration on decoration
+            degradations.partial("code_index", "fan_in_unread", e)
             logger.info("review_brief: fan-in stats failed for PR %s: %s", inp.pr_number, e)
     for r in rows:
         sid = (ids.get((r["path"], r["qualified_name"])) or [""])[0]
@@ -752,6 +763,7 @@ async def _tests_section(
             if refused(res):
                 left += 1
             else:
+                degradations.partial("code.review_brief", "coverage_claim_failed", res)
                 causes.append(failure_cause("coverage_claim", res))
             continue
         # The claim's strongest evidence tier and the tests of that tier alone, by their
@@ -777,6 +789,7 @@ async def _tests_section(
         res = results[-1]
         if isinstance(res, BaseException):
             if not refused(res):
+                degradations.partial("code.review_brief", "test_home_failed", res)
                 home_failed.append(failure_cause("test_home", res))
         else:
             rows.append(
@@ -831,6 +844,7 @@ async def _settings_section(
             if refused(res):
                 left += 1
             else:
+                degradations.partial("code.review_brief", "setting_facts_failed", res)
                 causes.append(failure_cause("setting_facts", res))
             continue
         # a read the op failed open (`randomizer_unread`): its part of the row is unread
@@ -865,15 +879,41 @@ async def _settings_section(
     return out
 
 
-async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> dict[str, Any]:
-    if not names:
+# Copied: the brief's modules import no server.code.api
+# (test_review_brief_builder_imports_no_handler_or_operation).
+# not a setting: CodeSymbolHistoryInput.name's max_length
+HISTORY_NAME_MAX = 300
+
+
+def _history_name(name: str, path: str) -> str:
+    """`path:name` when that form parses back to them and fits the op's name bound, else the
+    bare name."""
+    form = f"{path}:{name}"
+    carried = len(form) <= HISTORY_NAME_MAX and _parse_file_symbol(form) == (path, name)
+    return form if carried else name
+
+
+async def _history_section(
+    call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """The regression record of each touched definition, `defs` as (qualified name, path).
+    Read by name only, a name many files define (a C++ registration's) resolves to one of
+    their records, so it is read as `path:name` (`_history_name`). A record whose
+    `symbol.path` is another file is `unknown`."""
+    if not defs:
         return section(EMPTY, verdict="no_symbols", epistemic="lower_bound")
     results = await asyncio.gather(
         *(
             call(
-                "code.symbol_history", {"org": inp.org, "namespace": inp.ns, "name": n, "limit": 5}
+                "code.symbol_history",
+                {
+                    "org": inp.org,
+                    "namespace": inp.ns,
+                    "name": _history_name(name, path),
+                    "limit": 5,
+                },
             )
-            for n in names
+            for name, path in defs
         ),
         return_exceptions=True,
     )
@@ -881,17 +921,22 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
-    for name, res in zip(names, results, strict=True):
+    for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):
                 left += 1
             else:
+                degradations.partial("code.review_brief", "symbol_history_failed", res)
                 causes.append(failure_cause("symbol_history", res))
             continue
+        resolved = str((res.get("symbol") or {}).get("path") or "")
+        if resolved and resolved != path:
+            res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
         rows.append(
             {
                 "qualified_name": name,
+                "path": path,
                 "verdict": str(res.get("verdict") or "unknown"),
                 "prs_total": int(s.get("prs_total") or 0),
                 "fix_prs": int(s.get("fix_prs") or 0),
@@ -965,6 +1010,7 @@ async def _blame_section(
             if refused(res):
                 left += 1
             else:
+                degradations.partial("code.review_brief", "blame_range_failed", res)
                 failed.append(failure_cause("blame_range", res))
                 causes.append(failed[-1])
             exact = False
@@ -1017,6 +1063,7 @@ async def _tracker_section(
     try:
         status, rows = await reader(inp.org, inp.ns, inp.pr_number, touched)
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
+        degradations.partial("code.review_brief", "tracker_failed", e)
         return failed_section("tracker", e)
     if status != SERVED:
         return section(
@@ -1055,6 +1102,7 @@ async def _risk_section(
     try:
         fit = await risk_fit.stored_fit(repo, inp.org, inp.ns)
     except Exception as e:  # noqa: BLE001 — the section reports its failure; the brief still serves
+        degradations.partial("code.review_brief", "risk_failed", e)
         return failed_section("risk_fit", e)
     if fit is None:
         return no_fit
@@ -1157,78 +1205,95 @@ async def build_for_merge(
     blank otherwise. `rows_at` is the commit the index rows of the PR's files are at: the
     ingest step passes the merge it just wrote, before it moves `git_head`; else
     `git_head`."""
-    from server.code.app.index import gitrepo
+    # the brief is stored only when the reads that built it noted nothing
+    with degradations.unit():
+        from server.code.app.index import gitrepo
 
-    if not author:
-        author = await _ledger_author(repo, org, ns, pr_number)
+        if not author:
+            author = await _ledger_author(repo, org, ns, pr_number)
 
-    parent = parent_sha
-    if not parent:
-        try:
-            parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
-        except Exception as e:  # noqa: BLE001 — blame section degrades without it
-            logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
-            parent = ""
-    diff = ""
-    if parent:
-        try:
-            diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
-        except Exception as e:  # noqa: BLE001 — the brief still has the file list
-            logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
-    head = await _indexed_head(repo, org, ns)
-    drifted, drift_failed = await _drift(
-        git_dir,
-        merge_sha,
-        rows_at or head,
-        [*(changed_paths or []), *parse_diff(diff).paths],
-        path_prefixes,
-    )
-    inp = BriefInputs(
-        org=org,
-        ns=ns,
-        pr_number=int(pr_number),
-        merge_sha=merge_sha,
-        title=title,
-        changed_paths=list(changed_paths or []),
-        diff=diff,
-        parent_sha=parent,
-        indexed_commit=head,
-        path_prefixes=path_prefixes,
-        author=author,
-        drifted=drifted,
-        drift_failed=drift_failed,
-    )
-    payload = await build_brief(inp, call=call, repo=repo)
-    if provenance:
-        payload["provenance"] = dict(provenance)
-    # A PR that changed files but whose diff could not be read (no mirror here
-    # yet, or a failed git call) gets a brief without its
-    # blame and diff sections: serve it, but leave the store to a process that
-    # reads the diff, or every later read would serve the degraded copy.
-    failed = failed_reads(payload.get("sections") or {})
-    if store and changed_paths and not diff:
-        logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
-        payload["stored"] = False
-    elif store and failed:
-        # A stored brief is served as it is: a read that raised would never be retried
-        logger.info("review_brief: PR %s served unstored, reads failed: %s", pr_number, failed)
-        payload["stored"] = False
-    elif store:
-        try:
-            await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
-        except Exception as e:  # noqa: BLE001 — served now, stored on a later call
-            logger.warning(
-                "review_brief: store of PR %s failed (served unstored): %s", pr_number, e
+        parent = parent_sha
+        if not parent:
+            try:
+                parent = (await gitrepo.run(git_dir, "rev-parse", f"{merge_sha}^1")).strip()
+            except Exception as e:  # noqa: BLE001 — blame section degrades without it
+                logger.info("review_brief: parent of %s unknown: %s", merge_sha[:12], e)
+                if changed_paths:
+                    degradations.partial("git_mirror", "diff_unread", e)
+                parent = ""
+        diff = ""
+        if parent:
+            try:
+                diff = await gitrepo.run(git_dir, "diff", "--no-renames", parent, merge_sha)
+            except Exception as e:  # noqa: BLE001 — the brief still has the file list
+                logger.info("review_brief: diff of %s failed: %s", merge_sha[:12], e)
+                if changed_paths:
+                    degradations.partial("git_mirror", "diff_unread", e)
+        head = await _indexed_head(repo, org, ns)
+        drifted, drift_failed = await _drift(
+            git_dir,
+            merge_sha,
+            rows_at or head,
+            [*(changed_paths or []), *parse_diff(diff).paths],
+            path_prefixes,
+        )
+        inp = BriefInputs(
+            org=org,
+            ns=ns,
+            pr_number=int(pr_number),
+            merge_sha=merge_sha,
+            title=title,
+            changed_paths=list(changed_paths or []),
+            diff=diff,
+            parent_sha=parent,
+            indexed_commit=head,
+            path_prefixes=path_prefixes,
+            author=author,
+            drifted=drifted,
+            drift_failed=drift_failed,
+        )
+        payload = await build_brief(inp, call=call, repo=repo)
+        if provenance:
+            payload["provenance"] = dict(provenance)
+        # A PR that changed files but whose diff could not be read (no mirror here
+        # yet, or a failed git call) gets a brief without its
+        # blame and diff sections: serve it, but leave the store to a process that
+        # reads the diff, or every later read would serve the degraded copy.
+        failed = failed_reads(payload.get("sections") or {})
+        fell_back = not degradations.keepable()
+        tracker_failed = (provenance or {}).get("tracker") == FAILED
+        if store and changed_paths and not diff:
+            logger.info("review_brief: PR %s served unstored, its diff was not read", pr_number)
+            payload["stored"] = False
+        elif store and (failed or fell_back or tracker_failed):
+            # A stored brief is served as it is: a read that raised would never be retried,
+            # and the stored copy would be served later without its `degraded`
+            logger.info(
+                "review_brief: PR %s served unstored (failed reads %s, a read fell back %s,"
+                " tracker failed %s)",
+                pr_number,
+                failed,
+                fell_back,
+                tracker_failed,
             )
             payload["stored"] = False
-    return payload
+        elif store:
+            try:
+                await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
+            except Exception as e:  # noqa: BLE001 — served now, stored on a later call
+                logger.warning(
+                    "review_brief: store of PR %s failed (served unstored): %s", pr_number, e
+                )
+                payload["stored"] = False
+        return payload
 
 
 async def _indexed_head(repo: Any, org: str, ns: str) -> str:
     """The commit the index is at (`git_head`); blank when it is unread."""
     try:
         return str(await repo.get_state(org, ns, "git_head") or "")
-    except Exception:  # noqa: BLE001 — an unread head is blank; `_drift` names it
+    except Exception as e:  # noqa: BLE001 — an unread head is blank; `_drift` names it
+        degradations.partial("code_index", "head_unread", e)
         return ""
 
 
@@ -1262,6 +1327,7 @@ async def _drift(
             *sorted(src),
         )
     except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+        degradations.partial("git_mirror", "drift_unread", e)
         logger.info("review_brief: drift read %s..%s failed: %s", side[:12], rows_at[:12], e)
         return (), failure_cause("git_diff", e)
     return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
@@ -1274,6 +1340,7 @@ async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
     try:
         facts = await repo.pr_merge_facts(org, ns, pr_number=int(pr_number), within_head=False)
     except Exception as e:  # noqa: BLE001 — the prior falls back to the base rate
+        degradations.partial("code_index", "pr_author_unread", e)
         logger.info("review_brief: ledger facts read failed for PR %s: %s", pr_number, e)
         facts = None
     return str((facts or {}).get("author") or "")
@@ -1314,64 +1381,74 @@ async def build_for_open(
     pushed head is a miss and a rebuild; the payload says `overlay: true`, `head_sha`,
     `base_sha`, and its `merge_sha` is ''. A `diff` the caller sent replaces the
     mirror's, and git is not read."""
-    from server.code.app.index import gitrepo
+    # the brief is stored only when the reads that built it noted nothing
+    with degradations.unit():
+        from server.code.app.index import gitrepo
 
-    if diff is None:
-        diff = ""
-        try:
-            diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
-        except Exception as e:  # noqa: BLE001 — the brief still has the file list
-            logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
-    head = await _indexed_head(repo, org, ns)
-    drifted, drift_failed = await _drift(
-        git_dir, base_sha, head, [*(changed_paths or []), *parse_diff(diff).paths], path_prefixes
-    )
-    inp = BriefInputs(
-        org=org,
-        ns=ns,
-        pr_number=int(pr_number),
-        merge_sha="",
-        title=title,
-        changed_paths=list(changed_paths or []),
-        diff=diff,
-        parent_sha=base_sha,
-        indexed_commit=head,
-        path_prefixes=path_prefixes,
-        author=author,
-        open=True,
-        head_sha=head_sha,
-        drifted=drifted,
-        drift_failed=drift_failed,
-    )
-    payload = await build_brief(inp, call=overlay_call(pr_number, call), repo=repo)
-    payload["overlay"] = True
-    payload["head_sha"] = head_sha
-    payload["base_sha"] = base_sha
-    # Served, not stored, when it is partial: a stored partial brief would be served
-    # instead of the one a later request completes
-    failed = failed_reads(payload.get("sections") or {})
-    diff_unread = bool(changed_paths) and not diff
-    # an overlay that was off, left a changed file unreached or parsed another head; a
-    # parse that failed or ran past its limits does so again, so its brief is stored
-    overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
-    if store and (failed or diff_unread or overlay_partial):
-        logger.info(
-            "review_brief: open PR %s served unstored (diff unread %s, overlay off or partial %s,"
-            " failed reads %s)",
-            pr_number,
-            diff_unread,
-            overlay_partial,
-            failed,
+        if diff is None:
+            diff = ""
+            try:
+                diff = await gitrepo.run(git_dir, "diff", "--no-renames", base_sha, head_sha)
+            except Exception as e:  # noqa: BLE001 — the brief still has the file list
+                logger.info("review_brief: open diff of PR %s failed: %s", pr_number, e)
+                if changed_paths:
+                    degradations.partial("git_mirror", "diff_unread", e)
+        head = await _indexed_head(repo, org, ns)
+        drifted, drift_failed = await _drift(
+            git_dir,
+            base_sha,
+            head,
+            [*(changed_paths or []), *parse_diff(diff).paths],
+            path_prefixes,
         )
-        payload["stored"] = False
-    elif store:
-        try:
-            await repo.insert_rows(
-                "code_review_briefs", [brief_row(org, ns, {**payload, "merge_sha": head_sha})]
-            )
-        except Exception as e:  # noqa: BLE001 — served now, stored on a later call
-            logger.warning(
-                "review_brief: store of open PR %s failed (served unstored): %s", pr_number, e
+        inp = BriefInputs(
+            org=org,
+            ns=ns,
+            pr_number=int(pr_number),
+            merge_sha="",
+            title=title,
+            changed_paths=list(changed_paths or []),
+            diff=diff,
+            parent_sha=base_sha,
+            indexed_commit=head,
+            path_prefixes=path_prefixes,
+            author=author,
+            open=True,
+            head_sha=head_sha,
+            drifted=drifted,
+            drift_failed=drift_failed,
+        )
+        payload = await build_brief(inp, call=overlay_call(pr_number, call), repo=repo)
+        payload["overlay"] = True
+        payload["head_sha"] = head_sha
+        payload["base_sha"] = base_sha
+        # Served, not stored, when it is partial: a stored partial brief would be served
+        # instead of the one a later request completes
+        failed = failed_reads(payload.get("sections") or {})
+        diff_unread = bool(changed_paths) and not diff
+        # an overlay that was off, left a changed file unreached or parsed another head; a
+        # parse that failed or ran past its limits does so again, so its brief is stored
+        overlay_partial = note_may_change(str(payload.get("overlay_note") or ""))
+        fell_back = not degradations.keepable()
+        if store and (failed or diff_unread or overlay_partial or fell_back):
+            logger.info(
+                "review_brief: open PR %s served unstored (diff unread %s, overlay off or"
+                " partial %s, failed reads %s, a read fell back %s)",
+                pr_number,
+                diff_unread,
+                overlay_partial,
+                failed,
+                fell_back,
             )
             payload["stored"] = False
-    return payload
+        elif store:
+            try:
+                await repo.insert_rows(
+                    "code_review_briefs", [brief_row(org, ns, {**payload, "merge_sha": head_sha})]
+                )
+            except Exception as e:  # noqa: BLE001 — served now, stored on a later call
+                logger.warning(
+                    "review_brief: store of open PR %s failed (served unstored): %s", pr_number, e
+                )
+                payload["stored"] = False
+        return payload

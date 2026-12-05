@@ -19,6 +19,12 @@ name, or an indexed namespace's name with a longer or shorter commit hash, when 
 caller can read exactly one match. The result says so in `namespace_resolved`
 ([MCP reference](../../reference/mcp.md#sessions-and-identity)).
 
+On every surface, a code call's `namespace` may name a branch as
+`<repository or namespace>@<branch>` (`ClickHouse/ClickHouse@26.4`). It runs on the
+namespace that indexes that branch of the repository, and authorization runs on that
+namespace as on any other. A branch the repository does not index, or the caller cannot
+read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read.
+
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
@@ -89,6 +95,112 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 | `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                        |
 | `code.map`       | you want an orientation map of the repository's modules                                                                                                                                           |
 | `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                           |
+
+`code.symbol` and `code.grep` start their answer with a `lead` block: what a
+text search cannot answer about the definition they found. It covers one
+definition: the first function, method, class or type definition outside test
+files and documents (variables, fields, macros and document sections are
+skipped). For `code.symbol` it is the first such definition the name resolves
+to, and the block is left out when the answer does not serve that definition
+(`min_fan_in`, `token_budget`). For `code.grep` it is the first such enclosing
+definition of a first page's bodies whose name the pattern holds as a whole
+identifier, else the first such one. Its entry carries `symbol`, `path` and
+`line` and three answers:
+
+- `callers`, from [`code.callers`](../../reference/operations/code.md#codecallers)
+  one hop: `count`, `files`, `through_overrides` (callers reached through a base
+  or an override), `dispatch` seeds, the first three call sites, `truncated` and
+  `epistemic`.
+- `tested`, from
+  [`code.coverage_claim`](../../reference/operations/code.md#codecoverage_claim):
+  `verdict`, `tests`, `strongest_tier`, `measured` (`executed` or `unexecuted` by
+  a verified coverage run) and the first three test files.
+- `changed_by`, from
+  [`code.symbol_history`](../../reference/operations/code.md#codesymbol_history):
+  `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise),
+  `fixes`, `reverts` and the first three PRs, those naming the definition first.
+
+`at_commit` takes a commit, such as the merge commit of a reviewed PR, and the block
+answers as of it, so a replay does not see what merged later. The index keeps only the
+indexed head's rows, so each answer keeps the head's rows the commit held:
+
+- `changed_by` keeps the PRs whose merge commit the commit contains; a PR with no merge
+  commit recorded, or one the mirror lacks, is left out. It reads the newest 120 PRs of
+  the file, as at the head; when the window is full and holds a PR the commit does not
+  contain, `truncated: true` says the commit's own may be past it.
+- `tested` and `callers` keep the tests and call sites whose files the commit holds, and
+  a kept row whose file differs between the commit and the head carries
+  `changed_since_at: true`. `tested` reads up to 100 tests, and `truncated: true` says
+  `tests` also counts ones past those, never checked. Its `verdict` and `strongest_tier`
+  are those `code.coverage_claim` gives the tests it keeps, with the head's coverage run
+  read as not current (so it never makes the definition unexecuted, and with a run a
+  `weak_evidence` or `uncovered` verdict reads `unknown`) and a control a test proved
+  holding only while the commit holds such a test; `unknown` when it keeps none of the
+  tests it read. It leaves `measured` out.
+- Each answer counts what it left out in `dropped`, and the entry carries
+  `at_commit: {sha, head}`.
+
+The rows are the head's: a test or call site added after the commit to a file it
+already held still counts, and so do a kept test's tier from the head's coverage run
+(`executed`) and a `pr_cooccurrence` tier a later PR earned. `code.test_gate` instead
+counts only a run the commit contains.
+
+The commit is resolved as for [`code.test_gate`](#find-the-tests-a-change-obliges), with
+the same refusals: a commit the mirror cannot place inside the indexed head is a 422,
+and a mirror not ready yet a 503. The indexed head's full sha checks nothing and reads
+no mirror. With no definition to lead with, the commit is not read. Placing the commit
+runs under the block's wall (and `code.grep`'s `deadline_ms`): a call that leaves it no
+time serves no block and notes `lead_at_commit_deadline` in `degraded`. `at_commit` is
+read only with `lead`. A server older than the field ignores it and names it in
+`ignored_args`, so a replay checks that the entry carries `at_commit`.
+
+The three answers run at once: in `code.symbol` beside the op's own reads, in
+`code.grep` once the page's reads are done. Each passes the
+[history policy](../tasks-and-decisions.md#history-policies) gate its op has.
+The answers write no `agent_events` row of their own, so a rule leaf that reads
+past events (`formerly`, `count_within`, `not_since`) on `code.callers`,
+`code.coverage_claim` or `code.symbol_history` does not count them: a rule meant
+to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
+
+The answers share what the latency budget of the call's shape leaves after the
+time already spent, less a reserve for the rest of the answer, and at most what
+`deadline_ms` leaves. In a `code.grep` that reads lessons the reserve is the
+lessons read's own bound (`LOOM_CODE_ENRICH_TIMEOUT_S`, 0.5 s): the answers leave
+it its whole bound; it still ends where the `lead` budget does. A value near that
+budget leaves the answers no time, and such a call serves no block. The shape is
+`lead`, 600 ms for `code.symbol` and 1000 ms for `code.grep`; a `code.symbol`
+lookup ranked by `near_paths` or `pr_number` keeps its `ranked` budget (3000 ms) and one that
+reads the uses brief its `uses_brief` budget (1500 ms). These budgets are not
+measured in production. Raise them with a multiplier in
+`LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A
+tracker statement of `changed_by` can keep running on the tracker's server after
+the wall; the answer does not wait for it.
+The answers' ClickHouse statements hold a bounded share of the pool
+(`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
+[statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
+gives the share, each call's width and the work that runs outside it. An answer
+that does not come back reads `{"unread": why}`, and the rest of the response is
+served:
+
+- `deadline`: still running when the budget ran out.
+- `busy`: other calls held the share, or the pool had no slot free at once.
+- `failed`: the op raised.
+- `policy`: a history policy rule denies the op.
+- `ambiguous`: the op refused an ambiguous name.
+- `unresolved`: the op did not resolve the definition.
+
+The response's [`degraded`](../../reference/http-api.md#degraded-answers) names
+each answer that read `busy` or `failed`, as
+`code.symbol: lead_tested_unread (busy)`; a `failed` one names the error the op
+raised. The other kinds are not listed: each is a limit working, not a fallback.
+
+The uses brief and the definitions are fitted to `token_budget` first; a block
+that does not fit what they leave is withheld whole. When less than 0.1 s is left
+for the answers, none starts and the block is left out, so the call keeps the
+budget it has without the block. A block whose answers all came back as `busy`,
+`policy` or `unresolved` before any of them read in the share is served, and its
+call keeps that budget too. `lead: false` leaves the block out.
+`code.edit_context` has no `lead` block; it reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping

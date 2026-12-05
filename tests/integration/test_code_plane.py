@@ -209,6 +209,7 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     ch_client, monkeypatch
 ) -> None:
     from server.code.api.models_grep import CodeGrepInput
+    from server.code.app import lead
     from server.code.app.grep import handle_code_grep
     from server.code.app.index.repo_registry import read_registry
     from server.code.store.index import CodeRepo
@@ -220,6 +221,8 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert await read_registry(get_client())
     org, ns = unique_org("grep-bodies"), "source"
     monkeypatch.setattr(settings, "code_intel_enabled", True)
+    # the block's content, not its wall (tests/unit/test_code_lead.py holds the wall)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
     await _ingest(CodeRepo(), org, ns)
     plain = await handle_code_grep(
         CodeGrepInput(org=org, namespace=ns, pattern="squashImpl", include_body=False)
@@ -230,6 +233,12 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert not rich.definitions_partial
     assert len(rich.definitions) == len({row["symbol_id"] for row in rich.definitions}) == 2
     assert all("squashImpl" in row["body"] and not row["body_elided"] for row in rich.definitions)
+    # the definition the pattern names leads, with its callers, coverage and history
+    assert not plain.lead
+    (impl,) = rich.lead
+    assert impl["symbol"] == "DB::Squasher::squashImpl"
+    assert any(row["caller"] == "DB::Squasher::flush" for row in impl["callers"]["top"])
+    assert all("unread" not in impl[leg] for leg in lead.LEGS)
     nearby = await handle_code_grep(
         CodeGrepInput(
             org=org, namespace=ns, pattern="squashImpl", context_lines=1, include_body=False
@@ -414,6 +423,7 @@ async def test_scip_ingest_op_roundtrip(code_env, monkeypatch) -> None:
 async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     from server.code.api.models_search import CodeSearchInput
     from server.code.api.models_symbol import CodeCallersInput, CodeSymbolInput
+    from server.code.app import lead
     from server.code.app.search.handler import handle_code_search
     from server.code.app.symbol import handle_code_callers, handle_code_symbol
     from server.code.domain.units import _card_of, estimate_unit_tokens
@@ -464,8 +474,16 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
         include_history=False,
         include_lessons=False,
     )
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
     plain_response = await handle_code_symbol(query)
     plain = plain_response.definitions[0].examples
+    # the definition leads with its caller, its coverage and its history
+    (entry,) = plain_response.lead
+    assert entry["symbol"] == "DB::Squasher::squashImpl"
+    assert entry["callers"]["count"] >= 1
+    assert any(row["caller"] == "DB::Squasher::flush" for row in entry["callers"]["top"])
+    assert "verdict" in entry["tested"] and "prs" in entry["changed_by"]
+    assert list(plain_response.model_dump())[0] == "lead"
     examples = await handle_code_symbol(query.model_copy(update={"example_context_lines": 2}))
     sites = examples.definitions[0].examples
     assert plain and [{k: v for k, v in site.items() if k != "context"} for site in sites] == plain
@@ -1216,6 +1234,69 @@ async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
     assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
     assert "changed_since_at" not in out.tests[0]
     assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
+
+
+async def test_the_lead_at_an_older_commit_leaves_out_a_caller_and_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """The head's rows hold a later fix's test, which calls the definition too, and the
+    fix's PR. Read as of the older commit, the lead's callers, tests and PRs leave them out
+    and count them; a PR is the commit's by ancestry, whatever its merge time."""
+    from datetime import datetime
+
+    from server.code.api.models_symbol import CodeSymbolInput
+    from server.code.app import lead
+    from server.code.app.symbol import handle_code_symbol
+    from server.code.store.index.rows import pr_history_row
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    for path, source in {**_AT_FILES, **_AT_LATER}.items():
+        await _ingest(repo, org, ns, source=source, sha=head, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    merged = datetime(2026, 11, 1, 12)
+    prs = [
+        pr_history_row(
+            org=org,
+            namespace=ns,
+            pr_number=number,
+            title=f"Change value ({number})",
+            body_excerpt="",
+            author="t",
+            files=["src/sample.py"],
+            merged_at=merged,
+            opened_at=merged,
+            merge_commit_sha=sha,
+        )
+        for number, sha in ((1, old), (2, head))
+    ]
+    await repo.insert_rows("code_pr_history", prs)
+    query = CodeSymbolInput(
+        org=org, namespace=ns, name="value", include_history=False, include_lessons=False
+    )
+
+    (now,) = (await handle_code_symbol(query)).lead
+    assert "tests/test_later.py" in {row["path"] for row in now["callers"]["top"]}
+    assert "at_commit" not in now and "dropped" not in now["callers"]
+    (then,) = (await handle_code_symbol(query.model_copy(update={"at_commit": old}))).lead
+    assert then["at_commit"] == {"sha": old, "head": head}
+    assert {row["path"] for row in then["callers"]["top"]} == {"tests/test_views.py"}
+    assert then["callers"]["count"] == now["callers"]["count"] - 1
+    assert then["callers"]["dropped"] == 1
+    # the test the commit held still names the definition: its verdict stands
+    assert then["tested"] == {
+        "verdict": "covered_by",
+        "tests": now["tested"]["tests"] - 1,
+        "strongest_tier": "exact_scoped",
+        "top": [{"test_path": "tests/test_views.py", "tier": "exact_scoped"}],
+        "dropped": 1,
+    }
+    assert now["changed_by"]["prs"] == 2
+    assert (then["changed_by"]["prs"], then["changed_by"]["dropped"]) == (1, 1)
+    assert [row["pr_number"] for row in then["changed_by"]["top"]] == [1]
 
 
 @pytest.mark.parametrize(

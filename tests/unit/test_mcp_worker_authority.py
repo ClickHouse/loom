@@ -17,9 +17,15 @@ from server.knowledge.app.mcp_worker_authority import (
     ReaderStanding,
     RequestedResource,
 )
+from server.knowledge.app.mcp_worker_proof import confirm_stored_read
 from server.knowledge.app.mcp_worker_read import WorkerReadChannel, WorkerReadRefused
+from server.knowledge.domain.mcp_worker_permissions import StoredCopyRevision
 from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION, ReaderConnection
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    WorkerSourceHistory,
+)
 
 
 class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
@@ -54,8 +60,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             credential_mode="worker",
             owner_subject="alice",
             connection_id=str(alice.connection_id),
-            config={WORKER_REGISTRATION: json.dumps(self.config)},
-            items=[{"id": self.request.resource_id, "type": "resource"}],
+            worker_history=self._history(self.config),
         )
         self.approval: int | None = 3
         self.approval_reads = []
@@ -67,6 +72,12 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             bob.connection_generation,
             4,
         )
+
+    def _history(self, config: dict) -> WorkerSourceHistory:
+        """The raw columns a worker-aware build stores for this registration."""
+        raw = json.dumps({WORKER_REGISTRATION: json.dumps(config)})
+        items = json.dumps([{"id": self.request.resource_id, "type": "resource"}])
+        return WorkerSourceHistory("", "mcp", raw, items, "")
 
     async def _standing(self, request: RequestedResource) -> ReaderStanding | None:
         return self.standing
@@ -127,12 +138,172 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         for mode, interval in (("snapshot", None), ("selected_refresh", 3600)):
             with self.subTest(mode=mode):
                 config = {**self.config, "mode": mode, "interval_seconds": interval}
-                self.row = replace(self.row, config={WORKER_REGISTRATION: json.dumps(config)})
+                self.row = replace(self.row, worker_history=self._history(config))
                 self.connection_reads.clear()
                 self.approval_reads.clear()
                 with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
                     await self._authority().resolve()
                 self.assertEqual((self.connection_reads, self.approval_reads), ([], []))
+
+    async def test_stored_access_checks_the_approved_storage_mode_and_team_scope(self) -> None:
+        read = replace(self._authority(), purpose="stored")
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await read.resolve()
+        assert self.row is not None
+        self.row = replace(
+            self.row, worker_history=self._history({**self.config, "mode": "snapshot"})
+        )
+        self.standing = ReaderStanding("bob")
+        self.assertEqual((await read.resolve()).requester, "bob")
+        self.assertEqual(self.approval_reads, [("snapshot", True)])
+
+    async def test_check_receipt_matches_current_reader_revision_and_content(self) -> None:
+        self.standing = ReaderStanding("bob")
+        assert self.row is not None
+        self.row = replace(
+            self.row, worker_history=self._history({**self.config, "mode": "snapshot"})
+        )
+        authority = replace(self._authority(), purpose="stored")
+        scope = await authority.resolve()
+        accepted = StoredCopyRevision(
+            org=scope.org,
+            namespace=scope.namespace,
+            source_id=scope.source_id,
+            selection_generation=scope.selection_generation,
+            resource_id_sha256=hashlib.sha256(scope.resource_id.encode()).hexdigest(),
+            revision_id=uuid4(),
+            content_sha256=hashlib.sha256(b"copy").hexdigest(),
+        )
+        current = accepted
+        reply_sha256 = accepted.content_sha256
+        change_during_read = False
+        signing_key = Ed25519PrivateKey.generate()
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            nonlocal current
+            import jwt
+
+            claims = jwt.decode(
+                request.headers["Authorization"].removeprefix("Bearer "),
+                signing_key.public_key(),
+                algorithms=["EdDSA"],
+                audience=f"urn:loom:source-worker:{scope.worker_id}",
+                issuer="loom",
+            )
+            assert claims["grant"]["binding"]["requester"] == "bob"
+            assert claims["grant"]["operation"] == "check_access"
+            assert request.url.path == "/v1/check-access"
+            if change_during_read:
+                current = replace(accepted, revision_id=uuid4())
+            body = httpx.ByteStream(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "request_id": claims["grant"]["request_id"],
+                        "content_sha256": reply_sha256,
+                        "fetched_at": int(time.time()),
+                        "document": None,
+                    }
+                ).encode()
+            )
+            return httpx.Response(200, stream=body, headers={"Content-Type": "application/json"})
+
+        async def revision() -> StoredCopyRevision:
+            return current
+
+        channel = WorkerReadChannel(
+            worker_id=scope.worker_id,
+            origin="https://worker.example.test",
+            issuer="loom",
+            signing_key=signing_key,
+            grant_seconds=5,
+            max_response_bytes=4096,
+            _transport=httpx.MockTransport(answer),
+        )
+        self.addAsyncCleanup(channel.close)
+        proof = await confirm_stored_read(
+            channel=channel, current=authority, revision=revision, max_age_seconds=15
+        )
+        self.assertEqual(proof.connection, self.connections["bob"].binding)
+        self.assertEqual(proof.confirmed_revision, accepted)
+        reply_sha256 = hashlib.sha256(b"other revision").hexdigest()
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await confirm_stored_read(
+                channel=channel, current=authority, revision=revision, max_age_seconds=15
+            )
+        reply_sha256 = accepted.content_sha256
+        change_during_read = True
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await confirm_stored_read(
+                channel=channel, current=authority, revision=revision, max_age_seconds=15
+            )
+        # A live read's authority never confirms a stored copy.
+        with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
+            await confirm_stored_read(
+                channel=channel, current=self._authority(), revision=revision, max_age_seconds=15
+            )
+
+    async def test_stored_evidence_uses_loom_time_when_the_worker_clock_is_a_second_off(
+        self,
+    ) -> None:
+        assert self.row is not None
+        self.row = replace(
+            self.row, worker_history=self._history({**self.config, "mode": "snapshot"})
+        )
+        authority = replace(self._authority(), purpose="stored")
+        scope = await authority.resolve()
+        accepted = StoredCopyRevision(
+            org=scope.org,
+            namespace=scope.namespace,
+            source_id=scope.source_id,
+            selection_generation=scope.selection_generation,
+            resource_id_sha256=hashlib.sha256(scope.resource_id.encode()).hexdigest(),
+            revision_id=uuid4(),
+            content_sha256=hashlib.sha256(b"copy").hexdigest(),
+        )
+        signing_key = Ed25519PrivateKey.generate()
+        skew = 0
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            import jwt
+
+            claims = jwt.decode(
+                request.headers["Authorization"].removeprefix("Bearer "),
+                options={"verify_signature": False},
+            )
+            body = {
+                "status": "ok",
+                "request_id": claims["grant"]["request_id"],
+                "content_sha256": accepted.content_sha256,
+                "fetched_at": claims["iat"] + skew,
+                "document": None,
+            }
+            return httpx.Response(
+                200,
+                stream=httpx.ByteStream(json.dumps(body).encode()),
+                headers={"Content-Type": "application/json"},
+            )
+
+        async def revision() -> StoredCopyRevision:
+            return accepted
+
+        channel = WorkerReadChannel(
+            worker_id=scope.worker_id,
+            origin="https://worker.example.test",
+            issuer="loom",
+            signing_key=signing_key,
+            grant_seconds=5,
+            max_response_bytes=4096,
+            _transport=httpx.MockTransport(answer),
+        )
+        self.addAsyncCleanup(channel.close)
+        for skew in (-1, 1):
+            with self.subTest(skew=skew):
+                proof = await confirm_stored_read(
+                    channel=channel, current=authority, revision=revision, max_age_seconds=15
+                )
+                self.assertLessEqual(proof.issued_at, proof.confirmed_at)
+                self.assertLessEqual(proof.confirmed_at, int(time.time()))
 
     async def test_current_worker_approval_generation_cannot_restore_old_selection(self) -> None:
         read = self._authority()
@@ -192,10 +363,8 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
         authority = self._authority()
         prior = await authority.resolve()
         assert self.row is not None
-        self.row = replace(
-            self.row,
-            config={WORKER_REGISTRATION: json.dumps({**self.config, "selection_generation": 3})},
-        )
+        config = {**self.config, "selection_generation": 3}
+        self.row = replace(self.row, worker_history=self._history(config))
         self.assertNotEqual(await authority.resolve(), prior)
 
     async def test_reenrolling_the_same_connection_changes_inflight_authority(self) -> None:

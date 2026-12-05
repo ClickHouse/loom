@@ -440,9 +440,10 @@ def _current_job(key: tuple[str, str]) -> asyncio.Task[str] | None:
     return task
 
 
-def job_state(git_dir: str) -> tuple[str, str]:
-    """('cloning' | 'failed' | '', reason) of this process's clone of `git_dir`."""
-    task, _ = _MIRROR_JOBS.get(("clone", git_dir), (None, 0.0))
+def job_state(git_dir: str, name: str = "clone") -> tuple[str, str]:
+    """('cloning' | 'failed' | '', reason) of this process's `name` job (the clone, or a
+    fetch) of `git_dir`; 'cloning' is a job still running."""
+    task, _ = _MIRROR_JOBS.get((name, git_dir), (None, 0.0))
     if task is not None and not task.done():
         return "cloning", ""
     reason = _job_failure(task)
@@ -622,6 +623,7 @@ async def index_slice(
                     commit_sha=head,
                     embedding_model=model_name,
                     embedder=embedder,
+                    embed_reuse_from=cfg.embed_reuse_from,
                     max_chunk_chars=settings.code_chunk_max_chars,
                     denylist=denylist,
                     parsed=reads.parsed.get(path),

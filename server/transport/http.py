@@ -36,6 +36,7 @@ from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
     LoomServerError,
+    UnknownBranchError,
     handler_failure_detail,
     unverified_class,
 )
@@ -383,6 +384,31 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any, auth: AuthI
             },
         ) from e
     return payload
+
+
+async def _resolve_branch_name(
+    op: Operation, call: _HttpCall, args: dict[str, Any]
+) -> dict[str, Any]:
+    """The body with a `<repository>@<branch>` namespace resolved
+    (`gates.with_branch_name`), as `_resolve_personal` resolves `@me`: the request
+    identity, the ledger rows and the gates after validation read the namespace the
+    call runs on. A branch the caller cannot read is a 404 UNKNOWN_BRANCH naming those
+    it can; a read check that could not run is the gate's 403 for a failed check."""
+    try:
+        return await gates.with_branch_name(op, args, call.auth)
+    except UnknownBranchError as e:
+        raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except PermissionError as e:
+        # Refused as `_authorize` refuses a code index whose check could not run: the
+        # server's failure, worth a retry, never a branch that is not there.
+        why = ar.reason_fields(str(args.get("namespace") or ""), unverified=True)
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
+    except LoomServerError as e:
+        # A read the check could not make past its cache (a 503): counted against the
+        # server, then answered as raised.
+        body = _refused_body(call.raw_body, call.auth)
+        _emit_event(op, call.request_id, body, 0, success=False, error_code=e.code, error=e)
+        raise
 
 
 def _refused_body(raw_body: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
@@ -812,6 +838,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         body = await _read_body(op, request, request_id, auth)
         call.raw_body = raw_body = await gates.with_single_user_identity(op, body, auth)
 
+        call.raw_body = raw_body = await _resolve_branch_name(op, call, raw_body)
         payload = _validate_payload(
             op, request_id, gates.with_resolved_org(op, raw_body, auth), auth
         )
@@ -839,7 +866,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             op_name=op.name,
             identity=ledger_identity(raw_body),
             request_id=request_id,
-            run_id=run_id_of(raw_body),
+            run_id=run_id_of(raw_body, op.input_model.model_fields),
             impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
             **sli_columns(op.name, "http"),
         ):

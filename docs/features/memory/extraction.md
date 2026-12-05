@@ -8,7 +8,7 @@ seo:
 
 `memory.set_from_messages` takes a transcript and the server decides what in it is
 durable. Use it when the caller cannot decide inline what to save: raw API consumers,
-batch importers, and coding-agent hooks that capture a session at its end. A caller that
+batch importers, and coding-agent hooks that capture a session as it goes. A caller that
 already knows the fact should call `memory.set` ([writing](./writing.md)). Extraction
 writes through `memory.bulk_set`, so every extracted fact meets the same blacklist, lock,
 pin and conflict checks. Configure a real LLM provider for meaningful extraction. The
@@ -50,6 +50,15 @@ flowchart LR
 3. The handler then links each memory to its evidence, drafts a session digest and
    projects entities.
 
+A session handed off in several calls keeps one digest. Each call builds it from the
+keys of the session's stored digest, each read again under the session's identity, and
+then from the rows the call wrote, to the same caps of six facts and
+`LOOM_MEMORY_SESSION_DIGEST_MAX_INPUT_CHARS` characters. The digest therefore holds the
+session's earliest facts, as one call holding the whole session builds it. A stored key
+whose row is gone or no longer served is left out, a key whose row was revised gives its
+current text, and a call that changes neither the keys nor their text writes nothing. A
+call that names no session builds its digest from its own rows.
+
 The conversation is also kept as verbatim chunks, which search returns as `chunk` hits. A
 chunk or digest whose text reads as high (a pasted API key, a `password=` assignment,
 a card number, an SSN or a stated PIN) is stored as written but never embedded, so search
@@ -83,6 +92,15 @@ with no stored memory, and an `append_only` namespace skips this read.
 from the observe plane. Only these run `loom.drop_non_durable` and `loom.verify_durable`.
 The rules in `server/memory/domain/durable_facts.py` match sentence shape, not topic words: what
 a release changed is kept; whether its CI was green at the time is dropped.
+
+The plugins send a session in windows, each one `memory.set_from_messages` call with
+`defer: true`: the turns since the last window before every compaction, at a stop once
+40 user and assistant turns follow it or once two do and it is 30 minutes old, and the
+rest at the session's end
+([what the hooks do](../integrations/claude-code.md#what-the-hooks-do)). A
+session that is never ended has had its turns extracted up to its last window. Up to 20
+turns before a window ride as `last_messages`, which the extractor reads to resolve a
+reference and does not extract again.
 
 A plugin's session capture (a `source:` tag) is extracted with a prompt of its own, at
 every capture size. It holds no conversation rule or example, and is under 9,000
@@ -196,6 +214,8 @@ of both changes. Paths, times and names are sent, never content. From that list:
 A capture carries no `changed_files` when it comes from another client, and from a
 plugin when:
 
+- it is a window sent before the session's end, when what the session changed is not
+  known yet; a session whose last turns went in such a window sends nothing at its end;
 - the session's folder is not a checkout, no commit is older than the session, or a git
   call fails;
 - the session's transcript is longer than 8 MB: the plugin reads its last 8 MB, which
@@ -781,7 +801,13 @@ curl -sX POST http://localhost:7777/v1/extraction_policy.set \
   turns; and the action and file paths that an observe event or a hint note copies from
   the raw tool calls. The model may have left those out because of the policy, and these
   passes cannot read it. An extraction under a policy can therefore keep fewer facts
-  than the same extraction without one. `session.brief_save` never runs its
+  than the same extraction without one. Two settings get more facts from the same turns,
+  and both follow the policy: `coverage_sweep=true` on the namespace
+  (`namespace.register`, or the namespace's settings in the dashboard) gives the turns
+  and statements the first pass cited nowhere a second reading on every ingest, for one
+  more model call, and a call's own
+  `extraction_instructions` (a prompt suffix of up to 4,096 characters) says what else to
+  keep. `session.brief_save` never runs its
   deterministic builder under a policy
   ([session briefs](../conversations-and-sessions.md#session-briefs)).
   `memory.set_from_messages` answers `under_operator_policy: true` when it ran under one

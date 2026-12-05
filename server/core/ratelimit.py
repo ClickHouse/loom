@@ -58,6 +58,15 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # One model-backed answer each, its tool calls a handful of reads: its own bucket,
     # so answers never spend the budget of the ops filed under default.
     "assistant.ask": "assistant.ask",
+    # A read, but one call reads up to 50 documents and holds the interpreter for the
+    # compared form of up to 2 MiB of text: its own bucket, which is the request's
+    # namespace's whatever its references name, so checks never spend the budget of the
+    # namespace's other knowledge reads.
+    "knowledge.citations.check": "knowledge.citations.check",
+    # One call can queue a mutation that rewrites every part of `loom.skills` holding a
+    # row of the skill, and a part holds every org's skills: its own bucket, sized by
+    # that rewrite and not by the request.
+    "skill.delete": "skill.delete",
 }
 
 # Exact-key memory reads: one primary-key lookup each, and the shape an agent that uses loom
@@ -80,11 +89,13 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
     }
 )
 
-# Knowledge reads other than search and query: a document, a listing, a job's status. A
-# dashboard page or an agent polling an ingest issues several in a row, which the
-# write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst would then
-# refuse the namespace's next write. knowledge.inspect stays in knowledge.add: it reports
-# on the whole namespace, so the tight bucket bounds it.
+# Knowledge reads other than search, query and a citation check: a document, a listing, a
+# job's status. A dashboard page or an agent polling an ingest issues several in a row,
+# which the write-shaped knowledge.add bucket (burst 10) would refuse, and a read burst
+# would then refuse the namespace's next write. knowledge.inspect stays in knowledge.add:
+# it reports on the whole namespace, so the tight bucket bounds it. Every op named here is
+# `read_only` except knowledge.suites.get and knowledge.suites.list: they change nothing,
+# and `read_only` is false for them only because they read at the admin floor.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.dataset_get",
@@ -98,6 +109,9 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
         "knowledge.source.list",
         "knowledge.source.live",
         "knowledge.source.parse_links",
+        "knowledge.source.worker_accounts",
+        "knowledge.suites.get",
+        "knowledge.suites.list",
     }
 )
 
@@ -140,6 +154,12 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     "knowledge.query": Limit(capacity=20, rate=3),  # ~200/min
     "knowledge.add": Limit(capacity=10, rate=2),  # ~100/min (embedding is downstream-limited)
     "knowledge.read": Limit(capacity=50, rate=10),  # ~600/min, as default: no embedding call
+    # Sized by the interpreter time of a call at its bounds, not by its statements, so
+    # that one caller at the sustained rate holds the interpreter for well under half of
+    # each second: the compared form of the 2 MiB one call may read took about 0.2 s in
+    # bench/knowledge_citations_cost.py, a fifth of each second at this rate. One call
+    # carries up to 50 citations.
+    "knowledge.citations.check": Limit(capacity=10, rate=1),  # ~60/min
     "memory.import": Limit(capacity=10, rate=2),  # each call up to 200 embedded items
     # Read-shaped code-intelligence ops; agents burst on session start.
     "code": Limit(capacity=60, rate=10),  # ~600/min
@@ -148,6 +168,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One answer per call, each held to the assistant's budget share and its
     # per-process limit; the bucket bounds a burst of asks before those apply.
     "assistant.ask": Limit(capacity=10, rate=1),  # ~60/min
+    # One mutation per delete. The burst covers an administrator who removes several
+    # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
+    "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
     "default": Limit(capacity=50, rate=10),
 }
 

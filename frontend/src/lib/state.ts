@@ -11,6 +11,7 @@ export type View =
   | "recall"
   | "profile"
   | "knowledge"
+  | "skills"
   | "sharing"
   | "sessions"
   | "runs"
@@ -35,6 +36,7 @@ export const ALL_VIEWS: View[] = [
   "recall",
   "profile",
   "knowledge",
+  "skills",
   "sharing",
   "sessions",
   "runs",
@@ -97,13 +99,21 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   tasks: ["inbox", "task"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
+  // The Review queue carries its open tab and the pending proposal open in it.
+  "admin:review_queue": ["tab", "key"],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
-  // the memory in the drawer, the document in the preview, the thread in the replay.
+  // the memory in the drawer, the document in the preview, the thread and the run in
+  // their replays.
   memories: ["memory"],
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
+  // The Runs page also starts its agent filter from the address (`?agent=`), so a link
+  // opens on one agent's runs.
+  runs: ["run", "agent"],
+  // The skill whose page is open (`?skill=builtin/<name>`) and the tab open on it.
+  skills: ["skill", "tab"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -219,9 +229,14 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   else history.pushState(state, "", want);
 }
 
+/** The current history entry's state; null where there is no history. */
+function entryState(): unknown {
+  return typeof history === "undefined" ? null : history.state;
+}
+
 /** Whether the current history entry is the one the assistant's phone sheet pushed. */
 export function sheetEntry(): boolean {
-  const st: unknown = typeof history === "undefined" ? null : history.state;
+  const st = entryState();
   return !!st && typeof st === "object" && (st as Record<string, unknown>).loomSheet === true;
 }
 
@@ -245,7 +260,7 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 /** The writer agent a `?memory=` link opens under: the one the entry remembers (a reload
  *  keeps history.state), else every agent ("*", as Runs opens a key it only knows by name). */
 function linkedAgent(key: string): string {
-  const s: unknown = typeof history === "undefined" ? null : history.state;
+  const s = entryState();
   const remembered = s && typeof s === "object" ? (s as Record<string, unknown>).loomInspect : null;
   if (remembered && typeof remembered === "object") {
     const r = remembered as Record<string, unknown>;
@@ -254,8 +269,9 @@ function linkedAgent(key: string): string {
   return "*";
 }
 
-// The URL keys that name an object of one namespace: a switch drops them.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task", ...HANDOFF_QUERY_KEYS];
+// The URL keys that name an object of one namespace: a switch drops them. The Runs page's
+// agent filter goes with them: another namespace's list starts on every agent.
+const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "agent", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
@@ -263,7 +279,7 @@ const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
 /** The namespace the current history entry was made in: the app's stamp, else the one its
  *  address names (the entry a link opened, which boot rewrites and never stamps). */
 function entryNamespace(): string | null {
-  const s: unknown = typeof history === "undefined" ? null : history.state;
+  const s = entryState();
   const ns = s && typeof s === "object" ? (s as Record<string, unknown>).loomNamespace : null;
   return typeof ns === "string" ? ns : urlParam(NAMESPACE_KEY);
 }
@@ -297,7 +313,7 @@ export function addressPageNamespace(): void {
 /** The entry state that makes the current entry `namespace`'s: stamped with it, and
  *  remembering no memory of the namespace it was made in. */
 function stampFor(namespace: string | null): Record<string, unknown> {
-  const place = readPlace(typeof history === "undefined" ? null : history.state);
+  const place = readPlace(entryState());
   return {
     loomNamespace: namespace,
     loomInspect: null,
@@ -510,7 +526,7 @@ export const useStore = create<AppState>((set, get) => ({
   setWhoami: (whoami) => set({ whoami }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?collection=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.

@@ -497,6 +497,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
     sha = served_content_sha256(row.value)
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row)  # past the unchanged poll: this answer carries the row
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
     if input.include_recall_breakdown:
@@ -517,6 +520,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
                 if int(r["n_30d"]) > 0
             ]
         except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+            degradations.partial("memory.get", "served_unread", e)
             log.warning("served lookup failed (non-fatal): %s", e)
 
     from server.memory.app.query import _canonical_keys_for_rows
@@ -827,7 +831,7 @@ class _DeleteDeferred(BackendUnavailableError):
 def _check_deferred(e: Exception) -> _DeleteDeferred:
     """The 503 of a delete that did not finish: its check record, its tombstone, the check
     after it, or a retry's run of an owed check failed. A recorded check stays owed."""
-    degradations.note("memory.delete_version", "check_deferred", e)
+    degradations.partial("memory.delete_version", "check_deferred", e)
     log.warning("memory.delete_version: the delete did not finish: %s", e)
     return _DeleteDeferred(
         "the delete did not finish; a retry finishes it, or the background worker once its "
@@ -1528,6 +1532,9 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
     # high value, so nothing sensitive was read and nothing is audited.
     omit_value = high and input.omit_high_value
     sha = served_content_sha256(row.value)
+    from server.memory.app.read_receipts import note_row
+
+    note_row(row)
     if high and not omit_value:
         # Key-only read of a 'high' row: audited. Never raises.
         from server.observability import audit as _audit

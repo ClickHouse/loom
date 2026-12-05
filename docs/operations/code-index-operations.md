@@ -403,8 +403,10 @@ Then:
   without its own calibration (`calibration.get` reads `source: cluster`) reads code
   on the embedder's boot calibration, which is derived from prose. On an embedding
   model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and the coding-agent plugins send no search
-  pointers for them.
+  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
+  coding-agent plugins send one search pointer there, the first pick, only for a bug
+  report whose answer the pick model words `high` or `medium`
+  ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
@@ -1278,6 +1280,10 @@ bare clone. Set `embed_reuse_from` to the main branch's namespace so identical c
 reuse embeddings, whether they are embedded during the index or later by `--phase embed`
 and `code_embed_recovery`. Then run `loom code init` and `loom code backfill` for the new
 namespace, as for the first index.
+
+A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
+registry row records the namespace it was added from (`base_namespace`), which is its
+`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
 
 ## Repairs
 

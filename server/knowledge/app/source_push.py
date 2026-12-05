@@ -18,7 +18,12 @@ from server.auth import machines
 from server.clients import gdrive, gdrive_push, linear, notion
 from server.core import leases
 from server.core.ch import get_client, sequential_reads
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import (
+    BadConfigError,
+    OverloadedError,
+    SourceReplacedError,
+    ValidationError,
+)
 from server.core.lease_writes import fenced
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.api.models_source_push import (
@@ -31,7 +36,7 @@ from server.knowledge.api.models_source_push import (
 from server.knowledge.app import sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
-from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source, json_object
 from server.knowledge.store import source_push as store
 from server.knowledge.store import sources as source_store
 from server.memory.app.provenance import writer_actor
@@ -98,6 +103,7 @@ def callback_url(reg: PushRegistration) -> str:
 
 async def _source(input: PushSourceInput) -> KnowledgeSource:
     src = await sources._source_or_404(input.org, input.namespace, input.name)
+    sources._require_native(src)
     sources._require_served(src)
     await sources._require_source_namespace(src.org, src.namespace)
     return src
@@ -114,6 +120,8 @@ async def _fresh(reg: PushRegistration) -> KnowledgeSource:
         or current.status == "retired"
         or fresh.source_id != reg.source_id
         or fresh.kind != reg.provider
+        # A public callback learns nothing of a source a worker now owns.
+        or is_worker_source(fresh)
     ):
         raise DeliveryRefused("push setup no longer current")
     sources._require_served(fresh)
@@ -271,6 +279,13 @@ async def handle_confirm(input: PushConfirmInput) -> PushStatusOutput:
     src = await _source(input)
     async with sources.sources_lease(src.org, src.namespace):
         with sequential_reads():
+            # Reread under the lease: a source a worker took meanwhile refuses as
+            # SOURCE_WORKER_OWNED, not as _fresh's DeliveryRefused.
+            if (await _source(input)).source_id != src.source_id:
+                raise SourceReplacedError(
+                    f"source {src.name!r} was removed and added again; configure push for"
+                    " the current source"
+                )
             reg = await store.get(src.org, src.namespace, src.source_id)
             if (
                 reg is None
@@ -336,14 +351,14 @@ async def receive(
                     )
                 return
             if current.provider == "notion":
-                domain.verify_notion(
+                relevant = domain.verify_notion(
                     raw,
                     headers.get("x-notion-signature", ""),
                     str(data.get("challenge") or ""),
                     current.provider_id,
                 )
             elif current.provider == "linear":
-                domain.verify_linear(
+                relevant = domain.verify_linear(
                     raw,
                     headers.get("linear-signature", ""),
                     str(data.get("signing_secret") or ""),
@@ -360,10 +375,12 @@ async def receive(
                     for c in pending
                 ):
                     return
-                if not domain.verify_drive(headers, data.get("channels") or [], now=time.time()):
-                    return
+                relevant = domain.verify_drive(headers, data.get("channels") or [], now=time.time())
             else:
                 raise DeliveryRefused("unverifiable delivery")
+            if not relevant:
+                # Proven, but about nothing a turn writes: the sync state is not read.
+                return
             state = await sources._read_state(fresh)
             detail = json_object(state.get("detail", ""))
             if not detail.get("requested_at"):

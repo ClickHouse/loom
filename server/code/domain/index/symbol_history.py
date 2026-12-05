@@ -16,9 +16,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.code.domain.index.blame_range import sha_text
+
 HISTORY = "history"
 NO_HISTORY = "no_history"
 UNKNOWN = "unknown"
+# The merged PRs of the definition's file the op reads, newest first: `prs_total`
+# counts those among them that touch the definition, and `limit` serves up to all.
+# not a setting: the op's `limit` bound on the wire is derived from it
+PR_WINDOW = 120
 
 _FIX_RE = re.compile(
     r"(?i)\b(fix|fixes|fixed|fixing|bug|crash|regression|logical error|segfault|"
@@ -33,6 +39,7 @@ class PrRow:
     title: str = ""
     author: str = ""
     merged_at: str = ""
+    merge_sha: str = ""
     is_revert: bool = False
     is_fix: bool = False
     is_backport: bool = False
@@ -53,6 +60,8 @@ class PrRow:
             "is_fix": self.is_fix,
             "touches_symbol": self.touches_symbol,
         }
+        if self.merge_sha:
+            out["merge_sha"] = self.merge_sha
         if self.is_backport:
             out["is_backport"] = True
         if self.linked_issues:
@@ -135,6 +144,7 @@ def build_rows(
             title=title,
             author=str(r.get("author") or ""),
             merged_at=_iso(r.get("merged_at")),
+            merge_sha=sha_text(r.get("merge_commit_sha")),
             is_revert=bool(r.get("is_revert")),
             is_fix=is_fix_title(title, linked_nums),
             is_backport=bool(_BACKPORT_RE.match(title)),

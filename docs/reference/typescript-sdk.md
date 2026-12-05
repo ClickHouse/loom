@@ -105,7 +105,10 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `runId` per call. Its verbs: `remember`, `recall`, `ask`, `ingest`,
   `outcome`, `contextPack`, `canCall`, `mentor`, `guide`, `session(sessionId)` and
   `tools(scope)`. An agent named `""`, `"-"` or `"*"` becomes
-  `sdk-ts:<script>` with a warning.
+  `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
+  session's options or the tools' scope) carries it in the body and in the
+  `X-Loom-Run-Id` header, so the server records the call under the run also when
+  the op's input has no `run_id`.
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
   that share one client.
 
@@ -117,17 +120,24 @@ server; on the stock stack's fake providers it abstains or returns a stub.
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal` and `retry`.
+`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
+`run_id` on a read filters to the run's own rows). An id that is not a header
+value (a character outside printable ASCII) is not sent.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
-(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets
-that per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
-`knowledge.move` and `knowledge.restore`, the time Node's built-in `fetch` waits for
-response headers. Under the Postgres storage authority each can wait inside the call
-until no server process can still be copying what it removes into ClickHouse
-([publication](../architecture/storage-authority.md#publication)). A client-wide `timeoutMs` applies to every op, these included;
-a per-call `timeoutMs` changes one call alone. On Node, an attempt longer than 300 s
-needs a `fetch` whose dispatcher waits as long for headers.
+(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
+per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
+`knowledge.move`, `knowledge.restore` and `knowledge.source.worker_preview`, the time
+Node's built-in `fetch` waits for response headers. Under the Postgres storage authority
+each of the first five can wait inside the call until no server process can still be
+copying what it removes into ClickHouse
+([publication](../architecture/storage-authority.md#publication)); the preview runs its
+selection proof inline, up to 242 s ([source
+registration](../architecture/mcp-source-worker-boundary.md#source-registration)). A
+client-wide `timeoutMs` applies to every op, these included; a per-call `timeoutMs`
+changes one call alone. On Node, an attempt longer than 300 s needs a `fetch` whose
+dispatcher waits as long for headers.
 
 ## Typed operations
 

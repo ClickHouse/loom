@@ -151,9 +151,6 @@ export const OP_MIN_ROLE = {
   "memory.health": VIEWER,
   "memory.sweep_expired": ADMIN,
   "conflicts.allowlist_list": VIEWER,
-  // The Review queue's Duplicates tab.
-  "memory.dedup_list": ADMIN,
-  "knowledge.dedup_list": ADMIN,
   // Proposal acceptance requires an authenticated human administrator.
   "memory.proposals": VIEWER,
   "memory.proposal_decide": ADMIN,
@@ -190,6 +187,11 @@ export const OP_MIN_ROLE = {
   "inbox.register": ADMIN,
   "inbox.policy_set": ADMIN,
   "inbox.principals": ADMIN,
+  // The Skills page: its list and a skill's own page read on open, and Check a folder
+  // stays in view with its reason.
+  "skill.list": VIEWER,
+  "skill.get": VIEWER,
+  "skill.check": VIEWER,
 } as const satisfies Record<string, OpGate>;
 
 export type GatedOp = keyof typeof OP_MIN_ROLE;

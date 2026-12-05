@@ -53,7 +53,9 @@ Query parameters on the URL select what `tools/list` shows for that connection:
   sends it in `code` and `both` mode: nothing asks every session for a Loom call, since
   its instruction block names the search only for code the agent's own search misses
   and for a task that names no file or symbol, and the pre-edit read for two or more
-  definitions the agent can name. Any other value, and the header on
+  definitions the agent can name; where the prompt hook brings the index's pointers
+  with the prompt there is no block, and a search answer's pointers ask for a search
+  only when none of them fits. Any other value, and the header on
   another profile, change nothing, and an explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS`
   list still loads its tools. A `plugin` connection's `tools/list` follows this
   header, so its `cacheScope` is `private`.
@@ -207,8 +209,9 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   to a loopback host, or an app scheme (`cursor://…`). The sign-in page names
   the host the authorization goes to.
 - Each refresh re-checks that the account is still active and re-derives its
-  roles, so a released account, or a subject removed from
-  `LOOM_PLATFORM_ADMINS`, does not keep its access by refreshing.
+  roles, so a released account, or a subject that neither
+  `LOOM_PLATFORM_ADMINS` nor the group `LOOM_OIDC_PLATFORM_ADMIN_GROUP` names
+  any more, does not keep its access by refreshing.
 
 [Security](../architecture/security.md) covers the token model behind this.
 
@@ -303,13 +306,19 @@ What a client gets with and without a plugin is in
   is refused with `UNKNOWN_NAMESPACE` and the nearest namespaces the caller may be
   told of (`did_you_mean`). A token whose claim covers every namespace is not
   refused on the name it gives, so its call runs on that name and nothing is
-  resolved. Over HTTP a namespace is taken as given.
+  resolved. Over HTTP a namespace is taken as given, but for a branch spelled
+  `<repository or namespace>@<branch>`, which a code call resolves on both transports
+  (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
 - **Implicit run.** One run per (org, token subject, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity, and
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
-  row), and reads are labelled with it but not filtered. The run closes on
+  row), and reads are labelled with it but not filtered, the reads that write a
+  read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
+  `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
+  of its own and records the session's run in `metadata.session_run`, so the
+  reads filed under the session's run while it is open are tied to it. The session's run closes on
   `DELETE /mcp`, or when the `mcp_session_run_sweep` worker finds no call of the
   token under it for `LOOM_MCP_SESSION_RUN_IDLE_SECONDS` (default 1800); a
   deployment that runs no background workers anywhere keeps idle runs open. The
@@ -427,16 +436,16 @@ tool name, or through `loom_op`, whatever the toolset. Two exceptions: on
 `?toolset=` or by `LOOM_MCP_TOOLSET` when the request names none, `loom_op`
 routes read ops only.
 
-| Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                | For                                            |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `core`      | The memory loop: `memory.set/update/delete/pin/get/history/apply/lock`, `blacklist.add`, `context.pack`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                               | chat clients (the default)                     |
-| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                               | coding agents                                  |
-| `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                           | sessions working a failing test, crash or PR   |
-| `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`.                                                                                                                                                                                                                                                                                                                                             | a session acting as an agent with a task inbox |
-| `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                      | minimal, policy-shaped agents                  |
-| `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                    | read-only registrations                        |
-| `assistant` | A fixed set of reads for investigating Loom on a person's behalf: `namespace.get/summary/inventory/tune/taxonomy/audit/validate/guide_get/guide_history/list_categories`, `mentor.brief/guide`, `help.search/get`, `grants.list`, `memory.inspect/search/ask/get/list/history/provenance/aggregate`, `facts.traverse/path`, `knowledge.search/get/list/inspect`, `code.search/symbol`, `insights.catalog/query`. No synthetic tools. | a chat client acting for a signed-in person    |
-| `all`       | Every non-hidden op whose `maturity` is `stable`, plus the `experimental` ops the core or atomic roster lists. An experimental op that neither roster lists is left out; it is still callable by name or through `loom_op`. Code tools only with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                         | operators                                      |
+| Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                         | For                                            |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `core`      | The memory loop: `memory.set/update/delete/pin/get/history/apply/lock`, `blacklist.add`, `context.pack`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                                        | chat clients (the default)                     |
+| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                        | coding agents                                  |
+| `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                    | sessions working a failing test, crash or PR   |
+| `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`.                                                                                                                                                                                                                                                                                                                                                      | a session acting as an agent with a task inbox |
+| `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                               | minimal, policy-shaped agents                  |
+| `readonly`  | The `all` listing minus every tool whose `readOnlyHint` is false; `loom_op` routes read ops only.                                                                                                                                                                                                                                                                                                                                             | read-only registrations                        |
+| `assistant` | A fixed set of reads for investigating Loom on a person's behalf: `namespace.get/summary/inventory/worklist/tune/taxonomy/audit/validate/guide_get/guide_history/list_categories`, `mentor.brief/guide`, `help.search/get`, `grants.list`, `memory.inspect/search/ask/get/list/history/provenance/aggregate`, `facts.traverse/path`, `knowledge.search/get/list/inspect`, `code.search/symbol`, `insights.catalog/query`. No synthetic tools. | a chat client acting for a signed-in person    |
+| `all`       | Every non-hidden op whose `maturity` is `stable`, plus the `experimental` ops the core or atomic roster lists. An experimental op that neither roster lists is left out; it is still callable by name or through `loom_op`. Code tools only with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                  | operators                                      |
 
 Curated rosters combine: `?toolset=coding+tracker`, `coding,tracker`, or an
 unescaped `+` that arrives as a space. Only curated rosters join (`all`,
@@ -462,9 +471,11 @@ paging and abstain fields. Score components, explanations, retrieval plans and
 costs, hashes and empty fields are dropped. **Why:** some clients hand
 `structuredContent` to the model as well as the text block, and the full
 diagnostic shape costs several thousand tokens for a short answer.
-`explain: true` on the call returns the full shape. HTTP, the SDKs and the
-`assistant` toolset always get the full result (on `assistant`, a `memory.search` without
-its per-hit score breakdown).
+`explain: true` on the call returns the full shape. A result served from a fallback or
+a partial read keeps `degraded` at the top
+([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
+toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
+score breakdown).
 
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
@@ -538,9 +549,12 @@ that serves it, and give it a `viewer` token in any case. On it:
   prompt write no profile-read row: its primer inlines no profile.
 - **Results are the full output**, as HTTP returns them, since a citation needs the
   identities, versions and attestations the trimmed shape drops; a `memory.search` runs
-  with `explain: false`, so its hits carry no per-hit score breakdown. `memory.search`
-  and `knowledge.search`, which the other listings leave to `loom_search`, are listed
-  here so an answer can come from one plane at a time. A `knowledge.search` hit names
+  with `explain: false`, so its hits carry no per-hit score breakdown. A
+  `namespace.worklist` runs with `limit: 5`, whatever the call sends, and its listing
+  offers no `limit`: it answers five rows of each kind with the kind's `total`, where the
+  op over HTTP lists up to 100. `memory.search` and `knowledge.search`, which the other
+  listings leave to `loom_search`, are listed here so an answer can come from one plane
+  at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
   written as (0 when none was recorded), and an ingested file's hit its `locator`. The
   hit is the nearest passage, not an answer: the op has no abstain signal, so the model

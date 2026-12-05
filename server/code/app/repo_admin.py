@@ -45,6 +45,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,7 @@ async def _register(
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
+    base_namespace: str = "",
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
@@ -204,6 +206,7 @@ async def _register(
             exclude_generated=exclude_generated,
             scip_producer=scip_producer,
             git_proxy_identity=git_proxy_identity,
+            base_namespace=base_namespace,
         )
         await reg.refresh_db_repos(force=True)
         cfg = next(
@@ -233,13 +236,16 @@ async def _register(
 
 async def _indexed_branches(org: str, repo: str, git_remote: str) -> list[dict[str, str]]:
     """The branches of the repository already indexed in `org` (config + registry). The
-    namespace is named only where the caller may read it; elsewhere it is ''."""
+    namespace is named only where the caller may read it; elsewhere it is ''. One whose
+    grant could not be read is '' too and noted (`identity: branch_namespace_unverified`)."""
     want = repo_key(repo, git_remote)
     out = []
     for c in code_repos.configured_repos():
         if c.org != org or repo_key(c.repo, c.git_remote) != want:
             continue
-        readable = await authz.row_in_scope(org, c.namespace, hides_answer=False)
+        readable = await authz.row_reach(org, c.namespace)
+        if readable is None:
+            degradations.partial("identity", "branch_namespace_unverified")
         out.append({"branch": c.git_branch, "namespace": c.namespace if readable else ""})
     return sorted(out, key=lambda x: x["branch"])
 
@@ -310,7 +316,8 @@ async def _onboarding_warnings(provider: str) -> list[str]:
 
     try:
         passes = await _worker_passes_from_ledger()
-    except Exception:  # noqa: BLE001 — settings still provide a conservative answer
+    except Exception as exc:  # noqa: BLE001 — settings still provide a conservative answer
+        degradations.partial("code_index", "worker_ledger_unread", exc)
         passes = {}
     warnings: list[str] = []
     if not settings.code_ingest_enabled and not (passes.get("code_ingest") or {}).get(
@@ -672,6 +679,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         exclude_generated=bool(getattr(src, "exclude_generated", True)),
         scip_producer=str(getattr(src, "scip_producer", "") or ""),
         git_proxy_identity=src.git_proxy_identity,
+        base_namespace=src.namespace,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

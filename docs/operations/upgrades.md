@@ -143,10 +143,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes only orphan row links: rows of `entity_triple_rows` and `entity_edge_rows`
-   in each erasure's scope whose memory has no live row and no row written since the
-   erasure's census. Without `--resume` it counts them and exits 1 if any are left.
-   Data written after the erasure stays.
+   deletes two things in each erasure's scope: orphan row links (rows of
+   `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
+   written since the erasure's census) and read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   counts them and exits 1 if any are left. Data written after the erasure stays. A run
+   that stops on a store error has not checked the erasures after it
+   ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -393,6 +396,24 @@ upgrade does not make older writers participate in those fences
     WHERE org = '<org>' AND actor IN ('<person>', '<end user>', '<service account>')
     ```
 
+20. Moving to a build whose SCIM user delete erases the user's worker sources: once the
+    newer build serves every replica, send again each delete an older replica answered
+    409 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 73). The older
+    build answers it for a user who owns worker sources and finishes none of the user's
+    source erasure, and the 409 is not retryable, so a provider does not send it again.
+    Send `DELETE /scim/v2/Users/<id>` again with the SCIM token for every delete the
+    older build answered 409. The query below lists the deleted users whose recorded
+    subject itself owns a worker source; an owner a verified alias ties to a deleted
+    user is found only from those refused deletes. A delete sent again for a deleted user
+    finishes the erasure and answers 404.
+
+    ```sql
+    SELECT DISTINCT u.id FROM loom.scim_users AS u FINAL ARRAY JOIN u.subjects AS subject
+    WHERE u.deleted = 1 AND subject IN (
+        SELECT owner_subject FROM loom.knowledge_sources
+        WHERE source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')
+    ```
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
@@ -410,6 +431,11 @@ its bot. To prevent that, delete the documents tagged `source-kind:assistant_tur
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
+the previous build runs once skills exist leaves that namespace's skills; run the
+erasure again once the newer build serves alone (rule 84). A rollback to a
+build without regression suites leaves the suites stored and unserved, and a namespace
+erasure that build runs leaves the namespace's suites; run the erasure again once the
+newer build serves (rule 86). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
@@ -422,6 +448,23 @@ fed; request again each one run without `purge` once the newer build serves, as 
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+Before rolling back to a build without read receipts, turn `read_receipts_enabled` off
+for the deployment (`loom settings set read_receipts_enabled false`, which every replica
+applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a replica's
+environment) and run
+`TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
+(`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
+table above its `max_table_size_to_drop`, 50 GB by default), then run it again once the
+first replica of the previous build serves, for the rows written in between: that
+build's erasure has no step for the table
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75). Once the
+newer build serves alone again, `loom settings reset read_receipts_enabled` turns
+receipts back on.
+An erasure a build without stewardship runs leaves the namespace's rows in
+`loom.stewardship_events`, or the user as steward and actor on them: that build's
+erasure has no step for the table. Run again each erasure that completed while it
+served, once the newer build serves alone
+([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

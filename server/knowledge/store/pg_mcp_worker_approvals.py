@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from server.core import pg
+from server.knowledge.domain.mcp_worker_setup import MAX_WORKER_PROFILE_PAGE
+from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
     require_authority_transaction,
@@ -25,7 +27,7 @@ LIVE = 1
 SNAPSHOT = 2
 REFRESH = 4
 _ALL_MODES = LIVE | SNAPSHOT | REFRESH
-_MODE_BITS: dict[WorkerMode, int] = {
+MODE_BITS: dict[WorkerMode, int] = {
     "live": LIVE,
     "snapshot": SNAPSHOT,
     "selected_refresh": REFRESH,
@@ -54,6 +56,36 @@ class WorkerApproval:
 _SCOPE = "org = $1 AND namespace = $2 AND worker_id = $3 AND profile_digest = $4"
 _FIELDS = "generation, modes, team_access, active"
 _CURRENT = f"SELECT {_FIELDS} FROM loom.mcp_worker_approvals WHERE {_SCOPE}"
+# Rows after the cursor in key order: every active approval, and any row of the
+# provisioned keys on the caller's page, so a revoked one shows its generation.
+_PAGE = f"""
+SELECT worker_id, profile_digest, {_FIELDS} FROM loom.mcp_worker_approvals
+WHERE org = $1 AND namespace = $2
+AND ($3::uuid IS NULL OR (worker_id, profile_digest) > ($3::uuid, $4::text))
+AND (active OR (worker_id, profile_digest) IN (SELECT * FROM unnest($5::uuid[], $6::text[])))
+ORDER BY worker_id, profile_digest
+LIMIT $7
+"""
+# The collection's active approvals after the cursor in key order, each with the caller's
+# own account on its profile: the linked account written last, else the account written
+# last. No other subject's account row is read.
+_MEMBER_PAGE = """
+SELECT a.worker_id, a.profile_digest, a.modes, a.team_access,
+       account.connection_id, account.generation AS connection_generation,
+       account.active AS account_active
+FROM loom.mcp_worker_approvals AS a
+LEFT JOIN LATERAL (
+    SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
+    WHERE org = $1 AND namespace = $2 AND subject = $3
+      AND worker_id = a.worker_id AND profile_digest = a.profile_digest
+    ORDER BY active DESC, updated_at DESC, connection_id
+    LIMIT 1
+) AS account ON true
+WHERE a.org = $1 AND a.namespace = $2 AND a.active
+AND ($4::uuid IS NULL OR (a.worker_id, a.profile_digest) > ($4::uuid, $5::text))
+ORDER BY a.worker_id, a.profile_digest
+LIMIT $6
+"""
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
     (org, namespace, worker_id, profile_digest, modes, team_access,
@@ -73,10 +105,17 @@ RETURNING {_FIELDS}
 """
 
 
-def _result(row: Record | None) -> WorkerApproval | None:
-    if row is None:
-        return None
+def _approval(row: Record) -> WorkerApproval:
     return WorkerApproval(row["generation"], row["modes"], row["team_access"], row["active"])
+
+
+def _result(row: Record | None) -> WorkerApproval | None:
+    return None if row is None else _approval(row)
+
+
+async def current(key: ApprovalKey) -> WorkerApproval | None:
+    """The committed approval, read outside any transaction."""
+    return _result(await pg.fetchrow(_CURRENT, *key.arguments()))
 
 
 async def current_on(
@@ -91,9 +130,8 @@ async def current_on(
 async def current_generation(
     org: str, namespace: str, worker_id: UUID, digest: str, mode: WorkerMode, team_reader: bool
 ) -> int | None:
-    key = ApprovalKey(org, namespace, worker_id, digest)
-    approval = _result(await pg.fetchrow(_CURRENT, *key.arguments()))
-    required = _MODE_BITS.get(mode, 0)
+    approval = await current(ApprovalKey(org, namespace, worker_id, digest))
+    required = MODE_BITS.get(mode, 0)
     if (
         approval is None
         or not approval.active
@@ -102,6 +140,82 @@ async def current_generation(
     ):
         return None
     return approval.generation
+
+
+async def page_after(
+    org: str,
+    namespace: str,
+    *,
+    after: tuple[UUID, str] | None,
+    provisioned: tuple[tuple[UUID, str], ...],
+    limit: int,
+) -> dict[tuple[UUID, str], WorkerApproval]:
+    """Up to `limit` + 1 approvals after `after` in key order: the active ones, and any of
+    the `provisioned` keys."""
+    if (
+        not 1 <= limit <= MAX_WORKER_PROFILE_PAGE
+        or len(provisioned) > MAX_WORKER_PROFILE_PAGE
+        or len(set(provisioned)) != len(provisioned)
+    ):
+        raise ValueError("invalid source worker approval page")
+    rows = await pg.fetch(
+        _PAGE,
+        org,
+        namespace,
+        after[0] if after else None,
+        after[1] if after else None,
+        [key[0] for key in provisioned],
+        [key[1] for key in provisioned],
+        limit + 1,
+    )
+    return {(row["worker_id"], row["profile_digest"]): _approval(row) for row in rows}
+
+
+@dataclass(frozen=True, repr=False)
+class MemberAccount:
+    connection_id: UUID
+    generation: int
+    active: bool
+
+
+@dataclass(frozen=True, repr=False)
+class MemberApproval:
+    modes: int
+    team_access: bool
+    account: MemberAccount | None
+
+
+async def member_page(
+    org: str,
+    namespace: str,
+    subject: str,
+    *,
+    after: tuple[UUID, str] | None,
+    limit: int,
+) -> dict[tuple[UUID, str], MemberApproval]:
+    """Up to `limit` of the collection's active approvals after `after`, in key order,
+    each with `subject`'s own account on that profile."""
+    if not 1 <= limit <= MAX_WORKER_PROFILE_PAGE:
+        raise ValueError("invalid source worker member page")
+    rows = await pg.fetch(
+        _MEMBER_PAGE,
+        org,
+        namespace,
+        subject,
+        after[0] if after else None,
+        after[1] if after else None,
+        limit,
+    )
+    return {(row["worker_id"], row["profile_digest"]): _member(row) for row in rows}
+
+
+def _member(row: Record) -> MemberApproval:
+    account = None
+    if row["connection_id"] is not None:
+        account = MemberAccount(
+            row["connection_id"], row["connection_generation"], row["account_active"]
+        )
+    return MemberApproval(row["modes"], row["team_access"], account)
 
 
 async def replace_on(
@@ -144,18 +258,6 @@ async def replace_on(
 async def scope_transaction(
     key: ApprovalKey, *, sources: bool = False
 ) -> AsyncIterator[Connection]:
-    """`sources` also holds the namespace's source lock shared, before the knowledge
-    lock, in the order source writes take them (`pg_source_lock`)."""
-    if not pg.enabled():
-        raise RuntimeError("worker approval requires Postgres authority")
-    async with pg.transaction() as conn:
-        if sources:
-            await conn.execute(
-                f"SELECT pg_advisory_xact_lock_shared({pg.SOURCES_LOCK_KEY})",
-                key.org,
-                key.namespace,
-            )
-        await conn.execute(
-            f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", key.org, key.namespace
-        )
+    """The approval's namespace scope (`pg_worker_row_lock.scope_transaction`)."""
+    async with row_lock.scope_transaction(key.org, key.namespace, sources=sources) as conn:
         yield conn

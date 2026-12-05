@@ -107,10 +107,13 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
-   it. A successful ClickHouse insert requires the same acknowledged hash-only audit
-   receipt as an embedded insert. Receipt failure returns `BACKEND_UNAVAILABLE` after
-   the committed row's safety follow-ups finish; the memory remains written. Under
-   Postgres, the commit already includes the revision audit row.
+   it. A `proposed=true` row is stamped `proposed` with `requires_review` before this
+   insert (`_stamp_lifecycle`), as an embedded row is before its dual write, so a proposal
+   of any type or sensitivity waits for review. A successful ClickHouse insert requires
+   the same acknowledged hash-only audit receipt as an embedded insert. Receipt failure
+   returns `BACKEND_UNAVAILABLE` after the committed row's safety follow-ups finish; the
+   memory remains written. Under Postgres, the commit already includes the revision audit
+   row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
    batched call where the embedder supports it.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
@@ -1147,7 +1150,8 @@ and shared duplicate selection by phrase completion.
    the side legs, which the assembler folds in later, find no shared row. A pool with no
    shared definition reads nothing more; one whose source cannot be read loses every shared
    definition, noted on `memory.search`'s `degraded`. A parked next page applies the same
-   check, and so does `memory.search_trace`, whose response has no `degraded`.
+   check, and so does `memory.search_trace`, whose response carries the note in the
+   `degraded` the transport adds to every response.
 
 6. **Fuse and rank** (`fusion.py`, `ranking.py`). The per-mode rank expression
    (`fact_rank.py`, `_fact_mode_rank_score`) adds the capped prior group (confidence,
@@ -1325,7 +1329,16 @@ usage fold's counters on `memory` are batched lightweight updates; see
 Under the ClickHouse authority, every memory version insert holds a Keeper fence per
 identity key. `memory.lock`, `memory.unlock` and `memory.verify` check that the source
 row is still the head inside the fence, and answer 503 `ADMISSION_CONTENDED` with
-no version written when it moved. All value inserts take the same fences, including
+no version written when it moved. `memory.update` and `memory.update_by_id` make the
+same check on the head they read, with or without `if_match_sha256`, and under Postgres
+their commit makes it: a revision carries every column it does not set from that head,
+so over another head it would sit below a later version or overwrite what that head
+changed. A refused revision writes no version row and no search document, and its
+caller reads the row again to decide whether the edit still applies.
+`memory.verify` first compares `if_match_sha256`, when
+sent, with the hash of the head it read and answers 409 `PRECONDITION_FAILED` on
+another; the fence covers a head that moves after that comparison. All value inserts
+take the same fences, including
 unconditional writes and batches, so the check and insert cannot interleave with another
 replica's version insert. A re-read outside the fence provides no such guarantee.
 The check compares values and metadata as well as versions, since writers can draw

@@ -24,9 +24,12 @@ _MAX_ADMITTED_CONTENT_BYTES = 8 * 1024 * 1024
 
 
 class ReadFailure(Exception):
-    def __init__(self, code: FailureCode) -> None:
+    def __init__(self, code: FailureCode, *, upstream_access: bool = False) -> None:
         super().__init__(code)
         self.code = code
+        # A `denied` that is the upstream's verdict on the account's access, never this
+        # worker's own refusal of a grant, a binding or a reply.
+        self.upstream_access = upstream_access
 
 
 @dataclass(frozen=True, repr=False)

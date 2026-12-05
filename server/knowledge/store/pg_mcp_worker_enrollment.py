@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import asyncpg
 
 from server.core import pg
+from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import (
     fetchrow_for_share,
     require_authority_transaction,
@@ -15,6 +17,7 @@ from server.knowledge.store.pg_worker_row_lock import (
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from uuid import UUID
 
     from asyncpg import Connection, Record
@@ -67,6 +70,14 @@ WHERE org = $1 AND connection_id = $2
   AND (consumed OR expires_at <= extract(epoch FROM statement_timestamp()))
 """
 
+# A challenge whose enrollment failed after it was issued: spent, so it can never be
+# consumed and no longer blocks the connection's next issue.
+_SPEND = """
+UPDATE loom.mcp_worker_enrollment_challenges SET consumed = true
+WHERE org = $1 AND connection_id = $2 AND nonce = $3 AND NOT consumed
+RETURNING true
+"""
+
 _ISSUE = """
 INSERT INTO loom.mcp_worker_enrollment_challenges
     (org, namespace, subject, worker_id, profile_digest, connection_id,
@@ -82,6 +93,15 @@ WHERE $9::bigint <= extract(epoch FROM statement_timestamp())
   )
 ON CONFLICT (org, nonce) DO NOTHING
 RETURNING true
+"""
+
+# The account's own unconsumed, unexpired challenge, in its collection and under its owner.
+_LIVE_CHALLENGE = f"""
+SELECT EXISTS (
+    SELECT FROM loom.mcp_worker_enrollment_challenges
+    WHERE {_ACCOUNT_SCOPE} AND NOT consumed
+      AND expires_at > extract(epoch FROM statement_timestamp())
+)
 """
 
 _LOCK = """
@@ -190,6 +210,13 @@ def _origin_args(origin: WriteOrigin) -> tuple[str, str, str, str]:
     return origin.agent, origin.session_id, origin.actor, origin.source_class
 
 
+@asynccontextmanager
+async def owner_transaction(account: AccountKey) -> AsyncIterator[Connection]:
+    """The account's namespace scope, taken before the account enrollment lock."""
+    async with row_lock.scope_transaction(account.org, account.namespace) as conn:
+        yield conn
+
+
 async def lock_account(conn: Connection, account: AccountKey) -> None:
     """Lock one account ID, including before its first write; use Read Committed."""
     require_authority_transaction(conn)
@@ -207,6 +234,13 @@ async def issue_challenge(conn: Connection, challenge: Challenge, origin: WriteO
     return (await conn.fetchval(_ISSUE, *_challenge_args(challenge), *_origin_args(origin))) is True
 
 
+async def challenge_live(conn: Connection, account: AccountKey) -> bool:
+    """Whether the account itself, not merely its connection ID, holds a live challenge;
+    run after `issue_challenge` refused, which holds the account lock."""
+    require_authority_transaction(conn)
+    return (await conn.fetchval(_LIVE_CHALLENGE, *_account_args(account))) is True
+
+
 async def consume_challenge(
     conn: Connection, challenge: Challenge, *, resource_space: str | None
 ) -> bool:
@@ -217,6 +251,14 @@ async def consume_challenge(
     """
     await lock_account(conn, challenge.account)
     return (await conn.fetchval(_CONSUME, *_challenge_args(challenge), resource_space)) is True
+
+
+async def spend_challenge(conn: Connection, challenge: Challenge) -> bool:
+    """Spend an issued challenge whose enrollment failed, so its owner can retry at once
+    rather than wait for it to expire; false when it was already spent."""
+    await lock_account(conn, challenge.account)
+    args = (challenge.account.org, challenge.account.connection_id, challenge.nonce)
+    return (await conn.fetchval(_SPEND, *args)) is True
 
 
 async def current_reader_account(

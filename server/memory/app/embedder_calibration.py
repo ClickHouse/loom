@@ -32,8 +32,10 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.core import readiness
+from server.core.errors import caller_text
 from server.llm import customer
 from server.memory.store.rows import next_version
+from server.observability import degradations
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -410,7 +412,8 @@ _shared_read_warned = False
 
 # Per-namespace overrides, populated lazily by get_namespace_calibration.
 _ns_overrides: dict[tuple[str, str], CalibrationResult | None] = {}
-_ns_negative_at: dict[tuple[str, str], float] = {}
+# (org, namespace) -> (cached None at, the failed read's text or "" for no row)
+_ns_negative_at: dict[tuple[str, str], tuple[float, str]] = {}
 _ns_found_at: dict[tuple[str, str], float] = {}
 
 
@@ -721,11 +724,12 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
                 < settings.memory_calibration_namespace_ttl_s
             ):
                 return cached
-        elif (
-            time.monotonic() - _ns_negative_at.get(key, 0.0)
-            < settings.memory_calibration_namespace_miss_ttl_s
-        ):
-            return None
+        else:
+            at, failure = _ns_negative_at.get(key, (0.0, ""))
+            if time.monotonic() - at < settings.memory_calibration_namespace_miss_ttl_s:
+                if failure:  # each read served from a failed lookup names it
+                    degradations.partial("memory", "namespace_calibration_unread", failure)
+                return None
 
     try:
         from server.core.ch import get_client
@@ -751,8 +755,9 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
         # Table missing or CH down — cache None so we don't hammer CH
         # on every search.
         log.debug("ns calibration lookup failed (%s); caching None briefly", e)
+        degradations.partial("memory", "namespace_calibration_unread", e)
         _ns_overrides[key] = None
-        _ns_negative_at[key] = time.monotonic()
+        _ns_negative_at[key] = (time.monotonic(), caller_text(e))
         return None
 
     # A row written under another embedding space (another model, or the same label at
@@ -761,7 +766,7 @@ async def get_namespace_calibration(org: str, namespace: str) -> CalibrationResu
     served = _served_model()
     if row is None or not _row_names_served_space(str(row["embedder_model"]), served):
         _ns_overrides[key] = None
-        _ns_negative_at[key] = time.monotonic()
+        _ns_negative_at[key] = (time.monotonic(), "")
         return None
 
     result = CalibrationResult(

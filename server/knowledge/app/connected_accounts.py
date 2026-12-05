@@ -7,6 +7,7 @@ the connection identity and rotation reservation fence late completions.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import math
@@ -40,11 +41,11 @@ from server.knowledge.domain.connected_accounts import (
     source_matches,
     stopped,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is_worker_source
 from server.knowledge.store import connected_accounts as store
 from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
 from server.knowledge.store import sources as source_store
-from server.observability import audit
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.settings import settings
 
@@ -382,6 +383,7 @@ async def _stop_locked(account: ConnectedAccount, *, strict: bool = False) -> Co
                 current is None
                 or current.source_id != source.source_id
                 or current.credential_mode != "connected"
+                or is_worker_source(current)
                 or current.owner_subject != account.subject
                 or current.kind != account.kind
             ):
@@ -417,6 +419,7 @@ async def _erase_locked(account: ConnectedAccount, *, keep_marker: bool) -> None
     ):
         raise unavailable()
     if not keep_marker:
+        # Native rows only: the owner's worker rows are erased by `_erase_worker_owners`.
         for namespace in await source_store.connected_owner_namespaces(
             account.org, account.subject, account.kind
         ):
@@ -481,6 +484,22 @@ async def disconnect(org: str, subject: str, kind: str) -> None:
     )
 
 
+async def _registry_owners(
+    subjects: list[str],
+    known: set[tuple[str, str]],
+    org: str | None,
+    spellings: dict[tuple[str, str], list[str]],
+) -> set[tuple[str, str]]:
+    """The owners of worker rows in the source registry this call covers: one named
+    directly, one already in `known`, or one a verified alias in that owner's own org
+    ties to it; the spellings already read for this call are reused."""
+    wanted = set(subjects)
+    owners = await source_store.worker_history_owners(org=org)
+    covered = {(o, s) for o, s in owners if s in wanted or (o, s) in known}
+    covered.update(await _alias_tied(owners, covered, subjects, spellings))
+    return covered
+
+
 async def stop_subjects(
     subjects: list[str],
     *,
@@ -490,10 +509,10 @@ async def stop_subjects(
     respect_cutoff: bool = False,
 ) -> None:
     """Revocation callers pass every spelling they covered, including repeat/error tails.
-    `erase_owner` also deletes, by the cutoff rule, the source worker accounts,
-    enrollment challenges and reader links of every owner the spellings reach
-    (`_erase_worker_owners`), after the accounts are stopped and their provider
-    revocations have run."""
+    With `erase_owner`, after the accounts are stopped and their provider revocations
+    have run, it deletes by the cutoff rule the source worker accounts, enrollment
+    challenges, reader links and worker source rows of every owner the spellings reach
+    (`_erase_worker_owners`), then erases the stopped owners."""
     set_query_tag("knowledge.connected_accounts.stop_subjects")
     ended = []
     spellings: dict[tuple[str, str], list[str]] = {}
@@ -521,9 +540,7 @@ async def stop_subjects(
                         if revoke
                         else ""
                     )
-                    stopped_account = await _stop_locked(current)
-                    if erase_owner:
-                        await _erase_locked(stopped_account, keep_marker=False)
+                    await _stop_locked(current)
                     ended.append((current, credential))
     if revoke:
         # All local owners and sources are fenced before the first slow provider call.
@@ -531,8 +548,39 @@ async def stop_subjects(
         for account, credential in ended:
             await _revoke(account, credential=credential, deadline=deadline)
     if erase_owner:
-        async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
-            await _erase_worker_owners(subjects, org, found, spellings)
+        stopped_accounts = [account for account, _ in ended]
+        # The worker rows go first, in their own window. When they fail the native
+        # erasure still runs, but their error is the one answered.
+        try:
+            async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
+                await _erase_worker_owners(subjects, org, found, spellings)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await _erase_stopped_owners(stopped_accounts)
+            raise
+        await _erase_stopped_owners(stopped_accounts)
+
+
+async def _erase_stopped_owners(stopped_accounts: list[ConnectedAccount]) -> None:
+    """Erase the owners whose accounts this call stopped and revoked, then refuse if an
+    account changed since its stop. It runs after every revocation, so a refusal never
+    skips one."""
+    refused: ValidationError | None = None
+    async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
+        for account in stopped_accounts:
+            async with account_lease(account.org, account.subject, account.kind):
+                # Re-read under the lease: a retried call may have stopped it again or
+                # erased it since this call stopped it.
+                current = await store.get(account.org, account.subject, account.kind)
+                if current is None:
+                    continue
+                try:
+                    await _erase_locked(current, keep_marker=False)
+                except ValidationError as e:
+                    # The account changed since its stop: refuse, after erasing the other owners.
+                    refused = refused or e
+    if refused is not None:
+        raise refused
 
 
 async def _alias_tied(
@@ -563,14 +611,17 @@ async def _erase_worker_owners(
 ) -> None:
     """Delete the source worker rows of each connected-account owner in `accounts`, each
     owner named by one of `subjects`, and each owner a verified alias ties to one of
-    them in its own org, by the reactivation cutoff rule: a row written at or after the
-    owner's revocation cutoff is kept, and an unrevoked owner's are all kept."""
-    if not pg.enabled():
-        return  # the worker tables live only under the Postgres authority
+    them in its own org, by the reactivation cutoff rule: a row written (a worker
+    source registered) at or after the owner's revocation cutoff is kept, and an
+    unrevoked owner's are all kept. Each owner's Postgres worker accounts, challenges
+    and reader links go first, then its worker source rows: a registration needs a
+    current worker account, so none lands behind the delete."""
     owners = {(account.org, account.subject) for account in accounts}
-    owners.update(await worker_accounts.owners(subjects, org=org))
-    identities = await worker_accounts.owner_identities(org=org)
-    owners.update(await _alias_tied(identities, owners, subjects, spellings))
+    if pg.enabled():  # the worker tables live only under the Postgres authority
+        owners.update(await worker_accounts.owners(subjects, org=org))
+        identities = await worker_accounts.owner_identities(org=org)
+        owners.update(await _alias_tied(identities, owners, subjects, spellings))
+    owners.update(await _registry_owners(subjects, owners, org, spellings))
     for owner_org, owner in sorted(owners):
         if (owner_org, owner) not in spellings:
             spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
@@ -579,14 +630,45 @@ async def _erase_worker_owners(
             continue
         # An outright revocation ends every row; cutoffs end rows written before the latest.
         before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
-        await worker_accounts.erase_subject(owner_org, owner, before=before)
+        if pg.enabled():
+            await worker_accounts.erase_subject(owner_org, owner, before=before)
+        await _erase_worker_sources(owner_org, owner, before)
+
+
+async def _erase_worker_sources(org: str, owner: str, before: int | None) -> None:
+    """Delete the owner's worker source rows, active or not, in every namespace, each
+    under its namespace's source lease after their copies are queued for retirement, then
+    verify none is left anywhere."""
+    from server.erasure.app.connected_accounts import require_worker_sources_erased
+    from server.knowledge.app import sources as source_ops
+
+    for namespace in await source_store.worker_owner_namespaces(org, owner, before=before):
+        async with source_ops.sources_lease(org, namespace):
+            for source in await source_store.worker_owner_sources(
+                org, namespace, owner, before=before
+            ):
+                await source_ops._queue_retirement(source)
+            await source_store.erase_worker_owner(org, namespace, owner, before=before)
+    await require_worker_sources_erased(org, owner, before=before)
+
+
+async def owner_writes(org: str, namespace: str, subject: str) -> bool:
+    """Whether `subject` holds a writer grant in the namespace, read uncached. The alias
+    cache is invalidated after an uncached verified tie read, so the grant contract reads
+    this person's current spellings rather than a departed alias."""
+    await aliases.verified_spellings(org, subject)
+    aliases.invalidate(org, [subject])
+    with own_write_reads():
+        role = await authz.grant_role_for(org, namespace, subject)
+    return role is not None and role >= Role.WRITER
 
 
 async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -> None:
     from server.knowledge.app import sources as source_ops
 
     if (
-        account.org != source.org
+        is_worker_source(source)
+        or account.org != source.org
         or account.subject != source.owner_subject
         or account.kind != source.kind
     ):
@@ -612,14 +694,10 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
     await _require_source_fence(account)
     since = int(account.connected_at.timestamp()) if account.connected_at else 0
     await _standing(source.org, source.owner_subject, since)
-    # Invalidate the alias cache after an uncached verified tie read; the existing grant
-    # contract then reads this person's current spellings rather than a departed alias.
-    await aliases.verified_spellings(source.org, source.owner_subject)
-    aliases.invalidate(source.org, [source.owner_subject])
+    writes = await owner_writes(source.org, source.namespace, source.owner_subject)
     with own_write_reads():
-        role = await authz.grant_role_for(source.org, source.namespace, source.owner_subject)
         current = await source_store.latest_source(source.org, source.namespace, source.name)
-    if role is None or role < Role.WRITER:
+    if not writes:
         raise OwnerUnavailable()
     if (
         current is None
@@ -629,6 +707,7 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         or current.owner_subject != source.owner_subject
         or current.kind != source.kind
         or current.credential_mode != "connected"
+        or is_worker_source(current)
         or current.access != MIRRORED_ACCESS
         or current.items != source.items
         or current.config != source.config
@@ -681,11 +760,7 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
     ):
         raise unavailable()
-    await aliases.verified_spellings(org, subject)
-    aliases.invalidate(org, [subject])
-    with own_write_reads():
-        role = await authz.grant_role_for(org, source.namespace, subject)
-    if role is None or role < Role.WRITER:
+    if not await owner_writes(org, source.namespace, subject):
         raise unavailable()
     await source_ops._require_source_namespace(org, source.namespace)
     await source_ops._require_no_erasure(org, source.namespace)
@@ -959,7 +1034,9 @@ async def validate_indexed(source: KnowledgeSource, auth: AuthInfo | None) -> No
 
 
 async def available(account: ConnectedAccount) -> bool:
-    """An owner-visible active projection must honor the same authoritative fence."""
+    """An owner-visible active projection must honor the same authoritative fence. A
+    refusal answers False; a read that fails answers False too, noted, since the caller
+    asks about their own account only."""
     if not account.active or not account.credential_enc:
         return False
     try:
@@ -969,7 +1046,10 @@ async def available(account: ConnectedAccount) -> bool:
         return bool(
             unseal(CREDENTIAL_PURPOSE, account.credential_enc, warn=False)
         ) and await _fence_current(account)
-    except Exception:  # noqa: BLE001 — unknown registration standing is never reported usable
+    except ValidationError:  # a refusal: standing lost, or the provider unconfigured
+        return False
+    except Exception as e:  # noqa: BLE001 — unknown registration standing is never reported usable
+        degradations.partial("knowledge", "connection_unchecked", e)
         return False
 
 

@@ -14,6 +14,7 @@ from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -120,6 +121,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             try:
                 return ns, await _ch_a.query_all(anchor_sql, params=params)
             except Exception as e:  # noqa: BLE001 — one namespace's anchor pool failure must not fail search
+                degradations.partial("memory.search", "anchor_pool_dropped", e)
                 log.warning("anchor pool fetch failed for ns=%s (non-fatal): %s", ns, e)
                 return ns, []
 
@@ -160,4 +162,5 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                 hit._row_identity = row_identity(row)
                 ctx.all_hits.append(_stamp_row_owner(hit, row.get("agent"), row.get("scope")))
     except Exception as e:  # noqa: BLE001 — the anchor pool is an optional recall stage
+        degradations.partial("memory.search", "anchor_pool_dropped", e)
         log.warning("anchor-pool stage failed (non-fatal): %s", e)

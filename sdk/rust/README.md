@@ -71,7 +71,6 @@ use clickhouse_loom::{Client, SearchRequest, SetRequest};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bot = Client::builder("dev", "local", "my-agent")
         .base_url("http://localhost:7777")
-        .api_key("")
         .build()?;
     let mut write = SetRequest::new("deploy_window", "Deploy Tue/Thu, never Friday");
     write.memory_type = Some("semantic".into());
@@ -109,13 +108,68 @@ Server setup is covered in the
 ## Configuration
 
 `Client::builder(org, namespace, agent)` accepts `base_url`, `api_key`, `timeout`,
-`user_id`, `session_id`, `run_id`, `retry`, `pacing` and `ratelimit_max_wait`.
+`user_id`, `session_id`, `run_id`, `retry`, `pacing`, `ratelimit_max_wait`,
+`profile`, `credential_provider` and `consumer`.
 The default timeout is 60 seconds per attempt. It covers the whole HTTP request
-and response body. The server address comes from `LOOM_BASE_URL`, defaulting to
-`http://localhost:7777`. The token comes from `LOOM_API_KEY`; without a token,
-requests carry no Authorization header.
-Explicit settings override the environment. `.api_key("")` disables authorization.
-Empty environment values are treated as unset.
+and response body. An explicit `.base_url(...)` selects the server. Otherwise,
+the SDK uses the profile or provider's server when it has one, then
+`LOOM_BASE_URL`, then `http://localhost:7777`. An explicit server must match a
+profile or provider's server binding.
+
+### Authentication
+
+A nonempty `.api_key(...)` uses that token. Alternatively, select
+`.profile(...)` or `.credential_provider(...)`; configure only one of these
+credential sources. An explicit profile or provider takes precedence over
+`LOOM_API_KEY`.
+
+Without an explicit credential source, the SDK checks:
+
+1. A nonempty `LOOM_API_KEY`.
+2. The profile selected by `LOOM_PROFILE` (default `default`) in
+   `.loom/credentials` in the user's home directory, if its server matches the
+   selected server.
+3. The first line of `.loom/token` in the user's home directory.
+
+`.api_key("")` and empty environment values are treated as unset; they do not
+disable credential discovery. Requests carry no Authorization header only when
+no credential is found, or an explicit provider returns an empty token. For an
+unauthenticated local connection, check that no matching stored login or legacy
+token is present.
+
+Sign in with the Loom CLI, then select that profile:
+
+```bash
+loom login --profile team
+```
+
+```rust
+use clickhouse_loom::Client;
+
+let bot = Client::builder("my-org", "my-namespace", "rust-agent")
+    .profile("team")
+    .build()?;
+let memory = bot.get("preference").await?;
+```
+
+The profile supplies its server and tokens. `StoredLogin::from_file(path, profile)`
+reads a profile from an application-selected credentials file; pass it to
+`.credential_provider(...)`. Applications can also implement
+`CredentialProvider` to supply and replace tokens themselves.
+
+Stored login refreshes an access token when it has at most 60 seconds left.
+Concurrent refreshes share a credentials-file lock and save rotated tokens before
+returning them. If renewal is temporarily unavailable, an unexpired token that
+has not been rejected can still be used. Otherwise, the call returns a
+retryable `Error::Credentials`. A revoked refresh token requires `loom login`
+again.
+
+On HTTP 401, the SDK asks the provider to replace the rejected token and resends
+only if it changed. An unchanged token or a second rejection ends authentication
+retries. Fixed API keys are not refreshed. These rules apply to the async and
+blocking clients and to routes outside the op registry.
+
+### Identity and request defaults
 
 Builder identity values apply to declared caller and authorship fields.
 `knowledge_add` and `knowledge_upsert` receive agent and session identity;
@@ -266,8 +320,6 @@ when recall credit was not disclosed. An omitted risk label is empty in
 `SearchHit.agent` names the row's writer. For governed definitions, inspect
 `SearchHit.governed` and `SearchResponse.term_leg`; `retrieval_risk` describes the
 other hits.
-
-The typed error methods and retry behavior below are available in `0.1.2`.
 
 ```rust
 use clickhouse_loom::Error;
@@ -433,8 +485,8 @@ and a cumulative `X-Loom-Retry-Count` starting at 0.
 A final transport failure may follow a committed write. An independent call
 generates a different idempotency key; read the result before submitting it again.
 `Client` is `Clone`, `Send` and `Sync`. Clones share the HTTP connection pool
-and rate state and can make concurrent calls. When built from this repository,
-the SDK negotiates HTTP/2 over ALPN for `https` connections and falls back to
+and rate state and can make concurrent calls. The SDK negotiates HTTP/2 over
+ALPN for `https` connections and falls back to
 HTTP/1.1. Plain `http` uses HTTP/1.1. Dropping a call future or applying an
 external timeout stops requests, retry sleeps and pacing sleeps in that future.
 There are no detached retry tasks. Cancellation does not roll back a write or
@@ -479,7 +531,7 @@ The server validates fields and authorizes every operation.
 
 ## Routes outside the op registry
 
-The SDK built from this repository provides `request` and `request_json` for
+The SDK provides `request` and `request_json` for
 routes outside the registry, such as `/v1/whoami`,
 `/v1/me/service_accounts.create` and `/v1/knowledge.upload`:
 
@@ -513,9 +565,10 @@ a route takes the org, namespace and other fields it needs from them.
 `request` returns the whole response of a status below 400 with its status and
 headers; a redirect is returned, not followed. `request_json` decodes the body
 as the requested type; an empty body decodes as an empty object and an invalid
-one is `Error::Protocol`. A status of 400 or higher is `Error::Api`. The SDK
-resends only on a 429, after the server's hint and within the client's pacing
-budget. The HTTP transport does not retry requests. A refused HTTP/2 stream
+one is `Error::Protocol`. A status of 400 or higher is `Error::Api`. On a 429,
+the SDK resends after the server's hint and within the client's pacing budget.
+On a 401, it can resend once with a changed token as described in
+[Authentication](#authentication). The HTTP transport does not retry requests. A refused HTTP/2 stream
 returns `Error::Transport`.
 
 `request_with_options` and `request_json_with_options` accept `CallOptions`
@@ -561,11 +614,10 @@ methods without `.await`.
 
 ## Blocking calls
 
-Enable the feature in the consuming application's `Cargo.toml`:
+Enable the feature in the consuming application:
 
-```toml
-[dependencies]
-clickhouse-loom = { path = "/path/to/loom/sdk/rust", features = ["blocking"] }
+```bash
+cargo add clickhouse-loom --features blocking
 ```
 
 ```rust
@@ -597,6 +649,7 @@ the call sequence, output and cleanup for each program:
 | [memory.rs](examples/memory.rs)                                   | Save → read → lexical search → delete → confirm absence                                  |
 | [operations.rs](examples/operations.rs)                           | Async memory, knowledge and context calls, per-call options, metadata and request `send` |
 | [blocking.rs](examples/blocking.rs)                               | The memory, knowledge and context flow with the blocking client                          |
+| [renew_login.rs](examples/renew_login.rs)                         | Read memory using a stored login profile and its renewal credentials                     |
 | [agent_memory.rs](examples/agent_memory.rs)                       | Travel recall and grounded answers                                                       |
 | [document_search.rs](examples/document_search.rs)                 | Document citations and off-topic abstention                                              |
 | [code_lookup.rs](examples/code_lookup.rs)                         | Selected code lookup with bounded evidence                                               |

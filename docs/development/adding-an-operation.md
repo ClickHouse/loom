@@ -118,7 +118,7 @@ The declaration lives in the group's ops module, `server/<domain>/api/ops_<group
 | `writes`                      | no       | The op changes stored state although a viewer may call it and a retry is safe (a feedback row, a seen-marker). A writer role or `audit=True` already says "writes".                                                                                                                              |
 | `maturity`                    | no       | `stable` (default) or `experimental`. See [step 5](#5-check-reach-and-maturity).                                                                                                                                                                                                                 |
 | `skip_namespace_authz`        | no       | Skip the transport's namespace check for ops that act **on** a namespace (join, leave, register) or whose target only the handler can resolve (`memory.verify` by id, `erasure.request` by scope, `erasure.list` by caller role); the handler enforces its own rules. The role check still runs. |
-| `deployment_scoped`           | no       | The op reads facts about the deployment (its build, its registry), not any namespace's data; a scoped token passes with its best per-namespace role.                                                                                                                                             |
+| `deployment_scoped`           | no       | The op reads facts about the deployment (build, registry, incidents), and at most an org-wide aggregate its handler authorizes; a namespace-scoped token passes with its best role.                                                                                                              |
 | `row_scoped`                  | no       | Addressed by an org-wide id; the handler authorizes the row's scope (`namespace_for_id` before the read, or `row_in_scope` after it) and hides a foreign row as not found.                                                                                                                       |
 | `client_timeout_s`            | no       | The attempt timeout, in seconds, the TypeScript SDK gives the op while its caller set none; 0 (default) keeps its 60 s. Set it (`PUBLISHER_WAIT_TIMEOUT_S`) when the handler can outlast that, as one that waits out publishers (`pg.wait_out`) can.                                             |
 
@@ -173,6 +173,7 @@ python scripts/codegen/sdk_rust_gen.py --fixtures          # Rust schema mapping
 python scripts/codegen/sdk_go_gen.py                       # Go wire models and grouped client methods
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
+python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck

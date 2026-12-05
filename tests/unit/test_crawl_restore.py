@@ -60,7 +60,10 @@ class _HistoryWorld:
         assert settle_writes is True
         prefix, org, namespace = name.split(":")
         assert prefix == "knowledge-source" and org == "org" and namespace == "namespace"
-        assert self.scope is None and ttl_s == 60.0 and wait_s == 5.0
+        # The process queue comes first and the lease store gets the rest of the caller's
+        # 5 s wait: never more, and more than half of it with nobody queued, a floor that
+        # leaves room for a stalled runner.
+        assert self.scope is None and ttl_s == 60.0 and 2.5 < wait_s <= 5.0
         self.scope = org, namespace
         try:
             yield True
@@ -105,6 +108,12 @@ class _HistoryWorld:
     async def query_one(self, sql: str, *, params: dict[str, Any] | None = None):
         self.queries += 1
         compact = _sql(sql)
+        if compact.startswith("SELECT 1 AS present FROM loom.knowledge_sources "):
+            marked = any(
+                "mcp" in (r["source_kind"], r["kind"]) or r["credential_mode"] == "worker"
+                for r in self.sources
+            )
+            return {"present": 1} if marked else None
         if compact.startswith("SELECT count() AS n FROM loom.worker_status "):
             assert params == {"s": 2 * settings.supervisor_lease_ttl_s}
             return {"n": 0}
@@ -272,7 +281,7 @@ class _HistoryWorld:
             assert self.scope == ("org", "namespace")
             for row in rows:
                 item = source_retirements.from_row(row)
-                assert (item.org, item.namespace, item.mirror) == ("org", "namespace", _MIRROR)
+                assert (item.org, item.namespace, item.home) == ("org", "namespace", _MIRROR)
                 assert row["state_value"] == "pending"
             self.retirements.extend(copy.deepcopy(rows))
         else:

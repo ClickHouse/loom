@@ -10,7 +10,8 @@ the derived views (written / observed / recalled / cost) read live.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+import json
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunGetInput, RunListInput
 from server.tasks.store import runs as runs_store
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 T0 = datetime(2026, 9, 11, 12, 0, 0)
 
@@ -161,6 +163,111 @@ def test_begin_with_an_existing_run_id_keeps_the_original_start(env) -> None:
     )
     assert out.run_id == "r1"
     assert fake.inserted[0][1][0]["started_at"] == T0  # preserved, not now()
+
+
+# ---- the run row key the server writes: the session's run ----
+
+SESSION_RUN = "mcp-" + "5e" * 20
+OTHER_SESSION_RUN = "mcp-" + "0f" * 20
+
+
+@pytest.fixture
+def mcp_session():
+    """The call arrives in an MCP session whose reads are labelled SESSION_RUN."""
+    from server.observability import run_context
+
+    token = run_context.set_session_run(SESSION_RUN)
+    yield
+    run_context.session_run_var.reset(token)
+
+
+def _stored_metadata(fake: _FakeCH) -> dict[str, Any]:
+    """The metadata of the last run row written."""
+    rows = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"]
+    return json.loads(rows[-1]["metadata"])
+
+
+def _begin(h: Any, **fields: Any) -> Any:
+    fields = {"org": "o", "namespace": "n", "agent": "claude", "goal": "fix CI", **fields}
+    return asyncio.run(h.handle_run_begin(RunBeginInput(**fields)))
+
+
+def test_begin_over_mcp_records_the_session_run(env, mcp_session) -> None:
+    """Over MCP a session's reads carry the session's run, not the id `run.begin`
+    answers, so the run's row names that run: it is what ties those reads to the run."""
+    fake, _, h = env
+    out = _begin(h, metadata={"pr": 7}, role="Planner")
+    assert out.run_id != SESSION_RUN
+    assert _stored_metadata(fake) == {"pr": 7, "role": "planner", "session_run": SESSION_RUN}
+
+
+def test_a_client_cannot_set_session_run(env) -> None:
+    """Only the server writes `session_run`: one sent on a begin or on a close is dropped,
+    and a close leaves the one the begin recorded."""
+    fake, _, h = env
+    _begin(h, metadata={"session_run": OTHER_SESSION_RUN, "pr": 7})
+    assert _stored_metadata(fake) == {"pr": 7}
+
+    fake.one.append(_run_row(metadata=json.dumps({"session_run": SESSION_RUN})))
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                metadata={"session_run": OTHER_SESSION_RUN, "note": "x"},
+            )
+        )
+    )
+    assert _stored_metadata(fake) == {"session_run": SESSION_RUN, "note": "x"}
+
+
+def test_a_client_in_an_mcp_session_gets_the_sessions_run_not_the_one_it_sent(
+    env, mcp_session
+) -> None:
+    fake, _, h = env
+    _begin(h, metadata={"session_run": OTHER_SESSION_RUN})
+    assert _stored_metadata(fake) == {"session_run": SESSION_RUN}
+
+
+def test_a_resent_begin_keeps_the_session_run(env) -> None:
+    """A begin re-sent outside the session (a retry over HTTP) replaces the client's
+    metadata and keeps the session run the row names."""
+    fake, _, h = env
+    fake.one.append(_run_row(metadata=json.dumps({"session_run": SESSION_RUN, "pr": 7})))
+    _begin(h, run_id="r1", metadata={"attempt": 2})
+    assert _stored_metadata(fake) == {"attempt": 2, "session_run": SESSION_RUN}
+
+
+def test_a_begin_resent_in_another_session_names_that_session(env, mcp_session) -> None:
+    fake, _, h = env
+    fake.one.append(_run_row(metadata=json.dumps({"session_run": OTHER_SESSION_RUN})))
+    _begin(h, run_id="r1")
+    assert _stored_metadata(fake) == {"session_run": SESSION_RUN}
+
+
+def test_a_resent_begin_keeps_no_session_run_of_another_form(env) -> None:
+    """A build that does not reserve the key stores what a client sends there: a value
+    that is not a session run id names no session and is not carried on."""
+    fake, _, h = env
+    fake.one.append(_run_row(metadata=json.dumps({"session_run": "r-of-another-run"})))
+    _begin(h, run_id="r1")
+    assert _stored_metadata(fake) == {}
+
+
+def test_truncated_metadata_keeps_the_session_run(env) -> None:
+    """Metadata past the limit is replaced by a marker. The marker keeps `implicit`,
+    `subject` and a `session_run` of the session-run form; one of another form goes."""
+    _, _, h = env
+    kept = {"implicit": True, "subject": "sa:t", "session_run": SESSION_RUN}
+    cut = json.loads(h._metadata_json({**kept, "notes": "x" * h._METADATA_LIMIT}))
+    assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
+    assert cut == kept
+
+    other_form = {"session_run": "r-of-another-run"}
+    cut = json.loads(h._metadata_json({**other_form, "notes": "x" * h._METADATA_LIMIT}))
+    assert set(cut) == {"_truncated", "_bytes"}
 
 
 def test_complete_unknown_run_is_not_found(env) -> None:
@@ -743,3 +850,156 @@ def test_a_cost_budget_is_kept_to_six_places() -> None:
         org="o", namespace="n", agent="a", goal="g", session_id="s1", budget_usd=6e-7
     )
     assert smallest.budget_usd == 0.000001
+
+
+# ------------------------------------------------------------ the sweep's client leg
+
+IDLE = 14_400
+NOW = datetime(2026, 9, 11, 12, 0, 42, 500000)  # the `env` fixture's clock
+BEGUN = NOW - timedelta(hours=5)
+PICKED_VERSION = 1_789_000_000_000_000_000
+
+
+def _picked(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as the sweep's candidate read answers it."""
+    return {
+        **{k: row[k] for k in ("org", "namespace", "run_id")},
+        "version": PICKED_VERSION,
+    }
+
+
+def _sweep_client_runs(env, monkeypatch, row: dict[str, Any] | None, last: datetime | None) -> Any:
+    """One pass of the client leg over a run begun five hours ago: the candidate read
+    picks it, the re-read answers `row`, and the event ledger's newest request under it
+    is `last`. Returns how many closed and each close as `_complete` received it."""
+    fake, _, h = env
+    fake.all.append([_picked(_run_row(started_at=BEGUN))])
+    fake.one += [row, {"last": last}]
+    closes: list[RunCompleteInput] = []
+    complete = h._complete
+
+    async def spy(ch: Any, input: RunCompleteInput, existing: Any, **options: Any) -> Any:
+        closes.append(input)
+        return await complete(ch, input, existing, **options)
+
+    monkeypatch.setattr(h, "_complete", spy)
+    try:
+        return asyncio.run(h.close_idle_client_runs(IDLE)), closes
+    finally:
+        monkeypatch.setattr(h, "_complete", complete)
+        fake.one.clear()
+
+
+def test_the_sweep_closes_a_client_run_no_request_named(env, monkeypatch) -> None:
+    fake, events, _ = env
+    closed, closes = _sweep_client_runs(env, monkeypatch, _run_row(started_at=BEGUN), None)
+    assert closed == 1
+    (c,) = closes
+    assert (c.status, c.outcome, c.retain) == ("completed", "none", "keep")
+    ((table, (written,)),) = fake.inserted
+    assert table == "loom.agent_runs"
+    assert (written["status"], written["completed_at"]) == ("completed", NOW)
+    assert json.loads(written["metadata"]) == {"k": 1, "closed_by": "idle"}
+    # One above the version the sweep read: a begin or complete that landed since stands.
+    assert written["version"] == PICKED_VERSION + 1
+    assert events == []  # no outcome: nothing credited
+    kind, sql, params = fake.calls[0]
+    assert kind == "all" and "ORDER BY rand()" in sql and params == {"idle": IDLE, "lim": 500}
+    # The re-read takes the row only while it is still the version the sweep picked.
+    assert fake.calls[1][2]["version"] == PICKED_VERSION
+
+
+def test_the_sweep_leaves_a_run_a_request_named_within_the_window(env, monkeypatch) -> None:
+    fake, _, _ = env
+    row = _run_row(started_at=BEGUN)
+    inside = NOW - timedelta(seconds=IDLE)
+    assert _sweep_client_runs(env, monkeypatch, row, inside) == (0, [])
+    # A row written since the pick (the re-read finds no such version) is left too.
+    assert _sweep_client_runs(env, monkeypatch, None, None) == (0, [])
+    assert fake.inserted == []
+    # One millisecond outside the window closes it.
+    closed, _ = _sweep_client_runs(env, monkeypatch, row, inside - timedelta(milliseconds=1))
+    assert closed == 1 and len(fake.inserted) == 1
+
+
+def test_an_idle_close_lasts_until_the_last_request(env, monkeypatch) -> None:
+    fake, _, _ = env
+    row = _run_row(started_at=BEGUN)
+    _sweep_client_runs(env, monkeypatch, row, BEGUN + timedelta(minutes=30))
+    assert fake.inserted[-1][1][0]["duration_ms"] == 30 * 60 * 1000
+    # The ledger is read from the run's start on, whatever the token or namespace.
+    since = [p for _, sql, p in fake.calls if "maxOrNull(ts)" in sql]
+    assert since == [{"org": "o", "rid": "r1", "since": BEGUN}]
+    # With no request left in the ledger the close lasts 1 ms: 0 is "from the start until now".
+    _sweep_client_runs(env, monkeypatch, row, None)
+    assert fake.inserted[-1][1][0]["duration_ms"] == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_sweep_never_closes_a_worker_row_or_an_implicit_run_twice() -> None:
+    """The candidate statement on the production table: of the runs begun and last
+    written before the window, it takes the client's, never a worker's row or an MCP
+    session's implicit run (the first leg's), nor one that is closed or was begun or
+    written inside the window."""
+    hours = "now64(3) - INTERVAL {} HOUR"
+    ns_ago = "toUInt64(toUnixTimestamp64Nano(now64(9) - INTERVAL {} HOUR))"
+    rows = [
+        # run_id, environment, status, started hours ago, written hours ago
+        ("idle", "", "active", 6, 6),
+        ("idle-named-mcp", "mcp", "active", 6, 6),
+        ("cur-1700000000", "worker", "active", 6, 6),
+        ("mcp-" + "0" * 40, "mcp", "active", 6, 6),
+        ("closed", "", "completed", 6, 6),
+        ("begun-lately", "", "active", 1, 1),
+        ("begun-again-lately", "", "active", 6, 1),
+    ]
+    values = ", ".join(
+        f"('o', 'n', 'a', '{run_id}', 'g', '{environment}', '{status}', "
+        f"{hours.format(started)}, {ns_ago.format(written)})"
+        for run_id, environment, status, started, written in rows
+    )
+    ch = LocalCH(
+        ddl("agent_runs"),
+        "INSERT INTO loom.agent_runs "
+        "(org, namespace, agent, run_id, goal, environment, status, started_at, version) "
+        f"VALUES {values}",
+    )
+    picked = asyncio.run(runs_store.idle_client_runs(ch, idle_seconds=IDLE, limit=10))
+    assert sorted(r["run_id"] for r in picked) == ["idle", "idle-named-mcp"]
+    assert all(r["org"] == "o" and r["namespace"] == "n" and r["version"] for r in picked)
+    assert len(asyncio.run(runs_store.idle_client_runs(ch, idle_seconds=IDLE, limit=1))) == 1
+
+
+def test_zero_turns_the_client_leg_off_and_keeps_the_implicit_one(env) -> None:
+    fake, _, h = env
+    assert asyncio.run(h.close_idle_runs(1800, 0)) == (0, 0)
+    (implicit,) = fake.calls
+    assert "JSONExtractBool(metadata, 'implicit')" in implicit[1]
+    assert implicit[2] == {"idle": 1800, "lim": 500}
+    fake.calls.clear()
+    assert asyncio.run(h.close_idle_runs(1800, IDLE)) == (0, 0)
+    assert [params["idle"] for _, _, params in fake.calls] == [1800, IDLE]
+    assert "environment != 'worker'" in fake.calls[1][1]
+
+
+def test_a_callers_complete_after_an_idle_close_drops_the_mark(env) -> None:
+    fake, _, h = env
+    fake.one.append(
+        _run_row(
+            status="completed",
+            completed_at=T0,
+            duration_ms=1,
+            metadata='{"k": 1, "closed_by": "idle"}',
+        )
+    )
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o", namespace="n", run_id="r1", status="failed", metadata={"pr": 7}
+            )
+        )
+    )
+    assert out.status == "failed"
+    written = fake.inserted[-1][1][0]
+    assert written["status"] == "failed" and "version" not in written  # the clock's version
+    assert json.loads(written["metadata"]) == {"k": 1, "pr": 7}

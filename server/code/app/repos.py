@@ -16,7 +16,9 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.remote import PUBLIC_HOST, repo_key, stated_repo_key
 from server.code.domain.index.state import STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
+from server.core.errors import IdentityIncompleteError
 from server.core.grant_sql import LIVE_GRANT
+from server.observability import degradations
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
@@ -41,11 +43,14 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
     `repos` candidates resolve to the first one the caller
     reads, else to the upstream of a candidate fork the request names on the public
     code host (`_resolve_candidates`)."""
+    from server.code.domain.index.repos import derived_once
+
     require_code_intel()
     slugs = _candidate_slugs(input)
-    out = await _code_repo_rows(input, set(slugs) if slugs else None)
-    if slugs and input.repos:
-        out = await _resolve_candidates(input, slugs, out)
+    with derived_once():  # the gate and the classification are asked of every entry
+        out = await _code_repo_rows(input, set(slugs) if slugs else None)
+        if slugs and input.repos:
+            out = await _resolve_candidates(input, slugs, out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
     # tier_health always: a caller asking for it by name would get a 422 from a replica
     # of the build before it during a rolling upgrade
@@ -121,7 +126,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
-    from server.code.domain.index.repos import configured_repos, docs_namespaces
+    from server.code.domain.index.repos import configured_repos, repo_members
 
     await refresh_db_repos()
     auth = current_auth()
@@ -171,7 +176,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         ),
         return_exceptions=True,
     )
-    docs_ns = docs_namespaces()  # every entry, not only the listed ones
+    every = list(configured_repos())  # every entry, not only the listed ones
     bound = await _bound_trackers()
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
@@ -184,6 +189,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         if readable:
             st = await _repo_status_cached(cfg)
             stage = st.state.get(STAGE_KEY) or {}
+            members = repo_members(cfg.org, cfg.repo, every)
+            trunk_ns = members[0].namespace if members else ""
             out.append(
                 CodeRepoSummary(
                     org=st.org,
@@ -215,8 +222,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     embedding_coverage=st.embedding_coverage,
                     searchable=is_searchable(st.embedding_coverage),
                     has_maintainer=has_maintainer,
-                    docs_namespace=docs_ns.get((cfg.org, cfg.repo), ""),
-                    primary_namespace=docs_ns.get((cfg.org, cfg.repo), ""),
+                    docs_namespace=trunk_ns,
+                    primary_namespace=trunk_ns,
                     # The links as they are, said only to the maintainer
                     bound_trackers=(
                         bound(cfg.org, cfg.namespace) if roles.get(key, "") == "admin" else None
@@ -306,7 +313,11 @@ async def _listing_gate(
             **_known_grant_kw(roles, key, grants_read=grants_read),
         )
         return True
-    except Exception:  # noqa: BLE001 — PermissionError / IdentityIncomplete
+    except Exception as exc:  # noqa: BLE001 — PermissionError / IdentityIncomplete
+        if not isinstance(exc, (PermissionError, IdentityIncompleteError)):
+            # a refusal is the answer; a check that could not run (a failed grant or
+            # SCIM read) lists the entry request-only without knowing
+            degradations.partial("identity", "listing_gate_unchecked", exc)
         # A principal of the same org sees every
         # repository it may ask to join — open (one click) or
         # approval (a maintainer decides) — as a request-only entry:
@@ -417,7 +428,8 @@ async def _repo_directory_state(auth: Any) -> tuple[_Keyed, _Keyed, _Keyed, _Key
         # gate the listing read them, so a failed read must leave it None and
         # the gate reads each grant for itself.
         maintained = maintained_now
-    except Exception:  # noqa: BLE001 — directory state is an affordance, not a gate
+    except Exception as err:  # noqa: BLE001 — directory state is an affordance, not a gate
+        degradations.partial("identity", "directory_state_unread", err)
         return policies, standing, roles, maintained
     return policies, standing, roles, maintained
 

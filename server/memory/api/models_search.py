@@ -27,6 +27,7 @@ from server.operations.base import MCP_HIDDEN
 
 
 SEARCH_TOP_K_MAX = 500  # not a setting: the wire bound of memory.search's top_k
+SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_tokens
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
@@ -144,8 +145,8 @@ class MemorySearchInput(BaseModel):
     # "why did it change" can be answered from the chain. `retrieval_work`
     # counts `superseded_served` when any were.
     include_superseded: bool = False
-    # `status='proposed'` rows (facts written for trial,
-    # accepted or rejected on graded run outcomes) are served only here, when
+    # `status='proposed'` rows (facts on trial; a human
+    # administrator accepts one, no policy does) are served only here, when
     # asked. A run that opts in and relies on one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
@@ -315,7 +316,11 @@ class MemorySearchInput(BaseModel):
     #   "none"    — keys, types and scores only.
     #   "unit"    — the STORED VALUE, whole, filled in the order served until
     #               body_budget_tokens is spent; the rest keep the clip and
-    #               carry `next` (a memory.get call) with body_truncated=true.
+    #               carry `next` (a memory.get call; for a shared row, this
+    #               search with a larger budget when the largest one serves it
+    #               whole, else empty, and empty under search.query) with
+    #               body_truncated=true. A record keeps the text the records
+    #               leg renders.
     #               For a consumer that must reuse an exact earlier value
     #               (a derivation, a config block, a decision with its
     #               constants): the write-time clip is 1,200 chars, enough to
@@ -331,7 +336,7 @@ class MemorySearchInput(BaseModel):
     # cites three earlier steps needs three whole traces plus the base; a
     # 12,000 cap clips the third to 1,200 chars without its result. The
     # caller sets the budget; bodies="unit" is opt-in.
-    body_budget_tokens: int = Field(default=4000, ge=200, le=32000)
+    body_budget_tokens: int = Field(default=4000, ge=200, le=SEARCH_BODY_BUDGET_MAX)
     # True serves a `kind:summary` row by its first 200 characters
     # (LOOM_MEMORY_SEARCH_EXCERPT_CHARS) under `full` and `excerpt`, with `next` naming the
     # memory.get that reads that row; a decision or constraint stays whole. Default false.
@@ -454,6 +459,9 @@ class MemorySearchInput(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
+    # the body budget cut is named no larger budget: its `next` is empty.
+    _no_larger_budget: bool = False
     # Shared cascade budget (_memory_search.SearchBudget) threaded through the
     # recursive fallback legs (iterative retry) so they share one
     # round/wall-clock bound. Private attr so it survives model_copy without
@@ -552,7 +560,11 @@ class _MemorySearchHit(BaseModel):
     _row_identity: tuple[str, str, str] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
-    # The stored version when the wire's is 0.
+    # Private: the version of the stored row the hit's text came from, where that is not
+    # the row `version` names: a tier row (whose wire version is 0), a governed
+    # definition's shared copy, a whole body read after the search. A read receipt records
+    # it before `version`. `pg_validation` checks the search document `version` names and
+    # reads this one only where the wire's is 0.
     _row_version: int = 0
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
@@ -681,8 +693,9 @@ class _MemorySearchHit(BaseModel):
     # True on a row served short: under `bodies` "unit" or "source", a value over the body
     # budget or one no read returned, content_excerpt still the clip; under
     # `short_summaries`, a summary served by its head. `next` is the one call that reads
-    # the rest, empty for a shared row other than a governed definition (whose `next` is
-    # the `memory.search` hint) or for a record, which no call reads.
+    # the rest: for a shared row over the body budget the `memory.search` hint, and empty
+    # for a shared row whose copy no read returned or that the same search at the largest
+    # budget does not serve whole, and under search.query any shared row.
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
@@ -751,12 +764,17 @@ class MemorySearchOutput(BaseModel):
     # render="reader" only: the synthesizer instructions memory.ask pairs
     # with `reader_block`; empty otherwise.
     reader_instructions: str = ""
-    # bodies="unit" accounting: whole values served / withheld for budget,
-    # and the estimated tokens those bodies added (len/4).
+    # Whole values the unit step of bodies "unit" and "source" served, where under "source"
+    # a hit counted here can then be served its passage instead.
     bodies_returned: int = 0
-    # Hits whose whole value was withheld because `body_budget_tokens` ran out.
+    # Hits the unit step of bodies "unit" and "source" marked body_truncated, past
+    # `body_budget_tokens` or with no body read and a clip as long as the write-time clip,
+    # where under "source" a hit counted here can still be served a passage whole. A shared
+    # copy that reads as high counts as no body read.
     bodies_elided: int = 0
-    # Estimated tokens (chars / 4) the whole values served under bodies="unit" added.
+    # Estimated tokens (chars / 4) added by the whole values the unit step of bodies "unit"
+    # and "source" served, where under "source" a value counted here can then be replaced
+    # by its passage.
     tokens_returned: int = 0
     # The namespaces in this search's scope: the addressed one first, then the
     # fan-out under namespace_scope=all_mine. A tiered all_mine search can stop
@@ -847,9 +865,9 @@ class MemorySearchOutput(BaseModel):
         # `page=<handle>` named a parked list that is gone.
         "page_expired",
     ] = ""
-    # Providers that fell back on this read and what the response did instead
-    # (`rerank: input_order_kept (ReadTimeout)`). A degraded answer is not the
-    # normal answer, and this field is how an agent tells them apart.
+    # What this answer fell back on or left out (a provider, a store read or a gate),
+    # each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`;
+    # left out of the response when empty.
     degraded: list[str] = []
     # Named recipe applied (if any) + a terse final scoring posture.
     recipe: str = ""

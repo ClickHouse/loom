@@ -17,6 +17,7 @@ from pydantic import (
 
 from server.code.api.models_common import _CodeIdentity, _git_sha, _trim_namespaces
 from server.code.domain import pr_reviews
+from server.code.domain.index.symbol_history import PR_WINDOW
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
@@ -577,15 +578,15 @@ class CodeSymbolHistoryInput(_CodeIdentity):
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
     function, their test presence, CI result and first release, the issues traced back
-    to them, and the open issues that name it today. `name` is a qualified symbol or a
-    `path:line`; `symbol_id` wins when given."""
+    to them, and the open issues that name it today. `name` is a qualified symbol, a
+    `path:symbol` or a `path:line`; `symbol_id` wins when given."""
 
-    # A qualified symbol name or `path:line`.
+    # A qualified symbol name, `path:symbol` or `path:line`.
     name: str = Field(default="", max_length=300)
     # An index symbol id; wins over `name`.
     symbol_id: str = Field(default="", max_length=200)
-    # At most this many PR rows (1–60).
-    limit: int = Field(default=15, ge=1, le=60)
+    # At most this many PR rows, newest first (1–120, the PRs the op reads).
+    limit: int = Field(default=15, ge=1, le=PR_WINDOW)
     # "name or symbol_id is required" is the handler's check, raised after
     # the namespace gate
 
@@ -604,8 +605,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     ambiguous: bool = False
     # With `ambiguous`: up to 20 qualified names to pick from.
     candidates: list[str] = Field(default_factory=list)
-    # newest first: {pr_number, title, author, merged_at, is_revert, is_fix,
-    #  touches_symbol true|named|false|unknown, linked_issues[{number,title,state}],
+    # newest first: {pr_number, title, author, merged_at, merge_sha (when recorded),
+    #  is_revert, is_fix, touches_symbol true|named|false|unknown,
+    #  linked_issues[{number,title,state}],
     #  comments_on_symbol, qa{has_test, ci_result, first_release, caused[], names[]}}
     prs: list[dict[str, Any]] = Field(default_factory=list)
     # inline review comments inside the symbol's span, newest first (≤5)

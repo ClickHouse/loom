@@ -178,6 +178,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
+            # polled by clients; the dashboard shows deployment health on its own pages
+            "ops.incidents",
             "run.retract_credit",
         ),
         CLIENT_CALL,
@@ -215,23 +217,25 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
         ),
-        "memory.definitions.list": (
-            "an admin's check of which shared definitions are governed, read by an agent or a "
-            "script"
-        ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
         "memory.touch": (
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
             "expiry with memory.set, which audits the change"
         ),
-        "memory.update": "the memory drawer saves an edit with memory.set",
-        "memory.update_by_id": "the memory drawer saves an edit with memory.set",
+        "memory.update": (
+            "the memory drawer saves an edit with memory.set and brings an earlier version "
+            "back with memory.update_by_id, by the id it holds"
+        ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
         "namespace.summary": (
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
+        ),
+        "namespace.worklist": (
+            "the Review queue lists the same conflicts and proposals with conflicts.list and "
+            "memory.proposals"
         ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
@@ -255,5 +259,35 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
+        "knowledge.source.worker_accounts": (
+            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+        ),
+        "knowledge.source.worker_approve": (
+            "Experimental source worker setup; the dashboard has no worker approval view yet"
+        ),
+        "knowledge.source.worker_assign": (
+            "an account host's control plane assigns a source and is the only place it is "
+            "changed; the Sources page lists the source and who manages it"
+        ),
+        "knowledge.source.worker_enroll": (
+            "Experimental source worker setup; the dashboard has no account enrollment view yet"
+        ),
+        "knowledge.source.worker_preview": (
+            "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
+        "knowledge.source.worker_profiles": (
+            "Experimental source worker setup; the dashboard has no worker approval view yet"
+        ),
+        "knowledge.source.worker_register": (
+            "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        ),
+        "knowledge.suites.get": "the dashboard has no regression suites view yet",
+        "knowledge.suites.list": "the dashboard has no regression suites view yet",
+        "knowledge.suites.publish": "the dashboard has no regression suites view yet",
+        "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
+        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
+        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
+        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
 )

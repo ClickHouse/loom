@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -22,6 +23,8 @@ from server.knowledge.app import source_push as app
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
 from server.knowledge.domain.sources import KnowledgeSource
 
+_REQUIRE_SERVED = app.sources._require_served
+
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
@@ -31,6 +34,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ),
         reg=None,
         sync={},
+        reads=[],
         writes=[],
         requests=[],
         ready=True,
@@ -70,6 +74,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.writes.append(reg)
 
     async def read_state(src: KnowledgeSource):
+        state.reads.append(src)
         return state.sync
 
     async def update_state(
@@ -195,6 +200,116 @@ async def test_active_notion_only_records_one_hint_and_preserves_full_request(
     }
     with pytest.raises(DeliveryRefused):
         await app.receive("org", "docs", "source-id", env.reg.generation, raw, {})
+
+
+async def _active(env: SimpleNamespace, provider: str) -> None:
+    """An active setup of `provider` for the env's source."""
+    env.src = dataclasses.replace(env.src, kind=provider)
+    if provider == "notion":
+        await setup_notion(env)
+        await activate(env)
+    elif provider == "linear":
+        pending = await app.handle_configure(
+            PushConfigureInput(org="org", namespace="docs", name="source")
+        )
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org",
+                namespace="docs",
+                name="source",
+                generation=pending.generation,
+                signing_secret="signing-secret",
+            )
+        )
+    else:
+        channel = {
+            "id": "channel",
+            "token": "channel-token",
+            "resource_id": "resource",
+            "expiration": time.time() + 3600,
+        }
+        env.reg = PushRegistration(
+            org="org",
+            namespace="docs",
+            name="source",
+            source_id="source-id",
+            provider="gdrive",
+            generation="generation",
+            fingerprint=app._fingerprint(env.src),
+            status="active",
+            secret_enc=app._sealed({"channels": [channel]}),
+        )
+
+
+def _proven(provider: str, kind: str) -> tuple[bytes, dict[str, str]]:
+    """A delivery of `kind` with the proof `_active` set up, as the route passes it."""
+    if provider == "linear":
+        raw = json.dumps(
+            {
+                "organizationId": "organization",
+                "webhookTimestamp": int(time.time() * 1000),
+                "type": kind,
+            }
+        ).encode()
+        proof = hmac.new(b"signing-secret", raw, hashlib.sha256).hexdigest()
+        return raw, {"linear-signature": proof}
+    if provider == "notion":
+        raw = json.dumps({"workspace_id": "workspace", "type": kind}).encode()
+        proof = hmac.new(b"verification-challenge", raw, hashlib.sha256).hexdigest()
+        return raw, {"x-notion-signature": "sha256=" + proof}
+    return b"", {
+        "x-goog-channel-id": "channel",
+        "x-goog-channel-token": "channel-token",
+        "x-goog-resource-id": "resource",
+        "x-goog-resource-state": kind,
+    }
+
+
+_IRRELEVANT = [
+    (provider, kind)
+    for provider, kinds in sorted(app.domain.IRRELEVANT_TYPES.items())
+    for kind in sorted(kinds)
+] + [("gdrive", "sync")]
+_RELEVANT = {"linear": "Document", "notion": "page.content_updated", "gdrive": "change"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "kind"), _IRRELEVANT)
+async def test_an_irrelevant_verified_delivery_reads_and_writes_nothing(
+    env: SimpleNamespace, provider: str, kind: str
+) -> None:
+    await _active(env, provider)
+    writes = len(env.writes)
+
+    async def deliver(raw: bytes, headers: dict[str, str]) -> None:
+        await app.receive("org", "docs", "source-id", env.reg.generation, raw, headers)
+
+    raw, headers = _proven(provider, kind)
+    await deliver(raw, headers)
+    assert env.reads == [] and env.requests == [] and len(env.writes) == writes
+    # The proof comes before relevance: the same delivery without it is refused.
+    with pytest.raises(DeliveryRefused):
+        await deliver(raw, {})
+    assert env.reads == [] and env.requests == [] and len(env.writes) == writes
+    # The same setup records a request for a type that is not denied.
+    await deliver(*_proven(provider, _RELEVANT[provider]))
+    assert len(env.reads) == 1 and len(env.requests) == 1 and len(env.writes) == writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "kind"), _IRRELEVANT)
+async def test_an_irrelevant_verified_delivery_to_a_worker_source_is_refused(
+    env: SimpleNamespace, provider: str, kind: str
+) -> None:
+    await _active(env, provider)
+    # A worker owns the source now: the callback refuses before the proof, so a denied
+    # type is not answered 200 for a worker source.
+    env.src = dataclasses.replace(env.src, credential_mode="worker")
+    writes = len(env.writes)
+    raw, headers = _proven(provider, kind)
+    with pytest.raises(DeliveryRefused, match="^push setup no longer current$"):
+        await app.receive("org", "docs", "source-id", env.reg.generation, raw, headers)
+    assert env.reads == [] and env.requests == [] and len(env.writes) == writes
 
 
 @pytest.mark.asyncio
@@ -608,3 +723,82 @@ async def test_registry_maintenance_cursor_follows_the_namespace_key(scan: str) 
             return []
 
     assert await getattr(source_push, scan)(after, ch=Ch()) == []
+
+
+@pytest.mark.asyncio
+async def test_confirm_refuses_a_source_a_worker_took_before_the_lease(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    reads: list[KnowledgeSource] = []
+
+    async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
+        # A worker takes the row right after the unleased read; every later read sees it.
+        reads.append(env.src)
+        env.src = dataclasses.replace(env.src, credential_mode="worker")
+        return reads[-1]
+
+    monkeypatch.setattr(app.sources, "_source_or_404", changing)
+    with pytest.raises(app.ValidationError) as refused:
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        )
+    assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED" and len(reads) == 2
+
+
+@pytest.mark.asyncio
+async def test_push_setup_refuses_a_worker_source_for_good(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    env.src = dataclasses.replace(env.src, credential_mode="worker")
+    # The real served check, which also refuses a worker row but as a retryable code.
+    monkeypatch.setattr(app.sources, "_require_served", _REQUIRE_SERVED)
+    for call in (
+        lambda: app.handle_configure(
+            PushConfigureInput(org="org", namespace="docs", name="source")
+        ),
+        lambda: app.handle_status(PushStatusInput(org="org", namespace="docs", name="source")),
+        lambda: app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        ),
+    ):
+        with pytest.raises(app.ValidationError) as refused:
+            await call()
+        assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    # Webhook delivery and Drive renewal read the source through `_fresh`, whose refusal
+    # names nothing: the public callback answers it with a bare 403.
+    with pytest.raises(DeliveryRefused, match="^push setup no longer current$"):
+        await app._fresh(env.reg)
+
+
+@pytest.mark.asyncio
+async def test_confirm_refuses_a_source_added_again_before_the_lease(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await setup_notion(env)
+    await capture(env)
+    reads: list[KnowledgeSource] = []
+
+    async def changing(org: str, namespace: str, name: str) -> KnowledgeSource:
+        # Removed and added again under the same name right after the unleased read.
+        reads.append(env.src)
+        env.src = dataclasses.replace(env.src, source_id=str(uuid.uuid4()))
+        return reads[-1]
+
+    monkeypatch.setattr(app.sources, "_source_or_404", changing)
+    writes = len(env.writes)
+    with pytest.raises(app.SourceReplacedError):
+        await app.handle_confirm(
+            PushConfirmInput(
+                org="org", namespace="docs", name="source", generation=env.reg.generation
+            )
+        )
+    # Nothing was confirmed: the pending setup stays as it was.
+    assert len(reads) == 2 and len(env.writes) == writes and env.reg.status == "pending"

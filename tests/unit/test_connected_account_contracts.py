@@ -30,6 +30,21 @@ from tests.unit.test_connected_account_callbacks import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_worker_source_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the Postgres worker rows; the erasure of the worker rows in the
+    source registry is covered in test_connected_account_cleanup."""
+
+    async def owners(*args: object, **kwargs: object) -> list[tuple[str, str]]:
+        return []
+
+    async def no_rows(*args: object, **kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(accounts.source_store, "worker_history_owners", owners)
+    monkeypatch.setattr(accounts, "_erase_worker_sources", no_rows)
+
+
 class _Rows:
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
@@ -214,7 +229,9 @@ async def test_a_failed_worker_erasure_still_stops_and_revokes_every_account(
     monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
     with pytest.raises(RuntimeError, match="postgres unavailable"):
         await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
-    assert done == ["stopped", "erased", "revoked"]
+    # Every account is stopped and revoked first, and the native erasure still runs after
+    # the worker rows' failure, which is the error raised.
+    assert done == ["stopped", "revoked", "erased"]
 
 
 @pytest.mark.parametrize(
@@ -519,3 +536,66 @@ async def test_a_hanging_owner_erasure_ends_in_its_window(
     async with asyncio.timeout(2):
         with pytest.raises(TimeoutError):
             await accounts.stop_subjects(["owner"], revoke=False, erase_owner=True)
+
+
+async def test_a_failed_worker_row_erasure_is_answered_over_a_native_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A retryable worker-row failure must not turn into the native erasure's refusal.
+    ran: list[str] = []
+
+    async def owned(subjects: list[str], *, org: str | None = None) -> list[ConnectedAccount]:
+        return []
+
+    async def failing(*args: object) -> None:
+        raise RuntimeError("postgres unavailable")
+
+    async def held(*args: object) -> None:
+        ran.append("native")
+        raise ValidationError("the account changed")
+
+    monkeypatch.setattr(store, "owned", owned)
+    monkeypatch.setattr(accounts, "_erase_worker_owners", failing)
+    monkeypatch.setattr(accounts, "_erase_stopped_owners", held)
+    with pytest.raises(RuntimeError, match="postgres unavailable"):
+        await accounts.stop_subjects(["person"], revoke=False, erase_owner=True)
+    assert ran == ["native"]
+
+
+async def test_an_owners_postgres_worker_rows_go_before_its_worker_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_enrollment as worker_accounts
+
+    order: list[tuple[str, str]] = []
+
+    async def nothing(*args: object, **kwargs: object) -> list:
+        return []
+
+    async def owners(subjects: list[str], *, org: str | None = None) -> list[tuple[str, str]]:
+        return [("team", "person")]
+
+    async def verified_spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    async def outright(spellings: list[str], **kwargs: object) -> dict[str, int | None]:
+        return dict.fromkeys(spellings)
+
+    async def erase_subject(org: str, subject: str, *, before: int | None = None) -> int:
+        order.append(("postgres", subject))
+        return 1
+
+    async def erase_sources(org: str, owner: str, before: int | None) -> None:
+        order.append(("registry", owner))
+
+    monkeypatch.setattr(store, "owned", nothing)
+    monkeypatch.setattr(store, "owner_identities", nothing)
+    monkeypatch.setattr(worker_accounts, "owners", owners)
+    monkeypatch.setattr(worker_accounts, "owner_identities", nothing)
+    monkeypatch.setattr(accounts.aliases, "verified_spellings", verified_spellings)
+    monkeypatch.setattr(accounts.revocation, "cutoffs", outright)
+    monkeypatch.setattr(worker_accounts, "erase_subject", erase_subject)
+    monkeypatch.setattr(accounts, "_erase_worker_sources", erase_sources)
+    monkeypatch.setattr(accounts.pg, "enabled", lambda: True)
+    await accounts.stop_subjects(["person"], erase_owner=True, respect_cutoff=True)
+    assert order == [("postgres", "person"), ("registry", "person")]

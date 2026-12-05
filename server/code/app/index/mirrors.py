@@ -48,6 +48,7 @@ from server.code.store import index as code_store
 from server.core import readiness
 from server.core.background import detached_task
 from server.core.ch import set_query_tag
+from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
@@ -117,14 +118,17 @@ async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, s
     ('', what the read answers instead): `NO_ENTRY_MIRROR` when the namespace has no entry
     (`cfg` None). A missing mirror's clone starts here; with `op` the read waits for it up
     to `code_mirror_clone_wait_s` or what is left of the op's budget. A present mirror that
-    lacks `head` serves as it is and fetches its branch in the background."""
+    lacks `head` serves as it is and fetches its branch in the background; while the last
+    such fetch failed, the read names it (`git_mirror: fetch_failed`)."""
     if cfg is None:
         return "", NO_ENTRY_MIRROR
     if not history_enabled():
         return "", NO_GIT_HISTORY
     if await asyncio.to_thread(_present, cfg):
-        if head:
-            await holds(cfg, head)
+        if head and not await holds(cfg, head):
+            state, reason = job_state(cfg.git_dir, "fetch")
+            if state == "failed":
+                degradations.partial("git_mirror", "fetch_failed", reason)
         return cfg.git_dir, ""
     if why := _absent_reason(cfg):
         return "", f"no_git_mirror: {cfg.label} {why}"
@@ -133,6 +137,7 @@ async def history_dir(cfg: Any, *, op: str = "", head: str = "") -> tuple[str, s
         return cfg.git_dir, ""
     state, reason = job_state(cfg.git_dir)
     if state == "failed":
+        degradations.partial("git_mirror", "clone_failed", reason)
         return "", f"no_git_mirror: {cfg.label}: clone failed ({reason}); retried each minute"
     return "", f"no_git_mirror: cloning {cfg.label}"
 
@@ -270,23 +275,24 @@ async def host_round() -> None:
     """One round of the host loop: clone what was added (within the concurrency),
     fetch and gc each present mirror whose turn it is, then sweep."""
     room = max(1, int(settings.code_mirror_warmup_concurrency))
-    for cfg in await _clone_candidates():
-        if room <= 0:
-            break
-        room -= 1
-        await mirror_job("clone", clone_and_pin, cfg, 0)
-    for git_dir, cfgs in _groups(repos.configured_repos()).items():
-        if not await asyncio.to_thread(os.path.isdir, git_dir):
-            continue
-        for cfg in cfgs:
-            await restrict_if_restricted(cfg)
-        async with _host_lock(fetch_lock_path(git_dir)) as held:
-            if held:
-                await _fetch_round(git_dir, cfgs)
-        async with _host_lock(f"{git_dir}.gc-lock") as held:
-            if held:
-                await gc_if_due(git_dir)
-    await sweep()
+    with repos.derived_once():  # each entry is asked whether it is restricted
+        for cfg in await _clone_candidates():
+            if room <= 0:
+                break
+            room -= 1
+            await mirror_job("clone", clone_and_pin, cfg, 0)
+        for git_dir, cfgs in _groups(repos.configured_repos()).items():
+            if not await asyncio.to_thread(os.path.isdir, git_dir):
+                continue
+            for cfg in cfgs:
+                await restrict_if_restricted(cfg)
+            async with _host_lock(fetch_lock_path(git_dir)) as held:
+                if held:
+                    await _fetch_round(git_dir, cfgs)
+            async with _host_lock(f"{git_dir}.gc-lock") as held:
+                if held:
+                    await gc_if_due(git_dir)
+    await sweep()  # derives the entries itself: it reads the errors of that derivation
 
 
 @contextlib.asynccontextmanager

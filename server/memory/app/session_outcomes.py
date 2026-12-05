@@ -5,8 +5,12 @@ Two passes, both offline, both default-off, both bounded per pass:
   1. LABEL. Every recent session summary that carries no outcome yet is read
      by a cheap model and labelled positive / negative / unclear with a
      confidence and a one-line reason, into `loom.session_outcomes_by_user`
-     (source="judged"). A client that closes a run with an outcome writes
-     the same row itself (source="client") and wins under FINAL.
+     (source="judged_v2"). The model also reads the goal and final response of
+     the session's run; a session whose run is still active waits for it and
+     takes no slot of the pass. A client that closes a run with an outcome
+     writes the same row itself (source="client") and wins under FINAL. Labels
+     the judge wrote before its prompt changed keep source="judged"; they are
+     kept for the record but never seed a reflection (see SEEDING_SOURCES).
 
   2. CONTRAST. Every confidently negative session that has no reflection yet
      is paired with its nearest confidently positive neighbour in the same
@@ -31,28 +35,43 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core.naming import named, names_session
 from server.llm import customer
 from server.llm.identity import reads_writer
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.domain.sensitivity import value_reads_high
+from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store.reads import session_writers
-from server.memory.store.session_outcomes import insert_outcomes
+from server.memory.store.session_outcomes import RunIdentity, insert_outcomes, session_runs
 from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
 OUTCOMES = ("unclear", "positive", "negative")
+# Stamped on a label the current judge prompt wrote. A label the earlier prompt
+# wrote (source "judged") may call a required stop a negative, so it never seeds.
+JUDGED_SOURCE = "judged_v2"
+SEEDING_SOURCES = ("client", JUDGED_SOURCE)
 REFLECTION_KEY_PREFIX = "reflection:contrast:"
 
 _JUDGE_SYSTEM = """You read a short digest of one agent session and decide how it ended.
 Answer with JSON only:
 {"outcome": "positive" | "negative" | "unclear", "confidence": 0.0-1.0, "reason": "<one sentence>"}
-positive = the session accomplished what it set out to do;
-negative = it failed, gave up, or left the goal unmet;
-unclear = the digest does not say.
+positive = the session accomplished what it set out to do (a session whose only task was to
+  deliver a report, or that finished its work and then stopped at a required stop, is
+  unclear, not positive);
+negative = the session's own work failed: it failed at what it was asked, gave up, or left the goal
+  unmet for a reason within its own work;
+unclear = the digest does not say, or the session stopped where it had to (a user restriction, a
+  missing permission, a policy or a required approval), or it delivered the report it was asked for.
+  Such a stop is not a failure.
 Judge only from the digest. Do not reward effort; reward the goal being met."""
 
-_JUDGE_USER = """## Session digest
+# Added when the session's run recorded a goal or a final response.
+_JUDGE_RUN_NOTE = """
+The session's goal and final response count as part of the digest. Read them first:
+the goal says what the session set out to do and the final response says how it ended."""
+
+_JUDGE_USER = """{run}## Session digest
 {summary}
 
 ## Key facts recorded
@@ -95,12 +114,16 @@ class DistillConfig:
     min_confidence: float = 0.7
     min_pair_similarity: float = 0.55
     model: str = ""
+    active_run_wait_hours: int = 24
+    max_pages_per_pass: int = 5
 
 
 @dataclass
 class DistillResult:
     sessions_scanned: int = 0
     labelled: int = 0
+    # Sessions left for a later pass because their run is still active.
+    deferred: int = 0
     by_outcome: dict[str, int] = field(default_factory=dict)
     contrast_candidates: int = 0
     reflections_written: int = 0
@@ -111,7 +134,19 @@ class DistillResult:
 # --------------------------------------------------------------- prompts / parse
 
 
-def judge_prompt(summary: str, key_facts: list[str]) -> tuple[str, str]:
+def _run_section(title: str, text: Any, limit: int) -> str:
+    """One run text as a prompt section, empty when there is none or it reads as high.
+    Read whole: a credential the cut would split no longer reads as one."""
+    t = str(text or "").strip()
+    return f"## {title}\n{t[:limit].rstrip()}\n\n" if t and not reads_high(t) else ""
+
+
+def judge_prompt(
+    summary: str, key_facts: list[str], goal: str = "", final_response: str = ""
+) -> tuple[str, str]:
+    run = _run_section("Session goal", goal, 1000) + _run_section(
+        "Final response", final_response, 2000
+    )
     facts = (
         # A digest an earlier build wrote may still hold a high shape among its key facts.
         "\n".join(
@@ -121,8 +156,8 @@ def judge_prompt(summary: str, key_facts: list[str]) -> tuple[str, str]:
         )
         or "- (none)"
     )
-    return _JUDGE_SYSTEM, _JUDGE_USER.format(
-        summary=str(summary or "").strip()[:4000], facts=facts[:2000]
+    return _JUDGE_SYSTEM + (_JUDGE_RUN_NOTE if run else ""), _JUDGE_USER.format(
+        run=run, summary=str(summary or "").strip()[:4000], facts=facts[:2000]
     )
 
 
@@ -210,8 +245,8 @@ def build_outcome_row(
 ) -> dict[str, Any]:
     if outcome not in OUTCOMES:
         raise ValueError(f"outcome must be one of {OUTCOMES}, got {outcome!r}")
-    if source not in ("client", "judged"):
-        raise ValueError(f"source must be client|judged, got {source!r}")
+    if source not in ("client", "judged", JUDGED_SOURCE):
+        raise ValueError(f"source must be client|{JUDGED_SOURCE}|judged, got {source!r}")
     ts = (now or datetime.now(UTC)).replace(tzinfo=None, microsecond=0)
     return {
         "org": org,
@@ -238,8 +273,9 @@ async def record_outcome(ch: Any, **fields: Any) -> None:
 
 _UNLABELLED_SQL = """
     SELECT s.org AS org, s.namespace AS namespace, s.agent AS agent,
-           s.user_id AS user_id, s.session_id AS session_id,
-           s.summary_text AS summary_text, s.key_facts AS key_facts, s.derived_from AS derived_from
+           s.user_id AS user_id, s.session_id AS session_id, s.run_id AS run_id,
+           s.summary_text AS summary_text, s.key_facts AS key_facts, s.derived_from AS derived_from,
+           s.created_at AS created_at, s.embedding_model AS embedding_model
     FROM loom.session_summaries AS s FINAL
     LEFT ANTI JOIN (
         SELECT org, namespace, agent, user_id, session_id FROM loom.session_outcomes_by_user FINAL
@@ -249,9 +285,21 @@ _UNLABELLED_SQL = """
       AND s.created_at > now() - INTERVAL {days:UInt16} DAY
       AND length(s.summary_text) > 0
       AND NOT has({off:Array(String)}, s.org)
-    ORDER BY s.created_at DESC
-    LIMIT {lim:UInt32}
 """
+
+# Pages run newest first; a later page starts after the last row of the one before.
+_PAGE_COLUMNS = {
+    "created_at": "DateTime",
+    "org": "String",
+    "namespace": "String",
+    "agent": "String",
+    "user_id": "String",
+    "session_id": "String",
+    "embedding_model": "String",
+}
+_PAGE_KEY = "(" + ", ".join(f"s.{c}" for c in _PAGE_COLUMNS) + ")"
+_AFTER_SQL = f"      AND {_PAGE_KEY} < {{after:Tuple({', '.join(_PAGE_COLUMNS.values())})}}\n"
+_PAGE_SQL = f"    ORDER BY {_PAGE_KEY} DESC\n    LIMIT {{lim:UInt32}}\n"
 
 
 def _session_key(r: Any) -> tuple[str, str, str, str, str]:
@@ -266,27 +314,70 @@ async def _writers(ch: Any, rows: list[Any]) -> dict[tuple[str, str, str, str, s
     return await session_writers([_session_key(r) for r in rows], ch=ch)
 
 
-async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
-    rows = await ch.query_all(
-        _UNLABELLED_SQL,
-        params={
-            "days": int(cfg.lookback_days),
-            "lim": int(cfg.max_judged_per_pass),
-            # an org whose model calls are switched off waits, and takes no slot
-            "off": sorted(await customer.switched_off_orgs()),
-        },
-    )
+def _run_identity(r: Any) -> RunIdentity:
+    """The summary's identity and the run it records, "-" when it records none."""
+    return (*_session_key(r), named(str(r.get("run_id") or "")) or "-")
+
+
+async def _sessions_to_judge(
+    ch: Any, cfg: DistillConfig, result: DistillResult
+) -> tuple[list[Any], dict[RunIdentity, dict[str, Any]]]:
+    """The newest unlabelled sessions, at most `max_judged_per_pass`, and their runs. A session
+    waiting on its run takes no slot: the pass reads on, `max_pages_per_pass` pages at most."""
     from server.memory.store.summary_sources import verified_summary_batch
 
-    rows = await verified_summary_batch(ch, rows)
-    result.sessions_scanned = len(rows)
+    lim = int(cfg.max_judged_per_pass)
+    params: dict[str, Any] = {
+        "days": int(cfg.lookback_days),
+        "lim": lim,
+        # an org whose model calls are switched off waits, and takes no slot
+        "off": sorted(await customer.switched_off_orgs()),
+    }
+    picked: list[Any] = []
+    runs: dict[RunIdentity, dict[str, Any]] = {}
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for _ in range(int(cfg.max_pages_per_pass)):
+        cursor = _AFTER_SQL if "after" in params else ""
+        page = await ch.query_all(_UNLABELLED_SQL + cursor + _PAGE_SQL, params=params)
+        fresh: list[Any] = []
+        for r in await verified_summary_batch(ch, page):
+            # A session holds a summary per embedding model and takes one label for all of them.
+            if _session_key(r) not in seen:
+                seen.add(_session_key(r))
+                fresh.append(r)
+        runs |= await session_runs(
+            [_run_identity(r) for r in fresh if names_session(str(r.get("session_id") or ""))],
+            wait_hours=cfg.active_run_wait_hours,
+            ch=ch,
+        )
+        for r in fresh:
+            if len(picked) >= lim:
+                break
+            result.sessions_scanned += 1
+            if runs.get(_run_identity(r), {}).get("pending"):
+                # No label yet: one written now would hide the run's ending from every later pass.
+                result.deferred += 1
+            else:
+                picked.append(r)
+        if len(picked) >= lim or len(page) < lim:
+            break
+        params["after"] = tuple(page[-1][c] for c in _PAGE_COLUMNS)
+    return picked, runs
+
+
+async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
+    rows, runs = await _sessions_to_judge(ch, cfg, result)
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
     out_rows: list[dict[str, Any]] = []
     for r in rows:
+        run = runs.get(_run_identity(r), {})
         try:
             system, user = judge_prompt(
-                str(r.get("summary_text") or ""), list(r.get("key_facts") or [])
+                str(r.get("summary_text") or ""),
+                list(r.get("key_facts") or []),
+                str(run.get("goal") or ""),
+                str(run.get("final_response") or ""),
             )
             with (
                 llm_stage("session_judge"),
@@ -316,10 +407,11 @@ async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillR
                 agent=str(r.get("agent") or "-"),
                 user_id=str(r.get("user_id") or "-"),
                 session_id=str(r["session_id"]),
+                run_id=str(run.get("run_id") or "-"),
                 outcome=outcome,
                 confidence=confidence,
                 reason=reason,
-                source="judged",
+                source=JUDGED_SOURCE,
             )
         )
         result.by_outcome[outcome] = result.by_outcome.get(outcome, 0) + 1
@@ -353,6 +445,7 @@ _NEGATIVE_SQL = """
     ) AS r ON r.org = o.org AND r.namespace = o.namespace AND r.agent = s.agent
           AND r.user_id = s.user_id AND r.session_id = o.session_id
     WHERE o.outcome = 'negative' AND o.confidence >= {minc:Float32}
+      AND has({seed:Array(String)}, o.source)
       AND o.judged_at > now() - INTERVAL {days:UInt16} DAY
       AND NOT has({off:Array(String)}, o.org)
     ORDER BY o.judged_at DESC
@@ -368,6 +461,7 @@ _NEAREST_POSITIVE_SQL = """
     INNER JOIN (
         SELECT org, namespace, agent, user_id, session_id FROM loom.session_outcomes_by_user FINAL
         WHERE outcome = 'positive' AND confidence >= {minc:Float32}
+          AND has({seed:Array(String)}, source)
     ) AS o ON o.org = s.org AND o.namespace = s.namespace AND o.agent = s.agent
           AND o.user_id = s.user_id AND o.session_id = s.session_id
     WHERE s.org = {org:String} AND s.namespace = {ns:String}
@@ -445,6 +539,7 @@ async def distil_contrasts(
             "plen": len(REFLECTION_KEY_PREFIX),
             "prefix": REFLECTION_KEY_PREFIX,
             "minc": float(cfg.min_confidence),
+            "seed": list(SEEDING_SOURCES),
             "days": int(cfg.lookback_days),
             "lim": int(cfg.max_contrasts_per_pass),
             "off": sorted(await customer.switched_off_orgs()),
@@ -488,6 +583,7 @@ async def _contrast_pair(ch: Any, llm: Any, cfg: DistillConfig, neg: Any, writer
         params={
             "q": vec,
             "minc": float(cfg.min_confidence),
+            "seed": list(SEEDING_SOURCES),
             "org": str(neg["org"]),
             "ns": str(neg["namespace"]),
             "model": str(neg.get("embedding_model") or ""),

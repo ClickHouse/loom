@@ -13,14 +13,16 @@ Loom integration, refresh and publication are separate from this package.
 ## Running the companion
 
 Run `loom-source-worker`, or build the image from the repository root with
-`docker build -f source_worker/Dockerfile .`.
-The worker serves a private Unix socket. Put a TLS proxy in front of that socket
-and limit it to the authorized Loom service. Disable proxy access, header, body
-and trace logging and response caching. Forward only `POST /v1/live` and
-`POST /v1/check-access`. Neither route accepts a query string or request body.
-The worker verifies an issuer-pinned, short-lived Ed25519 grant in the
-authorization header, scoped to the worker, operation, requester, connection,
-tenant and selected resource. Do not forward this grant to an upstream server.
+`docker build -f source_worker/Dockerfile .`. The worker serves a private Unix
+socket. Put a TLS proxy in front of that socket and limit it to the authorized
+Loom service. Disable proxy access, header, body and trace logging and response
+caching. Forward only `POST /v1/live`, `POST /v1/check-access` and, with
+enrollment on, `POST /v1/enroll`. Neither read route accepts a query string or
+request body; the enrollment route accepts no query string and only the body
+`{}` as `application/json`. The worker verifies an issuer-pinned, short-lived
+Ed25519 grant in the authorization header, scoped to the worker, operation,
+requester, connection, tenant and selected resource. Do not forward this grant
+to an upstream server.
 
 Mount these files and directories in the worker:
 
@@ -31,6 +33,9 @@ Mount these files and directories in the worker:
   only when `vault.custom_ca` is `true`; otherwise the bundled public CA set
   applies.
 - `/run/loom-source-worker/credentials/vault-token`: credential service token.
+- `/run/loom-source-worker/credentials/enrollment-key.pem`: the Ed25519 private
+  key, in unencrypted PKCS #8 PEM, that signs enrollment statements, read only
+  when `enrollment` is `true`.
 - `/run/loom-source-worker/socket`: directory mounted by the worker and proxy.
 
 Run the proxy and worker under the same numeric UID, `10001` in the image. The
@@ -38,17 +43,17 @@ worker requires an owned `0700` directory and creates the socket with mode
 `0600`. Share only the socket directory with the proxy. Keep the credential
 mount out of the proxy and Loom containers. The Vault token file must be a
 regular file owned by root or the worker UID, with mode `0400` or `0440` and
-readable by the worker. Give that token read access only to its dedicated KV v2
-connection prefix. Store each record under the worker UUID and opaque connection
-UUID; the record binds the owner, organization, profile and generation to that
-connection. The generation must match the current secret version. Rotate or
-revoke at the credential backend; do not copy the credential into a Loom
-registration or task. Limit egress to the approved credential, DNS and upstream
-endpoints. The worker reads the connection record from the credential backend
-when a read starts, rechecks it before each upstream HTTP request (and again
-after the first one resolves the endpoint name), around each MCP operation and
-after a read that did not time out, so size the backend's rate limits by upstream
-requests per read rather than by reads.
+readable by the worker, and so must the enrollment key. Give that token read
+access only to its dedicated KV v2 connection prefix. Store each record under
+the worker UUID and opaque connection UUID; the record binds the owner,
+organization, profile and generation to that connection. The generation must
+match the current secret version. Rotate or revoke at the credential backend; do
+not copy the credential into a Loom registration or task. Limit egress to the
+approved credential, DNS and upstream endpoints. The worker reads the connection
+record from the credential backend when a read starts, rechecks it before each
+upstream HTTP request (and again after the first one resolves the endpoint
+name), around each MCP operation and after a read that did not time out, so size
+the backend's rate limits by upstream requests per read rather than by reads.
 
 The required configuration fields are `transport` (`tls_proxy_unix`),
 `worker_id`, `issuer`, `vault`, `read_limits` and `profiles`. A profile names
@@ -60,13 +65,27 @@ identity. Keep the signer and worker profile digest in agreement. Any account,
 profile, selection or authority change requires a current grant. An access check
 returns a content digest and fetch time without the body.
 
+`enrollment` (default `false`) serves `POST /v1/enroll`. Generate the enrollment
+key for this worker alone: startup refuses one whose public key is the grant
+verifier. Give Loom only its public half, as the worker's enrollment verifier.
+
 `read_limits` sets `concurrent` (1 to 256 reads), `concurrent_per_org` (1 to
 `concurrent`), `timeout_seconds` (at most 30) and `content_bytes` (1 to
 4,000,000). A document's text is capped by the smaller of `content_bytes` and
 the profile's `max_content_bytes`, and each text string in a reply by
 `data_policy.max_string_bytes` (at most 1,000,000); a larger one, or an empty
 document, returns `unsupported`. Text over 1,000,000 bytes therefore arrives
-only as a `resources/read` reply split into several parts.
+only as a `resources/read` reply split into several parts. Loom's selection
+proof for setting up a worker source runs two access checks at once, so a worker
+that serves setup needs `concurrent` and `concurrent_per_org` of at least 2, and
+more to leave room for the org's live reads; below that, every proof of two or
+more resources answers `overloaded`. Loom's sync of stored copies sends at once
+up to the product of `knowledge_source_worker_turn_concurrency` and
+`knowledge_source_worker_copy_concurrency` requests (default 1). Before raising
+either setting, give each worker that serves copies a `concurrent_per_org` of at
+least that product plus room for the org's live reads and setup, and twice the
+product where a manual `loom knowledge sync` runs beside Loom's background sync;
+below that, live reads and sync turns answer `overloaded`.
 
 Read slots stay occupied until the worker sends the response, the deadline
 expires, or the request disconnects. Startup rejects configurations where
@@ -314,6 +333,26 @@ The worker accepts a grant whose issue time is up to 2 seconds ahead of its own
 clock and refuses one at its expiry with no leeway, so keep the issuer and
 worker clocks synchronized.
 
+## Enrollment
+
+Enrollment lets Loom link an account to a record the operator wrote, without the
+credential leaving the worker. Loom sends `POST /v1/enroll` with the body `{}`
+as `application/json` and a grant signed by the same issuer key as read grants.
+Its claims are `iss` (the configured `issuer`), `aud`
+(`urn:loom:source-worker:<worker_id>:enrollment`), `iat`, `exp` (at most 30
+seconds later), `operation` (`enroll`) and `binding`: `org`, `requester`,
+`worker_id`, `profile_digest`, `nonce`, `connection_id` and `generation`. The
+worker refuses the grant unless it reads that connection's record, as for a
+read, with that owner, organization, profile digest and generation, a profile
+that admits the organization and a credential that suits the profile.
+
+It then answers `200` with `{"statement": "<token>"}`: a token signed with the
+enrollment key whose claims are `iss` (`urn:loom:source-worker:<worker_id>`),
+the same `aud`, the grant's own `iat` and `exp`, and the grant's `binding`
+unchanged. The statement carries no credential, bearer audience, endpoint or
+document data. Enrollment holds one of four slots of its own, separate from read
+slots, until it replies or the request disconnects.
+
 ## Responses
 
 The read handler returns JSON: `200` with `ok` on success, `403` for `denied`,
@@ -331,17 +370,40 @@ retry needs current authority and a new session; the worker does not retry
 inside the failed read. The handler refuses a body or query with `400` and
 `invalid`.
 
+A refusal body is `{"status": "<code>"}`. One read refusal adds a reason: when the
+upstream answers the resource request itself with HTTP 403 (the `resources/read`, or the
+mapped read's `tools/call`, inside an opened session), the worker answers `403` with
+`{"status": "denied", "reason": "upstream_access"}`, the upstream's word that the
+account cannot read the resource. Of the worker's answers, only that body retires a
+stored copy at once. An upstream 403 to `initialize`, to tool discovery (`tools/list`),
+to the GET stream or to the closing `DELETE` may come from a network policy in front of
+the upstream, so it stays a plain `denied`, as does every refusal the worker makes
+itself (a grant that fails to verify, an issuer, lifetime or operation it refuses, a
+missing bearer, a record or binding that no longer matches, a document naming another
+resource, an upstream redirect). A worker build without the reason never sends it, so
+Loom never retires a copy on its denial; its source's copies stop being served once that
+copy's access goes unconfirmed past Loom's stale window. A copy answering `unsupported`
+follows Loom's lapsing rule with either build.
+
+The enrollment handler answers the same statuses for a refused grant
+or record, `429 overloaded` when its slots are full, and `400 invalid` for a
+query string, a body other than `{}`, another content type, a content or
+transfer encoding, or a body not sent within 5 seconds. With `enrollment` off,
+the route answers `404`.
+
 The handler's `429 overloaded` means no read slot is available. The listener
 enforces a separate connection and task limit before the handler runs. When that
 limit is reached, the listener returns a plain-text `503` that the TLS proxy
 passes through. Callers must handle that `503` without expecting the worker's
 JSON envelope. The TLS proxy also answers with nginx's HTML error page, without
 that envelope: `404` for any request other than an HTTP/1.1 `POST` to one of the
-two routes, query strings included, `413` for a body over one byte, `400` for a
-one-byte body, chunked transfer encoding, a duplicate `Authorization` header, an
-oversized header or a missing, untrusted or expired client certificate (some TLS
-stacks see a handshake alert for the last two instead), `414` for a request line
-over the header buffer, and `502` while the worker is stopped or restarting.
+three routes, query strings included, `413` for a read route body over one byte
+or an enrollment body over two, `400` for a one-byte read route body or an
+enrollment request whose declared length is not two bytes, chunked transfer
+encoding, a duplicate `Authorization` header, an oversized header or a missing,
+untrusted or expired client certificate (some TLS stacks see a handshake alert
+for the last two instead), `414` for a request line over the header buffer, and
+`502` while the worker is stopped or restarting.
 
 ## Docker Compose
 
@@ -350,13 +412,13 @@ profile is selected. It needs Docker Engine 28 or later, which provides the
 isolated gateway mode of the `worker-ingress` network. Place the worker
 configuration and public grant verifier, and with `vault.custom_ca` the
 `vault-ca.pem` roots, under `operator/worker/config`, the credential service
-token under `operator/worker/credentials`, and the TLS server chain, private key
-and trusted client CA under `operator/proxy`. Supply these files through
-deployment secret management and keep them out of the image and repository. The
-proxy reads `server-chain.pem`, `server-key.pem` and `client-ca.pem` from
-`operator/proxy`; nginx runs as UID and GID `10001`, so make `server-key.pem`
-readable only by root and GID `10001`, for example owned by `root:10001` with
-mode `0440`.
+token and any enrollment key under `operator/worker/credentials`, and the TLS
+server chain, private key and trusted client CA under `operator/proxy`. Supply
+these files through deployment secret management and keep them out of the image
+and repository. The proxy reads `server-chain.pem`, `server-key.pem` and
+`client-ca.pem` from `operator/proxy`; nginx runs as UID and GID `10001`, so
+make `server-key.pem` readable only by root and GID `10001`, for example owned
+by `root:10001` with mode `0440`.
 
 The proxy is reachable only from the internal `worker-ingress` network. Attach
 the approved grant issuer to that network and configure it to verify the proxy

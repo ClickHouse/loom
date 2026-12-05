@@ -203,7 +203,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 - **Cleanup.** `unique_org(label)` (`tests/integration/_resources.py`) mints
   `it-<label>-<8 hex>`. At session end every row of every minted org is deleted from each
   table with an `org` column and the residue is counted; residue fails the run.
-  `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging.
+  `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
+  registry row for a source worker names its org to the `worker_source_org` fixture, which
+  deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
+  one, and the restore drills run before the purge.
 
 ## Concurrent write regressions
 

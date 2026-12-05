@@ -5,19 +5,26 @@ the taxonomy read."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import dataclasses
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from server.memory.app import entity_communities as ec
 from server.memory.app.entity_communities import (
     EntityCommunitiesConfig,
+    EntityCommunitiesResult,
     label_propagation,
     rows_for_namespace,
     run_entity_communities,
     summarize_communities,
 )
+from server.workers import pass_context
+from tests.unit.test_entity_communities_walked import _fused_graph
 
 
 def _clique(names: list[str], w: float = 1.0) -> list[tuple[str, str, float]]:
@@ -129,9 +136,7 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
     """Hub drop + label propagation is seconds of CPU on a 200k-edge
     namespace; run inline it stalls every request and worker sharing the
     loop. The partition must run in a thread with no running loop."""
-    from server.memory.app import entity_communities as svc
-
-    real = svc._partition
+    real = ec._partition
     seen: list[bool] = []
 
     def spy(*args: Any, **kwargs: Any) -> Any:
@@ -146,10 +151,94 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
         namespaces=[{"org": "o", "namespace": "n"}],
         edges={"n": [{"entity_a": "a", "entity_b": "b", "w": 2}]},
     )
-    with patch.object(svc, "_partition", spy):
+    with patch.object(ec, "_partition", spy):
         res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
     assert seen == [False]
     assert res.rows_written == 2
+
+
+class _FailingCH(_StubCH):
+    """Raises on one namespace's edge read or on its write."""
+
+    def __init__(self, fail_ns: str, fail_at: str, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.fail_ns, self.fail_at = fail_ns, fail_at
+
+    async def query_all(self, sql, params=None):
+        if self.fail_at == "read" and "sum(co_occur)" in sql and params["ns"] == self.fail_ns:
+            raise RuntimeError("edge read failed")
+        return await super().query_all(sql, params)
+
+    async def insert(self, table, rows, settings=None):
+        if self.fail_at == "write" and rows[0]["namespace"] == self.fail_ns:
+            raise RuntimeError("write failed")
+        await super().insert(table, rows, settings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_at", ["read", "partition", "write"])
+async def test_a_failing_namespace_does_not_skip_the_rest_of_the_pass(
+    fail_at: str, monkeypatch
+) -> None:
+    """The namespaces come in a stable order, so one whose edge read, partition or write
+    raises would end every pass before the namespaces after it. The failure is noted on
+    the pass, the later namespaces are still written, and the result names the failed
+    namespace only in `failed`: with that cleared, it equals a clean pass over the other
+    namespace alone."""
+    namespaces = [{"org": "o", "namespace": "a"}, {"org": "o", "namespace": "b"}]
+    # `o/a` keeps its strongest pairs and is fused: a pass that writes it records its
+    # truncation, its dropped hub, its escalated fraction and its giant community.
+    edges = {
+        "a": [*_fused_graph(), {"entity_a": "x", "entity_b": "y", "w": 0}],
+        "b": [{"entity_a": "b1", "entity_b": "b2", "w": 1}],
+    }
+    cfg = EntityCommunitiesConfig(
+        walked_days=0,
+        max_edges_per_namespace=len(_fused_graph()),
+        hub_drop_fraction=0.02,
+        hub_drop_max_fraction=0.04,
+    )
+    whole = await run_entity_communities(cfg, ch=_StubCH(namespaces=namespaces[:1], edges=edges))
+    assert whole.truncated and whole.hubs_dropped and whole.hub_fraction_used
+    assert whole.giant == ["o/a"]
+    clean = await run_entity_communities(cfg, ch=_StubCH(namespaces=namespaces[1:], edges=edges))
+
+    real = ec._partition
+
+    def partition(org, ns, edges, cfg, result, now):
+        out = real(org, ns, edges, cfg, result, now)
+        if fail_at == "partition" and ns == "a":
+            raise RuntimeError("partition failed")
+        return out
+
+    monkeypatch.setattr(ec, "_partition", partition)
+    ch = _FailingCH("a", fail_at, namespaces=namespaces, edges=edges)
+    ctx = pass_context.begin("entity_communities")
+    try:
+        res = await run_entity_communities(cfg, ch=ch)
+    finally:
+        pass_context.clear()
+    assert [(t, sorted(r["entity"] for r in rows)) for t, rows in ch.inserted] == [
+        ("loom.entity_communities", ["b1", "b2"])
+    ]
+    assert res.failed == ["o/a"]
+    assert dataclasses.replace(res, failed=[]) == clean
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("o/a", "RuntimeError")
+
+
+@pytest.mark.asyncio
+async def test_the_worker_outcome_counts_failed_namespaces(monkeypatch) -> None:
+    from server.memory.workers import entity_communities as worker
+
+    rec = SimpleNamespace()
+
+    async def run(cfg):
+        return EntityCommunitiesResult(namespaces=1, failed=["o/a"])
+
+    monkeypatch.setattr(worker, "record_pass", lambda name: contextlib.nullcontext(rec))
+    monkeypatch.setattr(worker, "run_entity_communities", run)
+    await worker.run_pass()
+    assert rec.outcome["namespaces"] == 1 and rec.outcome["failed"] == 1
 
 
 def test_worker_is_registered_default_off() -> None:

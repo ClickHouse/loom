@@ -104,6 +104,18 @@ MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's 
 
 
 @dataclass(frozen=True)
+class WorkerSourceHistory:
+    """Raw columns of a worker row: only `mcp_worker_source.decode_worker_source`
+    decodes them, and retirement rewrites them as `store.sources._raw_columns` states."""
+
+    legacy_kind: str
+    source_kind: str
+    config_json: str
+    items_json: str
+    options_json: str
+
+
+@dataclass(frozen=True)
 class KnowledgeSource:
     """One registry row of `loom.knowledge_sources`; the credential stays sealed."""
 
@@ -114,8 +126,8 @@ class KnowledgeSource:
     # One registration's id: written once by add, carried by every later write.
     source_id: str
     # The options the source reads (`options_in`): a gdrive source's `include`, a
-    # recording source's provider and ids, an `mcp` worker source's
-    # `worker_registration`. The store writes `stored_config(src)`.
+    # recording source's provider and ids. A worker row's registration stays in
+    # `worker_history`. The store writes `stored_config(src)`.
     config: dict[str, Any] = field(default_factory=dict)
     # The things the source reads (`parse_items`); a row an older build wrote has them
     # filled from `config_json` by the store.
@@ -138,12 +150,16 @@ class KnowledgeSource:
     crawl_generation: str = ""
     crawl_customer_id: str = ""
     crawl_credential_hash: str = ""
+    # The worker subject an administrator assigned the source to (`is_assigned`); '' on
+    # every other row, and on one a build without the column rewrote.
+    worker_subject: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
     mirror: str = ""
@@ -563,26 +579,144 @@ def include_in(config: dict[str, Any]) -> list[str]:
     return list(config.get("include") or GDRIVE_DEFAULT_INCLUDE)
 
 
+def stored_items(raw: str) -> list[dict[str, Any]]:
+    """A row's stored items, or [] (the source's config names them)."""
+    try:
+        data = json.loads(raw or "[]")
+    except (ValueError, RecursionError):
+        return []
+    return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
+
+
 def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     """The options alone of a config, without the ids its items came from."""
-    if kind in {"recording", "mcp"}:
+    if kind == "recording":
         return config
     return {"include": include_in(config)} if kind == "gdrive" else {}
+
+
+def worker_source_marker(source_kind: str, legacy_kind: str, mode: str) -> bool:
+    """Recognize any marker on the raw columns, as `WORKER_HISTORY` does; a partially
+    written worker row is never native."""
+    return "mcp" in (source_kind, legacy_kind) or mode == "worker"
+
+
+def is_worker_source(src: KnowledgeSource) -> bool:
+    return src.worker_history is not None or worker_source_marker(
+        src.kind, legacy_kind="", mode=src.credential_mode
+    )
+
+
+# The migration that adds `worker_subject`: an assigned source is written only once
+# every live process runs it.
+ASSIGNED_SOURCE_MIGRATION = 124
+
+
+def is_assigned(src: KnowledgeSource) -> bool:
+    """Whether `src` is a source an administrator assigned to a worker subject, whose
+    copies live in the namespace itself. A row a build without the column rewrote has
+    no subject and is not one."""
+    return (
+        src.credential_mode == "worker"
+        and src.access == NAMESPACE_ACCESS
+        and src.worker_subject != ""
+    )
 
 
 def served(src: KnowledgeSource) -> bool:
     """Whether this build serves `src`: one shown to every reader of its namespace. A
     mirrored one, or any `access` a later build writes, is that build's."""
-    return src.credential_mode == "shared" and src.access == NAMESPACE_ACCESS
+    return (
+        src.credential_mode == "shared"
+        and src.access == NAMESPACE_ACCESS
+        and not is_worker_source(src)
+    )
 
 
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source or a person's connected page/project source."""
+    if is_worker_source(src):
+        return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
     )
+
+
+# `AccessRule.reader_policy`: who reads the copies a source stores
+# (docs/features/knowledge.md, Who reads a source's copies).
+POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
+POLICY_SOURCE_PERMISSION_CHECKED = "source_permission_checked"  # a reader the provider admits
+POLICY_OWNER_ONLY = "owner_only"  # the source's owner
+POLICY_UNAVAILABLE = "unavailable"  # nobody, for `reason`
+POLICY_NOT_STATED = "not_stated"  # the answer does not say; never "nobody"
+# `AccessRule.reason`: the switch that stops every read of an `unavailable` source.
+REASON_AUTH_OFF = "auth_off"
+REASON_MIRRORED_SOURCES_OFF = "mirrored_sources_off"
+# `AccessRule.limits`: the provider's shares the permission check does not follow.
+LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
+LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
+LIMIT_LINK_SHARES_NOT_READ = "link_shares_not_read"
+
+
+@dataclass(frozen=True)
+class AccessRule:
+    """Who reads the copies a source stores, as `list`, `inspect` and `add` answer it."""
+
+    reader_policy: str
+    reason: str = ""
+    # Whether the source's mode stores copies; None when the rule is not stated.
+    stores_copy: bool | None = None
+    limits: tuple[str, ...] = ()
+
+
+def owner_only(src: KnowledgeSource) -> bool:
+    """Whether only the source's owner reads its copies: a connected page-store source,
+    whose turn reads no share list, so its documents are written with the owner alone."""
+    return src.credential_mode == "connected" and src.kind == "notion"
+
+
+def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
+    """Whether a later pass may bring in documents the items do not name now: false only
+    when every item of a `gdrive` source is one `file`. A folder, drive, filter, page,
+    database or project, and a recording source, list a set on each pass."""
+    return not (kind == "gdrive" and items and all(i.get("type") == "file" for i in items))
+
+
+def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
+    """The rule of `src`, the first that matches. `auth_on`: the deployment requires
+    sign-in; `mirrors_on`: it serves connected and crawl sources. An assigned source has
+    one policy: the namespace reads the copy it always keeps. Any other worker row, and
+    an `access` or mode this build does not write, state no rule, never
+    `collection_wide`; a switch that stops every read answers `unavailable`."""
+    if is_assigned(src):
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    if is_worker_source(src):
+        return AccessRule(POLICY_NOT_STATED)
+    if served(src):
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+    if not mirror_synced(src):
+        return AccessRule(POLICY_NOT_STATED)
+    if not auth_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+    if src.credential_mode in ("connected", "crawl") and not mirrors_on:
+        return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
+    if owner_only(src):
+        return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
+    if src.kind == "linear":
+        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True)
+    if src.kind == "gdrive":
+        # Only a crawl reads group members, and only of the groups it selects.
+        crawl = src.credential_mode == "crawl"
+        groups = LIMIT_SELECTED_GROUPS_ONLY if crawl else LIMIT_GROUPS_NOT_EXPANDED
+        return AccessRule(
+            POLICY_SOURCE_PERMISSION_CHECKED,
+            stores_copy=True,
+            limits=(groups, LIMIT_LINK_SHARES_NOT_READ),
+        )
+    # A kind the sync gains states no rule until a row above names it.
+    return AccessRule(POLICY_NOT_STATED)
 
 
 def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
@@ -607,7 +741,7 @@ def json_object(raw: str) -> dict[str, Any]:
     """A stored JSON object (a source's config, a sync state), or {} when it is not one."""
     try:
         data = json.loads(raw or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -656,11 +790,14 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "ASSIGNED_SOURCE_MIGRATION",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
-    "KnowledgeSource",
+    "LIMIT_GROUPS_NOT_EXPANDED",
+    "LIMIT_LINK_SHARES_NOT_READ",
+    "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
     "MAX_FOLDERS",
     "MAX_ITEMS",
@@ -670,11 +807,22 @@ __all__ = [
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "POLICY_COLLECTION_WIDE",
+    "POLICY_NOT_STATED",
+    "POLICY_OWNER_ONLY",
+    "POLICY_SOURCE_PERMISSION_CHECKED",
+    "POLICY_UNAVAILABLE",
+    "REASON_AUTH_OFF",
+    "REASON_MIRRORED_SOURCES_OFF",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_WORKER_ACTOR",
+    "AccessRule",
+    "KnowledgeSource",
+    "WorkerSourceHistory",
+    "access_rule",
     "check_filters",
     "config_from_items",
     "fits_id_list",
@@ -682,6 +830,8 @@ __all__ = [
     "id_list_config",
     "include_in",
     "include_mime_types",
+    "is_assigned",
+    "is_worker_source",
     "item_ids",
     "item_key",
     "items_from_config",
@@ -692,6 +842,7 @@ __all__ = [
     "mirror_uri_suffix",
     "normalize_name",
     "options_in",
+    "owner_only",
     "parse_config",
     "parse_include",
     "parse_items",
@@ -704,8 +855,10 @@ __all__ = [
     "stored_config",
     "sync_of",
     "sync_shown",
+    "takes_later_matches",
     "unique_items",
     "unknown_keys",
     "unread_file_note",
     "valid_name",
+    "worker_source_marker",
 ]

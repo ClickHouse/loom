@@ -97,12 +97,30 @@ class NotFoundError(LoomServerError):
     status_code = 404
 
 
+class UnknownBranchError(LoomServerError):
+    """404 — a code call named `<repository>@<branch>` and the repository indexes no such
+    branch the caller can read. `branches` lists the ones the caller can read; retry
+    with one of them."""
+
+    code = "UNKNOWN_BRANCH"
+    status_code = 404
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        repository: str = "",
+        branch: str = "",
+        branches: list[str] | None = None,
+    ) -> None:
+        super().__init__(message, repository=repository, branch=branch, branches=branches or [])
+
+
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches
-    the definition's text, or an erasure that landed while a `namespace.restore` ran. A
-    mismatch returns the live hash so the caller can retry without a separate read; for
-    `approved_sha256`, show the current text again and approve that, never resend the
-    returned hash unseen."""
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, or an erasure that
+    landed while a `namespace.restore` ran. A mismatch returns the live hash so the
+    caller can retry without a separate read; for `approved_sha256`, show the current
+    text again and approve that, never resend the returned hash unseen."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -201,10 +219,38 @@ class WrongCellError(LoomServerError):
 
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
-    during the call (an update's or a rotate's probe, a sync request); act on the
-    current one."""
+    during the call (an update's or a rotate's probe, a sync request, a push
+    confirmation); act on the current one."""
 
     code = "SOURCE_REPLACED"
+    status_code = 409
+
+
+class SourceWorkerNamespaceSharedError(LoomServerError):
+    """409 — the agent whose namespace it is has lent it to another agent, so no document
+    source is assigned to a worker subject there: the copies would reach readers the
+    assignment never named. The agent takes its shares back (`grants.unshare_agent`)
+    first."""
+
+    code = "SOURCE_WORKER_NAMESPACE_SHARED"
+    status_code = 409
+
+
+class NamespaceHoldsAssignedSourceError(LoomServerError):
+    """409 — the namespace holds a document source assigned to its agent's worker
+    subject, so the agent does not lend it to another agent: who reads those copies is
+    not widened in Loom. Remove the source (`knowledge.source.remove`) first."""
+
+    code = "NAMESPACE_HOLDS_ASSIGNED_SOURCE"
+    status_code = 409
+
+
+class SourceRetiringError(LoomServerError):
+    """409 — the retirement of a removed source assigned to a worker subject is still
+    pending, so no source takes its name yet. The name is free once the retirement is
+    cleared; retry then, or use another name."""
+
+    code = "SOURCE_RETIRING"
     status_code = 409
 
 

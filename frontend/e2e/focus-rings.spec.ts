@@ -317,6 +317,7 @@ const ROUTE_TARGETS: Record<string, string[]> = {
   "/recall": [TAB],
   "/settings": [TAB],
   "/library": [ROW],
+  "/skills": [ROW],
   "/spaces": [ROW],
   "/profile": [ROW],
   "/runs": [ROW],

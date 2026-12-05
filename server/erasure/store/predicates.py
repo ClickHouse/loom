@@ -191,9 +191,32 @@ UID = "user_id = {uid:String}"
 MISS_ASKER = (
     "(has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A receipt of a read the user made: as the end user the read ran as, or as the token's
+# subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
+# columns keep the case the token gave them, so both are lower-cased here.
+RECEIPT_READER = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    " OR has({spellings:Array(String)}, lowerUTF8(actor)))"
+)
+# What a census counts of them: the reads stamped up to the second the erasure was
+# recorded in (`mutations.recorded_at`). That second counts: `ts` holds whole seconds, and
+# a read answered earlier in it came before the erasure. The saga's step deletes every one
+# it finds; a user who is still reading writes more behind it, and those are not the
+# erasure's to delete, so a re-verify of the completed erasure runs the step up to that
+# second.
+RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A namespace's receipts that a re-verify of its completed erasure counts and deletes:
+# those stamped before the second the census finished in (`verified_at`). That second
+# counts as later, as for an orphan row link: keeping one receipt is safer than deleting
+# a reused namespace's.
+RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A stewardship row that names the user: as the steward (an account's subject, stored
+# lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
+# (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
+STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

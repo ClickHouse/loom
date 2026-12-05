@@ -62,11 +62,15 @@ def _alias_names(alias: Any) -> list[str]:
 
 
 @lru_cache(maxsize=2048)
-def known_fields(model: type[BaseModel]) -> frozenset[str] | None:
+def known_fields(
+    model: type[BaseModel], *, include_forbidden: bool = False
+) -> frozenset[str] | None:
     """Every key `model` reads at the top level — field names and their
     aliases — or None when the model keeps extras itself (``extra='allow'``)
-    or refuses them (``extra='forbid'``), where nothing is silently lost."""
-    if model.model_config.get("extra") in ("allow", "forbid"):
+    or refuses them (``extra='forbid'``, unless ``include_forbidden`` is set),
+    where nothing is silently lost."""
+    extra = model.model_config.get("extra")
+    if extra == "allow" or (extra == "forbid" and not include_forbidden):
         return None
     names: set[str] = set()
     for name, info in model.model_fields.items():
@@ -269,8 +273,10 @@ def _note(op: Any, keys: list[str]) -> None:
 
 def response_body(op: Any, args: Any, result: Any) -> Any:
     """The dumped result a transport returns, with `ignored_args` /
-    `did_you_mean` when the call carried keys the op does not read."""
+    `did_you_mean` when the call carried keys the op does not read, and `degraded`
+    when the request served a fallback or a partial read."""
     from server.core.request_work import flag_response
+    from server.observability.degradations import on_response
     from server.transport.epoch_nulls import scrub
 
     body = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
@@ -278,7 +284,7 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     block = ignored_block(op, args)
     if block:
         _note(op, block["ignored_args"])
-    body = attach(body, block)
+    body = on_response(attach(body, block))
     return flag_response(body) if isinstance(body, dict) else body
 
 

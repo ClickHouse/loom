@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
@@ -56,7 +57,6 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
         "triples_matched",
         "set_expansion_phrases",
         "top_k_ceiling",
-        "degraded",
         "pending_extraction",
         "derived_aggregate",
         # Per-hit bookkeeping the reader never acts on (otherwise a memory
@@ -76,9 +76,9 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 )
 
 # Flags kept only when set: a row served short says so (`body_truncated`), which nothing
-# else says for a row whose `next` is empty (a record, a shared row other than a governed
-# definition, and under search.query a governed definition too); every other hit leaves
-# it off.
+# else says for a row whose `next` is empty (a shared row whose copy no read returned or
+# that the same search at the largest body budget does not serve whole, and under
+# search.query any shared row); every other hit leaves it off.
 KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
@@ -108,11 +108,16 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
-    "broken"."""
+    "broken". A non-empty `degraded` is kept at the top only: a section's copy
+    repeats the request's notes, which the top one carries (`on_response`)."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         for k, v in payload.items():
-            if k in DIAGNOSTIC_KEYS or (k in KEEP_WHEN_SET and v is not True):
+            if (
+                k in DIAGNOSTIC_KEYS
+                or (k == "degraded" and not (top and v))
+                or (k in KEEP_WHEN_SET and v is not True)
+            ):
                 continue
             lv = lean(v)
             if _empty(lv) and k not in KEEP_EMPTY and not (top and isinstance(v, list)):
@@ -277,7 +282,9 @@ def mcp_op_result(
             candidates = {"loom_code_read", "loom_code_edit_context"}
             followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
         out = lean_code(op_name, out, arguments, followups=followups)
-    out = _with_ignored_args(op_name, out, arguments)
+    # The request's fallbacks at the top, after the lean pass dropped the sections'
+    # copies (`lean`).
+    out = on_response(_with_ignored_args(op_name, out, arguments))
     if hint is not None and isinstance(out, dict):
         if hint[1] not in str(out.get("rendered") or ""):
             # A key, never a prose prefix: content[0].text stays parseable JSON.

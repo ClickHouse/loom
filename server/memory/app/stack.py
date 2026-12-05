@@ -16,7 +16,9 @@ from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
+from server.memory.app.read_receipts import note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -102,6 +104,7 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
                 )
                 fill.section_counts["profile"] = prof_out.section_count
     except Exception as e:  # noqa: BLE001 — a failed profile section must not fail the stack
+        degradations.partial("memory.stack", "profile_dropped", e)
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
@@ -118,7 +121,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     scope = scope_and(request_scope(), params)
     pinned_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor
+        SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
+               version, content_sha256, redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -136,6 +140,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         """,
         params=params,
     )
+    note_selected(input.namespace, pinned_rows)
     for r in pinned_rows:
         val = _value_str(r.get("value"))
         cost = _est_tokens(val)
@@ -180,7 +185,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     recent_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count,
-               evidence_count, last_recalled_at, actor
+               evidence_count, last_recalled_at, actor,
+               version, content_sha256, redacted_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -201,6 +207,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         """,
         params=params,
     )
+    note_selected(input.namespace, recent_rows)
     most_recent_excerpt = ""
     for r in recent_rows:
         if r["memory_key"] in pinned_keys:
@@ -266,6 +273,7 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
                 )
             )
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
+        degradations.partial("memory.stack", "procedures_dropped", e)
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
 
 
@@ -301,6 +309,8 @@ class CheckedStack:
     _prefix: _StackFill
     _knowledge: StackKnowledge | None
     marked: bool
+    # the build's notes, which a caller that drops the stack takes back
+    held: degradations.Held = field(default_factory=lambda: degradations.hold([]))
     _knowledge_used: bool = field(default=False, init=False)
 
     @property
@@ -332,31 +342,44 @@ class CheckedStack:
                 await self._knowledge.current()
             return self.output
 
+    def discard(self) -> None:
+        """Take the build's notes back: the caller serves nothing of this stack."""
+        self.held.swap([])
+
 
 async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedStack:
     if input.org != plan.org:
         raise ValueError("document read scope changed")
     input = input.model_copy(deep=True)
     with private_work() if plan.marked else nullcontext():
-        ch = get_client()
-        fill = _StackFill(budget=input.token_budget)
-        await _stack_profile(input, fill)
-        await _stack_pinned(ch, input, fill)
-        most_recent_excerpt = await _stack_recent(ch, input, fill)
-        seed = (input.seed_query or "").strip() or most_recent_excerpt
-        if input.seed_query and input.procedure_limit > 0:
-            await _stack_procedures(input, fill)
-        knowledge = None
-        if input.include_knowledge and input.knowledge_top_k > 0 and seed:
-            from server.memory.app import stack_knowledge
+        # a build that raises serves nothing, and takes its notes with it
+        with degradations.scoped() as noted:
+            ch = get_client()
+            fill = _StackFill(budget=input.token_budget)
+            await _stack_profile(input, fill)
+            await _stack_pinned(ch, input, fill)
+            most_recent_excerpt = await _stack_recent(ch, input, fill)
+            seed = (input.seed_query or "").strip() or most_recent_excerpt
+            if input.seed_query and input.procedure_limit > 0:
+                await _stack_procedures(input, fill)
+            knowledge = None
+            if input.include_knowledge and input.knowledge_top_k > 0 and seed:
+                from server.memory.app import stack_knowledge
 
-            try:
-                knowledge = await stack_knowledge.collect(
-                    input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
-                )
-            except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
-                log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
-        return CheckedStack(fill, knowledge, plan.marked)
+                try:
+                    knowledge = await stack_knowledge.collect(
+                        input.org,
+                        input.namespace,
+                        input.agent,
+                        seed,
+                        int(input.knowledge_top_k),
+                        plan,
+                    )
+                except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
+                    degradations.partial("memory.stack", "knowledge_dropped", e)
+                    log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
+        # held as it stands, with its groups and `unkeepable` mark
+        return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 
 
 async def handle_memory_stack(input: MemoryStackInput) -> MemoryStackOutput:

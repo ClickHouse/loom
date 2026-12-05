@@ -40,15 +40,15 @@ if str(ROOT) not in sys.path:  # run as a file
 
 from scripts.codegen.common import GeneratedFile  # noqa: E402
 
+# The package limits, which are also what the one client documented to load served
+# skills accepts: larger files or skills do not load there.
+from server.identity.domain.skill_format import FILE_BYTES_MAX, SKILL_BYTES_MAX  # noqa: E402
+
 SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
 TARGET = ROOT / "server" / "transport" / "served_skills"
 MANIFEST = "manifest.json"
 COMMAND = "python scripts/codegen/served_skills.py"
 
-# What the one client documented to load served skills accepts: larger files or
-# skills do not load there.
-FILE_BYTES_MAX = 100_000
-SKILL_BYTES_MAX = 400_000
 # A client puts every served skill's name and description in every request.
 LISTING_CHARS_MAX = 700
 
