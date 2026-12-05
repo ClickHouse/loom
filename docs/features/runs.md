@@ -473,6 +473,26 @@ of every session that never took a run. A re-opened run keeps its original
 finds no row at all, because an erasure deleted it, begins a new run started then,
 so no run dated before the erasure comes back.
 
+## Ids the server reserves
+
+Two shapes of `run_id` are the server's, and `run.begin` hands out neither:
+
+| Shape                        | The row under it                                                                                |
+| ---------------------------- | ----------------------------------------------------------------------------------------------- |
+| `mcp-` and 40 hex digits     | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).     |
+| `cur-` and 10 decimal digits | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds. |
+
+A `run.begin` that supplies an id of either shape opens a run under an id the server
+makes for that caller, as it does for an id another user holds. The answer carries the
+id to use, and the same begin sent again lands on the same run.
+
+A curator pass's id is refused whether or not a row holds it. `run.complete` and
+`run.grade` on one answer as for a run that does not exist, and a grade addressed by
+`session_id` leaves a pass's row out. `run.get` and `run.list` serve the row to whoever
+may read the namespace's runs. The row is no agent's work, so three reads leave it out:
+`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
+manifest of a context pack.
+
 ## A link to a run
 
 In the dashboard, `/runs?namespace=<namespace>&run=<run_id>` opens that run's replay. The
@@ -492,7 +512,7 @@ for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
 | Operation                                                    | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`                                                  | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; an id of the MCP transport's shape (`mcp-` and 40 hex digits) gets an id of its own. |
+| `run.begin`                                                  | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
 | `run.complete`                                               | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                       |
 | `run.get`                                                    | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
 | `run.list`                                                   | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                                                                                       |

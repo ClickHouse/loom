@@ -916,6 +916,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
 
 
+async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that leave a curator pass's row out and that no other drive reaches:
+    run.list's ungraded page and its count (a filled input takes the first value of
+    `grade`, which filters nothing), and the newest run heads of a context pack."""
+    from server.tasks.api.models_run import RunListInput
+    from server.tasks.app import run
+
+    await run.handle_run_list(RunListInput(org=ORG, namespace=NS, grade="ungraded"))
+    await run.recent_run_heads(ch, org=ORG, namespace=NS, agent="*", user_id="-", limit=10)
+
+
 async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import session_briefs
 
@@ -1223,6 +1234,16 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(
+        Case(
+            "runs.without_passes",
+            "server.tasks.store.runs",
+            _runs_without_passes,
+            {},
+            # The count reads its one row; the page and the heads are empty.
+            rows=lambda sql, params: [{"n": 0}] if "count() AS n" in sql else [],
+        )
+    )
     out.append(
         Case(
             "budget_warnings.events",
