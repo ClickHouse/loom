@@ -412,11 +412,13 @@ class MemorySetInput(_Identity):
     dry_run: bool = False
     # Write the fact as a PROPOSAL (`status='proposed'`): not
     # served by default, served to a read that passes `include_proposed`, and
-    # accepted or rejected on the graded outcomes of the runs that used it
-    # (`run.grade`, `memory.proposals`, `memory.proposal_decide`). A proposal
-    # never retires, supersedes or conflict-flags an established fact; a key
-    # that already holds one is refused (409 KEY_HOLDS_FACT) — propose under a
-    # new key.
+    # live only once a human administrator who is not its proposer accepts it
+    # (`memory.proposal_decide`). `memory.proposals` lists it with the graded
+    # runs that used it; under an owner-set `auto` policy, `run.grade` rejects
+    # it once its failed graded runs reach `reject_after_fails` (0 = never),
+    # and no policy accepts it. A proposal never retires, supersedes or
+    # conflict-flags an established fact; a key that already holds one is
+    # refused (409 KEY_HOLDS_FACT) — propose under a new key.
     proposed: bool = False
 
     @field_validator("expire_reason")

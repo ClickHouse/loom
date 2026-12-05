@@ -920,9 +920,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the grade; a regrade replaces the verdict."
     ),
     "memory.proposals": (
-        "List facts on trial (written with memory.set proposed=true) with the "
-        "graded runs that relied on each — passes, fails — and what the "
-        "namespace's proposal policy says (`ready`: accept / reject). "
+        "List facts on trial (memory.set proposed=true) with the graded runs "
+        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "passes for a person to review, `reject` = at the fail limit. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`count_only` only counts."
     ),
