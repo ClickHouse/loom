@@ -569,6 +569,8 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * NONNULL g_foo", "src/a.h", False),
         ("    * MAYBE_UNUSED value", "src/a.h", False),
         ("    * restrict p", "src/a.h", False),
+        ("    * value MAYBE_UNUSED", "src/a.h", False),
+        ("  * @note a*\\", "src/a.cpp", False),
         ("  * A row per call", "src/a.cpp", True),
         ("    * \\u03C0", "src/a.cpp", False),
         ("    * \\N{GREEK SMALL LETTER PI}", "src/a.cpp", False),
@@ -588,6 +590,7 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("# a comment", "src/m.py", False),
         ("RETRIES = 3  # a comment", "src/m.py", False),
         ("# a comment", "src/run.sh", False),
+        ("", "src/run.sh", True),
     ],
 )
 def test_a_line_alone_is_inert_only_when_it_is_a_comment_holding_no_delimiter(
@@ -631,6 +634,14 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     for top in ("@@ -0,0 +1,2 @@\n+\n+// note\n", "@@ -1 +0,0 @@\n-// note\n", bare_blank):
         _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{top}")
         assert unmapped_lines([], changes) == {}, top
+
+
+def test_a_blank_shell_line_on_the_first_line_is_a_change() -> None:
+    """A blank line put above an interpreter line moves it off the line it is read on."""
+    _, _, changes = _parse_unified_diff_full(
+        "--- a/src/run.sh\n+++ b/src/run.sh\n@@ -0,0 +1 @@\n+\n"
+    )
+    assert unmapped_lines([], changes) == {"src/run.sh": [(1, 1, "added")]}
 
 
 def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:

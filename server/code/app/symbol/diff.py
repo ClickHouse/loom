@@ -39,11 +39,11 @@ def is_blank(text: str) -> bool:
 
 
 # A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose: two
-# words or more, the first with no comma, dot or macro's spelling, no operator or
-# qualifier spelled as a word, and an end no expression has. A continued expression or
-# declarator (`* factor`, `* sizeof(T)`, `* a + b`, `* x, y);`, `* a and b`,
-# `* co_await x`, `* limits. rows`, `* NONNULL p`, `* \u03C0`, an identifier spelled by
-# its character name) is code.
+# words or more, the first with no punctuation after it, none spelled as a macro (upper
+# case, or holding `_`) or as an operator or qualifier, and an end no expression has. A
+# continued expression or declarator (`* factor`, `* sizeof(T)`, `* a + b`, `* x, y);`,
+# `* a and b`, `* co_await x`, `* limits. rows`, `* NONNULL p`, `* p MAYBE_UNUSED`,
+# `* \u03C0`, an identifier spelled by its character name) is code.
 _COMMENT_BODY = re.compile(
     r"\* (?:[A-Za-z][\w']*(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
 )
@@ -56,25 +56,25 @@ _OPERATOR_WORDS = frozenset(
 
 
 def _comment_line(line: str) -> bool:
-    """Whether a stripped C++ line is a comment that opens or closes nothing: a `//`
-    comment that does not continue onto the next line (`_CONTINUES`), or a line inside a
-    block comment (`_COMMENT_BODY`). A line holding `/*` or `*/` is code: inside a block
+    """Whether a stripped C++ line is a comment that opens or closes nothing and does not
+    continue onto the next line (`_CONTINUES`): a `//` comment, or a line inside a block
+    comment (`_COMMENT_BODY`). A line holding `/*` or `*/` is code: inside a block
     comment the diff leaves as it was, a `*/` ends that comment, and the hunk need not
     show where it opened."""
-    if "/*" in line or "*/" in line:
+    if "/*" in line or "*/" in line or line.endswith(_CONTINUES):
         return False
     if line.startswith("//"):
-        return not line.endswith(_CONTINUES)
+        return True
     if line.endswith((";", ",")):
         return False
     if _COMMENT_BODY.fullmatch(line) is None:
         return False
     if line[2:3] in ("@", "\\"):
         return True
-    first, *rest = line[2:].split()
-    if "_" in first or (len(first) > 1 and first.isupper()):
-        return False  # a macro, as in `* NONNULL ptr` of a declarator split over lines
-    return not {w.strip(".,:;!?") for w in (first, *rest)} & _OPERATOR_WORDS
+    words = {w.strip(".,:;!?") for w in line[2:].split()}
+    if any("_" in w or (len(w) > 1 and w.isupper()) for w in words):
+        return False  # a macro, as in `* NONNULL p` or `* p MAYBE_UNUSED` of a declarator
+    return not words & _OPERATOR_WORDS
 
 
 def inert_lines(
@@ -90,11 +90,11 @@ def inert_lines(
     `continued`) ends that line's macro or statement, so it is a change; so is a comment
     that starts a run the hunk shows no line above (`unseen`), which may sit below such
     a line (a blank line there is exempt); and so is a blank Python line on line 1 or 2,
-    which moves the lines an interpreter line and an encoding cookie are read on. A line
-    of another language is inert only when blank: a Python `#` line may sit inside a
-    module's string. The rule reads the changed lines and the line above each run alone:
-    a comment-like C++ line inside a raw string literal reads as a comment, as a blank
-    one does."""
+    or a blank shell line on line 1, which moves the lines an interpreter line and an
+    encoding cookie are read on. A line of another language is inert only when blank: a
+    Python `#` line may sit inside a module's string. The rule reads the changed lines
+    and the line above each run alone: a comment-like C++ line inside a raw string
+    literal reads as a comment, as a blank one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet: set[int] = set()
@@ -103,6 +103,8 @@ def inert_lines(
     quiet = (quiet - unseen) | blank
     if lang == "python":
         quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
+    elif lang == "shell":
+        quiet -= {1}  # the line an interpreter line is read on
     return {
         n
         for n in quiet
