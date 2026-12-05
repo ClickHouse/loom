@@ -1342,8 +1342,8 @@ async def _drift_of_sent(
     the file at its old path at `rows_at` (one `git ls-tree`); one the diff adds, when
     `rows_at` has it. A file git names with no `index` line and no hunk (a rename, a copy
     or a mode change that changes no line) has no line to place and did not drift, nor
-    did any file of a post-image sent with no diff. A file of a diff not made by git
-    cannot be placed and drifted."""
+    did any file of a post-image sent with no diff. A file with hunks and no `index`
+    line, as in a diff not made by git, cannot be placed and counts as drifted."""
     from server.code.app.index import gitrepo
 
     src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
