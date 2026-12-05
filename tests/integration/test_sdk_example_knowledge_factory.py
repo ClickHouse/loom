@@ -340,9 +340,10 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
     key = "note/a-proposal-to-reject"
     note = {"note": "A note nobody accepts."}
     wrote = await first.call("curator", "memory.set", memory_key=key, value=note, proposed=True)
+    read = {key: wrote["content_sha256"]}
     reject = {"memory_keys": [key], "decision": "reject", "reason": "Not needed."}
-    accept = {"memory_keys": [key], "decision": "accept"}
-    accept["approved_sha256"] = {key: wrote["content_sha256"]}
+    reject["approved_sha256"] = read
+    accept = {"memory_keys": [key], "decision": "accept", "approved_sha256": read}
     first.keys["admin"] = token(first.org, "sa:kf-admin", [TEAM], "admin")
 
     for who, decision in (("curator", reject), ("admin", accept)):

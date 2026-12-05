@@ -379,11 +379,11 @@ class ScriptedLoom:
             name = row["memory_key"]
             if not key.startswith(body["namespace"] + "|") or name not in body["memory_keys"]:
                 continue
-            # An acceptance names the hash of the text its reviewer read, and its
-            # reviewer is not the proposer. A key it does not decide keeps its status.
+            # A decision names the hash of the text its reviewer read, and the reviewer
+            # who accepts is not the proposer. A key it does not decide keeps its status.
             named = body.get("approved_sha256", {}).get(name) == row["content_sha256"]
             own = row["actor"] == actor(who) and "a proposer accepts" not in self.wrong
-            decided = row["status"] == "proposed" and (not accept or (named and not own))
+            decided = row["status"] == "proposed" and named and not (accept and own)
             if decided:
                 row["status"] = "active" if accept else "rejected"
             reason = "" if decided else "refused"

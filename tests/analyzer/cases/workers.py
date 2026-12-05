@@ -456,6 +456,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.pending(item, ch=ch)
     await queue.write(item, pending=True, ch=ch)
     await queue.write(item, pending=False, ch=ch)
+    # An assigned source's copies, by the key range its id names: one page of addresses,
+    # and how many are still live.
+    from server.knowledge.store import sources
+
+    await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
+    await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
 
 
 def _refusal_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
