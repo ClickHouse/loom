@@ -372,8 +372,8 @@ between passes, `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
 `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`, the refresh interval of the
 `selected_refresh` sources, the upstream and credential latencies, the worker's read
-limits, `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` (default 2, which the worker's
-default `concurrent_per_org` of 4 leaves room for; the driver refuses a value above the
+limits, `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` (default 2, which the workflow's
+default `worker_concurrent_per_org` of 4 leaves room for; the driver refuses a value above the
 worker's `concurrent_per_org` and records it in `environment.loom`) and the faults
 (resources whose upstream denies the read, returns an empty document, stalls past the read
 deadline, answers 503 or answers slowly). The faults go on after the first pass at whose

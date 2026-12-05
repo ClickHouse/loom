@@ -430,17 +430,19 @@ Capacity: a process sends up to `knowledge_source_worker_copy_concurrency` copie
 checks at once, within the mirrored phase of each `knowledge_source_sync` pass, which
 native mirrored sources share. Every stored copy needs a check every half of
 `knowledge_source_acl_stale_seconds`, so the copies one deployment keeps served are
-bounded by the mirrored phase time in that window, times the setting, divided by one
-check's time (Loom's authority reads and the worker's upstream session). Raising the
-setting raises the bound until the worker's own read slots or its upstream become the
-limit; it stays a bound. Past that bound the oldest listings lapse and those copies stop
-being served, which fails closed; a turn the bound cuts reads `pass bound reached`, and
-a source the phase does not reach keeps its last state. A `selected_refresh` copy is
-read again at most once a pass and spends the mirror document bound even when its digest
-is unchanged, so `interval_seconds` is the least time between copies, not a schedule.
-This feature is experimental and off by default. A dispatched workflow measures the
-bound on one hosted runner ([source worker copy
-capacity](../benchmarks/running.md#source-worker-copy-capacity)).
+bounded by the mirrored phase time in that window divided by one check's time (Loom's
+authority reads and the worker's upstream session). Requests overlap only within one
+source's turn, and the sources' turns run one after another, so raising the setting
+divides that check time by at most the setting, and only for a source with that many
+resources due; a turn's own authority and listing reads stay serial, and the worker's
+read slots or its upstream can become the limit first. It stays a bound. Past that bound
+the oldest listings lapse and those copies stop being served, which fails closed; a turn
+the bound cuts reads `pass bound reached`, and a source the phase does not reach keeps
+its last state. A `selected_refresh` copy is read again at most once a pass and spends
+the mirror document bound even when its digest is unchanged, so `interval_seconds` is
+the least time between copies, not a schedule. This feature is experimental and off by
+default. A dispatched workflow measures the bound on one hosted runner
+([source worker copy capacity](../benchmarks/running.md#source-worker-copy-capacity)).
 
 Of the worker's answers, only its report that the upstream refused the account retires a
 copy at once: a `403` whose body is exactly

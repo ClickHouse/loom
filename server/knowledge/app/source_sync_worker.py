@@ -543,7 +543,7 @@ class _Visits:
     def __init__(self, limit: int) -> None:
         self.limit = limit
         self.running: set[asyncio.Task[None]] = set()
-        self.error: BaseException | None = None  # the first a request raised, or a stop
+        self.error: BaseException | None = None  # an error a request raised, a stop first
 
     async def settle(self, until: int) -> None:
         """Take the outcome of every finished request, waiting until at most `until` are
@@ -583,8 +583,9 @@ class _Visits:
 
 
 def _outranks(error: BaseException, kept: BaseException | None) -> bool:
-    """The error a turn raises: the first, unless a later one is a stop (`PassStopped`, not
-    an `Exception`), which the pass must see rather than record as a failed turn."""
+    """Whether `error` replaces the one a turn keeps: only a stop (`PassStopped`, not an
+    `Exception`) replaces an ordinary error, which the pass must see rather than record as
+    a failed turn. Among ordinary errors the turn keeps whichever it took first."""
     return kept is None or (isinstance(kept, Exception) and not isinstance(error, Exception))
 
 
