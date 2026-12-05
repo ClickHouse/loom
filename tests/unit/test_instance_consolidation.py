@@ -551,7 +551,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     heads += [(("a", "-", "-", f"k{i}"), False) for i in range(3)]  # in key order
 
     async def held_in(
-        org: str, ns: str, *, after: Any = None, limit: int = 5000, keys: Any = None
+        org: str, ns: str, *, keys: list[str], after: Any = None, limit: int = 5000
     ) -> Any:
         return [h for h in heads if (after is None or h[0] > after) and h[0][3] in keys][:limit]
 
@@ -1072,7 +1072,7 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     def count(d: Any, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
 
-    async def held_keys(ch: Any, org: str, ns: str, keys: Any = None) -> Any:
+    async def held_keys(ch: Any, org: str, ns: str, keys: list[str]) -> Any:
         asked.append(keys)
         if calls:  # the owners wrote k-late after the first call
             return {("b", "-", "s2", "k-late"): False}

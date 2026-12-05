@@ -2097,9 +2097,9 @@ async def held_in(
     after: KeyInNamespace | None = None,
     limit: int = 5000,
 ) -> list[tuple[KeyInNamespace, bool]]:
-    """A page of the heads of a namespace of one of `keys`, deleted ones included, in key
-    order after `after`, each with whether it is a namespace definition: what the namespace
-    holds or has held, its publication to ClickHouse owed or not."""
+    """A page of the namespace's heads whose key is one of `keys`, deleted ones included,
+    in key order after `after`, each with whether it is a namespace definition: what the
+    namespace holds or has held, its publication to ClickHouse owed or not."""
     if pg.unstorable((org, namespace)):
         return []
     args: list[Any] = [org, namespace, limit]

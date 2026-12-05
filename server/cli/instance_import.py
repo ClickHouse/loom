@@ -28,6 +28,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime
+from itertools import batched
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
@@ -51,9 +52,10 @@ LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
 DONE = "instance.import.done"
 _BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
-# Bundle keys per held-key read, well inside a request's size. ponytail: a read filters
-# on the namespace, the head of loom.memory's sort key, and the memory_key ngram
-# index; a key-first projection if merges into very large namespaces get slow.
+# Bundle keys per held-key read, well inside a request's size. Ceiling: a read filters on
+# org and namespace, the head of loom.memory's sort key, and on the memory_key ngram
+# index, which a key under three characters skips; a projection sorted by key first is
+# the next step if merges into very large namespaces get slow.
 _KEYS_PER_READ = 1000
 _Ref = tuple[str, str, str]  # a source head: (source org, source namespace, memory id)
 # Settings that name the source's own services or rows: cleared, the target's owners set
@@ -864,8 +866,6 @@ async def _load_held(run: _Run) -> None:
     `newest_wins`, how far they reach (`_reach`), read in chunks of the bundle's own keys:
     what the run holds grows with the target's rows of those keys, not with the rest of
     the namespace."""
-    from itertools import batched
-
     from server.memory.app.conflicts import namespace_conflict_policy
 
     keys: dict[tuple[str, str], set[str]] = {}
