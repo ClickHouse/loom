@@ -707,8 +707,8 @@ async def _grants(run: _Run) -> None:
     from server.operations.base import grant_rank
 
     held = await run.ch.query_all(
-        "SELECT org, namespace, subject, lower(subject) AS folded, role, pending_role, "
-        f"pending_since, version, revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
+        "SELECT org, namespace, subject, role, pending_role, pending_since, version, "
+        f"revoked_at IS NOT NULL AS revoked, ({LIVE_GRANT}) AS live "
         "FROM loom.namespace_grants FINAL WHERE org IN {orgs:Array(String)}",
         params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
     )
@@ -720,7 +720,8 @@ async def _grants(run: _Run) -> None:
         read[row_key] = int(r["version"])
         if r["live"] and r["pending_role"]:
             asked[row_key] = (str(r["pending_role"]), r["pending_since"])
-        k = (str(r["org"]), str(r["namespace"]), str(r["folded"]))
+        # Folded here, as the lookups below fold: ClickHouse's lower() is ASCII only.
+        k = (str(r["org"]), str(r["namespace"]), str(r["subject"]).lower())
         if r["revoked"] or have.get(k) == "":
             have[k] = ""
         elif r["live"] and (k not in have or grant_rank(str(r["role"])) > grant_rank(have[k])):

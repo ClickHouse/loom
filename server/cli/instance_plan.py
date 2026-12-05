@@ -654,6 +654,34 @@ def _plan_subject(o: _Org, subject: str) -> None:
     )
 
 
+def _plan_subjects(o: _Org, accounts: set[str], subjects: list[str]) -> list[SubjectDecision]:
+    """Plan each of `subjects`, none an account of the bundle, and return the decisions
+    of those that spell one: the source's gate folds a subject's case, so a grant or owner
+    that spells exactly one account in another case is that account, unless the map
+    drops it. Those are added once the plan has checked the accounts' own decisions."""
+    folded: dict[str, list[str]] = {}
+    for name in accounts:
+        folded.setdefault(name.lower(), []).append(name)
+    chosen = {s.subject: s for s in o.plan.subjects if s.source_org == o.org}
+    spelled = []
+    for subject in subjects:
+        of = folded.get(subject.lower(), [])
+        rule = o.rules.subjects.get(f"{o.org}/{subject}")
+        if len(of) != 1 or (rule is not None and rule.action == "drop"):
+            _plan_subject(o, subject)
+        elif rule is not None:
+            o.problem(
+                f"subjects.{o.org}/{subject}: {subject!r} spells the account {of[0]!r} and "
+                "takes its decision: remove the entry, or drop it"
+            )
+        elif (a := chosen.get(of[0])) is not None:
+            note = f"the account {a.subject!r}"
+            spelled.append(SubjectDecision(o.org, subject, a.action, a.target, note))
+        # Else the account's own problem refuses the plan, and once the map settles the
+        # account, the spelling takes its decision.
+    return spelled
+
+
 def _check_users(o: _Org) -> None:
     """Two end users of one source org landing as one would share each other's rows: a
     memory's sort key holds its user, so one's row replaces the other's. Across source orgs
@@ -765,23 +793,7 @@ def plan(
             if _needs(lands.get(ns), kind)
             for s in subs
         }
-        # The source's gate folds a subject's case, so a grant or owner that spells one
-        # account of the bundle in another case is that account, unless the map decides
-        # the spelling itself.
-        folded: dict[str, list[str]] = {}
-        for name in accounts:
-            folded.setdefault(name.lower(), []).append(name)
-        chosen = {s.subject: s for s in p.subjects if s.source_org == org and s.subject in accounts}
-        spelled = []
-        for subject in sorted(needed - decided):
-            of = folded.get(subject.lower(), [])
-            if len(of) != 1 or f"{org}/{subject}" in o.rules.subjects:
-                _plan_subject(o, subject)
-            elif (a := chosen.get(of[0])) is not None:
-                note = f"the account {a.subject!r}"
-                spelled.append(SubjectDecision(org, subject, a.action, a.target, note))
-            # Else the account's own problem refuses the plan, and once the map settles
-            # the account, the spelling takes its decision.
+        spelled = _plan_subjects(o, accounts, sorted(needed - decided))
         _check_users(o)
         for s in p.subjects:
             if (

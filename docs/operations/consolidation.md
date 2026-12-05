@@ -244,8 +244,9 @@ subjects: # "<org>/<subject>": rule
   `grants.create`, a request to raise a grant the person holds there past the new role
   stays pending, and the grant answers any other request on its row, a request to join
   included; one under another spelling stays for the target's admins. A grant or owner
-  that spells an account of the bundle in another case is that account, as the
-  source's gate folds case, unless the map names that spelling.
+  that spells exactly one account of the bundle in another case is that account, as
+  the source's gate folds case: the map may drop that spelling, and any other entry
+  for it refuses the plan.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

@@ -160,6 +160,14 @@ def test_a_subject_spelling_an_account_in_another_case_is_that_account() -> None
     rules["subjects"]["acme/ALICE"] = "drop"
     dropped = _plan(rows, subjects={"ALICE", "x"}, rules=rules)
     assert dropped.problems == [] and dropped.subject_map()[("acme", "ALICE")] is None
+    # Any other entry for the spelling would split one person's grants: it refuses.
+    for entry in ("keep", "claim", "alice"):
+        rules["subjects"]["acme/ALICE"] = entry
+        p = _plan(rows, subjects={"ALICE", "x"}, rules=rules)
+        assert p.problems == [
+            "acme: subjects.acme/ALICE: 'ALICE' spells the account 'alice' and takes its "
+            "decision: remove the entry, or drop it"
+        ], entry
     # Two accounts that fold alike leave the spelling to the map.
     two = [*rows, _account("acme", "Alice", "alice2@x")]
     p = _plan(two, subjects={"ALICE", "x"}, rules={"subjects": {"acme/x": "drop"}})
@@ -1905,7 +1913,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
 ) -> None:
     """As `grants.create` writes one: a request the grant's role meets is answered, one
     for a higher role stays pending, and one under another spelling is left alone. Each
-    row outranks the one it read and the run's own earlier write of it."""
+    row outranks the one it read and the run's own earlier write of it. A revocation
+    under a subject with a non-ASCII capital holds, as Python folds case."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1924,6 +1933,11 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         f"('t', 'team', 'cy', 'viewer', 'active', 'writer', '{since}', {newer}), "
         "('t', 'team', 'Dee@x.test', 'admin', 'pending', NULL, NULL, 1), "
         "('t', 'team', 'eve', 'writer', 'pending', NULL, NULL, 1)"
+    )
+    await ch.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
+        "revoked_at, version) VALUES ('t', 'team', 'Émile@X.test', 'writer', 'active', "
+        f"'{since}', 1)"
     )
     written: list[dict[str, Any]] = []
 
@@ -1946,6 +1960,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         for s, role in (("bob", "writer"), ("cy", "writer"), ("dee", "writer"), ("eve", "viewer"))
     ]
     grants.append({"org": "s", "namespace": "m", "subject": "cy", "role": "admin"})
+    grants.append({"org": "s", "namespace": "n", "subject": "Émile@X.test", "role": "writer"})
     run: Any = SimpleNamespace(
         ch=ch,
         bundle=SimpleNamespace(records=lambda section: iter(grants)),
