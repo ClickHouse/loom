@@ -571,6 +571,14 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
     [(_table, [again])] = wired["repo"].inserted
     assert json.loads(again["payload"])["v"] == rb.PAYLOAD_VERSION
 
+    # A measurement consumer gets the rebuilt brief and stores nothing.
+    wired["repo"].inserted.clear()
+    measured = await h.handle_code_review_brief(
+        CodeReviewBriefInput(pr_number=74989, tier="full", consumer="eval-replay")
+    )
+    assert measured.source == "built_from_mirror" and measured.stored is False
+    assert wired["repo"].inserted == []
+
     async def _no_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("mirror unreadable")
 
@@ -585,6 +593,7 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
     # A rebuild that cannot read the diff, a build that fails, and a read before it that
     # raises: each time the stored brief is served, named as such, and the rebuild's own
     # notes are dropped.
+    wired["repo"].inserted.clear()
     for step in ("diff", "build", "facts"):
         if step == "diff":
             monkeypatch.setattr(gitrepo_mod, "run", _no_diff)
@@ -595,6 +604,7 @@ async def test_a_brief_stored_at_an_older_payload_version_is_rebuilt_on_read(
         degradations.begin()
         kept = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=74989, tier="full"))
         assert kept.source == "precomputed" and kept.sections == built.sections
+        assert kept.stored is False and wired["repo"].inserted == []
         notes = [n.split(" (")[0] for n in degradations.current()]
         assert "code.review_brief: stored_brief_served" in notes
         assert "code.review_brief: brief_missing" not in notes

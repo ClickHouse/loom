@@ -11,6 +11,7 @@ open PR (`open: true`) is by definition outside it and is briefed against it."""
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -239,7 +240,9 @@ async def _payload_for(
     store: bool,
 ) -> tuple[dict[str, Any] | None, Source]:
     """(payload, source): the point read — keyed (pr_number, merge_sha), or
-    (pr_number, head) for an open PR — then the build on a miss."""
+    (pr_number, head) for an open PR — then the build on a miss, or on a brief stored
+    at an older payload version, which is served instead when that build fails or
+    notes a fallback."""
     with code_span("review_brief.point_read") as sp:
         try:
             if is_open and not head_sha:
@@ -263,22 +266,24 @@ async def _payload_for(
         if payload is not None and not is_open:
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
+    build = functools.partial(
+        _build,
+        repo,
+        org,
+        ns,
+        pr_number=pr_number,
+        merge_sha=merge_sha,
+        is_open=is_open,
+        head_sha=head_sha,
+        store=store,
+    )
     if payload is not None and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
         # A brief stored at an older payload version never settles (`brief:v<n>`):
         # rebuild it. A rebuild that failed or noted a fallback (an unread diff) is
         # dropped with its notes, and the stored brief is served.
         try:
             with degradations.scoped():
-                rebuilt, source = await _build(
-                    repo,
-                    org,
-                    ns,
-                    pr_number=pr_number,
-                    merge_sha=merge_sha,
-                    is_open=is_open,
-                    head_sha=head_sha,
-                    store=store,
-                )
+                rebuilt, source = await build()
                 clean = degradations.keepable()
         except Exception as e:  # noqa: BLE001 — the stored brief is still an answer
             degradations.partial("code.review_brief", "stored_brief_served", e)
@@ -289,16 +294,7 @@ async def _payload_for(
         return payload, "precomputed"
     if payload is not None:
         return payload, "precomputed"
-    return await _build(
-        repo,
-        org,
-        ns,
-        pr_number=pr_number,
-        merge_sha=merge_sha,
-        is_open=is_open,
-        head_sha=head_sha,
-        store=store,
-    )
+    return await build()
 
 
 async def _build(
@@ -312,8 +308,8 @@ async def _build(
     head_sha: str,
     store: bool,
 ) -> tuple[dict[str, Any] | None, Source]:
-    """(payload, source) of a brief built on a miss: an open PR's at its head, else the
-    merged PR's from the ledger or the mirror."""
+    """(payload, source) of a brief built on a miss or over an older stored one: an
+    open PR's at its head, else the merged PR's from the ledger or the mirror."""
     with code_span("review_brief.build") as sp:
         if is_open:
             payload = (
