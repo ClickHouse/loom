@@ -74,9 +74,11 @@ def _is_copy_of(source: Any, held: Mapping[str, Any]) -> bool:
 
 
 def destination_outcome(source: Any, rows_at_key: Sequence[Mapping[str, Any]]) -> Outcome:
-    """What a run does with `source` given every row the destination holds at its key,
-    tombstones included. A copy a run leaves as it is answers for itself; a run that
-    would write is refused while another live row holds the key."""
+    """What a run does with `source` given the destination's rows at its key, tombstones
+    included: the namespace's own row and, of the rows other identities hold, at least a
+    live one when any exists. It reads no other row. A copy a run leaves as it is
+    answers for itself; a run that would write is refused while another live row holds
+    the key."""
     copy = next((r for r in rows_at_key if _is_copy_of(source, r)), None)
     target = str(copy["memory_id"]) if copy is not None else ""
     if copy is not None:

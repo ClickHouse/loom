@@ -122,7 +122,7 @@ A candidate that a rule never copies is reported `refused`, with the first code 
 
 ### Outcome
 
-Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, deleted rows included, with no value. It answers at most two rows a key: the namespace's own row, which is where a copy is filed, then one row of another identity, a live one when the key holds any. Those two rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
+Every other candidate is judged against the destination. One statement reads what the destination holds at the candidates' keys, deleted rows included, with no value. It answers at most two rows a key: the namespace's own row first, which is where a copy is filed, then rows of other identities, live ones before deleted ones. Those two rows decide every outcome below, so the answer does not grow with the agents, users and sessions that hold a key. It reads ClickHouse under both storage authorities.
 
 A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`. This source's copy is the row at that identity whose `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source memory, whoever made it: a copy made with `memory.copy_to` counts.
 

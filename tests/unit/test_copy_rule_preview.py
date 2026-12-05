@@ -331,8 +331,8 @@ def _others(key: str, *deleted: bool) -> list[str]:
 @needs_clickhouse
 async def test_the_destination_read_answers_two_rows_a_key_and_the_same_outcome() -> None:
     """A key held under many identities answers two rows: the row at the copy's identity
-    and one other, a live one when the key holds any. Each outcome is the one every row
-    of the key gives."""
+    first, then rows of other identities, live ones before deleted ones. Each outcome is
+    the one every row of the key gives."""
     setup = _setup(
         _copy("p/copied"),
         *_others("p/copied", False, False, False),

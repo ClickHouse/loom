@@ -660,9 +660,9 @@ async def rows_at_keys(
     org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """What the namespace holds at each of `memory_keys`, in at most two rows a key: the
-    namespace's own row (no agent, user or session), then one row of another identity, a
-    live one when the key holds any. Tombstones and every status are included, with no
-    value: the identity, `memory_id`, `status`, `tombstoned_at`, the stored
+    namespace's own row (no agent, user or session) first, then rows of other
+    identities, live ones before deleted ones. Tombstones and every status are included,
+    with no value: the identity, `memory_id`, `status`, `tombstoned_at`, the stored
     `content_sha256` and the copy lineage. ClickHouse's rows under either authority.
     Two rows tell whether the key is free, whatever number of agents, users and sessions
     hold it, so the answer never exceeds twice the keys."""
