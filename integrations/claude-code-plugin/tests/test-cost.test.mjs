@@ -399,7 +399,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `cat /tmp/names.txt |\n# the names\npytest ${FILE}`,
     `cat /tmp/names.txt | pytest ${FILE}`,
     `sleep 600 & pytest ${FILE}`,
-    `git stash -q; (pytest ${FILE})`,
+    `git stash -q; ( pytest ${FILE})`,
     `git stash -q; (\npytest ${FILE})`,
     // A set-up command after another command joins the run like any other: the run may not start.
     `sed -i 's/a/b/' src/parser.py; cd pkg && pytest ${FILE}`,
