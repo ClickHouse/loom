@@ -32,7 +32,9 @@ _MIRRORED = [
 _SWITCHES = list(itertools.product([True, False], repeat=2))
 
 
-def _source(kind: str, mode: str = "shared", access: str = "namespace", **kw: Any) -> Any:
+def _source(
+    kind: str, mode: str = "shared", access: str = "namespace", **kw: Any
+) -> KnowledgeSource:
     return KnowledgeSource(
         org="acme",
         namespace="docs",

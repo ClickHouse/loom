@@ -4147,6 +4147,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.inspect:documents"
     );
+    assert_eq!(
+        encoded["access_rule"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:access_rule"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -4193,6 +4198,11 @@ fn knowledge_source_add() {
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.add:dry_run"
+    );
+    assert_eq!(
+        encoded["access_rule"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:access_rule"
     );
 }
 #[test]
