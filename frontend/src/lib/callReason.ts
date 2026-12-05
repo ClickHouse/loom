@@ -60,6 +60,8 @@ export const PAGE_OP_MIN_ROLE = {
   "profile.set": "writer",
   "memory.definitions.disputes": "viewer",
   "knowledge.suites.list": "admin",
+  // A proposal's review reads its suite checks when it opens.
+  "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
 } as const satisfies Record<string, MinRole>;
 

@@ -563,6 +563,14 @@ key. Under a proposal's text the tab shows the [advice](memory/writing.md#propos
 the review shows the same as **Advice**, below the graded runs. The advice decides nothing:
 both decisions stay in the review. A server that sends no advice shows none.
 
+For an administrator of the namespace the review also holds **Suite checks**, between the
+text and the reason field: how the regression suite that covers the key went for the text
+shown. It gives the state, who recorded the results, with which model and when, and one row
+a case with its baseline outcome, its outcome with the proposed text and the change between
+the two; a case's id opens its prompt and its expected behaviour. A key no suite covers says
+so. The panel decides nothing, and a failed read of it leaves both decisions as they are.
+See [Suite checks in a proposal's review](regression-suites.md#suite-checks-in-a-proposals-review).
+
 The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**, the
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first

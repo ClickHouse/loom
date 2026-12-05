@@ -291,9 +291,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
-        "knowledge.suites.results": (
-            "the dashboard's proposal review has no suite checks panel yet"
-        ),
         "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
         "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
         "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
