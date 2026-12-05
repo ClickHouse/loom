@@ -734,7 +734,7 @@ Raised in `server/auth/login.py`.
 
 #### `PERSONAL_NAMESPACE`
 
-Raised in `server/knowledge/app/sources.py`.
+Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.
 
 #### `PINNED_CONFLICT`
 
