@@ -130,19 +130,22 @@ async def load_target(
     lowered = sorted({str(r["name"]).lower() for r in landings})
     # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
     # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked. A map names none of them, as it names no deleted account.
-    named = (
-        {str(r["namespace"]) for r in rows if r["active"] and is_account(r)}
-        | {str(g["subject"]) for g in grants}
-        | {str(r["owner_email"]) for r in rows if r["active"] and r.get("owner_email")}
-    )
-    keys = sorted({n.lower() for n in named} | set(lowered))
+    # revoked. A map names none of them, as it names no deleted account. By org, each live
+    # account handle, grant subject and owner.
+    named: dict[str, set[str]] = {org: set() for org in orgs}
+    for r in rows:
+        if r["active"] and is_account(r):
+            named[r["org"]].add(str(r["namespace"]))
+        if r["active"] and r.get("owner_email"):
+            named[r["org"]].add(str(r["owner_email"]))
+    for g in grants:
+        named[g["org"]].add(str(g["subject"]))
+    keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
     barred = {str(r["subject"]) for r in await revocations(ch, keys)}
     gone = frozenset(barred & set(lowered))
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
-        live = [r for r in mine if r["active"]]
         # A deleted account signs no one in, whatever grants and namespaces it keeps, under
         # any spelling the gate folds onto its handle.
         deleted = {str(r["namespace"]) for r in mine if not r["active"] and is_account(r)}
@@ -161,11 +164,7 @@ async def load_target(
         out[org] = TargetOrg(
             namespaces=names,
             subjects=frozenset(
-                s
-                for s in {str(r["namespace"]) for r in live if is_account(r)}
-                | {str(g["subject"]) for g in grants if g["org"] == org}
-                | {str(r["owner_email"]) for r in live if r.get("owner_email")}
-                if gate_fold(s) not in deleted and s.lower() not in barred
+                s for s in named[org] if gate_fold(s) not in deleted and s.lower() not in barred
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])
