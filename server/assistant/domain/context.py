@@ -23,9 +23,14 @@ def initial(question: str) -> list[tuple[str, dict[str, object]]]:
     query = question[:500]
     if question.strip().rstrip("!?.").casefold() in {"hi", "hello", "hey", "thanks", "thank you"}:
         return []
-    # Before the count rule: how many rows wait is each kind's total, not a SQL question.
+    # Before the count rule: how many rows wait is each kind's total. The words reach past
+    # the worklist's kinds (a task or an embedding waits too), so a count question also
+    # plans the catalog, which is what offers the SQL tools (`relevant`).
     if _WAITING.search(question):
-        return [("namespace.worklist", {})]
+        plan: list[tuple[str, dict[str, object]]] = [("namespace.worklist", {})]
+        if _SQL.search(question):
+            plan.append(("insights.catalog", {}))
+        return plan
     named = _NAMED.search(question)
     if _SQL.search(question):
         return [("insights.catalog", {})]
