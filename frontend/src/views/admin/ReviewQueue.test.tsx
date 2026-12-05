@@ -348,6 +348,9 @@ describe("ReviewQueue", () => {
       { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD, suggestion_hash: "f".repeat(64) },
     ]);
     expect(await screen.findByText(/stale/)).toBeInTheDocument();
+    expect(await screen.findByText("value of newer")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "c" })).toHaveAttribute("aria-current", "true");
+    expect(listConflicts).toHaveBeenCalledTimes(1);
   }, 20000);
 
   it("does not send a confirmed bulk action after the namespace visit changes", async () => {
@@ -1224,6 +1227,31 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(within(table).getByRole("button", { name: "k/three" })).toBeInTheDocument(), WAIT);
     // The open conflict is still k/one: the page that joined did not move it.
     expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("keeps the loaded queue position and decision reason after resolving a conflict", async () => {
+    vi.mocked(listConflicts).mockImplementation(async (_id, opts) =>
+      opts?.before_version
+        ? { rows: [conflict("k/three")], next_before_version: null }
+        : { rows: [conflict("k/one"), conflict("k/two")], next_before_version: 7 },
+    );
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: [] });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of k/one", {}, WAIT);
+    const table = screen.getByRole("table", { name: "Conflicts" });
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await user.click(within(table).getByRole("button", { name: "k/two" }));
+    const reason = screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(reason, "same entity, current value is correct");
+    await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await waitFor(() => expect(within(table).queryByRole("button", { name: "k/two" })).toBeNull(), WAIT);
+    expect(within(table).getByRole("button", { name: "k/one" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue(
+      "same entity, current value is correct",
+    );
+    expect(listConflicts).toHaveBeenCalledTimes(2);
   });
 
   it("peers a resolve wrote while the queue is read again stay out of that read", async () => {

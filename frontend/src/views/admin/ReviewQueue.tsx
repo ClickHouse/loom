@@ -441,6 +441,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
   // count, each count read out collects the rows decisions take meanwhile instead and
   // subtracts them from its answer.
   const countsOut = useRef(new Set<{ taken: number; stale: boolean }>());
+  const countRefresh = useRef(0);
   // The namespace on screen as of the latest render, for a resolve's count.
   const queueNow = useRef(queueKey);
   queueNow.current = queueKey;
@@ -514,6 +515,35 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       {bulkResults.map((r) => `${r.memory_id.slice(0, 8)}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`).join(" · ")}
     </div>
   );
+
+  const removeResolvedRows = (gone: Set<string>) => {
+    for (const out of readsOut.current) for (const id of gone) out.add(id);
+    const shown = rowsNow.current ?? [];
+    for (const c of shown) if (gone.has(c.memory_id)) decidedAt.current.set(c.memory_id, c.version);
+    const dropped = shown.filter((c) => gone.has(c.memory_id)).length;
+    const before = (i: number) => shown.slice(0, i).filter((c) => gone.has(c.memory_id)).length;
+    setRows((prev) => prev && prev.filter((c) => !gone.has(c.memory_id)));
+    setIndex((i) => Math.max(Math.min(i - before(i), shown.length - dropped - 1), 0));
+    return dropped;
+  };
+
+  const refreshCounts = (myVisit: number, myQueue: string) => {
+    const request = ++countRefresh.current;
+    const countHere = { taken: 0, stale: false };
+    countsOut.current.add(countHere);
+    countReview({ org: identity.org, namespace: identity.namespace }, { fresh: true })
+      .then((r) => {
+        if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
+        if (!countHere.stale) setTotal(Math.max((r.total ?? 0) - countHere.taken, 0));
+        if (!countHere.stale && countHere.taken === 0) setBacklog(r.backlog ?? null);
+        onCount(countHere.stale || countHere.taken > 0 ? null : r);
+      })
+      .catch(() => {
+        if (visit.current === myVisit && queueNow.current === myQueue && request === countRefresh.current)
+          setBacklog(null);
+      })
+      .finally(() => countsOut.current.delete(countHere));
+  };
 
   useEffect(() => {
     const at = focusAdded.current;
@@ -678,7 +708,17 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         `${result.resolved} accepted · ${result.stale} stale · ${result.failed} failed`,
         result.resolved ? "ok" : "error",
       );
-      if (result.resolved) setReload((n) => n + 1);
+      if (result.resolved) {
+        setBacklog(null);
+        const gone = new Set(
+          result.results.flatMap((r) => (r.status === "resolved" ? [r.memory_id, r.peer_id] : [])),
+        );
+        const dropped = removeResolvedRows(gone);
+        if (dropped > 0) decided.current = true;
+        setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));
+        for (const out of countsOut.current) out.taken += dropped;
+        refreshCounts(myVisit, myQueue);
+      }
     } catch (e) {
       if (visit.current !== myVisit || queueNow.current !== myQueue) return;
       toastError("Couldn't accept resolver suggestions", e);
@@ -713,27 +753,16 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       const sameVisit = visit.current === myVisit && queueNow.current === myQueue;
       if (sameVisit) {
         setBacklog(null);
-        setReload((n) => n + 1); // refresh the queue and its row-based backlog summary
       }
       toast("Resolved", "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
       // made active) leave every list, on any visit; ids are org-wide, so no other queue
       // loses a row. Each is remembered at the version on screen, so a later re-flag shows.
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
-      for (const out of readsOut.current) for (const id of gone) out.add(id);
       decidedAt.current.set(current.memory_id, current.version);
-      const shown = rowsNow.current ?? [];
-      for (const c of shown) if (gone.has(c.memory_id)) decidedAt.current.set(c.memory_id, c.version);
-      const dropped = shown.filter((c) => gone.has(c.memory_id)).length;
-      // Rows dropped before a position move it up by as many: the conflict open now stays
-      // open, and after this visit's own decision the next one takes its place.
-      const before = (i: number) => shown.slice(0, i).filter((c) => gone.has(c.memory_id)).length;
+      // An emptied page with more past it reads the queue again (the decided flag).
       decided.current = true;
-      setRows((prev) => prev && prev.filter((c) => !gone.has(c.memory_id)));
-      // Kept on a row: a decision on the last one opens the one before it, so a Load more
-      // after it does not move the open conflict.
-      const left = shown.length - dropped;
-      setIndex((i) => Math.max(Math.min(i - before(i), left - 1), 0));
+      const dropped = removeResolvedRows(gone);
       if (typeof res.total === "number" && queueNow.current === myQueue) {
         // The resolve's own count, made after its writes, for the namespace on screen.
         const total = res.total;
@@ -751,7 +780,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
       // Another visit: the reason is not this decision's. An emptied page with more past
       // it reads the queue again (the decided flag).
       if (!sameVisit) return;
-      setReason("");
+      refreshCounts(myVisit, myQueue);
     } catch (e) {
       toastError("Couldn't resolve the conflict", e);
     } finally {
