@@ -2220,8 +2220,8 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     may be blank or a commit the mirror lacks. A changed file drifted when the blob its
     `index` line names is not the file at its old path at the indexed head, and one the
     diff adds when the head holds it; one with hunks and no `index` line cannot be placed
-    and drifted too, but a mode change git names has no line to place.
-    Files sent with no diff have no line to place. A failed `ls-tree` is a failed read."""
+    and drifted too, but a mode change git names has no line to place, nor do files sent
+    with no diff. A failed `ls-tree` is a failed read."""
     from server.code.app.index import gitrepo
 
     old = "abc1234"
@@ -2322,6 +2322,20 @@ def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
         "src/empty.h": ("src/empty.h", "0000000"),
         "src/my file.cpp": ("src/my file.cpp", "7777777"),
     }
+    # a file copied from a modified file: its own section names its old blob, in either order
+    modified = (
+        "diff --git a/src/x.cpp b/src/x.cpp\nindex 1111111..2222222 100644\n"
+        "--- a/src/x.cpp\n+++ b/src/x.cpp\n@@ -1 +1 @@\n-a\n+b\n"
+    )
+    copied = (
+        "diff --git a/src/x.cpp b/src/y.cpp\nsimilarity index 100%\n"
+        "copy from src/x.cpp\ncopy to src/y.cpp\n"
+    )
+    for both in (modified + copied, copied + modified):
+        assert rb.old_blobs(both) == {
+            "src/x.cpp": ("src/x.cpp", "1111111"),
+            "src/y.cpp": ("src/x.cpp", ""),
+        }
 
 
 class _RetriesRepo(_WiringRepo):

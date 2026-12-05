@@ -310,9 +310,12 @@ def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
     open_ = False
 
     def close() -> None:
+        # a section owns its new path (its old one when it deletes the file); a copy's or
+        # rename's other path holds only when no section of its own names it
         if open_ and (old or new):
-            for path in {old, new} - {""}:
-                out[path] = (old, blob)
+            out[new or old] = (old, blob)
+            if old and new:
+                out.setdefault(old, (old, blob))
 
     for line in diff.split("\n"):
         line = line.removesuffix("\r")

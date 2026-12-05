@@ -304,8 +304,8 @@ hold, so its drift is read off the blobs it names: a file drifted when the old b
 `git ls-tree`), and a file it adds drifted when that commit already holds it. A file git
 names with no `index` line and no hunk (a rename, a copy or a mode change that changes
 no line) has no line to place, nor does a post-image sent with no diff; a file with
-hunks and no `index` line, as in a diff not made by git, drifted. A function the PR changes in a test file is not
-listed: it is no coverage obligation.
+hunks and no `index` line, as in a diff not made by git, drifted. A function the PR
+changes in a test file is not listed: it is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
