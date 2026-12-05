@@ -915,7 +915,6 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     read for the plan to check."""
     from server.auth.scim import user_id
     from server.cli import instance_import as imp
-    from server.identity.domain.join_policy import OPEN, effective_join_policy
     from tests.unit.clickhouse_local import KeptCH
 
     ch = KeptCH(
@@ -927,8 +926,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         ddl("scim_users"),
     )
     await ch.execute(
-        "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', '2100-01-01'), "
-        "('cy', '2100-01-01'), ('wes', '2100-01-01')"
+        "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', now() + 3600), "
+        "('cy', now() + 3600), ('wes', now() + 3600)"
     )
     await ch.execute(f"INSERT INTO loom.scim_users (id, active) VALUES ('{user_id('dan@x')}', 0)")
     landed = {n: {"source": f"s/o/{n}", "created_at": "2026-01-01"} for n in ("cy", "alice")}
@@ -967,23 +966,45 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         for r in await ch.query_all(sql, params):
             yield r
 
-    await ch.execute(
-        "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, visibility, "
-        "join_policy) VALUES ('t', 'pub', 'memory', 1, 'dave', 'public', 'inherit'), "
-        "('t', 'shut', 'memory', 1, 'dave', 'public', 'closed')"
-    )
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     targets, _ = await imp.load_target(ch, ["t", "u"])
-    # Each row's join policy, which a resume narrows only while it is open.
-    held = targets["t"].namespaces
-    assert [effective_join_policy(dict(held[n])) for n in ("pub", "shut", "alice")] == [
-        OPEN,
-        "closed",
-        "approval",
-    ]
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
     assert targets["u"].subjects == {"zed", "yan"}
     assert targets["t"].revoked == targets["u"].revoked == {"cy"}
+
+
+async def test_the_target_rows_carry_the_join_policy_a_resume_narrows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run reads each target row's join policy from the table, as the resume
+    narrows it (`takes_approval`): an inherited public row is open; one that requires
+    approval, or that its admins closed, is not."""
+    from server.cli import instance_import as imp
+    from server.identity.domain.join_policy import OPEN, effective_join_policy
+    from tests.unit.clickhouse_local import KeptCH
+
+    tables = ("namespaces", "namespace_grants", "audit_log", "revoked_tokens", "scim_users")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
+    await ch.execute(
+        "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, visibility, "
+        "requires_approval, join_policy) VALUES "
+        "('t', 'pub', 'memory', 1, 'dave', 'public', 0, 'inherit'), "
+        "('t', 'gated', 'memory', 1, 'dave', 'public', 1, 'inherit'), "
+        "('t', 'shut', 'memory', 1, 'dave', 'public', 0, 'closed')"
+    )
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in await ch.query_all(sql, params):
+            yield r
+
+    monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    targets, _ = await imp.load_target(ch, ["t"])
+    held = targets["t"].namespaces
+    assert {n: effective_join_policy(dict(row)) for n, row in held.items()} == {
+        "pub": OPEN,
+        "gated": "approval",
+        "shut": "closed",
+    }
 
 
 async def test_a_resume_counts_what_the_postgres_authority_holds(
@@ -1663,7 +1684,8 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
     """A created namespace's row is the source's, less the settings naming its services.
     A claimed account keeps its password hash and email, so its person can claim it; one
     the source revoked keeps neither, nor does an account the map turned into a plain
-    namespace, which lands owned by the subject it maps to."""
+    namespace, which lands owned by the subject it maps to. Where the plan asks approval,
+    the row lands with it."""
     from contextlib import asynccontextmanager, nullcontext
     from types import SimpleNamespace
 
@@ -1706,13 +1728,17 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
         ch=SimpleNamespace(insert=insert),
         count=lambda *_: None,
     )
-    for name, account in (("alice", ""), ("bob", "claim"), ("cy", "claim")):
+    for name, account, approval in (
+        ("alice", "", True),
+        ("bob", "claim", False),
+        ("cy", "claim", False),
+    ):
         row = {**_account("acme", name, f"{name}@x"), "rerank_endpoint": "http://src"}
-        d = NsDecision("acme", name, "acme", name, "create", account=account)
+        d = NsDecision("acme", name, "acme", name, "create", account=account, approval=approval)
         await imp._land(run, d, row)
 
-    def landed(name: str, owner: str, hashed: str, email: str) -> dict[str, Any]:
-        return {
+    def landed(name: str, owner: str, hashed: str, email: str, **more: Any) -> dict[str, Any]:
+        return more | {
             **imp._CLEARED,
             "org": "acme",
             "namespace": name,
@@ -1725,7 +1751,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
         }
 
     assert written == [
-        landed("alice", "carla", "", ""),  # mapped: a plain namespace, carla's
+        landed("alice", "carla", "", "", join_policy="approval"),  # mapped: carla's
         landed("bob", "bob", "$argon2id$x", "bob@x"),
         landed("cy", "cy", "", ""),  # revoked on the source
     ]

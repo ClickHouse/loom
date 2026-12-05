@@ -50,6 +50,7 @@ from server.cli.instance_plan import (
     landed_row,
     plan,
     revoked_subject,
+    takes_approval,
 )
 from server.core.datetimes import (
     as_aware_utc,
@@ -567,15 +568,6 @@ def _for(d: NsDecision) -> Any:
     from server.llm import customer
 
     return customer.for_org(d.target_org, namespace=d.target)
-
-
-def takes_approval(d: NsDecision, landed: Mapping[str, Any] | None) -> bool:
-    """Whether the landing writes `join_policy: approval`: where the plan asks it (the
-    target org serves others), on a row an earlier run wrote only while that row is still
-    open, since its admins may have changed it, and no decision opens it."""
-    from server.identity.domain.join_policy import OPEN, effective_join_policy
-
-    return d.approval and (landed is None or effective_join_policy(dict(landed)) == OPEN)
 
 
 async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:

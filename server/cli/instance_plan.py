@@ -516,6 +516,13 @@ def _opens(o: _Org, name: str) -> bool:
     return o.shared and effective_join_policy(dict(o.rows[name])) == OPEN
 
 
+def takes_approval(d: NsDecision, landed: Mapping[str, Any] | None) -> bool:
+    """Whether the landing writes `join_policy: approval`: where the plan asks it (`_opens`),
+    on a row an earlier run wrote only while that row is still open, since its admins may
+    have changed it, and no decision opens it."""
+    return d.approval and (landed is None or effective_join_policy(dict(landed)) == OPEN)
+
+
 def _plan_namespace(o: _Org, name: str) -> None:
     key = f"{o.org}/{name}"
     rule = o.rules.namespaces.get(key) or NsRule("create")
