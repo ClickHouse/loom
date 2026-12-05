@@ -569,10 +569,20 @@ def _for(d: NsDecision) -> Any:
     return customer.for_org(d.target_org, namespace=d.target)
 
 
+def takes_approval(d: NsDecision, landed: Mapping[str, Any] | None) -> bool:
+    """Whether the landing writes `join_policy: approval`: where the plan asks it (the
+    target org serves others), on a row an earlier run wrote only while that row is still
+    open, since its admins may have changed it, and no decision opens it."""
+    from server.identity.domain.join_policy import OPEN, effective_join_policy
+
+    return d.approval and (landed is None or effective_join_policy(dict(landed)) == OPEN)
+
+
 async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
-    """Record the landing, then, for a created namespace, write its row unless an earlier
-    run did. Its settings are the source's, less the ones naming the source's services; an
-    account keeps its password hash (claimable) unless the source revoked it."""
+    """Record the landing, then, for a created namespace, write its row, or narrow the
+    row an earlier run wrote as the plan now asks (`_replanned`). Its settings are the
+    source's, less the ones naming the source's services; an account keeps its password
+    hash and email (claimable) unless the source revoked it."""
     from fastapi import HTTPException
 
     from server.auth.directory import directory
@@ -627,7 +637,7 @@ async def _land(run: _Run, d: NsDecision, row: dict[str, Any]) -> None:
         # Single sign-on here never finishes the source's provisioning of it: that would
         # give back an owner grant the source revoked, since revoked grants do not move.
         new["tags"] = [t for t in new.get("tags") or [] if t != JIT_TAG]
-        if d.approval:
+        if takes_approval(d, None):
             new["join_policy"] = "approval"
         if not d.account or d.source.lower() in run.revoked:
             # Only an account the source did not revoke keeps a hash and an email: another
@@ -646,10 +656,8 @@ def _replanned(
     since: self-join by approval where it is open and the target org now serves others,
     and the owner the map now names in place of the import's. Nothing else: the target's
     admins may have changed the row since, and no decision opens it."""
-    from server.identity.domain.join_policy import OPEN, effective_join_policy
-
     change: dict[str, Any] = {}
-    if d.approval and effective_join_policy(dict(existing)) == OPEN:
+    if takes_approval(d, existing):
         change["join_policy"] = "approval"
     if (
         not d.account

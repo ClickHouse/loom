@@ -322,6 +322,7 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
         instance._print_plan(bundle, p, {"acme": finished})
         out = capsys.readouterr().out
         assert "finished it: skipped)\n" in out and "owned by the import" not in out, out
+        assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
         # A resumed row takes approval only where it is open, not where its admins closed it.
         for policy, joins in (
             ({"join_policy": "closed"}, {"acme/notes"}),
@@ -331,7 +332,6 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land(
             instance._print_plan(bundle, p, {"acme": resumed})
             shown = capsys.readouterr().out.splitlines()
             assert {ln.split()[1] for ln in shown if "self-join" in ln} == joins, policy
-    assert [ln.split()[1] for ln in out.splitlines() if "self-join" in ln] == ["acme/notes"]
 
 
 def test_an_email_subject_is_no_principal_or_end_user_key() -> None:
@@ -915,6 +915,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     read for the plan to check."""
     from server.auth.scim import user_id
     from server.cli import instance_import as imp
+    from server.identity.domain.join_policy import OPEN, effective_join_policy
     from tests.unit.clickhouse_local import KeptCH
 
     ch = KeptCH(
@@ -966,8 +967,20 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         for r in await ch.query_all(sql, params):
             yield r
 
+    await ch.execute(
+        "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, visibility, "
+        "join_policy) VALUES ('t', 'pub', 'memory', 1, 'dave', 'public', 'inherit'), "
+        "('t', 'shut', 'memory', 1, 'dave', 'public', 'closed')"
+    )
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     targets, _ = await imp.load_target(ch, ["t", "u"])
+    # Each row's join policy, which a resume narrows only while it is open.
+    held = targets["t"].namespaces
+    assert [effective_join_policy(dict(held[n])) for n in ("pub", "shut", "alice")] == [
+        OPEN,
+        "closed",
+        "approval",
+    ]
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
     assert targets["u"].subjects == {"zed", "yan"}
     assert targets["t"].revoked == targets["u"].revoked == {"cy"}

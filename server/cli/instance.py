@@ -77,9 +77,8 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
-    from server.cli.instance_import import carried, source_key
+    from server.cli.instance_import import carried, source_key, takes_approval
     from server.cli.instance_plan import proposal_yaml
-    from server.identity.domain.join_policy import OPEN, effective_join_policy
     from server.memory.app.provenance import writer_actor
 
     importer = writer_actor()  # the owner the import writes (`_Run.actor`)
@@ -93,10 +92,9 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
         account = f" (account, {d.account})" if d.account else ""
         done = (d.target, source_key(bundle, d.source_org, d.source)) in targets[d.target_org].done
         # A row an earlier run wrote (the plan refused any other) keeps an owner it landed,
-        # and takes approval only where it is open (`_replanned`).
+        # and takes approval only where it is still open.
         landed = targets[d.target_org].namespaces.get(d.target) if d.action == "create" else None
-        opens = landed is None or effective_join_policy(dict(landed)) == OPEN
-        approval = d.approval and not done and opens
+        approval = not done and takes_approval(d, landed)
         joins = " (self-join needs approval: the target org serves others)" if approval else ""
         note = ""
         if done:

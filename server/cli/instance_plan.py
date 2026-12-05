@@ -176,7 +176,8 @@ def parse_map(raw: Any) -> MapFile:
 class TargetOrg:
     """What the plan reads of one target org."""
 
-    namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
+    # Name → its row as `load_target` reads it, or a released alias's entry.
+    namespaces: Mapping[str, Mapping[str, Any]]
     # Every live account handle, grant subject and owner the org holds: none deleted, none
     # the target revoked outright, and no address its single sign-on refuses
     # (`instance_export.revocations`).
