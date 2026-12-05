@@ -8456,6 +8456,7 @@ type MemoryProposalsInput struct {
 	MemoryKeys *[]string `json:"memory_keys,omitempty"`
 	Only       *string   `json:"only,omitempty"`
 	Limit      *int64    `json:"limit,omitempty"`
+	Order      *string   `json:"order,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
 }
 

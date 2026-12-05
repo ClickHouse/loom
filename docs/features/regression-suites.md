@@ -224,7 +224,7 @@ submit that is refused stores nothing:
 | 404    | The suite has no revision.                                                                                                                                                                                                    |
 | 409    | `revision` is not the suite's current revision. The message names both; fetch the suite and run again.                                                                                                                        |
 | 422    | The suite does not cover the key; `outcomes` leaves out a case of the revision, names one it does not hold, or names one twice; `config` has no `model` or a pair out of shape; the hash is not 64 lower-case hex characters. |
-| 503    | A rolling upgrade is not finished ([rule 89](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                    |
+| 503    | A rolling upgrade is not finished ([rule 90](../architecture/rolling-upgrades.md#the-rules)). Retry after `retry_after_s`.                                                                                                    |
 
 ## Read the results of a proposal
 
