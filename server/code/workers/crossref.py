@@ -34,12 +34,13 @@ async def run_pass() -> CodeCrossrefResult:
     with record_pass("code_crossref") as rec:
         repo = CodeRepo()
         for cfg in configured_repos():
-            if not await worker_owns(repo, cfg, "clang"):
-                continue
-            result.repos_checked += 1
-            pass_context.set_namespace(cfg.namespace)
-            pass_context.check_stop()
             try:
+                # in the try: a failed read of one entry's tree fails that entry only
+                if not await worker_owns(repo, cfg, "clang"):
+                    continue
+                result.repos_checked += 1
+                pass_context.set_namespace(cfg.namespace)
+                pass_context.check_stop()
                 head = await repo.get_state(cfg.org, cfg.namespace, "git_head")
                 if not head or head == await repo.get_state(cfg.org, cfg.namespace, WATERMARK):
                     continue

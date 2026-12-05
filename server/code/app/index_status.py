@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -35,7 +35,7 @@ from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.app.ttl_cache import TtlCache
-from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
@@ -326,7 +326,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     code.index_status (one repo, full detail) and code.repos (every readable repo, summary).
     `state`: the namespace's state when the caller read every namespace's in one statement; the
     shared counts row rides in it."""
-    from server.code.domain.index.compiler_tiers import WATERMARK_KEYS, compiler_tiers
+    from server.code.app.index.producer_inference import read_tree, runnable_producers
+    from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
@@ -370,9 +371,10 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
-    # The entry's own tier is the headline; every tier with a watermark is
-    # listed. An entry naming no producer defers to whichever watermark is set.
-    tiers = compiler_tiers(cfg.scip_producer, state, lags)
+    # The entry's own tier is the headline, then each other tier it runs over its tree
+    # now. An entry naming no producer defers to whichever of those is set.
+    tree = await read_tree(repo, cfg, git_head)
+    tiers = compiler_tiers(cfg.scip_producer, state, lags, runnable_producers(cfg, tree))
     primary = next((t for t in tiers if t["primary"]), None)
     scip_commit = str(primary["commit"]) if primary else ""
     scip_lag = int(primary["lag"]) if primary else -1
@@ -410,8 +412,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         logger.debug("code status: worker snapshot unavailable: %s", e)
 
     coverage = coverage_fields(counts)
-    candidates, warnings = await _index_quality(
-        repo, cfg, state, git_head=git_head, fetch_overdue=fetch_overdue
+    candidates, rules, warnings = _index_quality(
+        cfg, state, tree or [], git_head=git_head, fetch_overdue=fetch_overdue
     )
 
     return CodeIndexStatusOutput(
@@ -422,6 +424,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         provider=cfg.provider,
         profile=cfg.profile,
         compiler_candidates=candidates,
+        compiler_tier_rules=rules,
         quality_warnings=warnings + await _calibration_warnings(org, ns),
         git_head=git_head,
         scip_commit=scip_commit,
@@ -474,23 +477,16 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
     ]
 
 
-async def _index_quality(
-    repo: CodeRepo,
+def _index_quality(
     cfg: Any,
     state: IndexState,
+    candidates: list[str],
     *,
     git_head: str,
     fetch_overdue: bool,
-) -> tuple[list[str], list[str]]:
-    from server.code.app.index.producer_inference import tree_producers
+) -> tuple[list[str], dict[str, str], list[str]]:
+    from server.code.app.index.producer_inference import EXCLUDED, tier_rules
     from server.code.domain.index.compiler_tiers import TIERS
-
-    try:
-        candidates = await tree_producers(repo, cfg.org, cfg.namespace)
-    except Exception as e:  # noqa: BLE001 — diagnostics must not break status
-        degradations.partial("code_index", "compiler_inference_unread", e)
-        logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
-        candidates = []
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
@@ -500,12 +496,13 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    rules = tier_rules(cfg, candidates)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec and not value(spec.watermark_key):
+        if spec and rules[producer] != EXCLUDED and not value(spec.watermark_key):
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
-    return candidates, warnings
+    return candidates, rules, warnings
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:
@@ -672,9 +669,13 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     if input.commit:
         # Per-commit coverage, after the cached status (it is
         # this call's question, not the repository's).
-        _fresh_heads(st, state)  # Never a cached head
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
+        from server.code.app.index.producer_inference import read_tree, runnable_producers
+
+        head = state_value(state, "git_head")
+        runs = runnable_producers(cfg, await read_tree(CodeRepo(), cfg, head))
+        _fresh_heads(st, state, cfg.scip_producer, runs)  # Never a cached head or tier
 
         git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
@@ -709,19 +710,33 @@ _UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
 _NOT_LOOKED_UP: Any = object()
 
 
-def _fresh_heads(st: CodeIndexStatusOutput, state: IndexState) -> None:
-    """The heads a coverage answer is judged against, from this call's state read. The cached
-    status is stale-while-revalidate: a web process not asked for an hour would answer its
-    hour-old `git_head`, so one call could say a commit was covered and the next that it was
-    not."""
+def _fresh_heads(
+    st: CodeIndexStatusOutput, state: IndexState, entry_producer: str, runs: Collection[str]
+) -> None:
+    """The heads and compiler tiers a coverage answer is judged against, the primary tier's
+    fields and `scip_commit_py`: this call's state read and the tiers the entry `runs` over
+    its tree now. A lag stays only while its watermark is the one that lag counts from.
+    The cached status is stale-while-revalidate: a web process not asked for an hour would
+    answer its hour-old `git_head` and tiers, so one call could say a commit was covered and
+    the next that it was not. An empty state (a failed read) keeps the cached ones."""
     for key in ("git_head", "clone_head"):
         if value := state_value(state, key):
             setattr(st, key, value)
-    st.compiler_tiers = [t.model_copy() for t in st.compiler_tiers]  # not the cached row's
-    for tier in st.compiler_tiers:
-        if (value := state_value(state, tier.watermark_key)) and value != tier.commit:
-            tier.commit = value
-            tier.updated_at = str((state.get(tier.watermark_key) or {}).get("updated_at") or "")
+    if not state:
+        return
+    if (py := state_value(state, "scip_commit_py")) != st.scip_commit_py:
+        st.scip_commit_py, st.scip_py_lag = py, -1
+    lags = {
+        t.watermark_key: t.lag
+        for t in st.compiler_tiers
+        if t.commit == state_value(state, t.watermark_key)
+    }
+    tiers = [CodeCompilerTier(**t) for t in compiler_tiers(entry_producer, state, lags, runs)]
+    primary = next((t for t in tiers if t.primary), None)
+    st.compiler_tiers = tiers
+    st.scip_producer = primary.producer if primary else ""
+    st.scip_commit = primary.commit if primary else ""
+    st.scip_lag = primary.lag if primary else -1
 
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:

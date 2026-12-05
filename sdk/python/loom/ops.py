@@ -7178,6 +7178,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     provider: NotRequired[str]
     profile: NotRequired[str]
     compiler_candidates: NotRequired[list[str]]
+    compiler_tier_rules: NotRequired[dict[str, str]]
     quality_warnings: NotRequired[list[str]]
     git_head: NotRequired[str]
     scip_commit: NotRequired[str]

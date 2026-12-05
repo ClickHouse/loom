@@ -79,12 +79,14 @@ async def m():
     cfg = next((r for r in configured_repos() if r.org == org and r.namespace == ns), None)
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
-    if cfg and settings.code_scip_py_delta_enabled and await worker_owns(repo, cfg, "python"):
+    owns = cfg is not None and await worker_owns(repo, cfg, "python")
+    if owns and settings.code_scip_py_delta_enabled:
         owner = "worker"
     elif producer in ("go", "typescript"):
         owner = producer  # its in-process worker moves this checkout
-    elif cfg and not producer and not await worker_owns(repo, cfg, "python"):
-        owner = "none"  # the tree calls for no Python tier
+    elif cfg and not owns:
+        # the entry excludes the tier, or neither it nor its tree calls for one
+        owner = "excluded" if "python" in cfg.scip_excluded_producers else "none"
     else:
         owner = "manual"
     print(org, ns, wm or "-", head or "-", bare or "-", owner)
@@ -99,7 +101,11 @@ PYEOF
     exit 0
   fi
   if [[ "$OWNER" == "none" ]]; then
-    echo ">> $NS: the tree has no Python build file — no python tier"
+    echo ">> $NS: the tree has no Python build file and the entry names no python tier"
+    exit 0
+  fi
+  if [[ "$OWNER" == "excluded" ]]; then
+    echo ">> $NS: scip_excluded_producers drops the python tier, skipping"
     exit 0
   fi
   if [[ "$OWNER" != "manual" ]]; then
