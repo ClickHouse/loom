@@ -31,8 +31,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# (org, namespace) -> `tree_producers`: a burst of status and coverage polls reads it once
-_trees: TtlCache[tuple[str, str], list[str]] = TtlCache(lambda: settings.code_status_ttl_s)
+# (org, namespace, git_head) -> `tree_producers`: polls at one indexed head read it once,
+# and a new head reads it again
+_trees: TtlCache[tuple[str, str, str], list[str]] = TtlCache(lambda: settings.code_status_ttl_s)
 
 MARKERS: dict[str, tuple[str, ...]] = {
     "go": ("go.mod",),
@@ -103,11 +104,13 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
     return infer_producers(paths)
 
 
-async def read_tree(repo: object, cfg: RepoConfig) -> list[str] | None:
-    """`tree_producers` of the entry, read at most once per status TTL (the workers read
-    their own); None when the read fails. A status or coverage answer then waits on every
-    tier the entry may run, so a failed read never makes a commit ready."""
-    key = (cfg.org, cfg.namespace)
+async def read_tree(repo: object, cfg: RepoConfig, head: str) -> list[str] | None:
+    """`tree_producers` of the entry while its indexed head (`git_head`) is `head`, read at
+    most once per status TTL and head (the workers read their own), so a tier the next head
+    calls for is waited on from that head's first answer. None when the read fails: a status
+    or coverage answer then waits on every tier the entry may run, so a failed read never
+    makes a commit ready."""
+    key = (cfg.org, cfg.namespace, head)
     if (tree := _trees.get(key)) is not None:
         return tree
     try:

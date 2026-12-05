@@ -17,7 +17,6 @@ import pytest
 
 from server.code.api import models_coverage_watch as ops
 from server.code.app import coverage_watch as h
-from server.code.app import ttl_cache
 from server.code.app import watches as svc
 from server.code.app.index import commit_coverage as cc
 from server.code.domain.coverage_watch import CoverageWatch
@@ -232,13 +231,13 @@ async def test_a_tier_excluded_after_it_ran_holds_back_no_watch(
 async def test_a_tier_whose_last_build_file_went_holds_back_no_watch(
     fake: Fake, history: tuple[str, list[str]]
 ) -> None:
-    """The tree called for Go, which indexed up to A, until a later commit removed the
-    last go.mod. The Go worker stops there, so the pass delivers a watch on B once the
-    fast and C++ tiers cover it."""
+    """The tree called for Go, which indexed up to A, until C removed the last go.mod.
+    The Go worker stops there, so the first pass at C delivers a watch on B that the
+    fast and C++ tiers cover, while the tree read at B is still fresh."""
     _, (a, b, c) = history
     fake.tree = {"CMakeLists.txt", "tools/go.mod"}
     fake.state = {
-        "git_head": {"value": c},
+        "git_head": {"value": b},
         "scip_commit": {"value": b},
         "scip_commit_go": {"value": a},
     }
@@ -246,11 +245,39 @@ async def test_a_tier_whose_last_build_file_went_holds_back_no_watch(
     assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
 
     fake.tree = {"CMakeLists.txt"}
-    ttl_cache.clear_all()  # the tree's memo lapses before the next pass
+    fake.state["git_head"] = {"value": c}
     got = await svc.notify_once()
     assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
     out = await h.handle_code_coverage_watch(_watch(b))
     assert out.commit_coverage is not None and out.commit_coverage.waiting_on == []
+
+
+@pytest.mark.asyncio
+async def test_a_tier_whose_build_file_returns_holds_back_the_watch(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """A has no go.mod and Go's watermark stays at A. B adds a go.mod, so once the fast
+    and C++ tiers reach B the watch on B waits for Go, while the tree read at A is still
+    fresh."""
+    _, (a, b, _) = history
+    fake.state = {
+        "git_head": {"value": a},
+        "scip_commit": {"value": a},
+        "scip_commit_go": {"value": a},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert not out.ready
+
+    fake.tree = {"CMakeLists.txt", "go.mod"}
+    fake.state["git_head"] = fake.state["scip_commit"] = {"value": b}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (0, 0) and not fake.events
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+
+    fake.state["scip_commit_go"] = {"value": b}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
 
 
 @pytest.mark.asyncio

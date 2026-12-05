@@ -373,7 +373,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
     # The entry's own tier is the headline, then each other tier it runs over its tree
     # now. An entry naming no producer defers to whichever of those is set.
-    tree = await read_tree(repo, cfg)
+    tree = await read_tree(repo, cfg, git_head)
     tiers = compiler_tiers(cfg.scip_producer, state, lags, runnable_producers(cfg, tree))
     primary = next((t for t in tiers if t["primary"]), None)
     scip_commit = str(primary["commit"]) if primary else ""
@@ -673,7 +673,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         from server.code.app.index.mirrors import history_dir
         from server.code.app.index.producer_inference import read_tree, runnable_producers
 
-        runs = runnable_producers(cfg, await read_tree(CodeRepo(), cfg))
+        head = state_value(state, "git_head")
+        runs = runnable_producers(cfg, await read_tree(CodeRepo(), cfg, head))
         _fresh_heads(st, state, cfg.scip_producer, runs)  # Never a cached head or tier
 
         git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name

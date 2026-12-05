@@ -376,21 +376,23 @@ async def test_a_tree_the_status_cannot_read_keeps_every_tier_the_entry_may_run(
 async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_cached_ones(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The status is cached, the tree is not: a go.mod that goes, then comes back, changes
-    whether a commit waits on Go at the next call."""
+    """A head that drops the go.mod, then one that brings it back, changes whether its
+    commit waits on Go at the next call, while the status and the tree read at the head
+    before are still cached."""
     import json
 
     from server.code.api.models_status import CodeIndexStatusInput
     from server.code.app.index import mirrors
 
-    a, b = "a" * 40, "b" * 40
+    a = "a" * 40
+    head = "b" * 40
     tree = {"CMakeLists.txt", "go.mod"}
 
     class GoModComesAndGoes(_FakeRepo):
         async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
             return {
-                "git_head": {"value": b},
-                "scip_commit": {"value": b},
+                "git_head": {"value": head},
+                "scip_commit": {"value": head},
                 "scip_commit_go": {"value": a},
             }
 
@@ -409,18 +411,16 @@ async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_ca
     monkeypatch.setattr(mirrors, "history_dir", no_mirror)
 
     async def waiting_on() -> list[str]:
-        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
+        out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
         assert out.commit_coverage is not None
         return out.commit_coverage.waiting_on
 
-    from server.code.app import ttl_cache
-
     assert await waiting_on() == ["Go"]
     tree.discard("go.mod")
-    ttl_cache.clear_all()  # the tree's memo lapses; the cached status does not
+    head = "c" * 40
     assert await waiting_on() == []
     tree.add("go.mod")  # Go resumes from its watermark at A
-    ttl_cache.clear_all()
+    head = "d" * 40
     assert await waiting_on() == ["Go"]
 
 

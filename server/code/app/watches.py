@@ -36,12 +36,15 @@ log = logging.getLogger(__name__)
 ACTOR = "process:code_coverage_notify"
 
 
-async def running_tiers(cfg: Any) -> tuple[str, ...]:
-    """The tiers the entry runs over its tree as indexed now, as the status reads them."""
+async def running_tiers(cfg: Any, state: IndexState) -> tuple[str, ...]:
+    """The tiers the entry runs over its tree as indexed at `state`'s `git_head`, as the
+    status reads them."""
     from server.code.app.index.producer_inference import read_tree, runnable_producers
+    from server.code.domain.index.compiler_tiers import state_value
     from server.code.store.index import CodeRepo
 
-    return runnable_producers(cfg, await read_tree(CodeRepo(), cfg))
+    head = state_value(state, "git_head")
+    return runnable_producers(cfg, await read_tree(CodeRepo(), cfg, head))
 
 
 async def coverage_for(
@@ -190,7 +193,7 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                 unknown += len(rows)
                 continue
             state = states.get((org, ns)) or {}
-            runs = await running_tiers(cfg)
+            runs = await running_tiers(cfg, state)
             for w in rows:
                 try:
                     coverage = await coverage_for(cfg, w.commit_sha, state, runs)
