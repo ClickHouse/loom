@@ -25,6 +25,7 @@ import {
   memoryEvidence,
   recordMemoryOutcome,
   redactMemoryVersion,
+  reviseMemoryById,
   shareMemory,
   unlockMemory,
   unshareMemory,
@@ -76,6 +77,8 @@ import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
+import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
+import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
 import { MenuTrigger } from "./ui/Menu";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
 
@@ -191,6 +194,8 @@ export function MemoryInspector({
   // The Lock or Mark-as-wrong dialog, over the drawer.
   const [reasonDialog, setReasonDialog] = useState<"lock" | "reject" | null>(null);
   const [redacting, setRedacting] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
+  // The earlier version being brought back, confirmed in a dialog over the drawer.
+  const [bringingBack, setBringingBack] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
   const [conflictCount, setConflictCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
@@ -258,7 +263,8 @@ export function MemoryInspector({
   const searchByTag = useStore((s) => s.searchByTag);
   const openConversationThread = useStore((s) => s.openConversationThread);
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
-  const dialogOver = copyOpen || sourceThread !== null || reasonDialog !== null || redacting !== null;
+  const dialogOver =
+    copyOpen || sourceThread !== null || reasonDialog !== null || redacting !== null || bringingBack !== null;
   // An entity popover's memory link swaps the drawer in place; the focus goes to the
   // drawer, as on any open, since the chip that had it is about to go.
   const inspectInPlace = (key: string) => {
@@ -325,6 +331,7 @@ export function MemoryInspector({
     setRenaming(false);
     setReasonDialog(null);
     setRedacting(null);
+    setBringingBack(null);
     setRestoring(false);
     setDetail(null);
     setHistory(null);
@@ -495,6 +502,8 @@ export function MemoryInspector({
   // Both lock modes refuse a delete; read_only also refuses a value or expiry change. No
   // lock gates tags (server/memory/domain/lock.py).
   const valueLocked = detail?.lock_mode === "read_only";
+  // Bringing a version back revises the row by its id, which that lock refuses as an edit.
+  const bringBackReason = valueLocked ? RESTORE_LOCKED : why("memory.update_by_id");
   // A read_only lock that lands while an edit or a rename is open closes it, and says so:
   // both would answer 423.
   const formOpen = editing || renaming;
@@ -517,6 +526,9 @@ export function MemoryInspector({
   useEffect(() => {
     if (redactReason) setRedacting(null);
   }, [redactReason]);
+  useEffect(() => {
+    if (bringBackReason) setBringingBack(null);
+  }, [bringBackReason]);
   useEffect(() => {
     setReasonDialog((d) => ((d === "lock" && lockReason) || (d === "reject" && rejectReason) ? null : d));
   }, [lockReason, rejectReason]);
@@ -620,14 +632,10 @@ export function MemoryInspector({
     }
   };
 
-  // A past version's value is scrubbed in place, with the reason (for a leaked secret or
-  // personal data): `memory.redact`, through RedactVersionDialog.
-  const redact = async (h: MemoryHistoryEntry, label: string, reason: string) => {
-    if (!h.memory_id || !h.version_text) throw new Error(`${label} has no exact version to redact.`);
-    const r = await redactMemoryVersion(identity.org, h.memory_id, h.version_text, reason);
-    if (r.refused_head) throw new Error(`${label} is a live version; edit or delete the memory instead.`);
-    if (!r.redacted) throw new Error(`${label} is no longer recorded.`);
-    toast(`Redacted ${label}`, "ok");
+  // A write changed the versions: the list is read again, unless the drawer moved off the
+  // memory this closure was made for.
+  const rereadHistory = () => {
+    if (!showing()) return;
     const mine = inspection.current;
     loadHistory(memoryKey)
       .then((rows) => {
@@ -636,23 +644,73 @@ export function MemoryInspector({
       .catch(() => {});
   };
 
+  // A past version's value is scrubbed in place, with the reason (for a leaked secret or
+  // personal data): `memory.redact`, through RedactVersionDialog.
+  const redact = async (h: MemoryHistoryEntry, label: string, reason: string) => {
+    if (!h.memory_id || !h.version_text) throw new Error(`${label} has no exact version to redact.`);
+    const r = await redactMemoryVersion(identity.org, h.memory_id, h.version_text, reason);
+    if (r.refused_head) throw new Error(`${label} is a live version; edit or delete the memory instead.`);
+    if (!r.redacted) throw new Error(`${label} is no longer recorded.`);
+    toast(`Redacted ${label}`, "ok");
+    rereadHistory();
+  };
+
+  // An earlier version's value comes back as a new version over the head the drawer shows
+  // (`memory.update_by_id`): the row keeps its tags, pin, files and expiry, and the head's
+  // hash goes with the write, so a value the drawer never showed is not written over.
+  const bringBack = async (h: MemoryHistoryEntry, label: string) => {
+    if (!detail?.memory_id || !detail.content_sha256) return;
+    let unwritten = false;
+    try {
+      const r = await reviseMemoryById(identity.org, detail.memory_id, h.value, {
+        ifMatchSha256: detail.content_sha256,
+        charLimit: detail.char_limit,
+      });
+      if (r.updated) toast(`Restored ${label} as a new version`, "ok");
+      else unwritten = true;
+    } catch (e) {
+      const refusal = restoreRefusal(e);
+      // A refusal that leaves the row as shown stays in the confirmation, as a failure does.
+      if (refusal && !refusal.stale) throw new Error(refusal.line);
+      if (refusal) toastWithId(refusal.line, "info", e);
+      else if (isPublicationPending(e)) toastCommitted(e);
+      else throw e;
+    }
+    // The row is no longer what the drawer shows: read it and its versions again.
+    rereadHistory();
+    const row = await reread();
+    if (!unwritten) return;
+    // Nothing written: the id reaches no one live row the caller can write. The row was
+    // deleted since, or a second namespace the caller writes holds the id too (a restored
+    // copy keeps the ids). An edit writes by the key, which that case takes once the row
+    // carries no pin: memory.set refuses a changed value over a pinned row.
+    if (!row) toast("Nothing was restored", "info");
+    else if (!row.found) toast("This memory is no longer live", "info");
+    else if (row.pinned)
+      toast(`Nothing was restored. Unpin this memory, then use Edit to save the text of ${label}.`, "info");
+    else toast(`Nothing was restored. Use Edit to save the text of ${label} instead.`, "info");
+  };
+
   // A write changes the row: read it again, unless the drawer moved off the key this
-  // closure was made for; a failed re-read leaves the drawer as it was.
+  // closure was made for; a failed re-read leaves the drawer as it was. Answers the row it
+  // read, or null when it read none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
-  const reread = async () => {
+  const reread = async (): Promise<MemoryDetail | null> => {
     onChanged();
-    if (!showing()) return;
+    if (!showing()) return null;
     try {
       const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
-      if (!showing()) return;
+      if (!showing()) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
       if (!row.found) {
         setEditing(false);
         setRenaming(false);
       }
+      return row;
     } catch (e) {
       if (showing()) toastError("Couldn't read the memory again", e, { read: true });
+      return null;
     }
   };
 
@@ -1458,6 +1516,24 @@ export function MemoryInspector({
                                   prevLabel={`${label} (${writtenAt})`}
                                   nextLabel={`v${history.length} (current)`}
                                 />
+                                {/* A scrubbed value has nothing to bring back, and the text the
+                                    row holds now is already current. */}
+                                {!h.redacted_at &&
+                                  h.value != null &&
+                                  detail?.memory_id &&
+                                  detail.content_sha256 &&
+                                  h.content_sha256 !== detail.content_sha256 && (
+                                    <Unavailable reason={bringBackReason}>
+                                      <Button
+                                        type="secondary"
+                                        htmlType="button"
+                                        className="mt-2 mr-2"
+                                        onClick={() => setBringingBack({ entry: h, label })}
+                                      >
+                                        Restore this version
+                                      </Button>
+                                    </Unavailable>
+                                  )}
                                 {!detail?.lock_mode && !h.redacted_at && h.memory_id && h.version_text && (
                                   <Unavailable reason={redactReason}>
                                     <Button
@@ -1602,6 +1678,15 @@ export function MemoryInspector({
               label={redacting.label}
               onSubmit={(reason) => redact(redacting.entry, redacting.label, reason)}
               onClose={() => setRedacting(null)}
+            />
+          )}
+          {bringingBack && (
+            <RestoreVersionDialog
+              title={`Restore ${bringingBack.label}`}
+              description={`This text becomes the current value of ${memoryKey}. A new version is written with it; nothing is deleted.`}
+              text={formatValue(bringingBack.entry.value)}
+              onSubmit={() => bringBack(bringingBack.entry, bringingBack.label)}
+              onClose={() => setBringingBack(null)}
             />
           )}
           {reasonDialog === "lock" && detail && (
