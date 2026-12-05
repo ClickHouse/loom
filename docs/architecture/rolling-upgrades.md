@@ -1243,16 +1243,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     history: one `rev-list` against the head catches a write that had already landed
     before the read began, which is the N-1 shape, since N-1 flushes a round's chunk rows
     before its symbol and file rows. A commit the mirror does not hold is unverifiable and
-    counted as neither, and so is ancestry git cannot read (a head the mirror lacks). The files are compared one way with the blobs the head's tree holds
-    at exactly the manifest's paths — a row whose path the tree does not hold, or whose blob
-    differs, is another commit's file, and a tree path with no live row is one the index
-    declines to hold (the denylist, a binary, a path outside the configured prefixes, a
-    submodule), so a settled partial index does not read as a publish. A deleted file has
-    no live row to compare, so a tombstone stamped after the head's row was written counts
-    as another commit's whatever version its writer gave it. The version count
-    over the three tables stays as the cheap first exclusion; it is not the fence, because a
-    previous build whose clock trails the head's is invisible to it. Without the mirror, the
-    two git legs are left out and the digest and head checks stand.
+    counted as neither, and so is ancestry git cannot read (a head the mirror lacks). The
+    files are compared with the blobs the head's tree holds at exactly the manifest's
+    paths: a row whose path the tree does not hold, or whose blob differs, is another
+    commit's file, and a tree path with no live row is one the index declines to hold (the
+    denylist, a binary, a path outside the configured prefixes, a submodule), so a settled
+    partial index does not read as a publish. A deleted file has no live row to compare, so
+    the paths whose newest row is a tombstone are asked of the same tree listing: a path
+    the tree still holds with the blob the tombstone retired was deleted by a commit the
+    head does not name yet, whichever clock stamped the tombstone and whatever version its
+    writer gave it, and a path the tree does not hold is the head's own deletion. A
+    tombstone that retired another blob, or one older than the `blob_sha` column, is left
+    alone, as a live row of that kind is. The deleted paths are read to the same cap as the
+    manifest (`code_branch_diff_max_manifest_files`); past it they cannot all be asked, and
+    the pair reads as unstable. The version count over the three tables stays as the cheap
+    first exclusion; it is not the fence, because a previous build whose clock trails the
+    head's is invisible to it. Without the mirror, the two git legs are left out and the
+    digest and head checks stand.
     `tests/unit/test_code_branch_diff.py` replays N-1's write order on both sides of the
     read; `tests/integration/test_code_branch_diff.py` runs its slower-clock apply against a
     real head and reads the capture off the store. The mixed-version gate does not check

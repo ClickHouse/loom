@@ -69,6 +69,8 @@ class FakeRepo:
         self.clock = 0
         self.head_set_at: dict[str, int] = {}
         self.row_writes: dict[str, list[tuple[str, str, int, bool]]] = {}
+        # the newest row of a deleted path is a tombstone, holding the blob it retired
+        self.deleted: dict[str, dict[str, tuple[str, str]]] = {}
         # the commit each path's newest row names; the files of a fixture sit at the head
         self.row_commit: dict[str, dict[str, str]] = {
             ns: {path: H[ns] for path in rows} for ns, rows in files.items() if ns in H
@@ -85,10 +87,13 @@ class FakeRepo:
         commits = self.row_commit.setdefault(ns, {})
         for path, value in files.items():
             if value is None:
-                self.files[ns].pop(path, None)
+                retired = self.files[ns].pop(path, None)
+                if retired is not None:
+                    self.deleted.setdefault(ns, {})[path] = retired
                 named = commits.get(path, "")
             else:
                 self.files[ns][path] = value
+                self.deleted.get(ns, {}).pop(path, None)
                 named = commits[path] = commit
             self.row_writes.setdefault(ns, []).append((path, named, self.tick(), value is None))
 
@@ -147,11 +152,12 @@ class FakeRepo:
             )
         return out, tuple(sorted(commits))
 
-    async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0):
-        self.reads.append(f"files:{ns}")
+    async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0, deleted=False):
+        self.reads.append(f"deleted:{ns}" if deleted else f"files:{ns}")
+        held = self.deleted if deleted else self.files
         rows = {
             p: v
-            for p, v in sorted(self.files.get(ns, {}).items())
+            for p, v in sorted(held.get(ns, {}).items())
             if p.startswith(prefix) and (paths is None or p in paths)
         }
         return dict(list(rows.items())[:limit]) if limit else rows
@@ -550,6 +556,94 @@ async def test_an_older_worker_on_a_slower_clock_is_fenced_by_the_tree(world, mo
     trees["e" * 40] = {p: b for p, (b, _) in fake.files[TRUNK].items()}
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.base.git_head == "e" * 40 and out.heads_stable
+
+
+def _trees(fake: FakeRepo) -> dict[str, dict[str, str]]:
+    return {H[ns]: {p: b for p, (b, _) in fake.files[ns].items()} for ns in (TRUNK, FEATURE)}
+
+
+@pytest.mark.asyncio
+async def test_a_deletion_the_head_tree_still_holds_is_fenced_by_the_tree(
+    world, monkeypatch
+) -> None:
+    """A previous-build worker deletes `same.py` before it publishes its head, from a clock
+    behind the head's: the tombstone's version is below the head's, so the version count
+    cannot see it, and the file has no live row, so the manifest has nothing to be compared
+    with the tree. The head's tree still holds the blob the tombstone retired, which is
+    evidence whatever the writers' clocks say; once `git_head` names a tree without the
+    file, the deletion is the head's and the pair is stable."""
+    fake, _ = world
+    trees = _trees(fake)
+
+    async def tree(org: str, ns: str, head: str, paths):
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.head_set_at[FEATURE] = fake.clock + 10  # the worker that wrote the head ran ahead
+    fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
+    assert fake.row_writes[FEATURE][-1][2] <= fake.head_set_at[FEATURE]
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "same.py" in out.files_removed
+    assert not out.heads_stable
+    fake.set_state(FEATURE, "git_head", "e" * 40)
+    trees["e" * 40] = {p: b for p, (b, _) in fake.files[FEATURE].items()}
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == "e" * 40 and out.heads_stable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retired", [blob("moved"), ("", "")], ids=["other-blob", "no-blob"])
+async def test_a_tombstone_that_did_not_retire_the_trees_file_is_left_alone(
+    world, monkeypatch, retired
+) -> None:
+    """A tombstone whose blob is not the one the head's tree holds retired a file the head
+    no longer holds (it was rewritten since, or the index came to decline it), and one older
+    than the `blob_sha` column cannot be told from a tree id: neither makes the pair unstable,
+    as a live row of that kind does not."""
+    fake, _ = world
+    trees = _trees(fake)
+
+    async def tree(org: str, ns: str, head: str, paths):
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.head_set_at[FEATURE] = fake.clock + 10
+    fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
+    fake.deleted[FEATURE]["same.py"] = retired
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert "same.py" in out.files_removed and out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_the_deleted_paths_are_asked_of_the_tree_and_bounded_like_the_manifest(
+    world, monkeypatch
+) -> None:
+    """One listing of the head's tree answers for the live files and the deleted ones. The
+    deleted paths are read to the manifest's cap: past it they cannot all be asked of the
+    tree, which reads as unstable; with no tree to ask, as before, nothing is left out."""
+    from types import SimpleNamespace
+
+    fake, _ = world
+    asked: list[list[str]] = []
+    trees: dict[str, dict[str, str]] = {H[FEATURE]: {}}
+
+    async def tree(org: str, ns: str, head: str, paths):
+        asked.append(list(paths))
+        return trees.get(head)
+
+    monkeypatch.setattr(branch_diff, "_head_tree", tree)
+    fake.write_files(FEATURE, {"same.py": None, "other.py": None}, H[FEATURE])
+    head = H[FEATURE]
+    assert await branch_diff._tree_holds(fake, ORG, FEATURE, head, {}, "", None)
+    assert asked == [["other.py", "same.py"]]
+    asked.clear()
+    trees[head] = {p: b for p, (b, _) in fake.deleted[FEATURE].items()}
+    assert not await branch_diff._tree_holds(fake, ORG, FEATURE, head, {}, "", {"same.py"})
+    assert asked == [["same.py"]]  # an overlap's wanted set limits what is asked
+    one = SimpleNamespace(code_branch_diff_max_manifest_files=1)
+    monkeypatch.setattr(branch_diff, "settings", one)
+    assert not await branch_diff._tree_holds(fake, ORG, FEATURE, head, {}, "", None)
+    assert await branch_diff._tree_holds(fake, ORG, FEATURE, "f" * 40, {}, "", None)
 
 
 @pytest.mark.asyncio
@@ -1403,3 +1497,12 @@ def test_the_index_must_hold_the_head_tree() -> None:
     assert not branch_diff._holds_tree({"z.py": ("", "")}, tree, None)
     # `paths` limits the comparison to an overlap's wanted set
     assert branch_diff._holds_tree({"z.py": ("f" * 40, "z")}, tree, {"a.py"})
+    # a tombstone at a path the tree holds, with the blob it retired, deleted the head's file
+    assert not branch_diff._holds_tree({}, tree, None, {"a.py": ("b" * 40, "x")})
+    # a path the tree does not hold is a deletion the head names
+    assert branch_diff._holds_tree({}, tree, None, {"z.py": ("f" * 40, "z")})
+    # another blob, or none (a row older than the column), is left alone
+    assert branch_diff._holds_tree({}, tree, None, {"a.py": ("e" * 40, "x")})
+    assert branch_diff._holds_tree({}, tree, None, {"a.py": ("", "")})
+    # `paths` limits the deleted ones too
+    assert branch_diff._holds_tree({}, tree, {"d/b.py"}, {"a.py": ("b" * 40, "x")})

@@ -648,15 +648,21 @@ async def test_a_commit_that_only_deletes_files_written_at_the_head_is_not_stabl
     assert (await handle_code_branch_diff(ask)).heads_stable
 
 
-async def test_a_previous_build_deletion_on_a_slower_clock_is_not_stable(
-    ch_client, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    ("head_at", "tombstone_at"),
+    [(-30, 0), (0, 0), (1, 0), (3600, 0)],
+    ids=["tombstone-later", "same-second", "head-one-second-later", "writer-clock-trails"],
+)
+async def test_a_previous_build_deletion_is_not_stable_whatever_the_clocks_say(
+    ch_client, tmp_path, monkeypatch, head_at: int, tombstone_at: int
 ) -> None:
-    """An N-1 worker whose clock trails the one that wrote `main`'s head deletes
-    `src/lib.py` before it publishes its head. Its tombstone's version is below the head's,
-    so the version count does not see it, and the file is not in the manifest, so the
-    head's tree has nothing to be compared with: the answer lists the file as added and
-    called itself stable. The tombstone was written after the head was published, which
-    no clock of the writer's changes. A tombstone from before the head leaves it stable."""
+    """An N-1 worker deletes `src/lib.py` before it publishes its head. Its tombstone's
+    version is below the head's, so the version count does not see it, and the file is not
+    in the manifest, so the live rows have nothing to compare with the head's tree: the
+    answer lists the file as added and called itself stable. The head's tree still holds the
+    file the tombstone retired, which no clock changes, so the pair is not stable whether
+    the tombstone's second is after the head's row, the same, or before it (a writer whose
+    clock trails)."""
     import time
     from datetime import timedelta
 
@@ -664,7 +670,7 @@ async def test_a_previous_build_deletion_on_a_slower_clock_is_not_stable(
     from server.code.app.branch_diff import handle_code_branch_diff
     from server.code.app.index.ingest import tombstone_file
     from server.code.app.index.pass_stream import SLICE_KEY
-    from server.code.store.index import CodeRepo
+    from server.code.store.index import CodeRepo, base
     from server.core.ch import get_client
     from server.core.datetimes import naive_utc_now
     from server.embedding.embedder import get_embedder
@@ -674,6 +680,7 @@ async def test_a_previous_build_deletion_on_a_slower_clock_is_not_stable(
     ns = await _index_branches(monkeypatch, root, "gone", commits)
     _all_readable(monkeypatch)
     ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    second = naive_utc_now().replace(microsecond=0)
     ahead = time.time_ns() + 120 * 10**9
     await get_client().insert(
         "loom.code_index_state",
@@ -684,7 +691,7 @@ async def test_a_previous_build_deletion_on_a_slower_clock_is_not_stable(
                 "state_key": key,
                 "state_value": value,
                 "detail": "",
-                "updated_at": naive_utc_now() - timedelta(seconds=30),
+                "updated_at": second + timedelta(seconds=head_at),
                 "version": ahead,
             }
             for key, value in (("git_head", commits["main"]), (SLICE_KEY, ""))
@@ -692,14 +699,44 @@ async def test_a_previous_build_deletion_on_a_slower_clock_is_not_stable(
     )
     assert (await handle_code_branch_diff(ask)).heads_stable
     repo = CodeRepo()
-    await tombstone_file(
-        repo, ORG, ns["main"], path="src/lib.py", embedding_model=get_embedder().model_name
-    )
+    with monkeypatch.context() as clock:
+        clock.setattr(base, "_now", lambda: second + timedelta(seconds=tombstone_at))
+        await tombstone_file(
+            repo, ORG, ns["main"], path="src/lib.py", embedding_model=get_embedder().model_name
+        )
     out = await handle_code_branch_diff(ask)
     assert out.base.git_head == commits["main"] and "src/lib.py" in out.files_added
     assert not out.heads_stable
     await repo.set_state(ORG, ns["main"], "git_head", "e" * 40)
     assert (await handle_code_branch_diff(ask)).heads_stable
+
+
+async def test_a_deletion_the_head_names_stays_stable(ch_client, tmp_path, monkeypatch) -> None:
+    """The head is the commit that deletes `src/lib.py`: the worker tombstones the file and
+    then moves `git_head` to that commit. The head's tree does not hold the file, so the
+    tombstone is the head's own deletion and the pair is stable, with the diff showing it."""
+    from server.code.api.models_branch import CodeBranchDiffInput
+    from server.code.app.branch_diff import handle_code_branch_diff
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root, commits = await _two_branches(tmp_path, "named", "\n\ndef later():\n    return 8\n")
+    ns = await _index_branches(monkeypatch, root, "named", commits)
+    _all_readable(monkeypatch)
+    ask = CodeBranchDiffInput(org=ORG, namespace=ns["feature"], against=ns["main"])
+    _git(root, "checkout", "-q", "main")
+    deleting = _commit(root, {"src/lib.py": None})
+    repo = CodeRepo()
+    await tombstone_file(
+        repo, ORG, ns["main"], path="src/lib.py", embedding_model=get_embedder().model_name
+    )
+    await repo.set_state(ORG, ns["main"], "git_head", deleting)
+    out = await handle_code_branch_diff(ask)
+    assert out.base.git_head == deleting and "src/lib.py" in out.files_added
+    assert out.heads_stable
 
 
 async def test_chunks_of_another_embedding_model_do_not_change_a_fingerprint(

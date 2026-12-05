@@ -108,9 +108,10 @@ class CodeBranchDiffOutput(BaseModel):
     # False when either side's indexed head, or an overlap row's, moved while the rows were
     # read; was partway through publishing a commit; holds definition rows another
     # commit's — changed under the read, whatever version their writer stamped them with, or
-    # naming a commit the head does not contain — or holds a file the head's tree does not:
-    # the answer may mix two commits of that side. A file the index declines to hold is not a
-    # publish. Call again once the publish completes.
+    # naming a commit the head does not contain — or holds a file the head's tree does not,
+    # or has deleted one the head's tree still holds: the answer may mix two commits of that
+    # side. A file the index declines to hold is not a publish. Call again once the publish
+    # completes.
     heads_stable: bool = True
     # Paths `namespace` has and `against` lacks, removed paths the other way round, and
     # paths both have with a different blob; each list is sorted and cut at `limit`.
