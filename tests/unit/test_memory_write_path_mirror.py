@@ -426,6 +426,11 @@ def _patch_update_by_id_deps(
         return existing or _mk_row()
 
     monkeypatch.setattr("server.memory.store.get_by_id", _get_by_id)
+    if existing is not None:
+        from server.memory.store.rows import identity_key
+
+        # The revision goes in over the head it read: the key's head is that row.
+        ch.memory_heads = {identity_key(existing): existing.model_dump()}
 
     async def _namespaces_of_id(*_: Any, **__: Any) -> list[str]:
         return [(existing or _mk_row()).namespace]

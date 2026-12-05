@@ -449,7 +449,8 @@ class _PausedEmbedder:
         ("memory.update", True, "write"),
         ("bulk_set", False, "write"),
         # the key has a memory row but no vector on the served model (written
-        # before a model change, say): only the sweep's fence covers it
+        # before a model change, say) and the sweep labels it 'high': the older
+        # update is refused over the relabelled head, so it writes no vector
         ("memory.update", False, "sensitivity_sweep"),
     ],
 )
@@ -459,7 +460,8 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
     """An older plain write draws its version, then pauses in its embed call; a newer
     write labelled 'high' commits; the older one resumes. Its vector carries its own
     memory version, below the high write's fence, so search stays empty, with or
-    without a vector for the key before."""
+    without a vector for the key before. An older `memory.update` is refused instead:
+    it writes only over the head it read, which the high write replaced."""
     import httpx
 
     from server.auth.jwt import mint_token
@@ -467,6 +469,7 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
     from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
     from server.memory.api.models_crud import MemorySetInput, MemoryUpdateInput
     from server.memory.app import bulk_set, update, write
+    from server.memory.store.pg_memory import AdmissionContendedError
 
     ns = f"itest-{uuid.uuid4().hex[:12]}"
     key = f"late_vector_{uuid.uuid4().hex[:6]}"
@@ -533,7 +536,11 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
             await newer_high_write()
             assert await live_vectors() == 0
             paused.gate.set()
-            await asyncio.wait_for(task, 30)
+            if older == "memory.update":
+                with pytest.raises(AdmissionContendedError):
+                    await asyncio.wait_for(task, 30)
+            else:
+                await asyncio.wait_for(task, 30)
 
             row = await ch.query_one(
                 "SELECT sensitivity FROM loom.memory FINAL WHERE org = {o:String}"

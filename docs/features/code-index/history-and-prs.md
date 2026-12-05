@@ -79,7 +79,7 @@ whether or not the index holds its merge.
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                                             |
 | a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                                             |
-| a commit: `code.verify_citations`, `code.test_gate` and `code.tests_for` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                                                                                  | the indexed head                                                                                                                             |
+| a commit: `code.verify_citations`, `code.test_gate`, `code.tests_for` and the `lead` block of `code.symbol` and `code.grep` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                               | the indexed head                                                                                                                             |
 | a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
 | `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
 | `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
@@ -197,7 +197,12 @@ so.
 
 `code.review_brief` reads the brief the ingest built when the PR merged: the class of
 every changed file, the touched functions with their callers and fan-in, the tests that
-cover them, and what reviewers said.
+cover them, and what reviewers said. The `history` section reads each touched function's
+record by its file and name (`path:symbol`), so a name many files define, such as a C++
+`REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
+`path:symbol` form does not parse, such as a path without an extension or with `[`, or a
+name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
+op's 300-character name bound; a record of another file's definition is `unknown`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -241,44 +246,49 @@ values are tried in this order:
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
   index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
   CMake, a Kubernetes manifest and the rest) is source.
-- `unsettled`, when a check did not run in full or did not decide: a read that raised
-  (`tests:coverage_claim:TimeoutError`, named in the section's `failed` too), a cap or a
-  request an op refuses (`tests:not_claimed:<n>`, `history:not_read:<n>`,
-  `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`,
-  `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read
-  (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
-  (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+- `unsettled`, when a check did not run in full, did not decide or rests on a co-change
+  alone: a read that raised (`tests:coverage_claim:TimeoutError`, named in the section's
+  `failed` too), a cap or a request an op refuses (`tests:not_claimed:<n>`,
+  `history:not_read:<n>`, `settings:not_read:<n>`), a row that did not decide
+  (`history:unknown:<n>`, `settings:unknown:<n>`), a bound tracker `code.symbol_history`
+  could not read (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed
+  open (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
   `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
-  `rationale:unread`, or a section verdict such as `tests:partly_covered`.
+  `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
+  `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
+  changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
+  co-change does not show that the test runs the changed code.
 - `nothing_to_check`: the PR's source changes are blank lines in no function
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
-  file-level, every setting is known and the rationale `clear` or `none`.
+  file-level, every setting is known and the rationale `clear` or `none`; each claim
+  rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
-settings, regression records for the first six functions, facts for the first eight
-settings, and the first 30 touched functions. Each cap that leaves a subject out is a
-cause of its section, so the verdict stays `unsettled`; so is a subject an op refuses to
-read, such as a compiler-tier name past a field's 300 characters, since every build
-refuses it the same way. The paths section stores its first 200 changed paths as rows;
-its `rows_total`, verdict and causes count every changed path. The `rationale` section
-is never stored, so a read that does not serve it (the trivial tier, or `sections`
-without it) answers `gaps`, `unsettled` with `rationale:unread`, or `no_source_change`.
-A brief one of whose reads raised is served and not stored, and the next read builds it
-again (the test home is advice: a read of it that raised or was refused decides no
-verdict, though one that raised still keeps the brief unstored); so is an open PR's
-brief built without its diff, or from an overlay that was off (`overlay:error` when git
-could not read its diff), left a changed file unreached when its parse time was spent
-or its parse could not run here, or parsed another head. A parse of a file that
-raised or ran past its limits does the same on every build of that file, at an open
-PR's head and at a merged PR's parent alike, so that brief is stored, `unsettled`:
-`code.impact` names `new_side_unread` for the file, and an open PR's `overlay_note`
-counts it. A stored brief is served as it was built: one of an older payload version
-(`v` in the payload) records no cap or failed read, so its verdict is `gaps` or
-`unsettled`.
+settings, regression records for the first six touched definitions (a name in two files
+is two), facts for the first eight settings, and the first 30 touched functions. Each
+cap that leaves a subject out is a cause of its section, so the verdict stays
+`unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
+field's 300 characters, since every build refuses it the same way. The paths section
+stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
+every changed path. The `rationale` section is never stored, so a read that does not
+serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
+`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
+reads raised is served and not stored, and the next read builds it again (the test home
+is advice: a read of it that raised or was refused decides no verdict, though one that
+raised still keeps the brief unstored); so is an open PR's brief built without its diff,
+or from an overlay that was off (`overlay:error` when git could not read its diff), left
+a changed file unreached when its parse time was spent or its parse could not run here,
+or parsed another head. A parse of a file that raised or ran past its limits does the
+same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
+the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
+built: one of an older payload version (`v` in the payload) records no cap or failed
+read, so its verdict is `gaps` or `unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves the

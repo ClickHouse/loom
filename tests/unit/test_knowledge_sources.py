@@ -338,7 +338,10 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
-    assert set(sync) == set(domain.SYNC_FIELDS) and sync["pending_extract"] == 1
+    # The three fields only a source assigned to a worker subject fills stay empty.
+    assigned_only = {"reason", "verified_at", "next_due_at"}
+    assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
+    assert not any(sync[field] for field in assigned_only)
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"
@@ -370,6 +373,63 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
             elif isinstance(value, str):
                 assert all(secret not in value for secret in (SECRET, sealed, "x/mined"))
         assert all(secret not in answer.model_dump_json() for secret in (SECRET, sealed, "x/mined"))
+
+
+class _Counted:
+    """The fake store with each call's name recorded, in order."""
+
+    def __init__(self, inner: _Store, calls: list[str]) -> None:
+        self._inner, self._calls = inner, calls
+
+    def __getattr__(self, name: str) -> Any:
+        call = getattr(self._inner, name)
+
+        async def counted(*args: Any, **kw: Any) -> Any:
+            self._calls.append(name)
+            return await call(*args, **kw)
+
+        return counted
+
+
+def test_every_source_answer_states_its_access_rule(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    added = asyncio.run(app.handle_knowledge_source_add(_add()))
+    calls: list[str] = []
+    monkeypatch.setattr(app, "store", _Counted(fake, calls))
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    # The rule is computed from the row the list read: no statement is added for it.
+    assert calls == ["list_sources", "read_states", "directory_row"]
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    for answer in (probed, added, listed.sources[0], seen):
+        assert answer.access_rule is not None
+        assert answer.access_rule.model_dump() == {
+            "reader_policy": "collection_wide",
+            "reason": "",
+            "stores_copy": True,
+            "later_matches": True,  # a folder lists what is in it on each pass
+            "limits": [],
+        }
+    # A worker row states no rule, and nothing that follows from its items.
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    worker = listed.sources[0].access_rule
+    assert worker is not None and worker.model_dump(exclude_defaults=True) == {
+        "reader_policy": "not_stated"
+    }
 
 
 def test_unknown_sources_are_not_found(fake: _Store) -> None:

@@ -288,6 +288,10 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    # The answers an agent is graded against stay out of its context.
+    "knowledge.suites.publish": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.get": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
 }
 
 

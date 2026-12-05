@@ -55,6 +55,15 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails if a reload of an open suite lands on the list, or the suite's name rides into
+  // another page's address.
+  it("Regression suites lives at /admin/suites and keeps its open suite", () => {
+    setLocation("/admin/suites?suite=finance&tab=proposals");
+    expect(pathnameView()).toBe("admin:suites");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals");
+  });
+
   it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");
@@ -187,6 +196,16 @@ describe("the object a page shows is in its URL", () => {
     expect(navigationHref("knowledge")).toBe("/library?namespace=team&doc=x");
     expect(navigationHref("sessions")).toBe("/conversations?namespace=team&thread=t");
     expect(navigationHref("graph")).toBe("/graph?namespace=team");
+  });
+
+  // Fails when Runs does not own the key: boot rewrites the address it arrived at with the
+  // keys its view owns, so a link's run would be gone before the page reads it.
+  it("Runs owns ?run=: boot keeps it in the address, and no other view carries it", () => {
+    setLocation("/runs?run=run-7&memory=k");
+    expect(navigationHref("runs")).toBe("/runs?namespace=team&run=run-7");
+    expect(navigationHref("memories")).toBe("/memories?namespace=team&memory=k");
+    useStore.getState().bootView("runs");
+    expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
   });
 
   it("inspecting on Memories writes ?memory= into the entry, without a new one; closing drops it", () => {
@@ -390,6 +409,17 @@ describe("a navigation leaves a place for Back to restore", () => {
     useStore.setState({ view: "tasks", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
     history.replaceState(null, "", "/tasks?task=t-1");
     useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(window.location.search).toBe("?namespace=other");
+  });
+
+  it("a switch takes a run out of the URL, and Back to another namespace's entry does too", () => {
+    useStore.setState({ view: "runs", identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+    history.replaceState(null, "", "/runs?run=run-7");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    expect(window.location.search).toBe("?namespace=other");
+    // An entry made in "team", reached again under "other": its run is not this namespace's.
+    history.replaceState({ loomNamespace: "team" }, "", "/runs?namespace=team&run=run-7");
+    useStore.getState().arriveFromHistory("runs", null);
     expect(window.location.search).toBe("?namespace=other");
   });
 
