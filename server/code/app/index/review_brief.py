@@ -303,7 +303,7 @@ def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
     """{path: (its old path, the blob the old side had)} for each file of a git diff,
     under its old and its new path: the blob from the `index <old>..<new>` line, all
     zeros for a file the diff adds, and '' for a file git names with no `index` line and
-    no hunk (a rename or a mode change that leaves the text as it was). A file with
+    no hunk (a rename, a copy or a mode change that leaves the text as it was). A file with
     hunks and no `index` line, as a diff not made by git has, is absent."""
     out: dict[str, tuple[str, str]] = {}
     old = new = blob = ""
@@ -326,10 +326,10 @@ def old_blobs(diff: str) -> dict[str, tuple[str, str]]:
             if blob:  # text to place needs the blob it is placed against
                 close()
             open_ = False
-        elif line.startswith("rename from "):
-            old = line[len("rename from ") :]
-        elif line.startswith("rename to "):
-            new = line[len("rename to ") :]
+        elif line.startswith(("rename from ", "copy from ")):
+            old = line.split(" from ", 1)[1]
+        elif line.startswith(("rename to ", "copy to ")):
+            new = line.split(" to ", 1)[1]
         elif m := _INDEX_LINE.match(line):
             blob = m.group(1)
         elif line.startswith("--- "):

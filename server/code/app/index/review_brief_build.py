@@ -1340,9 +1340,10 @@ async def _drift_of_sent(
     """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
     holds: a changed source file drifted when the blob its `index` line names is not
     the file at its old path at `rows_at` (one `git ls-tree`); one the diff adds, when
-    `rows_at` has it. A file git names with no `index` line (a rename or a mode change)
-    has no line to place and did not drift, nor did any file of a post-image sent with
-    no diff. A file of a diff not made by git cannot be placed and drifted."""
+    `rows_at` has it. A file git names with no `index` line and no hunk (a rename, a copy
+    or a mode change that changes no line) has no line to place and did not drift, nor
+    did any file of a post-image sent with no diff. A file of a diff not made by git
+    cannot be placed and drifted."""
     from server.code.app.index import gitrepo
 
     src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}

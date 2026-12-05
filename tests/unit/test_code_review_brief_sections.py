@@ -2218,8 +2218,9 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
 ) -> None:
     """An open PR's brief built from the diff its caller sent reads no base: the caller's
     may be blank or a commit the mirror lacks. A changed file drifted when the blob its
-    `index` line names is not the file at its old path at the indexed head; one with no
-    `index` line cannot be placed and drifted too, unless git named it (a mode change).
+    `index` line names is not the file at its old path at the indexed head, and one the
+    diff adds when the head holds it; one with hunks and no `index` line cannot be placed
+    and drifted too, but a mode change git names has no line to place.
     Files sent with no diff have no line to place. A failed `ls-tree` is a failed read."""
     from server.code.app.index import gitrepo
 
@@ -2279,6 +2280,13 @@ async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
     assert not [c for c in got[1] if "drift" in c] and not [a for a in seen if "ls-tree" in a]
     got, _ = await verdict(blob_diff, None)
     assert got == ("unsettled", ["symbols:git_ls_tree:GitError"])
+    # a file the diff adds drifted when the head already holds it
+    added = (
+        f"diff --git a/{_SHIFT} b/{_SHIFT}\nnew file mode 100644\nindex 0000000..1234567\n"
+        f"--- /dev/null\n+++ b/{_SHIFT}\n@@ -0,0 +1 @@\n+int x = 1;\n"
+    )
+    assert "symbols:drifted:1" in (await verdict(added, other))[0][1]
+    assert not [c for c in (await verdict(added, {}))[0][1] if "drift" in c]
 
 
 def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
@@ -2294,6 +2302,11 @@ def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
         "diff --git a/src/run.sh b/src/run.sh\nold mode 100644\nnew mode 100755\n"
         "diff --git a/img.png b/img.png\nindex 5555555..6666666 100644\n"
         "Binary files a/img.png and b/img.png differ\n"
+        "diff --git a/src/x.cpp b/src/y.cpp\nsimilarity index 100%\n"
+        "copy from src/x.cpp\ncopy to src/y.cpp\n"
+        "diff --git a/src/empty.h b/src/empty.h\nnew file mode 100644\nindex 0000000..e69de29\n"
+        "diff --git a/src/my file.cpp b/src/my file.cpp\nindex 7777777..8888888 100644\n"
+        "--- a/src/my file.cpp\t\n+++ b/src/my file.cpp\t\n@@ -1 +1 @@\n-c\n+d\n"
         "--- a/src/bare.cpp\n+++ b/src/bare.cpp\n@@ -1 +1 @@\n-a\n+b\n"
     )
     assert rb.old_blobs(diff) == {
@@ -2304,6 +2317,10 @@ def test_old_blobs_names_each_files_old_side_under_both_its_paths() -> None:
         "src/moved.cpp": ("src/old.cpp", ""),
         "src/run.sh": ("src/run.sh", ""),
         "img.png": ("img.png", "5555555"),
+        "src/x.cpp": ("src/x.cpp", ""),
+        "src/y.cpp": ("src/x.cpp", ""),
+        "src/empty.h": ("src/empty.h", "0000000"),
+        "src/my file.cpp": ("src/my file.cpp", "7777777"),
     }
 
 
