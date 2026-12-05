@@ -141,7 +141,7 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 `off` is accepted on every namespace. `namespace.get` and `namespace.list` return the stored word. A word this build does not accept on a write, stored by a newer build, is served as it is and kept by a register that omits the field.
 
-`namespace.register` writes the whole row, so of two admins who save at the same moment one change is kept. During a rolling upgrade a register served by the previous build returns the mode to `off` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 79).
+`namespace.register` writes the whole row, so of two admins who save at the same moment one change is kept. During a rolling upgrade a register served by the previous build returns the mode to `off` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 80).
 
 ## Source entry points
 

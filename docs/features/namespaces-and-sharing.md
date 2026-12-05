@@ -172,6 +172,10 @@ What its members can then count on:
   `owner_email` again, and it replaces the namespace's `tags` whole: send back the tags
   `namespace.get` returns, with the change
   ([registering a namespace](#registering-a-namespace)).
+- **A member's sessions start with its guide and its pinned rows,** in whichever of the
+  member's namespaces the session runs, once the member has taken the namespace up
+  ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
+  (`memory.pin`) is what puts it in front of every member.
 
 Two figures say whether the team uses it, and both need `viewer`. The writers and new
 memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
@@ -226,6 +230,56 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
     if accepted + rejected:
         print(f"{accepted} of {accepted + rejected} proposals accepted")
 ```
+
+### What a session is given from other namespaces
+
+`context.pack`, in every mode, opens with an `other_namespaces` section: the guide and
+the pinned rows of the caller's other memory namespaces, so a session that runs in a
+member's own namespace starts with the team's standing rules without asking for them.
+
+- **Which namespaces.** The ones an `all_mine` memory search of the caller reads, other
+  than the pack's own, that the caller has taken up. A namespace is taken up when the
+  caller's token names it, when the caller holds a live grant they made themselves
+  (they registered or joined it), or when they hold a grant someone else made and have
+  opened the namespace since: in the dashboard, or with `namespace.mark_seen`. A client
+  token that reads through its creator takes up what its creator did, restricted
+  namespaces excepted. A grant alone is its sender's act and puts nothing in a session;
+  it still lets the member read the namespace by naming it.
+- **How many.** The first three, in the search's order (a scoped token's namespace
+  order, otherwise by name), that have a guide or a pinned row. One the pack read and
+  found with neither takes none of the three places and is not named. The pack reads
+  the namespaces three at a time and stops at three found or nine read, so the section
+  serves none after the ninth. The rest, which are the ones after the third that have a
+  guide or a pinned row and the ones not read, are named on a last line, the first five
+  by name: `(2 more: team-data, team-web; ask with namespace=team-data)`.
+- **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
+  <summary>` with the text indented under it, then its pinned rows, newest first, at most
+  five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+- **What is never served.** A row that is not pinned, a duplicate, superseded or
+  proposed row, a high-sensitivity row, a transcript row, a row of a type an unfiltered
+  search leaves out (session replays, profiles, reflections), and a row outside the
+  request's read scope. A pack that names a `user_id` is served each guide and, of the
+  pinned rows, only the ones filed under that user: none a teammate pinned under another
+  user or under no user. A token narrowed to one user or session gets no section at all.
+  When one of the section's reads fails the section is left out, the rest of the pack is
+  served, and `degraded` names `other_namespaces_dropped`.
+- **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
+  namespaces served. A guide takes at most half of its namespace's share; a cut one ends
+  with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
+  not fit in what is left of the share is not served, nor are the rows after it, and
+  `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
+  holds five rows of a line each beside its guide; with three namespaces that each have
+  a guide, a share holds about two. `section_token_budgets` changes the size:
+  `{"other_namespaces": 800}`.
+- **It costs the session's own context nothing.** The section is served on top of the
+  pack's `token_budget`, so every other section is the same bytes with and without it
+  ([`context.pack`](unified-search.md#contextpack) has the arithmetic and its two
+  exceptions).
+- **It changes only when its sources do.** Its bytes move when someone pins, unpins or
+  rewrites a pinned row, saves a guide, or the reader takes up another namespace, so it
+  sits in the pack's stable prefix.
+- **A served row is recorded under its own namespace** in the served counters and the
+  read receipts. A guide is no memory row and has neither.
 
 ## Reading a namespace's health
 
@@ -544,6 +598,9 @@ The guide reaches agents without being asked for:
   `{"namespace_guide": 600}` allows 2,400 characters. The `loom_context_pack` tool takes
   the field without listing it. The text is recalled data, escaped and indented under one
   item like any other writer's text.
+- **At session start in a member's other namespaces,** the pack's `other_namespaces`
+  section carries the guide of each namespace the member has taken up
+  ([what a session is given from other namespaces](#what-a-session-is-given-from-other-namespaces)).
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide
