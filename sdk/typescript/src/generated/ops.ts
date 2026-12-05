@@ -4746,7 +4746,6 @@ export interface KnowledgeSourceDocument {
 export interface KnowledgeSourceWorker {
   mode: WorkerMode;
   interval_seconds?: number | null;
-  team_access?: boolean;
   resource_count?: number;
   worker_id?: string | null;
   profile_digest?: string;

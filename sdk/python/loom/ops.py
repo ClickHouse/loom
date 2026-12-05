@@ -12572,7 +12572,6 @@ class KnowledgeSourceWorker(TypedDict, total=False):
 
     mode: Required["WorkerMode"]
     interval_seconds: NotRequired[Optional[int]]
-    team_access: NotRequired[bool]
     resource_count: NotRequired[int]
     worker_id: NotRequired[Optional[str]]
     profile_digest: NotRequired[str]

@@ -550,7 +550,6 @@ async def _worker_registration(
     shown = KnowledgeSourceWorker(
         mode=config.mode,
         interval_seconds=config.interval_seconds,
-        team_access=config.reader_policy == "current_team_access",
         resource_count=len(items),
     )
     owner = await viewer.owner(src)

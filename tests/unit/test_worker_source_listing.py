@@ -54,7 +54,7 @@ def _registration(name: str = "wiki", serial: int = 1, **changes: Any) -> Knowle
         "owner_connection_generation": GENERATION,
         "selection_generation": 2,
         "mode": "selected_refresh",
-        "reader_policy": "current_team_access",
+        "reader_policy": "owner_only",
         "interval_seconds": 900,
     }
     return encode_worker_source(
@@ -140,16 +140,20 @@ class _Seen:
 
 
 def _seen(
-    monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource], caller: _Caller
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[KnowledgeSource],
+    caller: _Caller,
+    mirrors: list[dict[str, Any]] | None = None,
 ) -> list[_Seen]:
-    """Each row as list and inspect answer it to `caller`, each call in its own request."""
+    """Each row as list and inspect answer it to `caller`, each call in its own request.
+    The inspect's mirror plan finds `mirrors` as the namespace's active mirrored sources;
+    with none, only the worker entry can mark a request."""
     monkeypatch.setattr(source_ops, "store", _Store(rows))
 
-    async def no_mirrors(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return []
+    async def active_sources(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return list(mirrors or [])
 
-    # The inspect's mirror plan finds no copy to serve, so only this entry can mark it.
-    monkeypatch.setattr(source_access_store, "active_sources", no_mirrors)
+    monkeypatch.setattr(source_access_store, "active_sources", active_sources)
 
     async def row_in_scope(
         _org: str, _namespace: str, role: Role = Role.VIEWER, *, hides_answer: bool = True
@@ -187,9 +191,7 @@ def _seen(
     return asyncio.run(read())
 
 
-_PUBLIC = KnowledgeSourceWorker(
-    mode="selected_refresh", interval_seconds=900, team_access=True, resource_count=2
-)
+_PUBLIC = KnowledgeSourceWorker(mode="selected_refresh", interval_seconds=900, resource_count=2)
 _OPERATOR = _PUBLIC.model_copy(update={"worker_id": WORKER_ID, "profile_digest": DIGEST})
 _OWNER = _OPERATOR.model_copy(
     update={"connection_id": CONNECTION, "connection_generation": str(GENERATION)}
@@ -277,11 +279,29 @@ def test_a_listing_reads_the_callers_standing_once_for_every_registration(
     assert caller.own.await_count == 1
 
 
+def test_a_readers_inspect_beside_an_active_mirror_shows_only_the_public_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = _registration(mode="snapshot", interval_seconds=None)
+    active = {
+        "namespace": NS,
+        "name": row.name,
+        "credential_mode": row.credential_mode,
+        "source_id": row.source_id,
+        "owner_subject": OWNER,
+    }
+    [seen] = _seen(monkeypatch, [row], _Caller(), mirrors=[active])
+    public = KnowledgeSourceWorker(mode="snapshot", interval_seconds=None, resource_count=2)
+    assert seen.listed.worker == public and seen.inspected.worker == public
+    # The inspect's mirror plan marks its request on its own; the listing stays unmarked.
+    assert seen.inspect_marked and not seen.list_marked
+
+
 def test_a_live_owner_only_registration_has_no_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _registration(mode="live", reader_policy="owner_only", interval_seconds=None)
     [seen] = _seen(monkeypatch, [row], _Caller())
     assert seen.listed.worker == KnowledgeSourceWorker(
-        mode="live", interval_seconds=None, team_access=False, resource_count=2
+        mode="live", interval_seconds=None, resource_count=2
     )
 
 

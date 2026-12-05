@@ -147,8 +147,6 @@ class KnowledgeSourceWorker(BaseModel):
     # Seconds between refreshes of a `selected_refresh` registration; None for another
     # mode.
     interval_seconds: int | None = None
-    # Whether it serves reads by the namespace's current team as well as its owner.
-    team_access: bool = False
     # How many resources the registration selected.
     resource_count: int = 0
     # The worker it runs on; None unless the caller is its owner with the writer role or a
