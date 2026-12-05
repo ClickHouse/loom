@@ -18,8 +18,9 @@ def test_every_mastra_memory_mention_names_the_tested_version() -> None:
     package = json.loads((ROOT / "sdk/typescript/package.json").read_text())
     tested = package["devDependencies"]["@mastra/memory"]
     for page in PAGES:
-        # Only an import specifier (`from "@mastra/memory"`) names the package without a version.
-        text = re.sub(r"from ([\"'])@mastra/memory\1", "", (ROOT / page).read_text())
+        # Only an import specifier (`from "@mastra/memory"` or a subpath of it) names the
+        # package without a version.
+        text = re.sub(r"from ([\"'])@mastra/memory(?:/[\w/-]+)?\1", "", (ROOT / page).read_text())
         specs = re.findall(r"@mastra/memory(@[^\s`'\"]*)?", text)
         assert specs, f"{page} does not name @mastra/memory"
         assert set(specs) == {f"@{tested}"}, f"{page} names {sorted(set(specs))}; CI tests {tested}"
