@@ -215,22 +215,29 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     """A search naming another org has no default namespace there, so whatever its
     scope it addresses the caller's home among that org's fan-out, else its first.
     Reaching none there, it is refused as having nothing to search (`loom_search`
-    drops a namespace, so asking for one would loop). The cell first checks that it
-    holds the org, as the gate would: another cell's org reads no namespaces here, so
-    the refusal would say there is nothing to search instead of where the org is. A
-    fan-out or tenancy check that fails is ledgered and raised, as there is no default
-    to fall back to: a server fault answers as raised, any error that is not Loom's a
-    503, and the caller's own (an org another cell holds, a name past the limit) a tool
-    error, as the gate's."""
+    drops a namespace, so asking for one would loop). First, in the gate's order
+    (`gates.authorize`), the subject the token acts for is checked, then whether this
+    cell holds the org: another cell's org reads no namespaces here, so the refusal
+    would say there is nothing to search instead of where the org is. A check or a
+    fan-out that fails is ledgered and raised, as there is no default to fall back to:
+    a refused subject answers the gate's refusal, a server fault answers as raised, any
+    error that is not Loom's a 503, and the caller's own (an org another cell holds, a
+    name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
+    from server.auth.authz import check_acted_for
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
-        # The screen refused an org the token may not act in (ORG_MISMATCH), so this
-        # answers only whether this cell holds it.
+        # The screen refused an org the token may not act in (ORG_MISMATCH).
+        await check_acted_for(auth, org)
         await tenancy.ensure_held(org, auth)
         fanout = await resolve_fanout(org)
+    except PermissionError:
+        emit_token_refusal(
+            SEARCH_OP, auth, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id
+        )
+        raise
     except Exception as e:  # any error is answered: not Loom's, as a 503
         err = (
             e
@@ -357,10 +364,16 @@ async def _call_tool(
     explicit_identity = not IDENTITY_KEYS.isdisjoint(arguments)
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
-    except (WrongCellError, LoomValidationError) as e:
-        # The caller's to fix, as the gate answers it (a search's tenancy check or
-        # fan-out in another org, `_address_away`, ledgered it).
-        return _ok(req_id, refusal_result(e))
+    except (WrongCellError, LoomValidationError, PermissionError) as e:
+        # The caller's to fix, as the gate answers it (a search's subject or tenancy check
+        # or fan-out in another org, `_address_away`, ledgered it): a refused subject as
+        # the gate's refusal.
+        return _ok(
+            req_id,
+            _forbidden_result(op, e, auth, arguments.get("org"), None)
+            if isinstance(e, PermissionError)
+            else refusal_result(e),
+        )
 
     run_caller, stamped_run = _stamp_session_run(op, arguments, defaults, mcp_session_id)
 

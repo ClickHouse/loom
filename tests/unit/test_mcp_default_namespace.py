@@ -652,6 +652,8 @@ def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_sea
 
     rows: list[str] = []
     monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_not_held", {})
     monkeypatch.setattr(tenancy, "_elsewhere", {"acme": "us-1"})
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _empty)
     monkeypatch.setattr(
@@ -664,6 +666,63 @@ def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_sea
         _bind(monkeypatch, "search.query", args, _platform_admin())
     assert "'acme'" in str(refused.value) and "'us-1'" in str(refused.value)
     assert rows == ["WRONG_CELL"]
+
+
+def test_a_search_in_another_org_for_a_refused_subject_answers_the_gates_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate checks the subject a token acts for before the org's cell: a search
+    naming another org does the same, so a deprovisioned subject learns nothing of where
+    the org is placed and records nothing for it."""
+    import dataclasses
+
+    import server.auth.authz as authz
+    import server.auth.tenancy as tenancy
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    held: list[Any] = []
+    rows: list[str] = []
+    ran: list[Any] = []
+
+    async def _refused(auth: Any, org: Any) -> None:
+        raise authz.ActedForRefused("deprovisioned")
+
+    async def _ensure_held(org: Any, auth: Any) -> None:
+        held.append(org)
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(authz, "check_acted_for", _refused)
+    monkeypatch.setattr(tenancy, "ensure_held", _ensure_held)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append(error_code),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    result = answer["result"]
+    assert result["isError"] and not ran and held == []
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert rows == ["AUTH_INSUFFICIENT"]
 
 
 @pytest.mark.parametrize("namespace", [None, "-", ""])
