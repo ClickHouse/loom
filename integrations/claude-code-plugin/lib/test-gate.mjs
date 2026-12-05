@@ -1398,7 +1398,7 @@ const startsNoRun = (head, tail) => {
     // the end of an earlier one (`edit &&  # then` above the run). A list that
     // ended before the run decides nothing (`git stash pop || true; pytest
     // <file>`), and a command put in the background earlier is not read
-    // (`redis-server & sleep 1; pytest <file>`).
+    // (`./check.sh & sleep 1; pytest <file>`).
     !JOINS.test(line) &&
     // Nor does a line that opens a heredoc: the run under the heredoc's text
     // waits on that line's command (`git apply <<'P' &&`, the patch, `P`, the
@@ -1522,8 +1522,9 @@ const counted = (line, kinds) =>
  * every case; the rest run none), or a cluster of short flags that may hold
  * one. Nor is a run that does not write the session's result file
  * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
- * `cd`, `pushd`, a `cd` in a subshell that closed, or to a folder that is
- * not written plainly, `PLAIN_FOLDER`). The word after a flag that may take
+ * `cd`, `pushd`, a `cd` in a subshell that closed, one to a folder that is
+ * not written plainly, `PLAIN_FOLDER`, or one that does not start the
+ * command where `first` is false). The word after a flag that may take
  * a value is that value and no path (`BARE`); a short flag written with its
  * value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag may take
  * none (`--no-header`), and
@@ -1548,10 +1549,19 @@ export function fileRun(command, output = "") {
   // the run's own, and is left out of that reading.
   if (!onlyRuns(tail.replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
   const cd = [...head.matchAll(CD)];
+  // After a command that is no set-up, a `cd` is the shell's own where it
+  // starts the command. Further on it may be the text of a heredoc or of a
+  // quoted argument (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run),
+  // which is not read.
   const followed =
     cd.length < 2 &&
     (head.match(MOVE) || []).length === cd.length &&
-    cd.every((m) => PLAIN_FOLDER.test(m[1]) && !closesParen(head.slice(m.index + m[0].length)));
+    cd.every(
+      (m) =>
+        PLAIN_FOLDER.test(m[1]) &&
+        (first || !head.slice(0, m.index).trim()) &&
+        !closesParen(head.slice(m.index + m[0].length)),
+    );
   const words = (runs[0][1].replace(/\d?>>?\s*\S*/g, " ").match(/"[^"]*"|'[^']*'|\S+/g) || []).map(unquoted);
   const named = [];
   const values = [];

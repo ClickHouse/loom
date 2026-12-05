@@ -1797,7 +1797,10 @@ session's private state, by the file:
   close no parenthesis and no quote opened before them: a run in a group that waits on an
   earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
   the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
-  as neither.
+  as neither. After such commands a `cd` is followed only where it starts the command
+  (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py`): further on it
+  may be the text of a heredoc or of a quoted argument, as a `cd pkg` line under
+  `cat > run.sh <<'E'`, and the run counts as neither.
 
 The result file is the command's when the command's output shows pytest's summary line,
 whatever it counts, with the cases, the failures and the seconds the file holds (the

@@ -1539,6 +1539,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     noted as nothing: a second `cd`, `pushd`, a `cd` in a subshell that
     closed, or a `cd` to a folder written with anything but letters,
     digits and `._/-` (a quoted or escaped name, an option, `$`, `~`).
+    So is a run after a `cd` that does not start the command, where a
+    command that is no set-up stands before the run: such a `cd` may be
+    the text of a heredoc or of a quoted argument, which is not read
+    (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run).
     The report is the command's when the command's visible output shows
     pytest's summary line with the cases, the failures and the seconds
     the report holds, the seconds within a second or a twentieth of them,
