@@ -123,12 +123,21 @@ async def load_target(
     )
     lowered = sorted({str(r["name"]).lower() for r in landings})
     gone = frozenset(str(r["subject"]) for r in await revoked_among(ch, lowered))
+    # A subject the target revoked outright signs no one in, like a deleted account.
+    named = (
+        {str(r["namespace"]) for r in rows if is_account(r)}
+        | {str(g["subject"]) for g in grants}
+        | {str(r["owner_email"]) for r in rows if r.get("owner_email")}
+    )
+    barred = {
+        str(r["subject"]) for r in await revoked_among(ch, sorted({n.lower() for n in named}))
+    }
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
         live = [r for r in mine if r["active"]]
         # A deleted account signs no one in, whatever grants and namespaces it keeps, under
-        # any spelling the gate folds onto its handle.
+        # any spelling the gate folds onto its handle; a revocation reaches any case.
         deleted = {str(r["namespace"]) for r in mine if not r["active"] and is_account(r)}
         names: dict[str, Mapping[str, Any]] = {str(r["namespace"]): r for r in mine}
         for r in mine:  # a released alias still redirects to its account
@@ -149,7 +158,7 @@ async def load_target(
                 for s in {str(r["namespace"]) for r in live if is_account(r)}
                 | {str(g["subject"]) for g in grants if g["org"] == org}
                 | {str(r["owner_email"]) for r in live if r.get("owner_email")}
-                if gate_fold(s) not in deleted
+                if gate_fold(s) not in deleted and s.lower() not in barred
             ),
             landed={
                 (str(r["name"]), str(r["source"])): str(r["created_at"])

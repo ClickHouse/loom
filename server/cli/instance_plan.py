@@ -105,6 +105,12 @@ def _flag(where: str, v: Any) -> bool:
     return v
 
 
+def _name(where: str, v: Any) -> str:
+    if not isinstance(v, str) or not v:
+        raise MapError(f"{where}: expected a name")
+    return v
+
+
 def _ns_rule(key: str, raw: Any) -> NsRule:
     if raw in ("create", "skip"):
         return NsRule(raw)
@@ -114,9 +120,9 @@ def _ns_rule(key: str, raw: Any) -> NsRule:
         if "rename" in raw:
             if "grants" in raw:
                 raise MapError(f"namespaces.{key}: grants applies to merge only")
-            return NsRule("create", str(raw["rename"]))
+            return NsRule("create", _name(f"namespaces.{key}.rename", raw["rename"]))
         grants = _flag(f"namespaces.{key}.grants", raw.get("grants", False))
-        return NsRule("merge", str(raw["merge"]), grants)
+        return NsRule("merge", _name(f"namespaces.{key}.merge", raw["merge"]), grants)
     raise MapError(f"namespaces.{key}: expected create, skip, {{rename: …}} or {{merge: …}}")
 
 
@@ -124,7 +130,7 @@ def _subject_rule(key: str, raw: Any) -> SubjectRule:
     if raw in ("claim", "drop", "keep"):
         return SubjectRule(raw)
     if isinstance(raw, dict) and set(raw) == {"claim"}:
-        return SubjectRule("claim", str(raw["claim"]))
+        return SubjectRule("claim", _name(f"subjects.{key}.claim", raw["claim"]))
     if isinstance(raw, str) and raw:
         return SubjectRule("map", raw)
     raise MapError(f"subjects.{key}: expected a target subject, claim, {{claim: …}}, keep or drop")
@@ -172,7 +178,8 @@ class TargetOrg:
     """What the plan reads of one target org."""
 
     namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
-    # Every live account handle, grant subject and owner the org holds; no deleted account.
+    # Every live account handle, grant subject and owner the org holds: none deleted, and
+    # none the target revoked outright.
     subjects: frozenset[str]
     # (name, "<deployment>/<org>/<name>") of each namespace an earlier import created, to
     # the source row's created_at its audit row records: a run that stopped part way
@@ -426,8 +433,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         account = not (_collection_only(rule.target) or rule.target.startswith(USER))
         if not account or rule.target not in o.target.subjects:
             o.problem(
-                f"subjects.{key}: {rule.target!r} is no account, grant subject or owner of "
-                f"{o.target_org} on the target a namespace can name"
+                f"subjects.{key}: {rule.target!r} is no live account, grant subject or owner "
+                f"of {o.target_org} on the target a namespace can name"
             )
             return
         o.subject(SubjectDecision(o.org, name, "map", rule.target))
@@ -579,7 +586,8 @@ def _plan_subject(o: _Org, subject: str) -> None:
             o.problem(f"subjects.{key}: {rule.target!r} holds grants on collections only")
         elif not user and rule.target not in o.target.subjects:
             o.problem(
-                f"subjects.{key}: {rule.target!r} is no subject of {o.target_org} on the target"
+                f"subjects.{key}: {rule.target!r} is no live subject of {o.target_org} on the "
+                "target"
             )
         else:
             o.subject(SubjectDecision(o.org, subject, "map", rule.target))

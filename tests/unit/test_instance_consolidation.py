@@ -696,6 +696,14 @@ def test_names_and_flags_the_map_refuses() -> None:
         parse_map({"sso_same_issuer": "false"})
     with pytest.raises(MapError, match="grants: expected true or false"):
         parse_map({"namespaces": {"acme/team": {"merge": "t", "grants": "no"}}})
+    # A name the map gives is a name: empty or null names nothing.
+    for entry, where in (
+        ({"namespaces": {"acme/team": {"merge": ""}}}, "namespaces.acme/team.merge"),
+        ({"namespaces": {"acme/team": {"rename": None}}}, "namespaces.acme/team.rename"),
+        ({"subjects": {"acme/x": {"claim": None}}}, "subjects.acme/x.claim"),
+    ):
+        with pytest.raises(MapError, match=f"{re.escape(where)}: expected a name"):
+            parse_map(entry)
 
 
 def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
@@ -839,16 +847,27 @@ def test_the_map_names_only_what_the_bundle_holds_and_whom_a_namespace_can_name(
 async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A deleted account signs no one in, whatever grants and namespaces it keeps, and a
-    deleted namespace's owner is no one by it: neither is a subject of the target org a
-    map may name. A live grant's subject is."""
+    """A deleted account signs no one in, whatever grants and namespaces it keeps, nor
+    does one the target revoked outright, and a deleted namespace's owner is no one by
+    it: none is a subject of the target org a map may name. A live grant's subject is."""
     from server.cli import instance_import as imp
     from tests.unit.clickhouse_local import KeptCH
 
-    ch = KeptCH(tmp_path, ddl("namespaces"), ddl("namespace_grants"), ddl("audit_log"))
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        ddl("audit_log"),
+        ddl("revoked_tokens"),
+    )
+    await ch.execute(
+        "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', '2100-01-01')"
+    )
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
         "password_hash) VALUES ('t', 'alice', 'memory', 1, 'alice', 'h'), "
+        "('t', 'mallory', 'memory', 1, 'mallory', 'h'), "
+        "('t', 'shared', 'memory', 1, 'MALLORY', ''), "
         "('t', 'bob', 'memory', 0, 'bob', 'h'), ('t', 'team', 'memory', 1, 'dave', ''), "
         "('t', 'old', 'memory', 0, 'carol', ''), ('t', 'proj', 'memory', 1, 'bob', '')"
     )
