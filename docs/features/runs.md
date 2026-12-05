@@ -46,14 +46,17 @@ recorded on a `run.begin` over MCP ([MCP sessions](#mcp-sessions)). One a client
 is dropped. A stored value is read by its form (`mcp-` and 40 hexadecimal digits), which
 does not prove that the server wrote it: a build that does not reserve the key stores a
 client's value there ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`)
+The server also writes `role` (from `run.begin`), `recalled_keys` (from `run.complete`),
+`retain` (on every close: the mode that close applied, which
+[rows written later take](#what-happens-to-the-rows-a-run-wrote))
 and `closed_by` (on a close the server makes itself; every close drops the stored one),
 and on a session's own run `implicit`, `transport` and `subject`, so a client's value
 under one of those names can be replaced.
 
 Metadata is kept to 8,000 characters in two steps. The last `recalled_keys` are dropped
 first. If the text is still over, a marker (`_truncated`, `_bytes`) replaces it, which
-keeps `implicit` and `subject`, and `session_run` when it has the session-run form.
+keeps `implicit` and `subject`, `retain` when it holds a mode, and `session_run` when it
+has the session-run form.
 
 ## Budgets
 
@@ -423,6 +426,24 @@ mode, and no mode tombstones anything. The default comes from
 `LOOM_MEMORY_RUN_COMPLETE_RETAIN`; an MCP session's implicit run always keeps, since
 the transport that closes it cannot judge the work.
 
+The mode reaches the rows the run holds when `run.complete` runs, and the rows a
+deferred extraction (`memory.set_from_messages` with `defer`) writes under the run after
+the close, as a coding plugin's session end queues them. The close stores the mode it
+applied in `metadata.retain`. A queued request whose replay starts after a close with
+`demote` or `expire` applies that mode to the rows that replay inserted, once, with the
+same exemptions, on the memory row and on the embeddings row that search reads. A fact
+the extraction restates without a new version is a row stored before that replay ran,
+and is left alone. What the mode does not reach:
+
+- a replay that was running when the run closed keeps the rows it writes after the close;
+  a run still active when the replay starts gets its mode from its own `run.complete`;
+- a replay that fails or is cancelled after it inserted its rows is retried, and the
+  retry restates those rows and leaves them as written;
+- a row another write adds under the closed run (a `memory.set` that names its `run_id`)
+  stays as written;
+- a run closed by the [idle sweep](#a-run-its-client-never-completes) records `keep`,
+  until a later `run.complete` replaces that close.
+
 ## Graded runs
 
 `status` says the run ended; a grade says whether its result held up. A grade often arrives days later, when CI
@@ -583,14 +604,14 @@ The curator's worker writes one row for each [scheduled pass](../architecture/cu
 over a namespace, so the ledger shows when the curator looked and how the pass ended.
 `run.list(agent="loom-curator")` lists a namespace's passes, newest first by default.
 
-| Field                               | A pass's row                                                                                                     |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `run_id`                            | `cur-` and the pass's start in epoch seconds.                                                                    |
-| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                           |
-| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                            |
-| `status`                            | `active` while the pass runs, then `completed` or `failed`.                                                      |
-| `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a pass out.                                           |
-| `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, and `duration_ms`. It holds no key, value or question. |
+| Field                               | A pass's row                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `run_id`                            | `cur-` and the pass's start in epoch seconds.                                                                                                                                                                                                                                                                      |
+| `agent`, `user_id`, `session_id`    | `loom-curator`, `-`, `-`: the row is the worker's, filed under no user and no session.                                                                                                                                                                                                                             |
+| `environment`, `goal`               | `worker`, `Curator pass (scheduled)`.                                                                                                                                                                                                                                                                              |
+| `status`                            | `active` while the pass runs, then `completed` or `failed`.                                                                                                                                                                                                                                                        |
+| `memories_used`, `memories_written` | Empty. `run.list(memory_activity="with")` therefore leaves a pass out.                                                                                                                                                                                                                                             |
+| `metadata`                          | `mode`, `outcome`, `counts` and `unavailable` by section, and `duration_ms`. It holds no key, value or question. A pass in `assist` mode adds how its model calls ended, the model's [opinions](../architecture/curator.md#the-pass-row) and the proposals it has no opinion on: proposal ids and codes, no value. |
 
 `agent` is a label any caller's `run.begin` can carry. A row is a pass when its
 `run_id` has the reserved shape.

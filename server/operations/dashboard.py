@@ -292,8 +292,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
         "skill.decide": "Experimental skills library; the dashboard has no skill review view yet",
-        "skill.delete": "Experimental skills library; the dashboard has no skill editor yet",
-        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
     },
     # ---- copy rules
     dict.fromkeys(

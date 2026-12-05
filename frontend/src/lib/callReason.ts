@@ -63,6 +63,8 @@ export const PAGE_OP_MIN_ROLE = {
   // A proposal's review reads its suite checks when it opens.
   "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
+  "skill.save": "writer",
+  "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it.
   "stewardship.list": "viewer",

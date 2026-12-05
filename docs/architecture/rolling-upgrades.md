@@ -1455,6 +1455,41 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_skill_reads_published.py` and `tests/unit/test_skill_decide.py`
     check N's side; the mixed-version gate does not check this rule.
 
+94. **The mode a close applied** (`metadata.retain` on `loom.agent_runs`, no migration):
+    N's `run.complete` stores the retain mode it applied in `metadata.retain`, over a
+    value a client sent, and N's extraction worker applies a `demote` or `expire` it
+    reads there to the rows a deferred extraction writes under the closed run. N-1
+    stores no mode and leaves a client's `retain` key as sent; its worker reads no run.
+    So a run closed through N-1 reads as `keep` to N, and the rows a replay writes under
+    it keep their standing, as do the rows of a replay an N-1 worker makes, whichever
+    build closed the run. One case differs: a run closed through N-1 whose client sent
+    `retain` as its own metadata key with the value `demote` or `expire` reads to N as
+    closed with that mode. N-1 treats N's key as any other metadata, and nothing else
+    reads it, so a rollback leaves nothing behind. No gate holds the rollout.
+    `tests/unit/test_run_ledger.py` and `tests/unit/test_extraction_queue.py` check
+    N's side, and the mixed-version gate does not check this rule.
+
+95. **The curator mode `assist`** (no migration): N accepts `assist` in
+    `namespace.register` and stores the word in `loom.namespaces.curator_mode`; a pass
+    of N over such a namespace asks a model about its pending proposals and adds
+    `prompt_version`, `model`, `llm_calls`, `spend_usd`, `opinions` and `unanswered` to
+    its row's metadata ([the model step](curator.md#the-model-step)). N-1 refuses the
+    word on a write with 422, serves a stored one as it is, keeps it through a register
+    that omits the field, and its worker runs the namespace's pass as `findings`: it
+    calls no model and records `findings` as the mode it ran in. While both builds
+    serve, a namespace set to `assist` therefore gets its opinions from the passes a
+    replica of N runs. N's tick takes a namespace whose newest closed pass ran in
+    another mode, so a pass of N-1 is followed by one of N at N's next tick: one more
+    pass a cadence at the most. N-1's `curator.status`
+    refuses `sections: ["opinions"]`, as it refuses any section it does not know, and
+    answers no `opinions`, no `proposals.with_opinion` and no `model`, `llm_calls` or
+    `spend_usd` on `last_pass`; a client reads each as not computed. No gate holds the
+    rollout. A rollback leaves the stored mode and the pass rows: N-1 serves a row's
+    metadata, opinions included, as it serves any run's, and sends nothing to a model.
+    `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
+    check how a build treats a mode it does not know, and the mixed-version gate does
+    not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
