@@ -374,8 +374,8 @@ hash comes with its value from `memory.get_by_id`.
 The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
 by when each was first written, so `limit` and the scan cap (`memory_proposals_scan_cap`)
-keep the oldest rows in place of the newest. `total` and `count_only` count the same rows in
-either order. A server a release behind lists the newest first and names `order` in
+keep the oldest rows in place of the newest. `total` and `count_only` answer the same number
+in either order. A server a release behind lists the newest first and names `order` in
 `ignored_args`.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with

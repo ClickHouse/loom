@@ -339,8 +339,11 @@ describe("ProposalsPanel", () => {
     render(<ProposalsPanel />);
     await screen.findByRole("button", { name: "deploy_window" });
     const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    // The line's live region is on the page before its text, so the text is announced.
+    const line = within(bar).getByRole("status");
+    expect(line).toBeEmptyDOMElement();
     await userEvent.click(within(bar).getByRole("button", { name: "Oldest first" }));
-    expect(await within(bar).findByText("Oldest first is not available on this deployment yet.")).toBeInTheDocument();
+    await waitFor(() => expect(line).toHaveTextContent("Oldest first is not available on this deployment yet."));
     expect(within(bar).getByRole("button", { name: "Newest first" })).toHaveAttribute("aria-pressed", "true");
     expect(within(bar).getByRole("button", { name: "Oldest first" })).toHaveAttribute("aria-pressed", "false");
     expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
@@ -349,6 +352,50 @@ describe("ProposalsPanel", () => {
     await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(3));
     expect(vi.mocked(api.listProposals).mock.lastCall?.[1]).toMatchObject({ order: "newest" });
     expect(await axeViolations(bar)).toEqual([]);
+  });
+
+  it("a failed read keeps the toolbar and its toggle over the error", async () => {
+    // Fails when the bar leaves with the rows: the toggle pressed drops the focus to the
+    // page, and Retry can only ask again for the order that failed.
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.order === "oldest" ? Promise.reject(new Error("down")) : Promise.resolve({ proposals: [P], total: 140 }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(await screen.findByText("Couldn't load proposals")).toBeInTheDocument();
+    const bar = screen.getByRole("group", { name: "Proposal count and selection" });
+    const oldest = within(bar).getByRole("button", { name: "Oldest first" });
+    expect(oldest).toHaveFocus();
+    expect(oldest).toHaveAttribute("aria-pressed", "true");
+    // No row is on screen, so the bar counts none.
+    expect(within(bar).queryByText(/of 140 proposals/)).toBeNull();
+
+    await userEvent.click(within(bar).getByRole("button", { name: "Newest first" }));
+    expect(await screen.findByRole("button", { name: "deploy_window" })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load proposals")).toBeNull();
+    expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+  });
+
+  it("an empty answer takes the toolbar away and puts the focus its toggle held on the panel", async () => {
+    // Fails when the focus falls to the page as the bar leaves for the empty state.
+    vi.mocked(api.listProposals).mockImplementation(async (_id, opts) =>
+      opts?.order === "oldest" ? { proposals: [], total: 0 } : { proposals: [P], total: 1 },
+    );
+    render(<ProposalsPanel />);
+    await screen.findByRole("button", { name: "deploy_window" });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Proposal count and selection" })).toBeNull();
+    expect(screen.getByText("No proposals").closest("[tabindex='-1']")).toHaveFocus();
+  });
+
+  it("an empty first answer moves no focus", async () => {
+    // Fails when a page that held no focus is given one as its first read answers empty.
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText("No proposals")).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
   });
 
   it("shows the advice badge and reason chips", async () => {
