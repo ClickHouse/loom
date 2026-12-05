@@ -420,8 +420,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
     ("grants.revoke", _step_revoke_grants_by_user),
-    # After the grants: an assignment made once the step ran cannot name the user, whose
-    # grant is gone, and the census counts a row that names them again.
+    # An assignment made after the step can name the user again: the census counts that
+    # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),

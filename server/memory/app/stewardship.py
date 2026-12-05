@@ -60,8 +60,14 @@ _Target = tuple[rules.TargetKind, str, str]
 _NAMESPACE_ROW: _Target = ("namespace", "", "-")
 _ALWAYS = frozenset({"target_kind", "target_key", "agent"})
 
-# A memory target: the row's agent and key. Its user and session are always '-'.
-Target = tuple[str, str]
+# The memory row a memory target names, as its head is read: (agent, memory_key). Its
+# user and session are always '-'.
+HeadKey = tuple[str, str]
+
+
+def _head_key(target: _Target) -> HeadKey:
+    _, key, agent = target
+    return (agent, key)
 
 
 async def require_fleet() -> None:
@@ -76,8 +82,8 @@ async def require_fleet() -> None:
 
 
 async def stewardship_heads(
-    org: str, namespace: str, targets: Sequence[Target]
-) -> dict[Target, rules.Head]:
+    org: str, namespace: str, targets: Sequence[HeadKey]
+) -> dict[HeadKey, rules.Head]:
     """The live head of each memory target, as every stewardship op reads it, so the
     refusal of an assign and the `missing` of a list cannot disagree. Only a row the
     namespace shares is a target. Under the Postgres authority the read waits for
@@ -98,8 +104,8 @@ async def stewardship_heads(
 
 
 async def _heads_once(
-    org: str, namespace: str, targets: Sequence[Target]
-) -> dict[Target, rules.Head | None]:
+    org: str, namespace: str, targets: Sequence[HeadKey]
+) -> dict[HeadKey, rules.Head | None]:
     rows = await live_revisions(
         org,
         namespace,
@@ -201,23 +207,27 @@ def _item(
     now: datetime,
 ) -> StewardshipItem:
     """The target as every op serves it. An item not under stewardship and the
-    namespace row have no state; the namespace row's steward is the fallback itself."""
+    namespace row have no state. The namespace row's steward is the fallback itself; an
+    item not under stewardship names nobody responsible, because its steward's standing
+    is not read."""
     kind, key, agent = target
     steward, days = assignment.steward, assignment.review_every_days
     under = head is not None and days > 0
     problem = standing.problem(steward) if under or (kind == "namespace" and steward) else None
-    fallback_problem = standing.problem(fallback) if fallback else None
     due = rules.next_review_at(head, review, days) if head is not None and under else None
+    if under:
+        fallback_problem = standing.problem(fallback) if fallback else None
+        responsible = rules.responsible(steward, problem, fallback, fallback_problem)
+    elif kind == "namespace":
+        responsible = rules.responsible(steward, problem, "", None)
+    else:
+        responsible = ""
     return StewardshipItem(
         target_kind=kind,
         target_key=key,
         agent=agent,
         steward=steward,
-        responsible=(
-            rules.responsible(steward, problem, fallback, fallback_problem)
-            if under
-            else rules.responsible(steward, problem, "", None)
-        ),
+        responsible=responsible,
         review_every_days=days,
         assigned_by=assignment.actor,
         assigned_at=as_aware_utc(assignment.at),
@@ -238,21 +248,21 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
         raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
     fallback = next((str(r["steward"]) for r in rows if r["target_kind"] == "namespace"), "")
     listed = [r for r in rows if r["target_kind"] == "memory"]
-    targets = [(str(r["agent"]), str(r["target_key"])) for r in listed]
-    heads = await stewardship_heads(org, ns, targets)
+    targets: list[_Target] = [("memory", str(r["target_key"]), str(r["agent"])) for r in listed]
+    heads = await stewardship_heads(org, ns, [_head_key(t) for t in targets])
     standing = await _standing(org, ns, [fallback, *(str(r["steward"]) for r in listed)])
     now = naive_utc_now()
     items = [
         _item(
-            ("memory", key, agent),
+            target,
             _assignment(r),
             _newest_review(r),
-            heads[(agent, key)],
+            heads[_head_key(target)],
             standing,
             fallback,
             now,
         )
-        for r, (agent, key) in zip(listed, targets, strict=True)
+        for r, target in zip(listed, targets, strict=True)
     ]
     mine = await _caller_spellings(org) if input.mine else frozenset()
     matched = sorted(
@@ -318,9 +328,8 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
     reviews = [_event_review(r) for r in own if r["event"] == "review"]
     head = None
     if target[0] == "memory":
-        head = (await stewardship_heads(org, namespace, [(target[2], target[1])]))[
-            (target[2], target[1])
-        ]
+        head_key = _head_key(target)
+        head = (await stewardship_heads(org, namespace, [head_key]))[head_key]
     standing = await _standing(org, namespace, [assigned.steward, fallback])
     item = _item(
         target, assigned, reviews[0] if reviews else None, head, standing, fallback, naive_utc_now()
@@ -339,10 +348,12 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
 
 
 def _target(input: StewardshipGetInput | StewardshipAssignInput) -> _Target:
-    """The target a call addresses. The namespace is one row, with no key and no agent."""
+    """The target a call addresses. The namespace is one row with no key, whatever
+    `agent` the call carries: the SDK, the CLI and MCP put the caller's agent on a call
+    that leaves it out."""
     if input.target_kind == "namespace":
-        if input.target_key or input.agent != "-":
-            raise ValidationError("target_key, agent: leave both out for the namespace")
+        if input.target_key:
+            raise ValidationError("target_key: leave it out for the namespace")
         return _NAMESPACE_ROW
     if not input.target_key:
         raise ValidationError("target_key: a memory target names its key")
@@ -466,16 +477,16 @@ async def _admit_item(org: str, namespace: str, target: _Target) -> None:
     """An item put under stewardship fits under the ceiling and has a reviewable head.
     The ceiling is read and then written with no claim, so concurrent calls can pass it
     by a few: it bounds what one list derives, and the list reads past it."""
-    _, key, agent = target
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if sum(r["target_kind"] == "memory" for r in rows) >= rules.MAX_ITEMS:
         raise ValidationError(
             f"{namespace} has {rules.MAX_ITEMS} items under stewardship; end one first"
         )
-    head = (await stewardship_heads(org, namespace, [(agent, key)]))[(agent, key)]
+    head_key = _head_key(target)
+    head = (await stewardship_heads(org, namespace, [head_key]))[head_key]
     if head.unavailable == "absent":
-        raise NotFoundError(f"no live memory {key} in {namespace}")
+        raise NotFoundError(f"no live memory {target[1]} in {namespace}")
     if head.unavailable == "high":
         raise ValidationError("a sensitive memory takes no steward")
     if head.unavailable == "size":

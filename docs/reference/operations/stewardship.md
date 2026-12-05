@@ -20,7 +20,7 @@ Name who answers for a shared memory and how often it is reviewed, or the namesp
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'namespace']` | required | 'memory': a shared memory of the namespace. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
 | `target_key` | `str` | `''` | The memory key; leave it empty for the namespace. |
-| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; '-' for the namespace. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for the namespace, which is one row whatever agent the call carries. |
 | `steward` | `str \| None` | `None` | A Loom account that holds a writer or admin grant on the namespace, or `group:<id>` of a live group. '' names nobody. |
 | `review_every_days` | `int \| None` | `None` | Days between reviews: 30 to 730, or 0 to end stewardship of the item. |
 
@@ -41,7 +41,7 @@ One target's assignment, state and newest reviews.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'namespace']` | required | 'memory': a shared memory of the namespace. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
 | `target_key` | `str` | `''` | The memory key; leave it empty for the namespace. |
-| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; '-' for the namespace. |
+| `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for the namespace, which is one row whatever agent the call carries. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -62,8 +62,8 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 | `state` | `list[Literal['missing', 'never_reviewed', 'out_of_date', 'correction_requested', 'needs_evidence', 'overdue', 'due', 'current']]` | *(computed)* | Only items in one of these states; empty lists every state. |
 | `problems_only` | `bool` | `False` | Only items whose steward has a problem. |
 | `mine` | `bool` | `False` | Only items the caller is responsible for. |
-| `limit` | `int` | `100` |  |
-| `fields` | `list[str]` | *(computed)* | Item fields to return; empty returns every field. |
+| `limit` | `int` | `100` | The most items to return after the filters, 1 to 500; default 100. |
+| `fields` | `list[str] \| None` | `None` | Item fields to return; unset or empty returns every field. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

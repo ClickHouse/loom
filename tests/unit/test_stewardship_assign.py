@@ -51,7 +51,17 @@ class _World:
         self.rows.append({"result": "", "sha256": "", "target_version": 0, **row})
 
     def _newest(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return sorted(rows, key=lambda r: (r["at"], r["steward"], r["sha256"]), reverse=True)
+        return sorted(
+            rows,
+            key=lambda r: (
+                r["at"],
+                r["steward"],
+                r["review_every_days"],
+                r["sha256"],
+                r["actor"],
+            ),
+            reverse=True,
+        )
 
     async def target_events(
         self, org: str, ns: str, kind: str, key: str, agent: str, per_event: int, **_: Any
@@ -325,6 +335,9 @@ async def test_a_missing_item_can_be_ended(world: _World) -> None:
     ended = await _assign(review_every_days=0)
     assert ended.changed and ended.item is not None
     assert (ended.item.review_every_days, ended.item.state, ended.item.problem) == (0, None, None)
+    # The stored steward's standing is not read for an ended item, so nobody is named.
+    assert (ended.item.steward, ended.item.responsible) == (ANA, "")
+    assert (await _get()).item == ended.item
     assert (await _list()).items == []
     with pytest.raises(NotFoundError):
         await _assign(steward=ANA, review_every_days=90)
@@ -481,7 +494,10 @@ async def test_no_2xx_answer_carries_a_hash(world: _World) -> None:
         ({"steward": ANA, "review_every_days": 0}, "steward: an item whose stewardship ends"),
         ({"steward": ANA}, "review_every_days: an item not under stewardship needs"),
         ({"target_kind": "namespace", "steward": ANA, "review_every_days": 90}, "no interval"),
-        ({"target_kind": "namespace", "steward": ANA, "key": "k"}, "target_key, agent"),
+        (
+            {"target_kind": "namespace", "steward": ANA, "key": "k"},
+            "target_key: leave it out for the namespace",
+        ),
         ({"key": "", "steward": ANA, "review_every_days": 90}, "target_key: a memory target"),
     ],
 )
@@ -533,6 +549,27 @@ async def test_the_fallback_steward_answers_for_items_with_nobody_to_act(world: 
         "agent": "-",
         "steward": "",
     }
+
+
+@pytest.mark.parametrize("agent", ["loom-cli", "claude-desktop", "-"])
+async def test_the_namespace_target_is_one_row_whatever_agent_the_call_carries(
+    world: _World, agent: str
+) -> None:
+    """The SDK, `loom call` and MCP put the caller's agent on every call that leaves it
+    out: the namespace is the same row with it, through the assign and the get."""
+    out = await _assign("", target_kind="namespace", steward=BO, agent=agent)
+    assert out.changed and out.item is not None
+    assert (out.item.target_kind, out.item.agent, out.item.steward) == ("namespace", "-", BO)
+    assert [(r["target_kind"], r["target_key"], r["agent"]) for r in world.rows] == [
+        ("namespace", "", "-")
+    ]
+    read = await app.handle_stewardship_get(
+        StewardshipGetInput(org=ORG, namespace=NS, target_kind="namespace", agent=agent)
+    )
+    assert read.found and read.item == out.item
+    again = await _assign("", target_kind="namespace", steward=BO, agent="another-agent")
+    assert not again.changed and len(world.rows) == 1
+    assert (await _list()).fallback_steward == BO
 
 
 async def test_an_assignment_is_stamped_with_the_token_principal(world: _World) -> None:
@@ -631,3 +668,39 @@ async def test_the_statements_read_the_newest_row_of_each_event(
     ]
     ended = await store.target_events(ORG, NS, "memory", "k2", "-", 20, ch=db)  # type: ignore[arg-type]
     assert [r["review_every_days"] for r in ended if r["target_kind"] == "memory"] == [0, 90]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_assignments_of_one_millisecond_read_the_same_in_both_statements(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Two calls at once can stamp one millisecond. Rows that tie on it and on the
+    steward are ordered by the interval and then the actor, so the list and the get read
+    the same assignment whichever row was written first."""
+    written = {
+        "k1": [(60, "b"), (90, "a")],
+        "k2": [(90, "a"), (60, "b")],
+        "k3": [(90, "a"), (90, "b")],
+        "k4": [(90, "b"), (90, "a")],
+    }
+    read = {"k1": (90, "a"), "k2": (90, "a"), "k3": (90, "b"), "k4": (90, "b")}
+    db = KeptCH(tmp_path_factory.mktemp("stewardship-ties"), ddl("stewardship_events"))
+    db.create(
+        *(
+            _event(
+                key,
+                "assign",
+                "2026-01-05 00:00:00.000",
+                steward=ANA,
+                review_every_days=days,
+                actor=actor,
+            )
+            for key, rows in written.items()
+            for days, actor in rows
+        )
+    )
+    state = await store.namespace_state(ORG, NS, 10, ch=db)  # type: ignore[arg-type]
+    assert {r["target_key"]: (r["review_every_days"], r["assigned_by"]) for r in state} == read
+    for key, newest in read.items():
+        (row,) = await store.target_events(ORG, NS, "memory", key, "-", 1, ch=db)  # type: ignore[arg-type]
+        assert (row["review_every_days"], row["actor"]) == newest, key

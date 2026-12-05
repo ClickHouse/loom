@@ -20937,7 +20937,7 @@ class StewardshipListInput(TypedDict, total=False):
     problems_only: NotRequired[bool]
     mine: NotRequired[bool]
     limit: NotRequired[int]
-    fields: NotRequired[list[str]]
+    fields: NotRequired[Optional[list[str]]]
 
 
 class StewardshipListBody(TypedDict, total=False):
@@ -20962,7 +20962,7 @@ class StewardshipListBody(TypedDict, total=False):
     problems_only: NotRequired[bool]
     mine: NotRequired[bool]
     limit: NotRequired[int]
-    fields: NotRequired[list[str]]
+    fields: NotRequired[Optional[list[str]]]
 
 
 class StewardshipListOutput(TypedDict, total=False):

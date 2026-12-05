@@ -58213,9 +58213,9 @@ pub struct StewardshipListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub fields: Option<Vec<String>>,
+    pub fields: Option<Option<Vec<String>>>,
 }
 impl Default for StewardshipListInput {
     fn default() -> Self {
@@ -58259,7 +58259,11 @@ impl StewardshipListInput {
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.fields = Some(fields.into_iter().map(Into::into).collect());
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
     pub async fn send(

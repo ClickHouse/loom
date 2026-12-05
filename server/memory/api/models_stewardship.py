@@ -32,7 +32,8 @@ class _Target(BaseModel):
     target_kind: TargetKind
     # The memory key; leave it empty for the namespace.
     target_key: str = ""
-    # The agent of the memory row, part of its address; '-' for the namespace.
+    # The agent of the memory row, part of its address; not read for the namespace,
+    # which is one row whatever agent the call carries.
     agent: str = "-"
 
 
@@ -72,7 +73,8 @@ class StewardshipItem(ProjectedRow):
     # The named steward: an account's subject or `group:<id>`; '' when nobody is named.
     steward: str = ""
     # The account that should act: the steward when it is a person with no problem,
-    # else the namespace's fallback steward when that one has none, else ''.
+    # else the namespace's fallback steward when that one has none, else ''. Always ''
+    # for an item not under stewardship.
     responsible: str = ""
     # Days between reviews; 0 for the namespace and for an item not under stewardship.
     review_every_days: int = 0
@@ -108,9 +110,11 @@ class StewardshipListInput(BaseModel):
     problems_only: bool = False
     # Only items the caller is responsible for.
     mine: bool = False
+    # The most items to return after the filters, 1 to 500; default 100.
     limit: int = Field(default=100, ge=1, le=MAX_ITEMS)
-    # Item fields to return; empty returns every field. The target is always returned.
-    fields: list[str] = Field(default_factory=list, max_length=64)
+    # Item fields to return; unset or empty returns every field. The target is always
+    # returned.
+    fields: list[str] | None = Field(default=None, max_length=64)
 
 
 class StewardshipCounts(BaseModel):

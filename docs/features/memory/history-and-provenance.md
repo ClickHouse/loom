@@ -256,9 +256,15 @@ changes nothing about how the memory is served, ranked or expired.
 
 ```bash
 loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossary/sla \
-  steward=ana@example.com review_every_days:=90
+  agent=<agent> steward=ana@example.com review_every_days:=90
 loom call stewardship.list namespace=<ns>
 ```
+
+A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
+the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
+caller's own agent on a call that leaves `agent` out, which names another row, and an
+assignment of a key that agent does not hold answers 404. The namespace target is one
+row whatever `agent` the call carries.
 
 A steward is a Loom account that holds a direct grant of writer or above on the
 namespace, or `group:<id>` of a live group with a member. A role carried only by a token

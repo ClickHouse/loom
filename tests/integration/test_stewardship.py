@@ -138,8 +138,22 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
     again = team.assign("glossary/sla", steward="ana@example.com")
     assert again["changed"] is False
 
-    fallback = team.call("stewardship.assign", target_kind="namespace", steward="ana@example.com")
+    # The SDK, the CLI and MCP put the caller's agent on a call that leaves it out: the
+    # namespace is one row with it.
+    fallback = team.call(
+        "stewardship.assign", target_kind="namespace", agent="loom-cli", steward="ana@example.com"
+    )
     assert (fallback["item"]["target_kind"], fallback["item"]["state"]) == ("namespace", None)
+    assert (fallback["item"]["agent"], fallback["item"]["steward"]) == ("-", "ana@example.com")
+    for agent in ({}, {"agent": "claude-desktop"}):
+        read = team.call("stewardship.get", viewer, target_kind="namespace", **agent)
+        assert read["found"] is True and read["item"] == fallback["item"]
+    assert (
+        team.call("stewardship.assign", target_kind="namespace", steward="ana@example.com")[
+            "changed"
+        ]
+        is False
+    )
 
     listed = team.call("stewardship.list", viewer)
     assert listed["counts"] == {"total": 1, "by_state": {"never_reviewed": 1}, "by_problem": {}}

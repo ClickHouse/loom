@@ -29,8 +29,8 @@ target:
 
 A memory target is the row `(agent, target_key)` whose `user_id` and `session_id` are
 `-`: only a row the whole namespace reads takes a steward. The namespace target has no
-key and the agent `-`; its steward is the fallback for every item whose own steward
-cannot act.
+key and is stored under the agent `-`, whatever agent a call carries; its steward is the
+fallback for every item whose own steward cannot act.
 
 The row departs from the identity tuple in two ways, both on purpose:
 
@@ -41,12 +41,14 @@ The row departs from the identity tuple in two ways, both on purpose:
 
 The newest `assign` row of a target is its steward and interval, and the newest `review`
 row is its last review. Nothing is updated in place outside erasure, so no read uses
-`FINAL`. Two rows of one target never share a millisecond: a write stamps one
-millisecond past the target's newest row when the clock is not past it
-(`next_at` in `server/memory/domain/stewardship.py`), so the later write wins on every
-replica. The insert is synchronous, and every statement on the table runs with
-sequential consistency (`own_write_reads`), so a list on one replica reads an assignment
-another replica just wrote.
+`FINAL`. A write of a call that read an earlier row is stamped after it: one millisecond
+past the target's newest row when the clock is not past it (`next_at` in
+`server/memory/domain/stewardship.py`), so the later write wins on every replica. Two
+calls at once can stamp the same millisecond; both statements order such rows by their
+other columns, so rows of one millisecond read the same on every call. The insert is
+synchronous, and every statement on the table runs with sequential consistency
+(`own_write_reads`), so a list on one replica reads an assignment another replica just
+wrote.
 
 ## How a state is derived
 
@@ -88,7 +90,8 @@ A problem says why the named steward cannot act, apart from the state:
 | `group_inactive`   | The steward is a group that no longer exists or has no member.         |
 
 `responsible` is the account that should act: the steward when it is a person with no
-problem, else the namespace's fallback steward when that one has none, else empty.
+problem, else the namespace's fallback steward when that one has none, else empty. An
+item whose stewardship ended names nobody: its steward's standing is not read.
 
 ## Assigning
 
@@ -129,9 +132,9 @@ does not grow with the number of items. `OP_BUDGETS_P99_MS` in
 
 - **A namespace erasure** deletes the namespace's rows (`stewardship.delete`).
 - **A user erasure** blanks the user as steward and replaces the user as `actor` with
-  `<erased>` (`stewardship.scrub`), in every spelling of the subject. The step runs
-  right after the user's grants are revoked: an assignment made after it cannot name the
-  user, whose grant is gone. The item stays under stewardship and reads `unassigned`.
+  `<erased>` (`stewardship.scrub`), in every spelling of the subject. An assignment made
+  after the step can name the user again: the census counts that row, and a resumed saga
+  runs the step again. The item stays under stewardship and reads `unassigned`.
 
 A deleted or renamed memory keeps its stewardship rows: the item reads `missing` until
 an admin ends it. Loom deletes only what its writer asked to delete.

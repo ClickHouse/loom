@@ -16,12 +16,10 @@ from server.identity.store import grants as grants_repo
 from server.operations.base import Role, grant_rank, rank_role
 
 
-async def direct_roles(
-    org: str, namespace: str, subjects: Iterable[str], *, at_least: Role = Role.WRITER
-) -> dict[str, Role | None]:
+async def direct_roles(org: str, namespace: str, subjects: Iterable[str]) -> dict[str, Role | None]:
     """The role each of `subjects` holds on (org, namespace) through a live direct
     grant, None for none. One statement reads the namespace's grants, however many
-    subjects are asked about. A subject that does not hold `at_least` under its own
+    subjects are asked about. A subject that holds less than writer under its own
     spelling is looked up in the same rows under the account's other spellings, so a
     grant under either counts. A failed alias read leaves the subject's own spelling
     (`aliases.subject_aliases`): toward a refusal, never toward access."""
@@ -37,7 +35,7 @@ async def direct_roles(
     held: dict[str, Role | None] = {}
     for subject in wanted:
         role = rank_role(ranks.get(subject, 0))
-        if role is None or role < at_least:
+        if role is None or role < Role.WRITER:
             spellings = aliases.lowered(await aliases.subject_aliases(org, subject))
             role = rank_role(max(ranks.get(s, 0) for s in spellings))
         held[subject] = role

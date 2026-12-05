@@ -10490,7 +10490,7 @@ export interface StewardshipListInput {
   problems_only?: boolean;
   mine?: boolean;
   limit?: number;
-  fields?: string[];
+  fields?: string[] | null;
 }
 
 export interface StewardshipCounts {

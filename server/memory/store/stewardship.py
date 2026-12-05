@@ -24,8 +24,10 @@ async def insert_event(row: dict[str, Any], *, ch: _CHClient | None = None) -> N
 
 
 # The newest assignment and the newest review of each target of the namespace, for the
-# targets under stewardship and the namespace's own row (its fallback steward). The
-# tie-break after `at` makes two rows of one millisecond read the same on every call.
+# targets under stewardship and the namespace's own row (its fallback steward). Two
+# calls at once can stamp one millisecond: the tie-break after `at` names every column
+# an `assign` row holds, as `target_events` orders them, so such rows read the same on
+# every call and in both statements.
 _NAMESPACE_STATE = """
 SELECT target_kind, target_key, agent,
        tupleElement(a, 1) AS steward,
@@ -39,8 +41,8 @@ SELECT target_kind, target_key, agent,
        tupleElement(r, 5) AS reviewed_at
 FROM (
     SELECT target_kind, target_key, agent,
-           argMaxIf((steward, review_every_days, actor, at), (at, steward),
-                    event = 'assign') AS a,
+           argMaxIf((steward, review_every_days, actor, at),
+                    (at, steward, review_every_days, actor), event = 'assign') AS a,
            argMaxIf((toString(result), sha256, target_version, actor, at), (at, sha256),
                     event = 'review') AS r
     FROM loom.stewardship_events
@@ -87,7 +89,7 @@ async def target_events(
           AND ((target_kind = {kind:String} AND target_key = {key:String}
                 AND agent = {agent:String})
                OR (target_kind = 'namespace' AND target_key = '' AND agent = '-'))
-        ORDER BY at DESC, steward DESC, sha256 DESC
+        ORDER BY at DESC, steward DESC, review_every_days DESC, sha256 DESC, actor DESC
         LIMIT {n:UInt32} BY target_kind, event
         """,
         params={
