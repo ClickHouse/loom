@@ -25,8 +25,7 @@ function kept(): InviteLink | null {
 
 function stashed(): InviteLink | null {
   // An address opened signed in, or after a password sign-in, still carries it.
-  const taken = takeInviteLink();
-  return kept() ?? taken;
+  return takeInviteLink() ?? kept();
 }
 
 /** Forget `secret`'s link, and not one pasted since. */
@@ -42,12 +41,12 @@ function drop(secret: string): void {
 /** The invitation link this tab opened, for the signed-in person to accept. */
 export function InvitationCard() {
   const [link, setLink] = useState(stashed);
-  const [busy, setBusy] = useState(false);
   // Each keyed by the link's secret: an answer about one link says nothing of one pasted since.
   const [error, setError] = useState<{ secret: string; text: string } | null>(null);
   // The server refused the link: RESOURCE_NOT_FOUND when it is used, cancelled or expired,
   // VALIDATION_FAILED when this account cannot accept it. Only Close is left.
   const [refusedSecret, setRefusedSecret] = useState<string | null>(null);
+  const [busySecret, setBusySecret] = useState<string | null>(null);
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);
@@ -73,7 +72,7 @@ export function InvitationCard() {
   };
   const accept = async () => {
     const current = link;
-    setBusy(true);
+    setBusySecret(current.secret);
     setError(null);
     try {
       const out = await acceptInvite(current, current.secret);
@@ -97,7 +96,7 @@ export function InvitationCard() {
       setError({ secret: current.secret, text: humanizeError(e) });
     } finally {
       // The card stays mounted after an accept, and the next pasted link reuses it.
-      setBusy(false);
+      setBusySecret((s) => (s === current.secret ? null : s));
     }
   };
 
@@ -115,7 +114,7 @@ export function InvitationCard() {
           {refused || elsewhere ? "Close" : "Not now"}
         </Button>
         {!refused && !elsewhere && (
-          <Button type="primary" htmlType="button" loading={busy} onClick={() => void accept()}>
+          <Button type="primary" htmlType="button" loading={busySecret === link.secret} onClick={() => void accept()}>
             Accept invitation
           </Button>
         )}

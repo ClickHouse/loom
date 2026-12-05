@@ -156,6 +156,8 @@ describe("InvitationCard", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     try {
+      // The new link's own Accept, not the one still waiting on the other link's answer.
+      expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
       await act(async () => settle());
       expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to ops.");
       await waitFor(() => expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled());
@@ -177,6 +179,21 @@ describe("InvitationCard", () => {
     try {
       expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
     } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows the link the address carries over an older one storage still holds", () => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "old", org: "dev", namespace: "stale" }));
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      render(<InvitationCard />);
+      expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    } finally {
+      refuse.mockRestore();
       history.replaceState(null, "", "/");
     }
   });

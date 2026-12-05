@@ -51,22 +51,20 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
     };
   }, [scope.org, scope.namespace, version, reads]);
   // A line, not a second error state: the dialog's own list says it failed too in an outage.
-  if (error !== null && rows.length === 0) {
-    return (
-      <div role="alert" className="mb-4 flex items-center gap-2 text-xs text-text-muted">
-        <span className="min-w-0 flex-1">Couldn't load the invitations: {error}</span>
-        <Button
-          type="secondary"
-          htmlType="button"
-          aria-label="Retry loading the invitations"
-          onClick={() => setReads((n) => n + 1)}
-        >
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  if (rows.length === 0) return null;
+  const failed = error !== null && (
+    <div role="alert" className="mb-2 flex items-center gap-2 text-xs text-text-muted">
+      <span className="min-w-0 flex-1">{`Couldn't ${rows.length ? "refresh" : "load"} the invitations: ${error}`}</span>
+      <Button
+        type="secondary"
+        htmlType="button"
+        aria-label="Retry loading the invitations"
+        onClick={() => setReads((n) => n + 1)}
+      >
+        Retry
+      </Button>
+    </div>
+  );
+  if (rows.length === 0 && !failed) return null;
 
   const cancel = async (row: OpenInvite) => {
     setBusy(row.invite_id);
@@ -82,24 +80,29 @@ export function OpenInvitations({ scope, version }: { scope: Scope; version: num
 
   return (
     <section aria-label="Open invitations" className="mb-4">
-      <div className="mb-2 text-xs font-medium text-text-muted">{`Invited (${fmtInt(rows.length)})`}</div>
-      <ul className="space-y-1">
-        {rows.map((r) => (
-          <li key={r.invite_id} className="flex items-center gap-2 text-sm">
-            <span className="min-w-0 flex-1 truncate">{r.email}</span>
-            <span className="text-xs text-text-muted">{`${r.role}, by ${r.created_by}, until ${absoluteTime(r.expires_at)}`}</span>
-            <Button
-              type="secondary"
-              htmlType="button"
-              loading={busy === r.invite_id}
-              aria-label={`Cancel the invitation to ${r.email}`}
-              onClick={() => void cancel(r)}
-            >
-              Cancel
-            </Button>
-          </li>
-        ))}
-      </ul>
+      {failed}
+      {rows.length > 0 && (
+        <>
+          <div className="mb-2 text-xs font-medium text-text-muted">{`Invited (${fmtInt(rows.length)})`}</div>
+          <ul className="space-y-1">
+            {rows.map((r) => (
+              <li key={r.invite_id} className="flex items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate">{r.email}</span>
+                <span className="text-xs text-text-muted">{`${r.role}, by ${r.created_by}, until ${absoluteTime(r.expires_at)}`}</span>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  loading={busy === r.invite_id}
+                  aria-label={`Cancel the invitation to ${r.email}`}
+                  onClick={() => void cancel(r)}
+                >
+                  Cancel
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

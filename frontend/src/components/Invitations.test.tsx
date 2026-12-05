@@ -72,6 +72,18 @@ describe("OpenInvitations", () => {
     await user.click(screen.getByRole("button", { name: "Retry loading the invitations" }));
     expect(await screen.findByText("lee@example.com")).toBeInTheDocument();
   });
+
+  it("says a failed re-read failed while it still lists the last read", async () => {
+    vi.mocked(listInvites)
+      .mockResolvedValueOnce({ rows: [open] })
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants unreadable" }));
+    const scope = { org: "dev", namespace: "team" };
+    const { rerender } = render(<OpenInvitations scope={scope} version={0} />);
+    expect(await screen.findByText("pat@example.com")).toBeInTheDocument();
+    rerender(<OpenInvitations scope={scope} version={1} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't refresh the invitations: grants unreadable");
+    expect(screen.getByText("pat@example.com")).toBeInTheDocument();
+  });
 });
 
 describe("isPersonSpelling", () => {
