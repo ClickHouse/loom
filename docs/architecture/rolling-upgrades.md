@@ -788,10 +788,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     named namespaces have had, so every run of the step, a resume's or a replay's
     included, covers them: a scope that holds a mirror is erased as a purge, in one pass
     over the named namespaces and their mirrors, and the census counts it the same way.
-    The last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted`, and a
-    live one keeps the name in use. N-1 runs no mirror pass and counts no registry row;
-    N writes no mirror, so N-1 meets an empty registry, and the build that writes
-    mirrors (rule 54) runs beside N, which reads them.
+    After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes
+    the mirrors `deleted`, and a live one keeps the name in use. N-1 runs no mirror pass
+    and counts no registry row; N writes no mirror, so N-1 meets an empty registry, and
+    the build that writes mirrors (rule 54) runs beside N, which reads them.
     `tests/unit/test_knowledge_mirrors.py` and the mirrored cases in
     `tests/unit/test_knowledge_sources.py` and
     `tests/unit/test_knowledge_source_sync.py` check N's side.
