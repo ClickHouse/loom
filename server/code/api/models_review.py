@@ -126,7 +126,7 @@ class CodeReviewBriefOutput(BaseModel):
     ] = ""
     # The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`,
     # `rationale_check`), or each check that did not run in full or decide, as
-    # `<section>:<verdict or cause>` (`tests:not_claimed:3`, `rationale:unread`).
+    # `<section>:<verdict or cause>` (`tests:not_claimed:3`, `rationale:not_requested`).
     verdict_causes: list[str] = Field(default_factory=list)
     # The PR the brief is of (from the stored brief when the request named only `merge_sha`).
     pr_number: int = 0

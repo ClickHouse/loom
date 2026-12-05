@@ -652,8 +652,8 @@ def brief_verdict(
     - `no_source_change`: every changed path is a test, a document, configuration or
       outside the index;
     - `unsettled`, when a check did not run in full: a read of `tests`, `history` or
-      `settings` that raised or was cut (`<section>:<cause>`), `rationale` unread on
-      this call or `unknown` (`rationale:<verdict>`), or a claim, record or setting
+      `settings` that raised or was cut (`<section>:<cause>`), `rationale` not served on
+      this call (`rationale:not_requested`) or `unknown`, or a claim, record or setting
       that did not decide (`<section>:<verdict>`);
     - `nothing_to_check`: the PR's source lines are all in no function and leave no
       cause (`symbols:no_seeds_in_hunks`); any other PR with no claim (a change only in a
@@ -709,7 +709,7 @@ def brief_verdict(
         for c in (sections.get(n) or {}).get("causes") or []
     ]
     if v[RATIONALE] not in _SETTLED_RATIONALE:
-        checks.append(f"rationale:{v[RATIONALE] or 'unread'}")
+        checks.append(f"rationale:{v[RATIONALE] or 'not_requested'}")
     if v["tests"] not in ("covered", "no_subjects"):
         checks.append(f"tests:{v['tests']}")
     if v["history"] not in _SETTLED_HISTORY:
