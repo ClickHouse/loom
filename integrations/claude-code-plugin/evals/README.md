@@ -81,8 +81,9 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
     credential the session-start hook tries a sign-up and tells the model
     `Loom: no credential and sign-up at http://localhost:7777 failed; hooks stay silent this session.`
     A script run by hand writes to that shell's home: where
-    `.loom/config.json` there holds anything but the placeholder,
-    `session.sh` keeps the file and exits non-zero.
+    `.loom/config.json` there holds anything but the placeholder, or a
+    `.loom/token` file is there, `session.sh` writes nothing and exits
+    non-zero.
   - A case can pass its session only `EVAL_*` variables, which the hooks do
     not read, so they send to their default address,
     `http://localhost:7777`. `session.sh` exits non-zero with a message

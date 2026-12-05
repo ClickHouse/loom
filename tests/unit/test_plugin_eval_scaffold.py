@@ -34,6 +34,12 @@ SESSION_SCRIPT = EVALS / "session.sh"
 ADDRESS_VARIABLE = "SCAFFOLD_SERVER_ADDRESS"
 ALERT_CASE = "sre_alert_investigation"
 MODEL = "bench/skill_eval/tasks/fixtures/sre_case_4711_model.json"
+# The two files under `.loom` in a person's home that hold a token, each with a
+# saved one. The plugin reads `token` in the first before the second.
+SAVED = {
+    "config.json": '{"server_url": "http://localhost:7777", "token": "saved"}\n',
+    "token": "saved\n",
+}
 
 
 def _scripts() -> dict[str, Path]:
@@ -136,22 +142,23 @@ def test_a_scaffold_script_refuses_where_a_server_answers(
     assert _files(home) == set() and _files(workspace) == set()
 
 
+@pytest.mark.parametrize("name", sorted(SAVED))
 @pytest.mark.parametrize("case", sorted(_SCRIPTS))
 def test_a_scaffold_script_keeps_a_credential_it_did_not_write(
-    case: str, tmp_path: Path, port: socket.socket
+    case: str, name: str, tmp_path: Path, port: socket.socket
 ) -> None:
     """Fails when a script run by hand, where `HOME` is a person's own, replaces
-    the saved credential: for a machine that signed itself up, that file is the
-    only copy of its token."""
-    saved = '{"server_url": "http://localhost:7777", "token": "saved"}\n'
-    config = tmp_path / "home" / ".loom" / "config.json"
-    config.parent.mkdir(parents=True)
-    config.write_text(saved, encoding="utf-8")
+    a saved `config.json` (for a machine that signed itself up, the only copy of
+    its token) or writes one beside a saved token file: the hooks and the Loom
+    tools would send the placeholder, which they read before that file."""
+    saved = tmp_path / "home" / ".loom" / name
+    saved.parent.mkdir(parents=True)
+    saved.write_text(SAVED[name], encoding="utf-8")
     done, home, workspace = _run(_SCRIPTS[case], tmp_path, port)
     assert done.returncode != 0
-    assert str(config) in done.stderr
-    assert config.read_text(encoding="utf-8") == saved
-    assert _files(home) == {".loom/config.json"} and _files(workspace) == set()
+    assert str(saved) in done.stderr
+    assert saved.read_text(encoding="utf-8") == SAVED[name]
+    assert _files(home) == {f".loom/{name}"} and _files(workspace) == set()
 
 
 @pytest.mark.parametrize("case", sorted(_SCRIPTS))
