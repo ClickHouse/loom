@@ -26,7 +26,9 @@ vi.mock("../../api/suites", async (importOriginal) => ({
 
 const HOME = "/admin/suites";
 const NOT_SERVED = "Regression suites are not available on this deployment yet.";
-const RETIRE_WARNING = "This suite will cover no key. Its cases stay stored until the namespace is erased.";
+// For FINANCE, whose row shows revision 3.
+const RETIRE_WARNING =
+  "This suite will cover no key. Its cases stay stored until the namespace is erased. Results recorded for revision 3 stop counting.";
 
 const person: WhoAmI = {
   authenticated: true,
@@ -350,7 +352,8 @@ describe("Suites", () => {
 
   // Fails if Retire publishes before the warning is confirmed, publishes on Cancel, sends
   // a key or a prefix, drops the suite's cases, or publishes on a revision other than the
-  // one the row showed.
+  // one the row showed, or if the warning leaves out that the results recorded for that
+  // revision stop counting.
   it("Retire asks first and publishes an empty selection", async () => {
     const user = userEvent.setup();
     page();

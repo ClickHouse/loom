@@ -24,10 +24,10 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"states": [], "failures": []}
 
     @contextlib.asynccontextmanager
-    async def lease(src: Any) -> Any:
+    async def lease(src: Any, worker: str = "") -> Any:
         yield None
 
-    async def start(src: Any) -> tuple[Any, dict[str, str]]:
+    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict[str, str]]:
         return src, {}
 
     async def state(src: Any, prior: Any, turn: Any) -> None:

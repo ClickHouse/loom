@@ -201,13 +201,14 @@ def test_a_turn_answers_only_the_request_it_started_with() -> None:
 
 
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
-    """Fails when a reader is shown the checkpoint or the turn's id, or the counts land
-    under another name than the sync block's."""
+    """Fails when a reader is shown the checkpoint or the turn's id, or the counts and
+    the copies the turn retired land under another name than the sync block's."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
             "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
+            "retired": 5,
         },
         listing="partial",
         error="rate_limited",
@@ -222,8 +223,10 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "next_due_at": detail["not_before"],
         "documents_seen": 9,
         "changed": 4,
+        "removed": 5,
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
     }
     waiting = _ended({}, listing="partial", error="access_revoked")
-    assert schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)["next_due_at"] == ""
+    shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
+    assert (shown["next_due_at"], shown["removed"]) == ("", 0)

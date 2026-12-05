@@ -87,6 +87,9 @@ class TurnState:
     # The row version a status that needs a person was decided on.
     decided_version: int = 0
     counts: dict[str, int] = field(default_factory=dict)
+    # Copies the commits of that turn retired; with revoked access, every copy the
+    # source held when its retirement was queued.
+    retired: int = 0
 
 
 def turn_state(detail: dict[str, Any]) -> TurnState:
@@ -109,6 +112,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         reason=_text(detail.get("reason")),
         decided_version=_number(detail.get("decided_version")),
         counts={k: _number(v) for k, v in counts.items()} if isinstance(counts, dict) else {},
+        retired=_number(detail.get("retired")),
     )
 
 
@@ -183,6 +187,20 @@ def own_request(state: TurnState, claimed_at: datetime) -> bool:
     return asked is not None and asked <= claimed_at
 
 
+def claimed_full(
+    state: TurnState, *, version: int, full_interval: int, claimed_at: datetime
+) -> bool:
+    """Whether the turn claimed at `claimed_at` on row version `version` was answered
+    `full`: `full` on the state as that claim saw it, where a request set since is not
+    its own."""
+    claimed = (
+        state
+        if own_request(state, claimed_at)
+        else replace(state, requested_at="", request_full=False)
+    )
+    return full(claimed, version=version, full_interval=full_interval, now=claimed_at)
+
+
 def ended(
     detail: dict[str, Any],
     *,
@@ -198,9 +216,9 @@ def ended(
     turn was claimed at `claimed_at` on row version `version`."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
-    # The turn as its claim saw it: a request set since is not its own.
-    claimed = state if own else replace(state, requested_at="", request_full=False)
-    was_full = full(claimed, version=version, full_interval=full_interval, now=claimed_at)
+    was_full = claimed_full(
+        state, version=version, full_interval=full_interval, claimed_at=claimed_at
+    )
     status, reason = outcome(error, listing)
     stamp = now.replace(microsecond=0).isoformat()
     complete = listing == "complete" and not error
@@ -238,7 +256,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     """What every reader of the namespace sees of an assigned source's sync: the waiting
     request, the last turn's end, status and reason, when the source was last verified
     and when its next turn is due ('' while a person must act), and the turn's counts
-    as the sync block names them."""
+    and the copies it retired as the sync block names them."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -258,6 +276,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         .isoformat(),
         "documents_seen": counts.get("listed", 0),
         "changed": counts.get("uploaded", 0),
+        "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
     }
@@ -276,6 +295,7 @@ __all__ = [
     "REVOKED",
     "TurnState",
     "backoff_seconds",
+    "claimed_full",
     "due",
     "due_at",
     "ended",

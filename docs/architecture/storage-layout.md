@@ -593,6 +593,13 @@ must not lose its predecessor's deletion request. They share the table's namespa
 erasure and backup; source sync never rewrites these keys. Their worker's public resume
 cursor contains registration metadata only.
 
+A sync request's marker is a `knowledge_source_request:<name>` key of the same table, in
+the source's namespace, with the value `pending` or empty and no detail
+([document sources](document-sources.md#any-namespace)). It is rebuildable: the request
+itself is `requested_at` in the source's `knowledge_source:<name>` row, so a lost marker
+costs latency only. The `knowledge_source_requests` worker's resume cursor names the
+org, namespace and source of the last marker it walked.
+
 `cursors (org, consumer, scope)` holds where a consumer stands whose output is not in
 ClickHouse: the task webhook's delivery cursor per inbox, with its retry state as typed
 columns, and from wave 3 each knowledge source's sync state (its changed-after stamp and

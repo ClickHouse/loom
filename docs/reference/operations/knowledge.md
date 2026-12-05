@@ -896,7 +896,7 @@ Replace a registered document source's credential.
 
 ## `knowledge.source.sync_now`
 
-Record a request to sync one document source in its sync state: the sync worker starts its next pass with it.
+Record a request to sync one document source in its sync state.
 
 `POST /v1/knowledge.source.sync_now` · MCP `loom_knowledge_source_sync_now` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -911,6 +911,7 @@ Record a request to sync one document source in its sync state: the sync worker 
 | --- | --- | --- |
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
+| `starts_after` | `str` | The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shared with the whole namespace, or one whose last turn did not end ok). |
 
 ## `knowledge.source.update`
 
@@ -980,12 +981,61 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `done` | `bool` | `False` | End the turn with this commit. |
 | `listing` | `Literal['complete', 'partial']` | `'partial'` | With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. |
 | `error` | `str` | `''` | With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did not. |
+| `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `status` | `str` | `ok`: recorded, or already recorded by an earlier commit of the turn. |
 | `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
 | `source_id` | `str` | The registration's id. |
+| `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
+
+## `knowledge.source.worker.put`
+
+Upload one document of a claimed source: its text becomes the source's copy of `document_id`, an imported document every reader of the namespace can search.
+
+`POST /v1/knowledge.source.worker.put` · MCP `loom_knowledge_source_worker_put` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `document_id` | `str` | required | The host's id of the document, at most 2048 bytes. |
+| `revision` | `str` | required | The host's revision of the document, at most 2048 bytes. |
+| `text_sha256` | `str` | required | The SHA-256 of the document's text as UTF-8, lower-case hex. |
+| `title` | `str` | required | The document's title; stored without control characters, cut at 512 characters. |
+| `source_link` | `str` | `''` | An https link to the document at the host, with no user name; '' for none. |
+| `mime_type` | `str` | required | What the text is: text/plain or text/markdown. |
+| `modified_at` | `str` | `''` | When the host last changed the document, ISO 8601 with an offset; '' for unknown. |
+| `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
+| `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap` or `over_budget`. |
+| `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace. |
+
+## `knowledge.source.worker.stored`
+
+Read one page of what a claimed source holds: for each copy the host's document id, the revision it was uploaded at, its stored hash and whether it is searchable.
+
+`POST /v1/knowledge.source.worker.stored` · MCP `loom_knowledge_source_worker_stored` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `after` | `str` | `''` | The `next` of the page before; '' for the first page. |
+| `limit` | `int` | `500` | Copies a page holds at most, 1-500; a page also stops at 1,000,000 bytes. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[KnowledgeSourceWorkerStoredItem]` |  |
+| `next` | `str` | The `after` of the next page; '' when this page ends the source. |
 
 ## `knowledge.source.worker_accounts`
 

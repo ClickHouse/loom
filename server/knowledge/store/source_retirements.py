@@ -23,6 +23,9 @@ PAGE_SIZE = 40  # not a setting: bounded queue discovery
 _ID_FORM = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # Why an entry was queued: the source was removed, or its namespace went away.
 REMOVED = "removed"
+# The upstream revoked the connection's access: the source's row stays active and its
+# copies go.
+REVOKED = "revoked"
 
 
 @dataclass(frozen=True)

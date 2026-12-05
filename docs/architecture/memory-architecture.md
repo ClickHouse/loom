@@ -1784,7 +1784,9 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 - `actor` and `source_class` are stamped by the server on every write path
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
-  downgrade to `derived`, `external` or `imported`.
+  downgrade to `derived`, `external` or `imported`. One write path sets an actor that is
+  not the caller's: a worker subject's upload inside a proved turn on an assigned source
+  ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the

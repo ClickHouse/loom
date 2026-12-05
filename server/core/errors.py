@@ -256,6 +256,15 @@ class SourceRetiringError(LoomServerError):
     status_code = 409
 
 
+class SourceAddressTakenError(LoomServerError):
+    """409 — a document that a worker subject uploads for its source has an address
+    another writer's live document already holds. Nothing was written, and that
+    document is left as it is."""
+
+    code = "SOURCE_ADDRESS_TAKEN"
+    status_code = 409
+
+
 class ClaimLostError(LoomServerError):
     """409 — the turn a worker subject claimed on a document source is no longer its
     own: the turn ran past its bound, the source's registration was rewritten (changed,
