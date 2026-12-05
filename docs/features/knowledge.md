@@ -738,6 +738,11 @@ source's `extract_error`. A removed source whose documents could not be retired 
 in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
 documents are retired; the next pass tries again.
 
+The sooner retry of a pass with a failed leg (`LOOM_WORKER_PARTIAL_RETRY_S`) follows the
+same count: where the sync interval is longer than that setting, a pass that counted no
+failure waits the whole interval, so a failing source that is not part of an outage is
+tried again only at the next pass on the interval.
+
 ### A recording source
 
 A `recording` source reads transcripts, never audio or video, and nothing in Loom
