@@ -83,7 +83,7 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
 
     try:
         embedder = get_embedder()
-        model, limit = str(embedder.model_name), input_token_limit(embedder)
+        model, max_tokens = str(embedder.model_name), input_token_limit(embedder)
     except Exception as e:  # any build failure means no probe can run
         logger.warning("code.calibrate: embedder unavailable: %s", e)
         raise ValidationError(f"embedder unavailable: {caller_text(e)}") from e
@@ -101,10 +101,10 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )
-    if limit:
+    if max_tokens:
         # The provider refuses a longer text, which fails the phase; ingest embedded
         # such a chunk by its head too.
-        clip = partial(clip_for_embedding, count_tokens=count_tokens, max_tokens=limit)
+        clip = partial(clip_for_embedding, count_tokens=count_tokens, max_tokens=max_tokens)
         probes.positives = [(q, clip(text)) for q, text in probes.positives]
         probes.distractors = [(q, clip(text)) for q, text in probes.distractors]
     return probes

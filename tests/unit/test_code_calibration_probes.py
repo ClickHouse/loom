@@ -153,6 +153,14 @@ def test_sample_probes_draws_each_distractor_from_another_stratum() -> None:
     assert all(d.startswith("lib/b/z.py") for _, d in probes.distractors)
 
 
+def test_sample_probes_draws_from_another_file_when_the_namespace_has_one_stratum() -> None:
+    units = [_unit("src/a/x.py", 1), _unit("src/a/y.py", 2)]
+    probes = sample_probes("ns", units, units, size=2)
+    assert len(probes.distractors) == 2
+    for (_, positive), (_, distractor) in zip(probes.positives, probes.distractors, strict=True):
+        assert positive.split(" ")[0] != distractor.split(" ")[0]
+
+
 def test_sample_probes_parses_each_unit_path_once_not_once_per_probe(monkeypatch) -> None:
     """Grouping the pool again for every probe would parse size x pool paths:
     seconds of blocked event loop at the 1,000-probe bound."""
@@ -329,12 +337,7 @@ async def test_code_calibrate_names_an_unbuilt_embedder_by_its_kind(monkeypatch)
     assert raised.value.message == "embedder unavailable: RuntimeError"
 
 
-async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
-    monkeypatch, tmp_path
-) -> None:
-    from server.code.api.models_ingest import CodeCalibrateInput
-
-    admin, reads, _ = _calibrate_with(monkeypatch, _documented(5), _pool(40))
+def _fixture_corpus(tmp_path):
     corpus = tmp_path / "probes.jsonl"
     corpus.write_text(
         "\n".join(
@@ -342,12 +345,44 @@ async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
             for i in range(6)
         )
     )
-    monkeypatch.setattr(admin, "_PROBES_PATH", corpus)
+    return corpus
+
+
+async def test_code_calibrate_falls_back_to_the_fixture_for_a_small_namespace(
+    monkeypatch, tmp_path
+) -> None:
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    admin, reads, _ = _calibrate_with(monkeypatch, _documented(5), _pool(40))
+    monkeypatch.setattr(admin, "_PROBES_PATH", _fixture_corpus(tmp_path))
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
     assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
     assert result.strata == 0
     # under 20 documented units the fallback is certain: the pool is not read
     assert [read[0] for read in reads] == ["units"]
+
+
+@pytest.mark.parametrize(
+    "documented",
+    [
+        # one file: no distractor can come from another file
+        [dict(r, path="src/d0/m.py") for r in _documented(40)],
+        # doc comments that do not describe their unit
+        [dict(r, doc=f"TODO: weigh bucket {i} again") for i, r in enumerate(_documented(40))],
+    ],
+    ids=["one-file", "no-usable-doc-comment"],
+)
+async def test_code_calibrate_falls_back_to_the_fixture_after_sampling(
+    monkeypatch, tmp_path, documented
+) -> None:
+    """Enough documented units to read the pool, too few usable probes to keep."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+
+    admin, reads, _ = _calibrate_with(monkeypatch, documented, documented)
+    monkeypatch.setattr(admin, "_PROBES_PATH", _fixture_corpus(tmp_path))
+    result = await admin.handle_code_calibrate(CodeCalibrateInput())
+    assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
+    assert [read[0] for read in reads] == ["units", "pool"]
 
 
 async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment() -> None:
