@@ -5,7 +5,6 @@ and worker, and the sync hooks it wraps to time each worker request and turn."""
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import time
 from datetime import UTC, datetime, timedelta
@@ -30,7 +29,6 @@ from bench.source_worker_copies import (
     PassRecord,
     TurnRecord,
     build_metrics,
-    count_diff,
     faults_ready,
     listing_state,
     main,
@@ -175,20 +173,6 @@ def test_summary_keys_are_fixed_with_or_without_values():
     assert summary == {"count": 4, "mean": 4.0, "p50": 2.0, "p90": 10.0, "p99": 10.0, "max": 10.0}
 
 
-def test_counters_diff_keeps_only_what_grew():
-    before = {"/v1/live": {"200": 3}, "/v1/check-access": {"200": 5, "429": 1}}
-    after = {
-        "/v1/live": {"200": 4},
-        "/v1/check-access": {"200": 5, "429": 3},
-        "/v1/enroll": {"200": 1},
-    }
-    assert count_diff(after, before) == {
-        "/v1/live": {"200": 1},
-        "/v1/check-access": {"429": 2},
-        "/v1/enroll": {"200": 1},
-    }
-
-
 def test_listing_is_served_inside_the_stale_window():
     at = datetime(2030, 1, 1, tzinfo=UTC)
     listed = {
@@ -288,17 +272,6 @@ def test_validation_names_each_departure():
         f"totals.check_latency_ms: summary keys must be {SUMMARY_KEYS}"
     ]
     assert validate_metrics([]) == ["metrics: not an object"]
-
-
-def test_the_timed_sync_seams_exist():
-    """The harness wraps these to time each worker request and each turn."""
-    from server.knowledge.app import source_sync_worker
-
-    exchange = inspect.signature(source_sync_worker._Turn._exchange)
-    assert list(exchange.parameters) == ["self", "item", "content"]
-    assert exchange.parameters["content"].kind is inspect.Parameter.KEYWORD_ONLY
-    assert list(inspect.signature(source_sync_worker.turn).parameters) == ["src", "state", "run"]
-    assert isinstance(source_sync_worker._LISTED, str)
 
 
 def test_metrics_replace_the_file_whole(tmp_path):

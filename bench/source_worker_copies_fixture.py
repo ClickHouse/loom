@@ -371,8 +371,10 @@ class _Stats:
         self.samples.setdefault(route, []).append(round(seconds * 1000, 3))
 
     def drain(self) -> dict[str, Any]:
+        """What arrived since the last read; each read starts afresh."""
+        counts, self.counts = self.counts, {}
         samples, self.samples = self.samples, {}
-        return {"counts": self.counts, "duration_ms": samples}
+        return {"counts": counts, "duration_ms": samples}
 
 
 def _measured(app: ASGIApp, stats: _Stats) -> ASGIApp:

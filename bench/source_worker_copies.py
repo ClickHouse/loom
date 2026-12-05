@@ -268,19 +268,6 @@ def summarize(values: Iterable[float]) -> dict[str, float | int | None]:
     }
 
 
-def count_diff(
-    after: dict[str, dict[str, int]], before: dict[str, dict[str, int]]
-) -> dict[str, dict[str, int]]:
-    """What cumulative {route: {status: count}} counters gained between two reads."""
-    gained: dict[str, dict[str, int]] = {}
-    for route, statuses in after.items():
-        for status, count in statuses.items():
-            delta = count - before.get(route, {}).get(status, 0)
-            if delta:
-                gained.setdefault(route, {})[status] = delta
-    return gained
-
-
 def listing_state(
     listed: dict[str, str], names: Iterable[str], at: datetime, stale_seconds: int
 ) -> dict[str, list[str]]:
@@ -918,7 +905,7 @@ async def drive_passes(
     owner = {resource: plan.name for plan in plans for resource in plan.resources}
     state.faults_planned = len(loop.faults)
     served_before: set[str] = set()
-    counts = (await loop.stats())["counts"]
+    await loop.stats()  # what setup sent is not the first pass's
     origin = time.monotonic()
     for index in range(config.passes):
         start_at = max(time.monotonic(), origin + index * config.pass_interval)
@@ -956,9 +943,8 @@ async def drive_passes(
         record.lapsed = sorted(served_before - served)
         served_before = served
         stats = await loop.stats()
-        record.worker_counts = count_diff(stats["counts"], counts)
+        record.worker_counts = stats["counts"]
         record.worker_ms = stats["duration_ms"]
-        counts = stats["counts"]
         if state.faults_on_after_pass is None and faults_ready(
             loop.faults, owner, recorder.stored, loop.digest
         ):
