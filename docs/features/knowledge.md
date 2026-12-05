@@ -216,7 +216,8 @@ as the Library's header says it; a namespace reads no grants and says that whoev
 it reads what it imports. A pick that takes no new source says so and keeps Check off. A
 shared credential and the `recording` kind stay listed and are unavailable where the
 person does not administer the pick; a pick that takes the chosen one away switches the
-account to My connected account, clears the typed credential and says so. Where the
+account to My connected account and a `recording` kind to `gdrive`, clears the typed
+credential and says so. Where the
 pick's own grants were read whole and none names the person as writer or admin, the
 Account field says that a connected account needs a grant in their own name. Link
 parsing, Check and Add go to the pick. A passed check shows the destination with who can

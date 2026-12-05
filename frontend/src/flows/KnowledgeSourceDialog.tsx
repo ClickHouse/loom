@@ -37,6 +37,7 @@ import {
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
+  KIND_OPTIONS,
   normalisedName,
   probeCount,
   retiredMessage,
@@ -105,6 +106,11 @@ function ProbeResult({
   );
 }
 
+/** A kind as the form's Kind choice names it. */
+function kindChoice(kind: SourceForm["kind"]): string {
+  return KIND_OPTIONS.find((o) => o.value === kind)?.label ?? kind;
+}
+
 /** What reading a destination's audience again for Add answered. */
 export type AudienceConfirmed = { kind: "same" } | { kind: "changed" } | { kind: "failed"; words: string };
 
@@ -128,8 +134,8 @@ export interface SourceDestination {
   admin: boolean;
   /** What My connected account needs on the pick that the caller lacks; "" when nothing is known to be missing. */
   hint: string;
-  /** Reads the audience again and compares it with the stamp a check answered for. */
-  confirm: (checked: string) => Promise<AudienceConfirmed>;
+  /** Reads the audience again and compares it with `stamp`. */
+  confirm: () => Promise<AudienceConfirmed>;
 }
 
 type AddSourceProps = DialogProps & {
@@ -185,15 +191,14 @@ function SourceRegistration({
     fingerprint: string;
     probe: KnowledgeSourceProbe;
     rule: AccessRule | null;
-    /** The destination's audience as the check saw it. */
-    audience: string;
   } | null>(null);
   // A Check whose form or account changed before it answered is dropped, and says so.
   const [dropped, setDropped] = useState(false);
   // Add found another audience on the destination than the check saw: nothing was added.
   const [audienceChanged, setAudienceChanged] = useState(false);
-  // The pick, by title, that took the shared credential back: the caller does not administer it.
-  const [withdrawn, setWithdrawn] = useState<string | null>(null);
+  // The pick, by title, that took the shared credential back: the caller does not administer
+  // it. `recording`: the kind went with it.
+  const [withdrawn, setWithdrawn] = useState<{ title: string; recording: boolean } | null>(null);
   const checkButton = useRef<HTMLSpanElement>(null);
   const [preview, setPreview] = useState<{
     fingerprint: string;
@@ -221,6 +226,7 @@ function SourceRegistration({
   // account and keeps its name and links.
   const picked = destination?.namespace ?? null;
   const withdrawnOn = destination && picked !== null && !allowShared && !connected ? destination.title : null;
+  const recording = form.kind === "recording";
   useEffect(() => {
     if (withdrawnOn === null) return;
     setForm((f) => ({
@@ -230,8 +236,8 @@ function SourceRegistration({
       credential: "",
     }));
     setError(null);
-    setWithdrawn(withdrawnOn);
-  }, [withdrawnOn]);
+    setWithdrawn({ title: withdrawnOn, recording });
+  }, [withdrawnOn, recording]);
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
     setAudienceChanged(false);
@@ -275,10 +281,11 @@ function SourceRegistration({
       setPreview(null);
     }
     try {
-      if (!dryRun && destination && checked) {
+      if (!dryRun && destination) {
         // Who can see the destination is read again: the source is added only where the
-        // audience is the one the check and its review described.
-        const audience = await destination.confirm(checked.audience);
+        // audience is the one the check and its review described, which the fingerprint
+        // that passed holds as the destination's stamp.
+        const audience = await destination.confirm();
         if (!current()) return;
         if (audience.kind !== "same") {
           setChecked(null);
@@ -309,13 +316,7 @@ function SourceRegistration({
         setDropped(true);
         return;
       }
-      if (dryRun)
-        setChecked({
-          fingerprint,
-          probe: out.probe,
-          rule: out.access_rule ?? null,
-          audience: destination?.stamp ?? "",
-        });
+      if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
       else {
         if (destination) onAdded(out.name, { namespace, title: destination.title });
         else onAdded(out.name);
@@ -387,8 +388,11 @@ function SourceRegistration({
       />
       {withdrawn !== null && (
         <p className="text-xs text-text-muted" role="status">
-          Only an admin of {withdrawn} adds a source with a shared credential there: the account is now My connected
-          account, and the typed credential was cleared.
+          {`Only an admin of ${withdrawn.title} adds a source with a shared credential there${
+            withdrawn.recording
+              ? `, the only account for ${kindChoice("recording")}: the kind is now ${kindChoice(emptySourceForm().kind)}, `
+              : ": "
+          }the account is now My connected account, and the typed credential was cleared.`}
         </p>
       )}
       {destination && picked === null && (

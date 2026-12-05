@@ -232,7 +232,8 @@ export function useAudience({
   );
   // The places read, by name: the list of collections is read again (and `chain` rebuilt)
   // on every write elsewhere, which must not read the grants again.
-  const chainKey = chain.map((c) => c.namespace).join("/");
+  const names = chain.map((c) => c.namespace);
+  const chainKey = names.join("/");
   const key = `${org} ${chainKey}`;
   const currentKey = useRef(key);
   currentKey.current = key;
@@ -248,7 +249,7 @@ export function useAudience({
       if (readsNoGrants) return;
       setReading(true);
       // The collection's own grants decide the line; a parent's failure is named, not fatal.
-      readWayUp(org, chainKey.split("/"), signal)
+      readWayUp(org, names, signal)
         .then((grants) => {
           if (live()) setState({ key, grants });
         })
@@ -259,15 +260,15 @@ export function useAudience({
           if (live()) setReading(false);
         });
     },
-    // `chainKey` stands in for `chain`, rebuilt on every read of the list, and `key` is
-    // `org` with it.
+    // `chainKey` stands in for `chain` and its `names`, rebuilt on every read of the list,
+    // and `key` is `org` with it.
     [org, chainKey, readsNoGrants, version],
   );
   // Reads the grants once more and answers them to the caller; the line shows that answer
   // too, unless another collection is read by then.
   const again = async (): Promise<ReadAt[]> => {
     try {
-      const grants = await readWayUp(org, chainKey.split("/"));
+      const grants = await readWayUp(org, names);
       if (currentKey.current === key) setState({ key, grants });
       return grants;
     } catch (error) {

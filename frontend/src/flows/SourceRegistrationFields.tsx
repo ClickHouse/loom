@@ -122,8 +122,10 @@ export function SourceRegistrationFields({
   destination?: SourceDestination;
 }) {
   const connected = form.credentialMode === "connected";
-  // Where the place is picked, what its admins alone add stays listed, with why it is unavailable.
-  const adminOnly = destination && !allowShared ? needsRole("admin", destination.title) : undefined;
+  // Where the place is picked, what its admins alone add stays listed, unavailable, with the
+  // role it needs on the pick. With no pick there is no place to name, so no reason is given.
+  const unavailable = !!destination && !allowShared;
+  const adminOnly = unavailable && destination.namespace !== null ? needsRole("admin", destination.title) : undefined;
   return (
     <>
       {!destination && (
@@ -155,7 +157,7 @@ export function SourceRegistrationFields({
           options={
             destination
               ? KIND_OPTIONS.map((option) =>
-                  option.value === "recording" && adminOnly ? { ...option, disabled: true, hint: adminOnly } : option,
+                  option.value === "recording" && unavailable ? { ...option, disabled: true, hint: adminOnly } : option,
                 )
               : KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")
           }

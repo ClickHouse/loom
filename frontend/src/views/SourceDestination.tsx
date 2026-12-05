@@ -11,8 +11,9 @@ import { type CSSProperties, useEffect, useId, useMemo, useState } from "react";
 import { Select } from "@clickhouse/click-ui/Select";
 import type { CollectionEntry } from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
+import { CollectionsListNote } from "../components/ui/CollectionsListNote";
 import { AddSourceDialog, type AudienceConfirmed, type SourceDestination } from "../flows/KnowledgeSourceDialog";
-import { distinctTitle, namespaceLabel } from "../lib/collections";
+import { collectionsListState, distinctTitle, namespaceLabel } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { mySpellings, namesMe } from "../lib/grantSubject";
@@ -75,9 +76,8 @@ export function AddSourceToDestination({
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const { collections, repeated, byName } = destinations;
   const rows = collections.kept?.rows ?? null;
+  // Null once the pick left the Library's list while the dialog was open.
   const [pick, setPick] = useState<string | null>(opened.namespace);
-  // The pick left the Library's list while the dialog was open.
-  const [gone, setGone] = useState(false);
   const selectId = useId();
   const describedBy = useId();
 
@@ -102,7 +102,6 @@ export function AddSourceToDestination({
     if (rows === null || pick === null || pick === opened.namespace) return;
     if (options.some((o) => o.namespace === pick)) return;
     setPick(null);
-    setGone(true);
   }, [rows, pick, options, opened.namespace]);
 
   const elsewhere = pick !== null && pick !== opened.namespace ? pick : null;
@@ -165,12 +164,26 @@ export function AddSourceToDestination({
     ? ""
     : `${title} gives you access through a group or a collection above it. A connected account needs a grant in your own name: ask an admin of ${title} to add you as a writer, or use a collection you created.`;
 
-  const confirm = async (checked: string): Promise<AudienceConfirmed> => {
+  // Add runs only on a check that answered for `stamp`: the check's fingerprint holds it.
+  const confirm = async (): Promise<AudienceConfirmed> => {
     // A namespace reads no grants, and with sign-in off they decide nothing.
     if (!collection || audience.signInOff) return { kind: "same" };
     try {
       const grants = await audience.again();
-      return { kind: audienceStamp(grants, audience.above) === checked ? "same" : "changed" };
+      if (audienceStamp(grants, audience.above) === stamp) return { kind: "same" };
+      // A parent whose grants the check read and this read could not: a failed read, not
+      // another audience. One the check already found unread is part of its stamp.
+      const unread = grants.find(
+        (g) => g.failed && !audience.grants?.some((was) => was.failed && was.namespace === g.namespace),
+      );
+      if (!unread) return { kind: "changed" };
+      const parent = `${audience.titleOf(unread.namespace)}, a collection above ${title}`;
+      return {
+        kind: "failed",
+        words: unread.refused
+          ? `Nothing was added. Who can see ${parent}, isn't shown to you: check again.`
+          : `Nothing was added. Couldn't read who can see ${parent}: check again.`,
+      };
     } catch (e) {
       const refused = e instanceof ApiError && e.status === 403;
       const what = refused ? `Who can see ${title} isn't shown to you` : `Couldn't read who can see ${title}`;
@@ -178,13 +191,6 @@ export function AddSourceToDestination({
     }
   };
 
-  const listState = collections.kept
-    ? collections.kept.truncated
-      ? "truncated"
-      : null
-    : collections.error
-      ? "failed"
-      : "loading";
   const field = (
     <div className="space-y-1.5">
       <Select
@@ -192,10 +198,7 @@ export function AddSourceToDestination({
         label="Destination"
         value={pick ?? ""}
         placeholder="Pick a place"
-        onSelect={(v) => {
-          setPick(v);
-          setGone(false);
-        }}
+        onSelect={setPick}
         triggerProps={{ "aria-describedby": describedBy }}
         showSearch
       >
@@ -220,17 +223,9 @@ export function AddSourceToDestination({
         {typeof taking === "object" && (
           <p>{`Couldn't read whether ${title} takes document sources: ${errorLine(taking.error, { read: true })}`}</p>
         )}
-        {gone && pick === null && <p>That collection is no longer listed: pick another.</p>}
+        {pick === null && <p>That collection is no longer listed: pick another.</p>}
       </div>
-      {listState === "loading" && <p className="text-sm text-text-muted">Reading the collections…</p>}
-      {listState === "failed" && (
-        <p className="text-sm text-text-muted">The collections could not be read, so they are not listed here.</p>
-      )}
-      {listState === "truncated" && (
-        <p className="text-sm text-text-muted">
-          Not every collection is listed: there are more than the Library reads.
-        </p>
-      )}
+      <CollectionsListNote state={collectionsListState(collections)} />
     </div>
   );
 

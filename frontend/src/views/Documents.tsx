@@ -64,7 +64,13 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
 import { Modal } from "../components/ui/Modal";
-import { collectionTitle, distinctTitle, namespaceLabel, repeatedTitles } from "../lib/collections";
+import {
+  collectionsListState,
+  collectionTitle,
+  distinctTitle,
+  namespaceLabel,
+  repeatedTitles,
+} from "../lib/collections";
 import { fmtInt, formatBytesShort } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { ALL_DOCUMENTS, linkedAll, placeQuery } from "../lib/libraryPlace";
@@ -1360,9 +1366,7 @@ export function Documents() {
       action={moving.action}
       places={movePlaces}
       initialTo={moving.to}
-      placesReading={
-        collections.kept ? (collections.kept.truncated ? "truncated" : null) : collections.error ? "failed" : "loading"
-      }
+      placesReading={collectionsListState(collections)}
       onMoved={(moved) => {
         // Any answer may have changed the list, a failed call's too.
         if (moved.length) movedSome.current = true;

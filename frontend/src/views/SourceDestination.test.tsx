@@ -166,6 +166,11 @@ async function pick(label: string) {
 }
 /** The select's description: who can see the pick, and whether it takes a source. */
 const described = () => document.getElementById(select().getAttribute("aria-describedby") ?? "") as HTMLElement;
+/** Why an option is unavailable: its radio's description, "" with none. */
+const reasonOf = (radio: HTMLElement) =>
+  document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
+const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
   await screen.findByText("Using reader@example.com.");
   fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "selected" } });
@@ -285,6 +290,39 @@ describe("the add-source dialog's destination", () => {
     expect(onAdded).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "failed",
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+      "Nothing was added. Couldn't read who can see Shared, a collection above Notes: check again.",
+    ],
+    [
+      "refused",
+      new ApiError({ status: 403, code: "FORBIDDEN", message: "not a member" }),
+      "Nothing was added. Who can see Shared, a collection above Notes, isn't shown to you: check again.",
+    ],
+  ])("a parent's %s read at Add is said as one and adds nothing", async (_what, error, said) => {
+    open();
+    await pick("Notes");
+    await fill();
+    await check();
+    // From here the parent's grants are not read; the collection's own answer as before.
+    api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => {
+      if (namespace === "col-shared") throw error;
+      return { rows: grantsAt[namespace] ?? [], next_cursor: null };
+    });
+    await userEvent.click(addButton());
+    await waitFor(() => expect(alerts()).toContain(said));
+    expect(screen.queryByText(/changed since the check/)).toBeNull();
+    expect(addButton()).toBeDisabled();
+    expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
+    expect(onAdded).not.toHaveBeenCalled();
+    // A parent the check found unread is the same audience at Add: that Add goes through.
+    await check();
+    await userEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-notes", title: "Notes" }));
+  });
+
   it("a collection inside a shared one shows the parent's readers", async () => {
     open();
     await pick("Notes");
@@ -343,12 +381,10 @@ describe("the add-source dialog's destination", () => {
       "Only an admin of Research adds a source with a shared credential there: the account is now My connected account, and the typed credential was cleared.";
     expect(screen.getByText(said)).toHaveAttribute("role", "status");
     // Both stay listed, unavailable, with the reason.
-    const reason = needsRole("admin", "Research");
-    const recording = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
-    for (const name of ["Shared credential", recording]) {
+    for (const name of ["Shared credential", RECORDING]) {
       const radio = screen.getByRole("radio", { name });
       expect(radio).toBeDisabled();
-      expect(document.getElementById(radio.getAttribute("aria-describedby") ?? "")).toHaveTextContent(reason);
+      expect(reasonOf(radio)).toBe(needsRole("admin", "Research"));
     }
     expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
     // Back where the person is an admin the option returns, with nothing typed in it.
@@ -359,6 +395,27 @@ describe("the add-source dialog's destination", () => {
     expect(screen.queryByText(said)).toBeNull();
     expect(screen.getByLabelText(/^Service account key/)).toHaveValue("");
     expect(document.body.textContent).not.toContain("typed-credential-7f3a");
+  });
+
+  it("a pick that withdraws the recording kind says which kind the form is on now", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: "typed-credential-7f3a" } });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "selected" } });
+    await pick("Research");
+    // A recording has no connected account, so its kind goes with the shared credential.
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Google Drive" })).toBeChecked());
+    expect(screen.getByRole("radio", { name: RECORDING })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "My connected account" })).toBeChecked();
+    const said =
+      "Only an admin of Research adds a source with a shared credential there, the only account for Zoom transcripts: the kind is now Google Drive, the account is now My connected account, and the typed credential was cleared.";
+    expect(screen.getByText(said)).toHaveAttribute("role", "status");
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
+    // Back where the person is an admin the kind is theirs to choose again, with nothing typed in it.
+    await pick("Team library");
+    await userEvent.click(screen.getByRole("radio", { name: RECORDING }));
+    expect(screen.queryByText(said)).toBeNull();
+    expect(screen.getByLabelText(/^Read-only credential/)).toHaveValue("");
   });
 
   it("says a connected account needs a grant in the person's own name", async () => {
@@ -394,6 +451,12 @@ describe("the add-source dialog's destination", () => {
     act(() => setList({ rows: ROWS.filter((c) => c.namespace !== "col-research") }));
     expect(await screen.findByText("That collection is no longer listed: pick another.")).toBeInTheDocument();
     expect(screen.getByText("Pick where the copies go.")).toHaveAttribute("role", "status");
+    // No place is picked to name an admin of: what admins alone add stays unavailable, with no role reason.
+    for (const name of ["Shared credential", RECORDING]) {
+      const radio = screen.getByRole("radio", { name });
+      expect(radio).toBeDisabled();
+      expect(reasonOf(radio)).not.toContain("Needs admin on");
+    }
     expect(screen.queryByText(CHANGED)).toBeNull();
     expect(addButton()).toBeDisabled();
     expect(checkButton()).toBeDisabled();
