@@ -681,8 +681,8 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 
 ### Source failures and the worker's health
 
-A failed turn belongs to its source: its `status` and `error` here, and for an org admin
-the org's failing sources in
+A failed turn belongs to its source: its `status` and `error` here, and, for a source
+every reader of its namespace sees, the org's failing sources an org admin reads in
 [`ops.incidents`](../operations/monitoring.md#opsincidents)' `sources`. It counts toward
 the worker's failure streak only as part of an outage of most orgs:
 
@@ -728,13 +728,15 @@ the worker's failure streak only as part of an outage of most orgs:
   tries documents for no more than half the orgs it serves: while no more than half
   have changed documents, while one org's backlog takes the bound and leaves the others
   waiting, and always when the pass serves at least twice as many orgs as the bound.
-- A pass that runs any mirrored turn is private, and the worker's streak stays as it
-  was: while auth is on, on a deployment with an active mirrored source, no leg's failure
-  reaches the streak, and a pass with a failed leg reads `SYNC_FAILED` in its status row.
+- A pass that runs any mirrored turn is private: the worker's streak stays as it was,
+  and a pass with a failed leg reads `SYNC_FAILED` in its status row. A pass that runs
+  none counts as any other: a mirrored turn starts only in the first third of the
+  pass's time, so a pass whose earlier steps take that long runs none.
 
-Counted or not, a source whose last sync turn failed shows in its `status` and in its
-org's `ops.incidents` `sources`, and a document that failed to mine shows in its
-source's `extract_error`. A removed source whose documents could not be retired shows
+Counted or not, a source whose last sync turn failed shows in its `status`, one every
+reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
+a person's connected source never does), and a document that failed to mine shows in
+its source's `extract_error`. A removed source whose documents could not be retired shows
 in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
 documents are retired; the next pass tries again.
 
