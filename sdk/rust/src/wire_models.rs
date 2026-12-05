@@ -695,6 +695,14 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("knowledge.query", true, true, &["namespace", "org"], &[]),
+    ("knowledge.source.worker.claim", false, false, &["org"], &[]),
+    (
+        "knowledge.source.worker.commit",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     (
         "knowledge.source.list",
         true,
@@ -27930,6 +27938,12 @@ pub struct KnowledgeSourceSync {
     pub last_synced_at: String,
     #[serde(default = "default_knowledge_source_sync_status")]
     pub status: String,
+    #[serde(default = "default_knowledge_source_sync_reason")]
+    pub reason: String,
+    #[serde(default = "default_knowledge_source_sync_verified_at")]
+    pub verified_at: String,
+    #[serde(default = "default_knowledge_source_sync_next_due_at")]
+    pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_documents_seen")]
     pub documents_seen: Integer,
     #[serde(default = "default_knowledge_source_sync_changed")]
@@ -28036,6 +28050,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub reader: String,
     #[serde(default = "default_knowledge_source_inspect_output_managed_by")]
     pub managed_by: String,
+    #[serde(default = "default_knowledge_source_inspect_output_max_documents")]
+    pub max_documents: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -28119,6 +28135,8 @@ pub struct KnowledgeSourceEntry {
     pub reader: String,
     #[serde(default = "default_knowledge_source_entry_managed_by")]
     pub managed_by: String,
+    #[serde(default = "default_knowledge_source_entry_max_documents")]
+    pub max_documents: Integer,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -28937,6 +28955,313 @@ impl KnowledgeSourceUpdateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeSourceUpdateOutput>, crate::CallFailure> {
         client.call("knowledge.source.update", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerItem {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerTurn {
+    pub namespace: String,
+    pub name: String,
+    pub source_id: String,
+    pub reader: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub generation: Integer,
+    pub profile_digest: String,
+    pub selection: String,
+    pub changed_since: bool,
+    #[serde(default = "default_knowledge_source_worker_turn_items")]
+    pub items: Vec<KnowledgeSourceWorkerItem>,
+    pub full: bool,
+    #[serde(default = "default_knowledge_source_worker_turn_checkpoint")]
+    pub checkpoint: String,
+    #[serde(default = "default_knowledge_source_worker_turn_remaining_documents")]
+    pub remaining_documents: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerAttention {
+    pub namespace: String,
+    pub name: String,
+    pub status: String,
+    #[serde(default = "default_knowledge_source_worker_attention_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerClaimOutput {
+    pub status: String,
+    #[serde(default = "default_knowledge_source_worker_claim_output_retry_after_s")]
+    pub retry_after_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_claim_output_claim")]
+    pub claim: String,
+    #[serde(default = "default_knowledge_source_worker_claim_output_turn_ends_in_s")]
+    pub turn_ends_in_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_claim_output_source")]
+    pub source: Option<KnowledgeSourceWorkerTurn>,
+    #[serde(default = "default_knowledge_source_worker_claim_output_attention")]
+    pub attention: Vec<KnowledgeSourceWorkerAttention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerClaimInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub readers: Vec<String>,
+    pub profile_digests: Vec<String>,
+}
+impl KnowledgeSourceWorkerClaimInput {
+    pub fn new(
+        readers: impl IntoIterator<Item = impl Into<String>>,
+        profile_digests: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            org: None,
+            readers: readers.into_iter().map(Into::into).collect(),
+            profile_digests: profile_digests.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceWorkerClaimOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker.claim", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerCommitOutput {
+    pub status: String,
+    #[serde(default = "default_knowledge_source_worker_commit_output_next_due_s")]
+    pub next_due_s: Integer,
+    #[serde(default = "default_knowledge_source_worker_commit_output_source_id")]
+    pub source_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerCounts {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub listed: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub uploaded: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub unchanged: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub too_large: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub failed: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub over_cap: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub over_budget: Option<Integer>,
+}
+impl Default for KnowledgeSourceWorkerCounts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceWorkerCounts {
+    pub fn new() -> Self {
+        Self {
+            listed: None,
+            uploaded: None,
+            unchanged: None,
+            too_large: None,
+            failed: None,
+            over_cap: None,
+            over_budget: None,
+        }
+    }
+    pub fn listed(mut self, listed: impl Into<Integer>) -> Self {
+        self.listed = Some(listed.into());
+        self
+    }
+    pub fn uploaded(mut self, uploaded: impl Into<Integer>) -> Self {
+        self.uploaded = Some(uploaded.into());
+        self
+    }
+    pub fn unchanged(mut self, unchanged: impl Into<Integer>) -> Self {
+        self.unchanged = Some(unchanged.into());
+        self
+    }
+    pub fn too_large(mut self, too_large: impl Into<Integer>) -> Self {
+        self.too_large = Some(too_large.into());
+        self
+    }
+    pub fn failed(mut self, failed: impl Into<Integer>) -> Self {
+        self.failed = Some(failed.into());
+        self
+    }
+    pub fn over_cap(mut self, over_cap: impl Into<Integer>) -> Self {
+        self.over_cap = Some(over_cap.into());
+        self
+    }
+    pub fn over_budget(mut self, over_budget: impl Into<Integer>) -> Self {
+        self.over_budget = Some(over_budget.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerCommitInputListing {
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "partial")]
+    Partial,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerCommitInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub claim: String,
+    pub seq: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub checkpoint: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub counts: Option<KnowledgeSourceWorkerCounts>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub done: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub listing: Option<KnowledgeSourceWorkerCommitInputListing>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub error: Option<String>,
+}
+impl KnowledgeSourceWorkerCommitInput {
+    pub fn new(name: impl Into<String>, claim: impl Into<String>, seq: impl Into<Integer>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            claim: claim.into(),
+            seq: seq.into(),
+            checkpoint: None,
+            counts: None,
+            done: None,
+            listing: None,
+            error: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn checkpoint(mut self, checkpoint: impl Into<String>) -> Self {
+        self.checkpoint = Some(checkpoint.into());
+        self
+    }
+    pub fn counts(mut self, counts: KnowledgeSourceWorkerCounts) -> Self {
+        self.counts = Some(counts);
+        self
+    }
+    pub fn done(mut self, done: bool) -> Self {
+        self.done = Some(done);
+        self
+    }
+    pub fn listing(mut self, listing: KnowledgeSourceWorkerCommitInputListing) -> Self {
+        self.listing = Some(listing);
+        self
+    }
+    pub fn error(mut self, error: impl Into<String>) -> Self {
+        self.error = Some(error.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceWorkerCommitOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker.commit", &self, options)
+            .await
     }
 }
 
@@ -68647,6 +68972,15 @@ fn default_knowledge_source_sync_last_synced_at() -> String {
 fn default_knowledge_source_sync_status() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_verified_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_next_due_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_sync_documents_seen() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -68688,7 +69022,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -68713,6 +69047,9 @@ fn default_knowledge_source_inspect_output_reader() -> String {
 }
 fn default_knowledge_source_inspect_output_managed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_max_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
@@ -68766,7 +69103,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -68779,6 +69116,9 @@ fn default_knowledge_source_entry_reader() -> String {
 }
 fn default_knowledge_source_entry_managed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_max_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")
@@ -68882,6 +69222,39 @@ fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
         "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}",
     )
     .expect("schema default")
+}
+fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_claim_output_claim() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_claim_output_turn_ends_in_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_items() -> Vec<KnowledgeSourceWorkerItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_checkpoint() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_remaining_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_claim_output_source() -> Option<KnowledgeSourceWorkerTurn> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_attention_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_claim_output_attention() -> Vec<KnowledgeSourceWorkerAttention> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_commit_output_next_due_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_commit_output_source_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worker_account_choice_connection_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

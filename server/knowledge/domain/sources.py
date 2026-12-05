@@ -159,6 +159,9 @@ class KnowledgeSource:
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # The row's version as stored, which every rewrite raises; 0 on a row not yet read
+    # back. A worker's turn ends when it changes.
+    version: int = 0
     worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
