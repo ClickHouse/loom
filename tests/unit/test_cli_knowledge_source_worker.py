@@ -178,13 +178,13 @@ def test_unlink_sends_the_reader_only_when_named(
 
 
 @pytest.mark.parametrize(
-    "argv",
-    [["worker-link", "--connection-id", CONNECTION], ["worker-unlink", "--reader", "erin"]],
+    ("command", "flags"),
+    [("worker-link", ["--connection-id", CONNECTION]), ("worker-unlink", ["--reader", "erin"])],
     ids=["link", "unlink"],
 )
-def test_a_refused_link_or_unlink_exits_1(posted: Server, argv: list[str]) -> None:
+def test_a_refused_link_or_unlink_exits_1(posted: Server, command: str, flags: list[str]) -> None:
     posted.answer = {"status": "denied"}
-    assert _run([argv[0], *COMMON, "--name", "wiki", *argv[1:]]) == 1
+    assert _run([command, *COMMON, "--name", "wiki", *flags]) == 1
 
 
 def _source_argv(command: str, selection: str) -> list[str]:
