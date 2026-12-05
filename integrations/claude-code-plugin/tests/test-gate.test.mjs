@@ -1266,12 +1266,18 @@ test("a run's paths are read from the directory its command moved to", () => {
     true,
   );
   // A move this reader does not follow, and a run outside the checkout.
+  const inPython = {
+    ...RUN_GATE,
+    tests: [{ test_path: "python/tests/test_a.py", run: "pytest python/tests/test_a.py" }],
+  };
   for (const elsewhere of [
     "pushd sub && pytest tests -q",
     "(cd sub && make build); pytest tests -q",
     "cd a && cd sub && pytest tests -q",
-    // A `cd` with no folder goes to the home folder.
+    // A `cd` with no folder goes to the home folder: the word on the line
+    // under it is the next command, not its folder.
     "cd; pytest tests -q",
+    "cd\npython -m pytest tests -q",
     "docker exec app pytest tests -q",
     "kubectl exec pod -- pytest tests -q",
     "ssh host 'cd repo; pytest tests -q'",
@@ -1279,6 +1285,7 @@ test("a run's paths are read from the directory its command moved to", () => {
   ]) {
     assert.equal(answered([edit(), bash(elsewhere, "3 passed in 0.10s")]), false, elsewhere);
     assert.equal(answered([edit(), bash(elsewhere, "3 passed in 0.10s")], nested), false, elsewhere);
+    assert.equal(answered([edit(), bash(elsewhere, "3 passed in 0.10s")], inPython), false, elsewhere);
   }
   // A PowerShell run is not read: its moves are not ones the reader knows.
   for (const command of ["pytest tests -q", "Set-Location sub; pytest tests -q"]) {

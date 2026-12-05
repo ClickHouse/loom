@@ -1484,40 +1484,52 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     then be that command's. What may stand
     before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
     the commands of a session that edits and then checks in one shell call
-    (an inline script, `git diff --stat`, `sed`): text that names no test
-    runner (`startsRunner`), no build tool with `test` after no letter
-    further on in its command, inside a word too and whatever stands
-    before it (`make install test` runs the tests, and
-    `npm install test-utils`, `make run-testsuite` and
-    `go build ./internal/testutil/...` count too: `BUILDS_TEST`), no word
-    `ssh`, `docker`, `podman` or `kubectl`, in a set-up command's value
-    too (`ranHere`: what follows one may run elsewhere, so
-    `docker compose up -d db; pytest <file>` is noted as nothing), no
-    `pytest` or `py.test` in any word
-    (`.pytest_cache`, `pytest.ini`) and nothing that ends the
-    shell where a command fails (`exit`, `errexit`, a `set` with `-e`
-    among its flags, as `set -e` and `set -u -e`), with `;` or a line's
-    end before the run's own command, not `&&`, `||`, `&`, a pipe or a
-    parenthesis (after `&&` or `||` the run waits on what the command
-    before it returned; after `&` or a pipe it always starts, and that
-    command runs beside it: what it prints and writes may come after
-    the run's), that `;` one the shell reads (none after a backslash,
-    and no `#` that starts a word before the run on its line, ahead of
-    the line's first quote: `git diff --stat # then; pytest <file>` holds
-    a comment and no run; quotes are not read, so a `#` after one may be
-    an argument's, as in `sed -i '5a\  # note' src/parser.py`, and a
-    comment that starts there is not told apart), no `&&`, `||`, `&` or
-    pipe at the end of the last line
-    before it that is no comment, a comment after the operator aside
-    (`edit &&`, then `# check`, then the run), no line that holds `<<`
-    and ends in one of those operators (`git apply <<'P' &&` joins the run
-    after the patch to `git apply`; where a heredoc ends is not read, so a
-    line of an inline script's text counts too), and a run that with what
-    follows it closes no parenthesis
-    and no quote opened before it (`startsNoRun`): a run in a group that
-    waits on an earlier command (`edit && (git diff; pytest <file>)`) and
-    the text of a quoted argument (`git commit -m "fix; pytest <file>"`)
-    are noted as nothing. A list that ended before the run decides
+    (an inline script, `git diff --stat`, `sed`). After such commands the
+    run is noted as nothing in the six cases that follow; `startsNoRun`
+    reads the first four.
+    First, the text before the run names a test runner (`startsRunner`),
+    holds `pytest` or `py.test` in any word (`.pytest_cache`,
+    `pytest.ini`), or holds something that ends the shell where a command
+    fails: `exit`, `errexit`, or a `set` with `-e` among its flags, as
+    `set -e` and `set -u -e`. A build tool with `test` after no letter
+    further on in its command counts as a test runner there, inside a
+    word too and whatever stands before it (`BUILDS_TEST`):
+    `make install test` runs the tests, and `npm install test-utils`,
+    `make run-testsuite` and `go build ./internal/testutil/...` count too.
+    Second, `&&`, `||`, `&`, a pipe or a parenthesis stands before the
+    run's own command, not `;` or a line's end. After `&&` or `||` the run
+    waits on what the command before it returned. After `&` or a pipe it
+    always starts, and that command runs beside it: what it prints and
+    writes may come after the run's. One of `&&`, `||`, `&` or a pipe at
+    the end of the last line before the run that is no comment joins the
+    run to that line's command too, a comment after the operator aside
+    (`edit &&`, then `# check`, then the run). So does one at the end of
+    a line that holds `<<`: `git apply <<'P' &&` joins the run after the
+    patch to `git apply`. Where a heredoc ends is not read, so a line of
+    an inline script's text counts too.
+    Third, the shell does not read the `;` before the run: a backslash
+    stands before it, or a `#` that starts a word stands before the run
+    on its line, ahead of the line's first quote
+    (`git diff --stat # then; pytest <file>` holds a comment and no run).
+    Quotes are not read, so a `#` after one may be an argument's, as in
+    `sed -i '5a\  # note' src/parser.py`, and a comment that starts there
+    is not told apart.
+    Fourth, the run and what follows it close a parenthesis or a quote
+    opened before them: the run is in a group that waits on an earlier
+    command (`edit && (git diff; pytest <file>)`), or it is the text of a
+    quoted argument (`git commit -m "fix; pytest <file>"`).
+    Fifth, a `cd` stands before the run that does not start the command,
+    or that starts it in a group. Further on, a `cd` may be the text of a
+    heredoc or of a quoted argument, which is not read
+    (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run). A group ends
+    before the run (`(cd pkg && git stash -q); pytest <file>`). The text
+    after a `cd` that starts the command outside a group is not read for
+    a parenthesis.
+    Sixth, the text before the run holds the word `ssh`, `docker`,
+    `podman` or `kubectl`, in a set-up command's value too (`ranHere`):
+    what follows one may run elsewhere, so
+    `docker compose up -d db; pytest <file>` is noted as nothing.
+    A list that ended before the run decides
     nothing: `git stash pop || true; pytest <file>` is a run. The text
     before the run is not read for an open
     quote or parenthesis: an inline script holds its own. A script that
@@ -1546,13 +1558,6 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`cd; pytest <file>` runs in the home folder), a `cd` in a subshell
     that closed, or a `cd` to a folder written with anything but letters,
     digits and `._/-` (a quoted or escaped name, an option, `$`, `~`).
-    So is a run after a `cd` that does not start the command, where a
-    command that is no set-up stands before the run: such a `cd` may be
-    the text of a heredoc or of a quoted argument, which is not read
-    (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run). A `cd` that
-    starts such a command in a group is not followed either
-    (`(cd pkg && git stash -q); pytest <file>`), and the text after one
-    that is followed is not read for a parenthesis.
     The report is the command's when the command's visible output shows
     pytest's summary line with the cases, the failures and the seconds
     the report holds, the seconds within a second or a twentieth of them,
