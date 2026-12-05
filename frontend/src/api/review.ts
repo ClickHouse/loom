@@ -171,7 +171,7 @@ export interface MemoryProposal {
   created_at: string;
   graded_passes: number;
   graded_fails: number;
-  /** What the namespace's policy would decide now; "" when it would not yet. */
+  /** By the policy thresholds: `accept` = enough passes for a person to review, `reject` = at the fail limit. */
   ready: "" | "accept" | "reject";
 }
 

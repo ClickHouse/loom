@@ -27,6 +27,15 @@ A row leaves the served set only when:
   `memory.touch`, `run.complete(retain="expire")`, a reflection's `expires_in_days`;
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
+`run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
+rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when
+that expiry passes until the sweep clears it and lowers its confidence
+([writer-set expiry](#writer-set-expiry)). Pinned, verified, promoted, locked, `episodic`
+and `reflection` rows are left as they are. It acts once, on the rows the run had written
+when `run.complete` ran: a fact a deferred extraction writes under the run afterwards, as
+a coding plugin's SessionEnd capture does, is not touched
+([what happens to the rows a run wrote](../runs.md#what-happens-to-the-rows-a-run-wrote)).
+
 Operational tables (telemetry, caches, queues) have fixed TTLs: `loom.read_receipts` 190
 days; `loom.search_trace_log`, `loom.memory_exposures`, `loom.code_search_trace` and
 `loom.code_search_outcome` 180 days;

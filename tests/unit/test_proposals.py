@@ -1,6 +1,7 @@
 """Proposals are served only when asked, never retire or flag
-an established fact, and are decided on graded counts only under an
-owner-set policy."""
+an established fact, are rejected on failed graded runs only under an
+owner-set `auto` policy, and are accepted only by a human administrator
+who is not the proposer."""
 
 from __future__ import annotations
 

@@ -342,6 +342,14 @@ Latency, throughput and storage at scale.
   org, Postgres sizes, vacuum and a one-org dump, and `memory.set` at fixed rates over
   several servers. Free with the fake providers; point it only at a private ClickHouse
   and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
+  process keeps served: sources set up through the worker setup operations, then fixed
+  sync passes, recording per-copy and per-check latency, copies confirmed per pass,
+  listing lapses, pass bound marks and the worker's 429s in one JSON file. Its fixture,
+  `source_worker_copies_fixture.py`, runs the bundled worker and two owned synthetic MCP
+  upstreams in the worker's own environment. Free; it runs in the dispatched
+  `MCP source worker copy capacity` workflow
+  ([running](../docs/benchmarks/running.md#source-worker-copy-capacity)).
 - **`ch_cost_by_op.py`** — ClickHouse cost per loom operation from
   `system.query_log`, joined through the `log_comment` tag every loom query
   carries (`"<op> <request_id>"` / `"worker.<name>"`).
