@@ -191,7 +191,8 @@ subjects: # "<org>/<subject>": rule
     account's content and grants, and nothing proves a target account's contact email:
     map only the same person. A mapping names a live account, grant subject or namespace
     owner of the target org, never one the target deleted or revoked outright, under any
-    spelling the gate folds onto it.
+    spelling the gate folds onto it, nor an address the target's single sign-on refuses:
+    one SCIM deactivated, or one whose account the target revoked.
   - **Single sign-on accounts.** A single sign-on account has no password to prove the
     person, so it needs a mapping, or `sso_same_issuer: true` when both deployments use
     the same identity provider, which also carries its links. An account single sign-on

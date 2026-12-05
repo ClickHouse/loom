@@ -178,8 +178,9 @@ class TargetOrg:
     """What the plan reads of one target org."""
 
     namespaces: Mapping[str, Mapping[str, Any]]  # name → its row (kind, active, owner_email)
-    # Every live account handle, grant subject and owner the org holds: none deleted, and
-    # none the target revoked outright.
+    # Every live account handle, grant subject and owner the org holds: none deleted, none
+    # the target revoked outright, and no address its single sign-on refuses
+    # (`instance_export.revocations`).
     subjects: frozenset[str]
     # (name, "<deployment>/<org>/<name>") of each namespace an earlier import created, to
     # the source row's created_at its audit row records: a run that stopped part way
@@ -344,7 +345,7 @@ class _Org:
     shared: bool  # the target org serves others, or another source org lands in it
     # The bundle's revocations, lower-cased: the source subjects revoked outright and the
     # emails its single sign-on refuses, revoked or deactivated by SCIM
-    # (`instance_export._revocations`).
+    # (`instance_export.revocations`).
     revoked: set[str]
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:

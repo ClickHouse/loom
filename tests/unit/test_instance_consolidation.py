@@ -850,7 +850,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     """A deleted account signs no one in, whatever grants and namespaces it keeps, nor
     does a subject the target revoked outright, an address SCIM deactivated or one whose
     account the target revoked, and a deleted namespace's owner is no one by it: none is
-    a subject of the target org a map may name. A live grant's subject is."""
+    a subject of the target org a map may name. A live grant's subject is. Of the
+    accounts earlier imports landed, the revoked ones are read for the plan to check."""
     from server.auth.scim import user_id
     from server.cli import instance_import as imp
     from tests.unit.clickhouse_local import KeptCH
@@ -868,6 +869,13 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "('cy', '2100-01-01')"
     )
     await ch.execute(f"INSERT INTO loom.scim_users (id, active) VALUES ('{user_id('dan@x')}', 0)")
+    landed = [
+        {"name": n, "source": f"s/o/{n}", "created_at": "2026-01-01"} for n in ("cy", "alice")
+    ]
+    await ch.execute(
+        "INSERT INTO loom.audit_log (event_type, org, subject) VALUES "
+        + ", ".join(f"('instance.import', 't', '{json.dumps(s)}')" for s in landed)
+    )
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, "
         "password_hash, contact_email) VALUES ('t', 'cy', 'memory', 1, 'cy', 'h', 'cy@x')"
@@ -896,6 +904,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
     targets, _ = await imp.load_target(ch, ["t"])
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
+    assert targets["t"].revoked == {"cy"}
 
 
 async def test_a_resume_counts_what_the_postgres_authority_holds(
