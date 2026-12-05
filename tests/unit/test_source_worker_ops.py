@@ -1,17 +1,26 @@
-"""knowledge.source.worker.claim and .commit: a worker subject opens and closes one turn
-of a source assigned to it. Who is answered, that one source has one turn, what ends a
-turn, and what a commit leaves in the source's sync state. The registry, the sync states
-and the lease table are in memory, on a clock the test moves."""
+"""knowledge.source.worker.claim, .stored, .put and .commit: a worker subject opens and
+closes one turn of a source assigned to it, and inside it uploads the source's documents
+and reports the ones that are gone. Who is answered, that one source has one turn, what
+ends a turn, what a commit leaves in the source's sync state, what an upload writes and
+refuses, and which report retires a copy. The registry, the sync states, the lease table
+and the documents are in memory, on a clock the test moves."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import base64
 import contextlib
 import dataclasses
+import gzip
+import hashlib
+import inspect
 import json
 import logging
+import tracemalloc
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,22 +31,37 @@ from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Lim
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerCommitInput,
+    KnowledgeSourceWorkerPutInput,
+    KnowledgeSourceWorkerStoredInput,
 )
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
+from server.knowledge.app import source_retirements as cleanup
+from server.knowledge.app import source_sync
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import writes as kh
+from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.domain import source_worker_observations as observations
+from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
+    assigned_prefix,
+    assigned_uri,
     encode_assigned_source,
 )
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import chunks as knowledge_repo
+from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store.sources import TurnHolder
+from server.memory.domain import trust
+from server.observability.budget_shape import current_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
@@ -62,6 +86,8 @@ class _World:
         self.state_writes = 0
         self.leases: dict[str, tuple[str, datetime, float]] = {}
         self.retiring: set[str] = set()
+        # The retirement entries a commit queued, each with its `pending`.
+        self.queued: list[tuple[Any, bool]] = []
         self.reads: list[tuple[str, str, str]] = []
         # The buckets a poll draws, refilled by the same clock.
         self.limiter = Limiter(clock=lambda: (self.now - START).total_seconds())
@@ -80,6 +106,7 @@ class _World:
             "max_documents": 2000,
             "paused": False,
         }
+        items = changes.pop("items", (AssignedItem(id="page-1"), AssignedItem(id="page-2")))
         row = encode_assigned_source(
             org=ORG,
             namespace=HOME,
@@ -88,7 +115,7 @@ class _World:
             worker_subject=WORKER,
             registrant=HOST,
             config=AssignedSourceConfig(**{**fields, **changes}),
-            items=(AssignedItem(id="page-1"), AssignedItem(id="page-2")),
+            items=items,
         )
         return self.write(row)
 
@@ -144,6 +171,18 @@ class _World:
         if self.leases.get(lease_name, ("",))[0] == holder:
             del self.leases[lease_name]
 
+    # No document is stored unless the test has a `library`.
+    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+        return 0
+
+    async def assigned_copies(
+        self, org: str, namespace: str, source_id: str, after: str, limit: int
+    ) -> list[str]:
+        return []
+
+    async def queue(self, item: Any, *, pending: bool, ch: Any = None) -> None:
+        self.queued.append((item, pending))
+
     async def directory_row(self, org: str, namespace: str) -> Any:
         from server.knowledge.store.sources import DirectoryRow
 
@@ -175,10 +214,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def retiring(src: KnowledgeSource) -> bool:
         return src.source_id in fake.retiring
 
+    async def held_by(name: str, holder: str, **_: Any) -> bool:
+        held = await fake.turn_holder(name)
+        return held is not None and not held.stale and held.holder == holder
+
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(turns.leases, "Lease", Lease)
+    monkeypatch.setattr(turns.leases, "held_by", held_by)
+    monkeypatch.setattr(cleanup, "store", fake)
+    monkeypatch.setattr(retirement_queue, "write", fake.queue)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_retirement_pending", retiring)
     monkeypatch.setattr(turns, "utc_now", lambda: fake.now)
@@ -467,6 +513,28 @@ def test_a_claim_that_fails_or_is_cancelled_keeps_no_lease(
     assert _claim().status == "claimed"
 
 
+def test_a_claim_whose_copy_count_fails_keeps_no_lease(world: _World) -> None:
+    """Fails when a claim that took the lease, and whose count of the source's copies
+    then failed or was cancelled, leaves the lease row: nobody was told the claim, and
+    no turn would start on the source for the turn's whole bound."""
+    world.assign()
+    count = world.count_assigned_copies
+    for stopped in (asyncio.CancelledError(), OSError("the count did not answer")):
+
+        async def stops_under_the_lease(
+            org: str, namespace: str, source_id: str, stopped: BaseException = stopped
+        ) -> int:
+            assert world.leases  # the sentinel: the count runs with the lease taken
+            raise stopped
+
+        world.count_assigned_copies = stops_under_the_lease  # type: ignore[method-assign]
+        with pytest.raises(type(stopped)):
+            _claim()
+        assert world.leases == {}
+    world.count_assigned_copies = count  # type: ignore[method-assign]
+    assert _claim().status == "claimed"
+
+
 def test_a_claim_cancelled_while_it_gives_a_lease_back_keeps_no_lease(world: _World) -> None:
     """Fails when a claim that won the lease of a source no longer due, and was
     cancelled during the release, leaves the lease row: nobody was told the claim, and
@@ -548,6 +616,7 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         "counts": dict.fromkeys(
             ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
         ),
+        "retired": 0,
     }
     assert nonce not in json.dumps(subject) and "cursor-1" not in json.dumps(subject)
     # Neither op's answer is cached, a validation error echoes no input, and no
@@ -832,22 +901,31 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
 
 
 def test_list_and_inspect_show_every_viewer_the_turns_state(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a viewer of the namespace is not shown an assigned source's status,
-    reason and next turn, or is shown the worker's cursor."""
+    reason and next turn and how many copies its turn retired, or is shown the worker's
+    cursor."""
 
     async def accepts(org: str, namespace: str) -> None:
         return None
 
     monkeypatch.setattr(source_ops, "_source_refusal", accepts)
-    world.assign()
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(3):
+        library.seed(src.source_id, f"gone-{n}")
+    # Two commits of the turn retire three copies between them.
+    gone = [{"document_id": f"gone-{n}", "kind": "gone"} for n in range(3)]
+    assert _commit(claim, 1, observations=gone[:2]).retired == 2
     _done(
-        _claim().claim,
+        claim,
+        2,
         listing="partial",
         error="server_off",
         checkpoint="cursor-9",
         counts={"listed": 4, "uploaded": 1, "over_cap": 3},
+        observations=gone[2:],
     )
 
     async def shown() -> tuple[Any, Any]:
@@ -878,10 +956,15 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
             assert (sync.next_due_at, sync.verified_at) == ("", "")
             assert (sync.documents_seen, sync.changed, sync.unconverted) == (4, 1, 3)
             assert sync.unconverted_reasons == {"over_cap": 3}
+            assert sync.removed == 3
             assert entry.max_documents == 2000
             assert "cursor-9" not in entry.model_dump_json()
     finally:
         source_ops.source_access.prepare = original
+    # The count is one turn's: the next turn's first commit starts it again.
+    world.assign()
+    assert _commit(_claim().claim).retired == 0
+    assert world.detail()["retired"] == 0
 
 
 def test_a_commit_refuses_what_is_not_a_commit(world: _World) -> None:
@@ -914,6 +997,8 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     or one org's fleet is held to three namespaces' worth of polls."""
     assert op_class_for("knowledge.source.worker.claim") == "source.worker.poll"
     assert op_class_for("knowledge.source.worker.commit") == "source.worker.write"
+    assert op_class_for("knowledge.source.worker.stored") == "source.worker.poll"
+    assert op_class_for("knowledge.source.worker.put") == "source.worker.write"
     assert DEFAULT_LIMITS["source.worker.poll"] == Limit(capacity=20, rate=2)
     assert DEFAULT_ORG_LIMITS["source.worker.poll"] == Limit(capacity=200, rate=40)
     assert DEFAULT_LIMITS["source.worker.write"] == Limit(capacity=40, rate=0.5)
@@ -995,3 +1080,1026 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
     with pytest.raises(LoomServerError) as refused:
         _claim()
     assert (refused.value.status_code, refused.value.to_detail()["code"]) == (429, "RATE_LIMITED")
+
+
+# -- uploads and removals inside a turn ----------------------------------------------
+
+
+class _Embedder:
+    model_name = "fake"
+    dim = 4
+
+    def __init__(self) -> None:
+        self.calls = 0
+        # Run inside the embedding call, between the upsert's two guarded sections.
+        self.during: Any = None
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        if self.during is not None:
+            self.during()
+        return [[0.0] * self.dim for _ in texts]
+
+
+class _Library:
+    """The namespace's documents and chunks as the worker ops read and write them, the
+    retirement queue and the audit rows a retirement writes."""
+
+    def __init__(self, world: _World) -> None:
+        self.world = world
+        self.docs: dict[str, dict[str, Any]] = {}
+        self.chunked: set[tuple[str, int]] = set()
+        self.writes = 0
+        self.deletes: list[list[str]] = []
+        self.audits: list[dict[str, Any]] = []
+        self.stored_reads: list[tuple[str, str, int]] = []
+        self.embedder = _Embedder()
+
+    def copies(self, source_id: str) -> list[str]:
+        prefix = assigned_prefix(source_id)
+        return sorted(
+            uri
+            for uri, row in self.docs.items()
+            if uri.startswith(prefix) and row["actor"] == domain.SYNC_WORKER_ACTOR
+        )
+
+    def seed(self, source_id: str, document_id: str, **fields: Any) -> str:
+        """A searchable copy of `document_id`, as an earlier turn uploaded it."""
+        uri = assigned_uri(source_id, document_id)
+        row = documents_repo.build_document_row(
+            org=ORG,
+            namespace=HOME,
+            source_uri=uri,
+            content=f"The text of {document_id[:40]}.",
+            actor=domain.SYNC_WORKER_ACTOR,
+            version=1,
+            metadata=json.dumps(
+                {"source_document_id": document_id, "source_revision": fields.pop("revision", "r1")}
+            ),
+            **fields,
+        )
+        self.docs[uri] = dict(row)
+        self.chunked.add((uri, 1))
+        return uri
+
+    # -- the documents store ---------------------------------------------------------
+
+    async def get_one(self, org: str, namespace: str, uri: str, **_: Any) -> Any:
+        row = self.docs.get(uri)
+        return None if row is None else documents_repo._hydrate(row)
+
+    async def get_many(self, org: str, namespace: str, uris: list[str], **_: Any) -> list[Any]:
+        return [documents_repo._hydrate(self.docs[uri]) for uri in uris if uri in self.docs]
+
+    async def insert_one(self, row: Any, **_: Any) -> None:
+        self.writes += 1
+        self.docs[row["source_uri"]] = dict(row)
+
+    async def insert_many(self, batch: Any, **_: Any) -> int:
+        for row in batch:
+            await self.insert_one(row)
+        return len(batch)
+
+    async def insert_chunks(self, batch: Any, *, ch: Any = None) -> int:
+        self.writes += 1
+        self.chunked.update((str(r["source_uri"]), int(r["doc_version"])) for r in batch)
+        return len(batch)
+
+    async def bulk_delete(self, input: Any) -> None:
+        self.deletes.append(list(input.source_uris))
+        for uri in input.source_uris:
+            self.docs.pop(uri, None)
+
+    async def emit(self, event_type: str, **row: Any) -> None:
+        self.audits.append({"event_type": event_type, **row})
+
+    # -- the sources store's reads of the documents ------------------------------------
+
+    async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
+        return len(self.copies(source_id))
+
+    async def assigned_copies(
+        self, org: str, namespace: str, source_id: str, after: str, limit: int
+    ) -> list[str]:
+        return [uri for uri in self.copies(source_id) if uri > after][:limit]
+
+    async def assigned_held(
+        self, org: str, namespace: str, source_id: str, uris: list[str]
+    ) -> list[str]:
+        return [uri for uri in self.copies(source_id) if uri in uris]
+
+    async def assigned_stored(
+        self, org: str, namespace: str, source_id: str, after: str, limit: int
+    ) -> list[dict[str, Any]]:
+        self.stored_reads.append((source_id, after, limit))
+        page = await self.assigned_copies(org, namespace, source_id, after, limit)
+        return [{"source_uri": uri, **self._shown(uri)} for uri in page]
+
+    async def document_at(self, org: str, namespace: str, uri: str) -> dict[str, Any] | None:
+        row = self.docs.get(uri)
+        return None if row is None else {"actor": row["actor"], **self._shown(uri)}
+
+    def _shown(self, uri: str) -> dict[str, Any]:
+        row = self.docs[uri]
+        metadata = json.loads(row["metadata"])
+        return {
+            "document_id": metadata.get("source_document_id", ""),
+            "source_revision": metadata.get("source_revision", ""),
+            "content_sha256": row["content_sha256"],
+            "searchable": (uri, row["version"]) in self.chunked,
+        }
+
+
+def _answering(answer: Any) -> Any:
+    async def read(*args: Any, **kwargs: Any) -> Any:
+        return answer
+
+    return read
+
+
+@pytest.fixture
+def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
+    fake = _Library(world)
+
+    for name in (
+        "count_assigned_copies",
+        "assigned_copies",
+        "assigned_held",
+        "assigned_stored",
+        "document_at",
+    ):
+        setattr(world, name, getattr(fake, name))
+    monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
+    monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
+    monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
+    monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
+    for read, answer in (
+        ("find_doc_by_content_sha256", None),
+        ("count_active_for_doc", 0),
+        ("count_matching_chunk_hashes", 0),
+    ):
+        monkeypatch.setattr(knowledge_repo, read, _answering(answer))
+    monkeypatch.setattr(kh, "get_embedder", lambda: fake.embedder)
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", fake.bulk_delete)
+    monkeypatch.setattr(cleanup.audit, "emit", fake.emit)
+    return fake
+
+
+TEXT = "# Tide tables\n\nHigh water at the quay is two hours after the moon's transit."
+LINK = "https://pages.example.com/tide-tables"
+
+
+def _upload(document_id: str = "page-1", text: str = TEXT, **fields: Any) -> dict[str, Any]:
+    return {
+        "document_id": document_id,
+        "revision": "r1",
+        "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "title": "Tide tables",
+        "mime_type": "text/markdown",
+        "payload": text,
+        **fields,
+    }
+
+
+def _put(claim: str, upload: dict[str, Any] | None = None, *, auth: Any = None) -> Any:
+    body = {"org": ORG, "namespace": HOME, "name": "notes", "claim": claim, **(upload or _upload())}
+
+    async def call() -> Any:
+        with acting_as(_worker() if auth is None else auth):
+            return await turns.handle_knowledge_source_worker_put(
+                KnowledgeSourceWorkerPutInput(**body)
+            )
+
+    return asyncio.run(call())
+
+
+def _stored(claim: str, **fields: Any) -> Any:
+    body = {"org": ORG, "namespace": HOME, "name": "notes", "claim": claim, **fields}
+
+    async def call() -> Any:
+        with acting_as(_worker()):
+            return await turns.handle_knowledge_source_worker_stored(
+                KnowledgeSourceWorkerStoredInput(**body)
+            )
+
+    return asyncio.run(call())
+
+
+def _gzip(text: str | bytes) -> str:
+    raw = text if isinstance(text, bytes) else text.encode()
+    return base64.b64encode(gzip.compress(raw)).decode()
+
+
+def _refused(call: Any, code: str) -> LoomServerError:
+    with pytest.raises(LoomServerError) as refused:
+        call()
+    assert refused.value.to_detail()["code"] == code
+    return refused.value
+
+
+def test_same_put_twice_is_one_document(world: _World, library: _Library) -> None:
+    """Fails when an upload repeated with the same revision and text writes a second
+    version, or is answered `unchanged` before the first one landed."""
+    src = world.assign()
+    claim = _claim().claim
+    first, second = _put(claim), _put(claim)
+    uri = assigned_uri(src.source_id, "page-1")
+    assert (first.status, first.source_uri) == ("stored", uri)
+    assert (second.status, second.source_uri) == ("unchanged", uri)
+    assert library.writes == 2 and library.embedder.calls == 1  # one chunk set, one row
+    assert library.copies(src.source_id) == [uri]
+    # A new revision of the same text, and new text at the same revision, are written.
+    assert _put(claim, _upload(revision="r2")).status == "stored"
+    assert _put(claim, _upload(text=TEXT + " Low water follows.", revision="r2")).status == "stored"
+    assert library.writes == 6 and library.copies(src.source_id) == [uri]
+
+
+def test_a_put_after_a_cut_write_is_not_unchanged(world: _World, library: _Library) -> None:
+    """Fails when a copy whose chunks never landed, which no search can find, makes the
+    same upload answer `unchanged`."""
+    world.assign()
+    claim = _claim().claim
+    assert _put(claim).status == "stored"
+    library.chunked.clear()  # the document row landed and its chunks did not
+    assert _stored(claim).items[0].searchable is False
+    assert _put(claim).status == "stored"
+    assert _stored(claim).items[0].searchable is True and _put(claim).status == "unchanged"
+
+
+def test_put_never_overwrites_a_document_the_source_does_not_own(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload replaces a live document another writer made at the address
+    the source would use."""
+    src = world.assign()
+    claim = _claim().claim
+    taken = assigned_uri(src.source_id, "page-1")
+    theirs = documents_repo.build_document_row(
+        org=ORG,
+        namespace=HOME,
+        source_uri=taken,
+        content="A member's own.",
+        actor="human:wes",
+        version=1,
+    )
+    library.docs[taken] = dict(theirs)
+    assert _put(claim, _upload("page-2")).status == "stored"  # the sentinel: a put lands
+    writes = library.writes
+    refused = _refused(lambda: _put(claim), "SOURCE_ADDRESS_TAKEN")
+    assert refused.status_code == 409 and taken not in str(refused.to_detail())
+    assert library.writes == writes and library.docs[taken] == dict(theirs)
+    assert library.embedder.calls == 1
+
+
+def test_a_worker_document_names_its_uploader(world: _World, library: _Library) -> None:
+    """Fails when a worker's upload is not the sync's imported document, does not name
+    the subject that sent it, or stores a title or a field as it was sent."""
+    src = world.assign()
+    claim = _claim().claim
+    sent = _upload(
+        title="  Tide\ttables\x07 " + "x" * 600,
+        source_link=LINK,
+        modified_at="2026-02-27T08:00:00+00:00",
+    )
+    assert _put(claim, sent, auth=_worker(agent_principal="scout")).status == "stored"
+    row = library.docs[assigned_uri(src.source_id, "page-1")]
+    assert (row["actor"], row["source_class"]) == (domain.SYNC_WORKER_ACTOR, "imported")
+    assert (row["user_id"], row["content"]) == ("-", TEXT)
+    assert row["title"] == ("Tide tables  " + "x" * 600)[:512]
+    assert row["tags"] == ["source-kind:design_doc", "source:notes", f"source-id:{src.source_id}"]
+    assert json.loads(row["metadata"]) == {
+        "source_kind": src.kind,
+        "source_reader": "pages",
+        "source_name": "notes",
+        "source_revision": "r1",
+        "source_document_id": "page-1",
+        "source_link": LINK,
+        "source_modified_at": "2026-02-27T08:00:00+00:00",
+        "source_worker_subject": WORKER,
+        "ingested_from": "page-1",
+        "ingested_format": "markdown",
+    }
+    assert row["content_sha256"] == _stored(claim).items[0].content_sha256
+
+
+def _author_callers() -> dict[str, list[str]]:
+    """Each file under server/ that calls `handle_knowledge_upsert` with the `author`
+    keyword, and the functions it does so in."""
+    found: dict[str, list[str]] = {}
+    root = Path(turns.__file__).resolve().parents[2]
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for scope in ast.walk(tree):
+            if not isinstance(scope, ast.AsyncFunctionDef | ast.FunctionDef):
+                continue
+            for node in ast.walk(scope):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+                if name == "handle_knowledge_upsert" and any(
+                    k.arg == "author" or k.arg is None for k in node.keywords
+                ):
+                    found.setdefault(str(path.relative_to(root)), []).append(scope.name)
+    return found
+
+
+def test_only_the_worker_turn_handler_sets_the_author() -> None:
+    """Fails when any code but a proved turn's upload passes `author`, by name or through
+    `**kwargs`, or when an op's input can carry it."""
+    assert _author_callers() == {
+        "knowledge/app/source_worker_turns.py": ["handle_knowledge_source_worker_put"]
+    }
+    assert "author" in inspect.signature(kh.handle_knowledge_upsert).parameters
+    for op in OPERATIONS_BY_NAME.values():
+        assert "author" not in op.input_model.model_fields, op.name
+
+
+def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) -> None:
+    """Fails when a document write the worker subject sends through any other op, even
+    one that claims the sync's metadata, is stored as the sync's."""
+    world.assign()
+    body = {
+        "org": ORG,
+        "namespace": HOME,
+        "content": TEXT,
+        "metadata": {"source_worker_subject": WORKER, "actor": domain.SYNC_WORKER_ACTOR},
+        "source_class": "imported",
+    }
+
+    async def write() -> None:
+        with acting_as(_worker()):
+            for name in ("knowledge.add", "knowledge.upsert"):
+                op = OPERATIONS_BY_NAME[name]
+                await op.handler(op.input_model(**body, source_uri=f"doc-{name}"))
+            bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
+            entry = {"source_uri": "doc-bulk", "content": TEXT}
+            await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
+
+    asyncio.run(write())
+    assert sorted(library.docs) == ["doc-bulk", "doc-knowledge.add", "doc-knowledge.upsert"]
+    for row in library.docs.values():
+        assert row["actor"] == "process:" + WORKER  # the token's own subject
+    # No token's subject maps to the sync's actor, whatever it is named.
+    for subject in ("knowledge-source-sync", domain.SYNC_WORKER_ACTOR):
+        for service in (True, False):
+            assert trust.actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
+
+
+def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _Library) -> None:
+    """Fails when a small payload that inflates far past the bound is inflated whole, or
+    a text over the bound is stored."""
+    world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-0")).status == "stored"  # the sentinel
+    writes = library.writes
+    bomb = _gzip(b"\0" * (64 * 1024 * 1024))
+    assert len(bomb) < 200_000
+    tracemalloc.start()
+    try:
+        answer = _put(claim, _upload(payload=bomb, payload_encoding="gzip"))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert (answer.status, answer.source_uri) == ("too_large", "")
+    assert peak < 3 * MAX_LIVE_TEXT_BYTES  # the bound, never the 64 MiB the stream holds
+    over = "a" * (MAX_LIVE_TEXT_BYTES + 1)
+    for sent in (
+        _upload(text=over),
+        _upload(text=over, payload=_gzip(over), payload_encoding="gzip"),
+    ):
+        assert _put(claim, sent).status == "too_large"
+    assert library.writes == writes and library.embedder.calls == 1
+    # A text at the bound inflates whole, and the bounds are the ones the op states.
+    at = "a" * MAX_LIVE_TEXT_BYTES
+    assert observations.inflate(_gzip(at), "gzip", limit=MAX_LIVE_TEXT_BYTES) == at
+    assert (MAX_LIVE_TEXT_BYTES, observations.MAX_PAYLOAD_CHARS) == (4_000_000, 8_000_000)
+
+
+def test_a_concatenated_or_truncated_stream_is_refused(world: _World, library: _Library) -> None:
+    """Fails when a gzip payload that is not exactly one whole member, or is not UTF-8
+    text, is stored or answered as anything but invalid input."""
+    world.assign()
+    claim = _claim().claim
+    member = gzip.compress(TEXT.encode())
+    assert _put(claim, _upload(payload=_gzip(TEXT), payload_encoding="gzip")).status == "stored"
+    writes = library.writes
+
+    def packed(raw: bytes) -> dict[str, Any]:
+        payload = base64.b64encode(raw).decode()
+        return _upload("page-2", payload=payload, payload_encoding="gzip")
+
+    for bad in (
+        packed(member + member),  # a second member
+        packed(member + b"tail"),  # bytes after the member
+        packed(member[:-9]),  # cut before the trailer
+        packed(member[: len(member) // 2]),  # cut inside the data
+        packed(TEXT.encode()),  # no gzip stream
+        packed(gzip.compress(b"\xff\xfe not text")),  # not UTF-8
+        _upload("page-2", payload="not base64 !!", payload_encoding="gzip"),
+        _upload("page-2", text_sha256="0" * 64),  # not the text's hash
+    ):
+        refused = _refused(lambda bad=bad: _put(claim, bad), "VALIDATION_FAILED")
+        assert refused.status_code == 422
+    assert library.writes == writes and library.embedder.calls == 1
+
+
+def test_a_link_that_is_not_https_is_refused(world: _World, library: _Library) -> None:
+    """Fails when a link a reader would be shown is stored although it is not https, has
+    no host, names a user or holds a space or a control character."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload(source_link=LINK)).status == "stored"
+    writes = library.writes
+    for bad in (
+        "http://pages.example.com/tide",
+        "https://",
+        "https://user@pages.example.com/tide",
+        "https://pages.example.com/tide tables",
+        "https://pages.example.com/\x07",
+        "javascript:alert(1)",
+        "pages.example.com/tide",
+    ):
+        _refused(
+            lambda bad=bad: _put(claim, _upload("page-2", source_link=bad)), "VALIDATION_FAILED"
+        )
+    for bad_time in ("yesterday", "2026-02-27T08:00:00"):
+        _refused(
+            lambda bad_time=bad_time: _put(claim, _upload("page-2", modified_at=bad_time)),
+            "VALIDATION_FAILED",
+        )
+    assert library.writes == writes
+    stored = json.loads(library.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
+    assert stored["source_link"] == LINK
+    assert _put(claim, _upload("page-2")).status == "stored"  # no link is no refusal
+    assert (
+        json.loads(library.docs[assigned_uri(src.source_id, "page-2")]["metadata"])["source_link"]
+        == ""
+    )
+
+
+def test_a_refused_put_echoes_no_payload(world: _World, library: _Library) -> None:
+    """Fails when a refusal of an upload, by the handler or by the wire model, carries the
+    document's text, title, link, id or claim, or the op keeps its arguments."""
+    import pydantic
+
+    world.assign()
+    claim = _claim().claim
+    secrets = ("quay", "Tide tables", "pages.example.com", "page-secret", claim)
+    base = _upload("page-secret", source_link=LINK)
+    for bad in (
+        {"text_sha256": "0" * 64},
+        {"payload": _gzip(TEXT)[:-8], "payload_encoding": "gzip"},
+        {"source_link": LINK.replace("https", "http")},
+        {"document_id": "page-secret" + "é" * 1100},
+    ):
+        refused = _refused(lambda bad=bad: _put(claim, {**base, **bad}), "VALIDATION_FAILED")
+        for secret in secrets:
+            assert secret not in str(refused.to_detail()), bad
+    for bad in (
+        {"mime_type": "text/html"},
+        {"payload_encoding": "brotli"},
+        {"text_sha256": "ABC"},
+        {"title": "Tide tables" * 500},
+        {"revision": "r" * 2049},
+    ):
+        with pytest.raises(pydantic.ValidationError) as invalid:
+            _put(claim, {**base, **bad})
+        for secret in secrets:
+            assert secret not in str(invalid.value), bad
+    assert library.writes == 0
+    put = OPERATIONS_BY_NAME["knowledge.source.worker.put"]
+    assert put.retains_no_payload and not put.idempotent and not put.audit
+    stored = OPERATIONS_BY_NAME["knowledge.source.worker.stored"]
+    assert stored.idempotent and not stored.audit
+    assert op_class_for(put.name) == "source.worker.write"
+    assert op_class_for(stored.name) == "source.worker.poll"
+
+
+def test_a_put_past_the_document_cap_answers_over_cap(world: _World, library: _Library) -> None:
+    """Fails when a source at its `max_documents` takes a new document, refuses a new
+    revision of one it holds, or a claim does not count what the source holds."""
+    src = world.assign(max_documents=2)
+    claim = _claim().claim
+    assert [_put(claim, _upload(f"page-{n}")).status for n in (1, 2)] == ["stored", "stored"]
+    writes = library.writes
+    over = _put(claim, _upload("page-3"))
+    assert (over.status, over.source_uri) == ("over_cap", "")
+    assert library.writes == writes and len(library.copies(src.source_id)) == 2
+    # A document the source holds is still updated at the cap.
+    assert _put(claim, _upload("page-1", revision="r2")).status == "stored"
+    _done(claim)
+    world.tick(INTERVAL)
+    assert _claim().source.remaining_documents == 0
+
+
+def test_a_stored_page_stays_under_the_byte_bound(world: _World, library: _Library) -> None:
+    """Fails when a page of what the source holds is longer than 1,000,000 bytes or than
+    `limit`, or the pages together skip or repeat a copy."""
+    src = world.assign()
+    claim = _claim().claim
+    ids = [f"{n:04d}-" + "é" * 1000 for n in range(600)]  # about 2 KB an id, and a revision
+    for document_id in ids:
+        library.seed(src.source_id, document_id, revision="r" * 2048)
+    pages, after = [], ""
+    while True:
+        page = _stored(claim, after=after)
+        pages.append(page)
+        size = len(json.dumps(page.model_dump()["items"]).encode())
+        assert 0 < len(page.items) <= 500 and size <= 1_000_000, (len(page.items), size)
+        if not page.next:
+            break
+        after = page.next
+    assert len(pages) > 2 and len(pages[0].items) < 500  # the byte bound cut each page
+    seen = [item.document_id for page in pages for item in page.items]
+    assert sorted(seen) == sorted(ids) and len(set(seen)) == 600
+    small = _stored(claim, limit=7)
+    assert len(small.items) == 7 and small.next
+    assert [i.document_id for i in _stored(claim, limit=7, after=small.next).items] != [
+        i.document_id for i in small.items
+    ]
+
+
+def _claims() -> dict[str, str]:
+    """A turn of every source that is due, by the source's name."""
+    found: dict[str, str] = {}
+    while (answer := _claim()).status == "claimed":
+        found[answer.source.name] = answer.claim
+    return found
+
+
+def test_stored_reads_one_sources_key_range(world: _World, library: _Library) -> None:
+    """Fails when the page of one source reads another source's addresses, takes a cursor
+    that is not an address of its own range, or is answered to another source's claim."""
+    # Three names of three lengths: the fixture derives a source's id from the length.
+    src, other, empty = world.assign(), world.assign("maps"), world.assign("nil")
+    claims = _claims()
+    mine = library.seed(src.source_id, "page-1")
+    library.seed(other.source_id, "page-9")
+    page = _stored(claims["notes"])
+    assert [(i.document_id, i.revision, i.searchable) for i in page.items] == [
+        ("page-1", "r1", True)
+    ]
+    assert page.next == "" and len(page.items[0].content_sha256) == 64
+    assert [i.document_id for i in _stored(claims["maps"], name="maps").items] == ["page-9"]
+    # An empty source answers an empty page.
+    assert _stored(claims["nil"], name="nil").model_dump() == {"items": [], "next": ""}
+    assert [read[0] for read in library.stored_reads] == [
+        src.source_id,
+        other.source_id,
+        empty.source_id,
+    ]
+    # A cursor is the end of an address, read inside the source's own range.
+    end = mine.removeprefix(assigned_prefix(src.source_id))
+    assert _stored(claims["notes"], after=end).items == []
+    assert library.stored_reads[-1][:2] == (src.source_id, mine)
+    reads = len(library.stored_reads)
+    for bad in ("page-1", "F" * 64, "f" * 63, "f" * 63 + "'"):
+        _refused(lambda bad=bad: _stored(claims["notes"], after=bad), "VALIDATION_FAILED")
+    # One source's claim reads no other source, and a stranger reads nothing.
+    _refused(lambda: _stored(claims["maps"]), "CLAIM_LOST")
+    _refused(lambda: _stored("w1.1.forged"), "CLAIM_LOST")
+    assert len(library.stored_reads) == reads
+
+
+LISTED = {"selection": "listed", "changed_since": True, "items": (AssignedItem(id="folder-1"),)}
+ABSENT = [{"document_id": "doc-a", "kind": "absent"}]
+
+
+@pytest.mark.parametrize(
+    ("case", "accepted"),
+    [
+        ("full_complete", True),
+        ("not_full", False),
+        ("partial", False),
+        ("selected", False),
+        ("zero_listed", False),
+        ("errored", False),
+    ],
+)
+def test_absent_is_refused_outside_a_full_complete_turn(
+    world: _World, library: _Library, case: str, accepted: bool
+) -> None:
+    """Fails when a document missing from a listing retires its copy although the listing
+    was not the whole source: a turn that is not full, a partial or failed listing, a
+    source of named documents, or a listing that returned nothing."""
+    src = world.assign(**({} if case == "selected" else LISTED))
+    turn = _claim()
+    if case == "not_full":
+        # A full listing completed on this registration: the next turn is not full.
+        _done(turn.claim, counts={"listed": 3})
+        world.tick(INTERVAL)
+        turn = _claim()
+    assert turn.source.full is (case != "not_full")
+    kept = library.seed(src.source_id, "doc-a")
+    library.seed(src.source_id, "doc-b")
+    gone = [{"document_id": "doc-b", "kind": "gone"}]
+    # The sentinel: the upstream's own answer about one document retires its copy.
+    assert _commit(turn.claim, 1, checkpoint="before", observations=gone).retired == 1
+    writes, deletes = world.state_writes, len(library.deletes)
+    commit: dict[str, Any] = {
+        "checkpoint": "after",
+        "listing": "partial" if case == "partial" else "complete",
+        "counts": {"listed": 0 if case == "zero_listed" else 3},
+        "observations": ABSENT,
+    }
+    if case == "errored":
+        commit.update(done=True, error="timeout")
+    if accepted:
+        assert _commit(turn.claim, 2, **commit).retired == 1
+        assert library.copies(src.source_id) == [] and world.detail()["checkpoint"] == "after"
+        return
+    refused = _refused(lambda: _commit(turn.claim, 2, **commit), "VALIDATION_FAILED")
+    assert "doc-a" not in str(refused.to_detail())
+    # The whole commit is refused: no copy goes and the checkpoint stays.
+    assert library.copies(src.source_id) == [kept] and len(library.deletes) == deletes
+    assert world.state_writes == writes and world.detail()["checkpoint"] == "before"
+    # An observation of a document the source holds no copy of is ignored, not an error.
+    unknown = [{"document_id": "never-uploaded", "kind": kind} for kind in ("gone", "denied")]
+    assert _commit(turn.claim, 2, observations=unknown).retired == 0
+    assert library.copies(src.source_id) == [kept]
+
+
+def test_a_commit_holds_observations_to_the_retirement_bound(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one commit retires more documents than a retirement pass may."""
+    monkeypatch.setattr(settings, "knowledge_source_retire_documents_per_pass", 3)
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(4):
+        library.seed(src.source_id, f"page-{n}")
+    seen = [{"document_id": f"page-{n}", "kind": "denied"} for n in range(4)]
+    assert _commit(claim, 1, observations=seen[:3]).retired == 3  # the sentinel
+    _refused(lambda: _commit(claim, 2, observations=seen), "VALIDATION_FAILED")
+    assert len(library.copies(src.source_id)) == 1
+    # A setting above what one bulk delete takes is held to that: a commit over it is
+    # invalid input, never a failure of the delete.
+    monkeypatch.setattr(settings, "knowledge_source_retire_documents_per_pass", 600)
+    many = [{"document_id": f"doc-{n}", "kind": "gone"} for n in range(cleanup.ASSIGNED_PAGE + 1)]
+    for one in many:
+        library.seed(src.source_id, one["document_id"])
+    _refused(lambda: _commit(claim, 2, observations=many), "VALIDATION_FAILED")
+    assert len(library.copies(src.source_id)) == len(many) + 1
+    assert _commit(claim, 2, observations=many[:-1]).retired == cleanup.ASSIGNED_PAGE
+
+
+def test_a_commit_never_moves_the_checkpoint_past_a_removal_it_did_not_apply(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit whose retirement failed stores its checkpoint, so the next
+    turn starts past a document whose copy is still served."""
+    src = world.assign()
+    claim = _claim().claim
+    uri = library.seed(src.source_id, "page-1")
+    gone = [{"document_id": "page-1", "kind": "gone"}]
+    assert _commit(claim, 1, checkpoint="before").status == "ok"
+
+    async def down(input: Any) -> None:
+        raise RuntimeError("the store did not answer")
+
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", down)
+    with pytest.raises(RuntimeError):
+        _commit(claim, 2, checkpoint="after", done=True, observations=gone)
+    after = world.detail()
+    assert (after["checkpoint"], after["turn_seq"], after["turn_done"]) == ("before", 1, False)
+    assert uri in library.docs and world.leases  # the turn goes on
+    # The same commit again, once the store answers, applies both.
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", library.bulk_delete)
+    again = _commit(claim, 2, checkpoint="after", done=True, observations=gone)
+    assert again.retired == 1 and uri not in library.docs
+    assert world.detail()["checkpoint"] == "after"
+
+
+@pytest.mark.parametrize("moved", ["another_holder", "lapsed", "row_rewritten"])
+def test_the_guard_refuses_after_the_lease_moved(
+    world: _World, library: _Library, moved: str
+) -> None:
+    """Fails when an upload whose turn ended while its text was embedded still writes
+    its chunks or its document row."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-0")).status == "stored"  # the sentinel: a put lands
+    writes = library.writes
+    lease = domain.turn_lease_name(ORG, HOME, "notes")
+
+    def during() -> None:
+        if moved == "another_holder":
+            world.leases[lease] = ("ws:" + "0" * 64, world.now, BOUND)
+        elif moved == "lapsed":
+            world.tick(BOUND + 1)
+        else:
+            world.write(world.rows["notes"])
+
+    library.embedder.during = during
+    _refused(lambda: _put(claim), "CLAIM_LOST")
+    assert library.embedder.calls == 2  # the turn was proved, and ended during the call
+    assert library.writes == writes
+    # A rewritten row ended the turn: its lease is given up for whoever retired the
+    # source. A lease another claim took is not this turn's to release.
+    assert (lease in world.leases) is (moved != "row_rewritten")
+    assert library.copies(src.source_id) == [assigned_uri(src.source_id, "page-0")]
+
+
+def test_a_retirement_is_refused_after_the_lease_moved(world: _World, library: _Library) -> None:
+    """Fails when a commit whose turn ended after it was proved still retires a copy or
+    stores its checkpoint."""
+    src = world.assign()
+    claim = _claim().claim
+    uri = library.seed(src.source_id, "page-1")
+    assert _commit(claim, 1, checkpoint="before").status == "ok"
+    held = library.assigned_held
+
+    async def moves(*args: Any) -> list[str]:
+        found = await held(*args)
+        world.leases[domain.turn_lease_name(ORG, HOME, "notes")] = (
+            "ws:" + "0" * 64,
+            world.now,
+            BOUND,
+        )
+        return found
+
+    world.assigned_held = moves  # type: ignore[attr-defined]
+    for last in ({}, {"done": True, "error": "access_revoked"}):
+        _refused(
+            lambda last=last: _commit(
+                claim,
+                2,
+                checkpoint="after",
+                observations=[{"document_id": "page-1", "kind": "gone"}],
+                **last,
+            ),
+            "CLAIM_LOST",
+        )
+    assert uri in library.docs and library.deletes == [] and world.queued == []
+    assert world.detail()["checkpoint"] == "before"
+
+
+def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> None:
+    """Fails when a turn that reports revoked access leaves a copy served, queues nothing
+    for the retirement worker, or its entry waits for the row to go inactive."""
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(3):
+        assert _put(claim, _upload(f"page-{n}")).status == "stored"
+    answer = _done(claim, error="access_revoked", listing="partial")
+    assert answer.retired == 3 and library.copies(src.source_id) == []
+    ((entry, pending),) = world.queued
+    assert pending and (entry.source_id, entry.reason, entry.namespace, entry.home) == (
+        src.source_id,
+        "revoked",
+        HOME,
+        HOME,
+    )
+    assert entry.assigned and entry.queued_at
+    assert [(row["event_type"], row["subject"]) for row in library.audits] == [
+        (
+            "knowledge.delete",
+            {
+                "source_id": src.source_id,
+                "source_name": "notes",
+                "documents": 3,
+                "reason": "revoked",
+            },
+        )
+    ]
+    assert world.detail()["status"] == "revoked" and world.leases == {}
+    # The row stays active, so the worker must not wait for it as it does for a removal.
+    assert world.rows["notes"].active
+    assert not cleanup._blocks_retirement(entry, world.rows["notes"])
+    removed = dataclasses.replace(entry, reason="removed")
+    assert cleanup._blocks_retirement(removed, world.rows["notes"])
+    assert _claim().status == "none"
+    # Every reader of the namespace is shown how many copies the revocation retires.
+    shown = schedule.shown(world.detail(), version=src.version, interval=INTERVAL, now=world.now)
+    assert (shown["status"], shown["removed"]) == ("revoked", 3)
+
+
+def test_a_revocation_retires_outside_the_sources_lease(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit that reports revoked access retires the source's copies while
+    it holds the namespace's sources lease, which every other write of the namespace's
+    sources waits for, before the state says `revoked` and the entry is queued, without
+    its budget shape, or keeps the turn's lease when the request is cancelled while it
+    retires."""
+    held = False
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        nonlocal held
+        held = True
+        try:
+            yield
+        finally:
+            held = False
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    turn_lease = domain.turn_lease_name(ORG, HOME, "notes")
+    seen: list[tuple[bool, Any, int, bool, str]] = []
+
+    async def retires(input: Any) -> None:
+        seen.append(
+            (
+                held,
+                world.detail().get("status"),
+                len(world.queued),
+                turn_lease in world.leases,
+                current_budget_shape(),
+            )
+        )
+        await library.bulk_delete(input)
+
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", retires)
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(3):
+        library.seed(src.source_id, f"page-{n}")
+    answer = _done(
+        claim,
+        error="access_revoked",
+        listing="partial",
+        observations=[{"document_id": "page-0", "kind": "gone"}],
+    )
+    # The observed copy goes before the checkpoint, under the sources lease; the rest
+    # once the state is written and that lease is left, under the turn's own.
+    assert seen == [(True, None, 0, True, ""), (False, "revoked", 1, True, "revoked")]
+    commit = OPERATIONS_BY_NAME["knowledge.source.worker.commit"]
+    assert commit.shape_budgets_p99_ms["revoked"] > 1000 * turns.REVOKED_RETIRE_SECONDS
+    assert answer.retired == 3 and library.copies(src.source_id) == []
+    assert world.leases == {}
+
+    async def cancelled(input: Any) -> None:
+        raise asyncio.CancelledError
+
+    world.assign()  # a new row version ends the wait for a person
+    claim = _claim().claim
+    library.seed(src.source_id, "page-9")
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        _done(claim, error="access_revoked", listing="partial")
+    assert world.detail()["status"] == "revoked" and len(world.queued) == 2
+    assert world.leases == {}
+
+
+def test_a_retry_of_a_revoked_last_commit_keeps_the_turn_lease_while_the_copies_retire(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a retry of the commit that ended a turn on revoked access, sent while
+    that commit still retires the source's copies, gives the turn's lease back: the
+    retirement worker would take it and retire the same page beside the request."""
+    src = world.assign()
+    claim = _claim().claim
+    for n in range(2):
+        library.seed(src.source_id, f"page-{n}")
+    turn_lease = domain.turn_lease_name(ORG, HOME, "notes")
+    last = KnowledgeSourceWorkerCommitInput(
+        org=ORG,
+        namespace=HOME,
+        name="notes",
+        claim=claim,
+        seq=1,
+        done=True,
+        listing="partial",
+        error="access_revoked",
+    )
+    seen: list[tuple[str, int, bool]] = []
+
+    async def retried(input: Any) -> None:
+        retry = await turns.handle_knowledge_source_worker_commit(last)
+        seen.append((retry.status, retry.retired, turn_lease in world.leases))
+        await library.bulk_delete(input)
+
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", retried)
+    answer = _done(claim, error="access_revoked", listing="partial")
+    assert seen == [("ok", 0, True)]
+    assert answer.retired == 2 and library.copies(src.source_id) == []
+    assert len(world.queued) == 1 and len(library.audits) == 1
+    # The request that ended the turn gives the lease back, and a later retry is
+    # still answered.
+    assert world.leases == {}
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", library.bulk_delete)
+    assert _done(claim, error="access_revoked", listing="partial").status == "ok"
+    assert world.leases == {} and len(world.queued) == 1
+
+
+def test_a_finished_turn_lists_and_uploads_nothing_while_its_lease_row_remains(
+    world: _World, library: _Library
+) -> None:
+    """Fails when a claim whose last commit landed still lists or uploads because its
+    lease row was not deleted (the release failed, or the request was cancelled before
+    it): a copy written after `done` belongs to no turn."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim).status == "stored"
+    assert len(_stored(claim).items) == 1  # the sentinel: the turn lists while it runs
+    release = world.release_turn
+
+    async def fails(lease_name: str, holder: str) -> None:
+        raise OSError("the lease store did not answer")
+
+    world.release_turn = fails  # type: ignore[method-assign]
+    assert _done(claim).status == "ok"
+    world.release_turn = release  # type: ignore[method-assign]
+    assert world.detail()["turn_done"] and world.leases  # ended, the lease row still there
+    writes, reads = library.writes, len(library.stored_reads)
+    _refused(lambda: _put(claim, _upload("page-2")), "CLAIM_LOST")
+    _refused(lambda: _stored(claim), "CLAIM_LOST")
+    assert (library.writes, len(library.stored_reads)) == (writes, reads)
+    assert library.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
+    # The last commit's retry is still answered, and gives the lease back.
+    assert _done(claim).status == "ok" and world.leases == {}
+
+
+def test_a_needed_sign_in_keeps_the_copies(world: _World, library: _Library) -> None:
+    """Fails when a turn that ended on any error but revoked access (a sign-in that is
+    needed, a timeout, a blocked tool) retires a copy or queues a retirement."""
+    src = world.assign()
+    uris = sorted(library.seed(src.source_id, f"page-{n}") for n in range(2))
+    for code in schedule.ERROR_CODES:
+        if code == "access_revoked":
+            continue
+        world.assign()  # a new row version ends a wait for a person
+        world.tick(schedule.MAX_BACKOFF_SECONDS)  # and a failed turn's back-off has passed
+        claim = _claim().claim
+        assert _done(claim, error=code, listing="partial").retired == 0, code
+        assert library.copies(src.source_id) == uris, code
+    assert world.queued == [] and library.deletes == [] and library.audits == []
+    assert world.detail()["status"] != "revoked"
+
+
+def test_a_worker_document_is_never_mined(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the sync's mining leg reads an assigned source's documents, or an
+    upload writes anything but the document and its chunks."""
+    src = world.assign()
+    assert domain.is_assigned(src) and not domain.served(src)
+
+    async def read(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an assigned source's documents were read for mining")
+
+    monkeypatch.setattr(source_sync, "store", world)
+    world.source_revisions = read  # type: ignore[attr-defined]
+    run = source_sync.Pass(source_sync._budget(), 40)
+    result = source_sync.PassResult()
+    asyncio.run(source_sync._extract_pending([src], run, result))
+    assert (result.failed, result.errors) == (0, [])
+    claim = _claim().claim
+    assert _put(claim).status == "stored"
+    assert library.writes == 2  # the chunks and the document row
+    state = world.detail()
+    assert "pending_extract" not in state and "extracted" not in json.dumps(state)
+
+
+def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
+    world: _World, library: _Library
+) -> None:
+    """Fails when the audit row of a commit, or of the retirement it asked for, names a
+    document: its id, title, link, address or either hash. The audit log outlives an
+    erasure of the namespace."""
+    src = world.assign()
+    claim = _claim().claim
+    sent = _upload("page-secret-id", source_link=LINK)
+    assert _put(claim, sent).status == "stored"
+    uri = assigned_uri(src.source_id, "page-secret-id")
+    stored_hash = library.docs[uri]["content_sha256"]
+    op = OPERATIONS_BY_NAME["knowledge.source.worker.commit"]
+    body = op.input_model(
+        org=ORG,
+        namespace=HOME,
+        name="notes",
+        claim=claim,
+        seq=1,
+        done=True,
+        listing="complete",
+        counts={"listed": 1, "uploaded": 1},
+        observations=[{"document_id": "page-secret-id", "kind": "gone"}],
+    )
+
+    async def call() -> dict[str, Any]:
+        with acting_as(_worker()):
+            answer = await op.handler(body)
+            assert op.audit_subject is not None
+            return op.audit_subject(body, answer.model_dump())
+
+    subject = asyncio.run(call())
+    assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
+    assert [row["subject"] for row in library.audits] == [
+        {"source_id": src.source_id, "source_name": "notes", "documents": 1, "reason": "reported"}
+    ]
+    rows = json.dumps([subject, *library.audits], default=str)
+    for secret in (
+        "page-secret-id",
+        "Tide tables",
+        "pages.example.com",
+        sent["text_sha256"],
+        stored_hash,
+        uri,
+        uri.rsplit(":", 1)[1],
+        claim,
+    ):
+        assert secret not in rows
+    # An upload and a page of the stored copies write no audit row of their own.
+    for name in ("knowledge.source.worker.put", "knowledge.source.worker.stored"):
+        assert not OPERATIONS_BY_NAME[name].audit

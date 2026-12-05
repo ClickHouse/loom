@@ -175,7 +175,8 @@ namespace asks before it discards them, and a reload discards them after the bro
 own prompt.
 
 **Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
-as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. A suite
+as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. Its
+confirmation says that the results recorded for that revision stop counting. A suite
 published after the list was read is not retired, and the page reads the list again. A
 retired suite is edited like any other: adding a key or a prefix and publishing makes it
 cover keys again.
@@ -291,6 +292,42 @@ A pass says the candidate did not break these cases, and nothing about other que
 The graded runs of a proposal are a different measure: they count the runs that relied
 on the key and were graded with `run.grade`, for whatever content the key held then.
 Results are the suite's cases for this exact content.
+
+### Suite checks in a proposal's review
+
+The dashboard shows these results to an administrator of the namespace. A proposal's
+review, in the [Review queue](dashboard.md#the-admin-drawer), holds **Suite checks**
+between the fact's text and the reason field. The panel reads the results for the
+`content_sha256` the review read with the text it shows, which is the hash an accept
+sends. A role below `admin` gets no panel.
+
+The panel opens with the state, then names the suite and its current revision:
+
+| State       | The panel says                                                                    |
+| ----------- | --------------------------------------------------------------------------------- |
+| `satisfied` | **4 of 4 passed · revision 5**, drawn as a neutral mark and never as a success.   |
+| `failed`    | **1 failed**                                                                      |
+| `missing`   | **No results yet**, or **1 could not run** when the newest set holds such a case. |
+| `outdated`  | **Results are for other content or an earlier revision**                          |
+
+With a deciding set it shows who recorded the set, the `model` of its `config` and when,
+and "2 earlier result sets, 1 failed" when older sets exist. A table then lists the
+cases, 20 at a time: regressed first, then failed, could not run, fixed and unchanged.
+A row gives the case's id and prompt, its kind, the baseline and the candidate outcome
+as **Passed**, **Failed** or **Could not run**, and the change: **Regressed**,
+**Fixed**, **Unchanged** (the case does not tell the two apart), **Could not run** or
+**No baseline**. A case's id opens the row to its expected behaviour or rubric, or to
+the statement it withdraws, read from the revision the results name.
+
+Under the table the panel names each kind the suite holds no case of, and says what a
+pass does and does not say. Without a deciding set it says that a runner records
+results and links to [Record results from a runner](#record-results-from-a-runner). For
+a key no suite covers it says **No regression suite covers this key** and links to the
+Regression suites page.
+
+The panel decides nothing: both decisions work the same whatever it shows. When its
+read fails it says so in its own line, and on a server that does not serve the results
+the review shows no panel.
 
 ## What others can see
 

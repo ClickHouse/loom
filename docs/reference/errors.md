@@ -900,6 +900,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/auth/self_signup.py`.
 
+#### `SOURCE_ADDRESS_TAKEN`
+
+HTTP 409, raised as `server.core.errors.SourceAddressTakenError`. 409 — a document that a worker subject uploads for its source has an address another writer's live document already holds. Category `input`, retryable: no.
+
 #### `SOURCE_DELETE_PENDING`
 
 Raised in `server/knowledge/app/sources.py`.

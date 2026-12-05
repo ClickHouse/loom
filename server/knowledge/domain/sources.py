@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.errors import BadConfigError
@@ -86,12 +86,15 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 
 # The actor the sync worker writes a source's documents as. Its kind is neither
-# `human` nor `process`, the only kinds a token maps to, so no request writes as
-# it. A source's documents are the live documents tagged `source:<name>` that this
-# actor wrote. Their `source:*` tags belong to the worker: a write by anyone else
-# that keeps the worker as the author (a re-save of the same text, a tag edit) may
-# not change them (SOURCE_TAGS_LOCKED). A caller tags its own documents freely, and
-# such a document is never a source's.
+# `human` nor `process`, the only kinds a token maps to, so no token writes as it.
+# One request does: a worker subject's upload to its assigned source, where the
+# server sets this actor after it proved the turn, never from a request field, and
+# the row names the calling subject in its metadata (`source_worker_subject`). A
+# source's documents are the live documents tagged `source:<name>` that this actor
+# wrote; an assigned source's are those at its own addresses. Their `source:*` tags
+# belong to the worker: a write by anyone else that keeps the worker as the author (a
+# re-save of the same text, a tag edit) may not change them (SOURCE_TAGS_LOCKED). A
+# caller tags its own documents freely, and such a document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
 # The sync state of a source lives in loom.code_index_state under this key.
@@ -779,6 +782,20 @@ def sync_of(detail: str) -> dict[str, Any]:
     return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
 
 
+def prompt_not_before(detail: dict[str, Any], *, gap_s: float) -> datetime | None:
+    """The earliest time the request worker may start a turn on a source with the sync
+    state `detail`: `gap_s` after its last turn finished, so a source gets one turn per
+    gap however often it is asked for. None for a source no turn has finished on, which
+    may start at once."""
+    try:
+        last = datetime.fromisoformat(str(detail.get("last_synced_at") or ""))
+    except ValueError:
+        return None
+    if last.tzinfo is None:
+        return None
+    return last + timedelta(seconds=gap_s)
+
+
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds.
 _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
@@ -849,6 +866,7 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "prompt_not_before",
     "served",
     "shown",
     "source_id_tag",

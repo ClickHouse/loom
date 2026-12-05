@@ -10,13 +10,15 @@ from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 KNOWLEDGE_SOURCE_LIVE = "knowledge.source.live"
 
 
-def test_only_the_live_read_and_the_worker_claim_retain_no_payload() -> None:
+def test_only_the_live_read_the_worker_claim_and_the_worker_upload_retain_no_payload() -> None:
     from server.operations.registry import retains_no_payload
 
-    # A worker subject's claim answers a bearer secret of one turn.
+    # A worker subject's claim answers a bearer secret of one turn, and its upload
+    # carries a document's text.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker.claim",
+        "knowledge.source.worker.put",
     }
     assert retains_no_payload(KNOWLEDGE_SOURCE_LIVE)
     assert not retains_no_payload("knowledge.search")

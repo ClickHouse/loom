@@ -52,8 +52,10 @@ class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
 
-    # When `knowledge.source.sync_now` asked for a pass the worker has not run yet,
-    # ISO UTC; '' = none waiting.
+    # When `knowledge.source.sync_now` or an update asked for a turn that has not
+    # finished yet, ISO UTC; '' = none waiting. The request worker starts the turn of a
+    # source shared with the whole namespace within a minute, the sync worker's next pass
+    # starts every other; the turn has finished once this is empty again.
     requested_at: str = ""
     # When the worker last finished a turn on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
@@ -78,7 +80,9 @@ class KnowledgeSourceSync(BaseModel):
     documents_seen: int = 0
     # Documents the turn wrote: new or changed files.
     changed: int = 0
-    # Documents the turn retired: files the source no longer has.
+    # Documents the turn retired: files the source no longer has; for a source assigned
+    # to a worker subject the copies its commits retired, and with revoked access every
+    # copy the source held.
     removed: int = 0
     # Files not ingested: the store gave no https link, no extractor serves their
     # format, the extractor or the source refused them, they are over
@@ -90,7 +94,8 @@ class KnowledgeSourceSync(BaseModel):
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
     # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
     # subject too_large, failed, over_cap (the source is at its document limit) and
-    # over_budget (the namespace's document budget is spent).
+    # over_budget (the model gateway refused the embedding call for the namespace's
+    # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -699,8 +704,12 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 
 
 class KnowledgeSourceSyncNowInput(BaseModel):
-    """Record a request to sync one document source in its sync state: the sync
-    worker starts its next pass with it. Nothing is fetched on the request. A
+    """Record a request to sync one document source in its sync state. Nothing is
+    fetched on the request. The request worker starts the turn of a source shared with
+    the whole namespace within a minute, once `knowledge_source_sync_request_gap_seconds`
+    have passed since its last turn (`starts_after`); the sync worker starts its next
+    pass with every other source, and with one whose last turn did not end ok. The turn
+    has finished once `sync.requested_at` is empty again. A
     namespace admin may, a connected source's owner with writer, and for a crawl source
     only an admin who also holds the org-wide role. A source assigned to a worker
     subject takes the request from any writer of the namespace, one waiting at a time:
@@ -722,6 +731,12 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     # Whether this deployment runs the sync worker; false: the request waits until it does.
     # Always true for a source assigned to a worker subject, which that subject syncs.
     enabled: bool = False
+    starts_after: str = Field(
+        "",
+        description="The earliest time the request worker starts this source's turn, ISO "
+        "UTC; empty when the request waits for the sync worker's next pass (a source that "
+        "is not shared with the whole namespace, or one whose last turn did not end ok).",
+    )
 
 
 class KnowledgeSourceAssignedItem(BaseModel):
