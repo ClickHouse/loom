@@ -365,28 +365,11 @@ async def _check_authorized_claims(
         if not _code_namespace_read(required_role, org, namespace):
             raise _scoped_refusal(required_role, org, namespace, role, capped=capped)
 
-    # Reads check the readable set; writes (WRITER+) check the narrower
-    # writable set, so a token can read an inherited parent namespace
-    # without being able to write into it (absent a writer grant below).
-    registry_unread = False
-    if org is not None and namespace is not None:
-        covered = (
-            auth.can_write(org, namespace)
-            if required_role.value >= Role.WRITER.value
-            else auth.can_access(org, namespace)
-        )
-        if cap is not None:
-            live = rank_role(cap)
-            covered = covered and live is not None and live >= required_role
-        # Platform authority covers what the claim does not: no grant caps it, as none
-        # caps `*`. A known grant that admits the call below leaves it unasked.
-        if not covered and not _grant_admits(cap, known_grant, required_role):
-            try:
-                covered = await _platform_covers(auth, required_role, org, namespace)
-            except ClassificationUnavailable:
-                registry_unread = True  # the grant may still admit it; else a retry, below
-    else:
-        covered = False
+    covered, registry_unread = (
+        await _claim_coverage(auth, required_role, org, namespace, cap, known_grant)
+        if org is not None and namespace is not None
+        else (False, False)
+    )
 
     # A token acts in its own org unless it is org-wide or a platform admin. This runs
     # before the grant lookup: grants are keyed on (org, namespace, subject), and a
@@ -657,6 +640,38 @@ def _platform_repository_read(
         and not is_reserved_name(namespace)
         and _code_namespace_read(required_role, org, namespace)
     )
+
+
+async def _claim_coverage(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    cap: int | None,
+    known_grant: Role | None | _Unknown,
+) -> tuple[bool, bool]:
+    """Whether the token's claim, or else its own platform authority, covers (org,
+    namespace) at `required_role`, and whether the registry that authority needed went
+    unread: the grant may still admit the call, else the gate answers a retry. Reads
+    check the readable set; writes (WRITER+) check the narrower writable set, so a token
+    can read an inherited parent namespace without being able to write into it (absent
+    a writer grant)."""
+    covered = (
+        auth.can_write(org, namespace)
+        if required_role.value >= Role.WRITER.value
+        else auth.can_access(org, namespace)
+    )
+    if cap is not None:
+        live = rank_role(cap)
+        covered = covered and live is not None and live >= required_role
+    # Platform authority covers what the claim does not: no grant caps it, as none
+    # caps `*`. A known grant that admits the call at the grant step leaves it unasked.
+    if covered or _grant_admits(cap, known_grant, required_role):
+        return covered, False
+    try:
+        return await _platform_covers(auth, required_role, org, namespace), False
+    except ClassificationUnavailable:
+        return False, True
 
 
 def _grant_admits(cap: int | None, known_grant: Role | None | _Unknown, role: Role) -> bool:

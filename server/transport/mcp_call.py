@@ -729,17 +729,7 @@ async def _bind_caller_identity(
         and not op.name.startswith("code.")
     )
     if defaults and not op.name.startswith("code."):
-        field_names = set(op.input_model.model_fields.keys())
-        for k, v in defaults.items():
-            # A blank or "-" org names none, as the gates read it.
-            if k == "namespace":
-                missing = takes_default_ns
-            elif k == "org":
-                missing = not present(arguments.get(k))
-            else:
-                missing = not arguments.get(k)
-            if v and k in field_names and missing:
-                arguments[k] = v
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -777,6 +767,24 @@ async def _bind_caller_identity(
         elif isinstance(agent_field.default, str) and op.name not in _MCP_CROSS_AGENT_READS:
             arguments["agent"] = agent_field.default
     return request_id, defaults
+
+
+def _fill_identity_defaults(
+    op: Operation, arguments: dict[str, Any], defaults: dict[str, Any], takes_default_ns: bool
+) -> None:
+    """Fill the caller's defaults into the fields `op` takes that the call left unset (in
+    place): the namespace only where the call takes the default one."""
+    field_names = set(op.input_model.model_fields.keys())
+    for k, v in defaults.items():
+        # A blank or "-" org names none, as the gates read it.
+        if k == "namespace":
+            missing = takes_default_ns
+        elif k == "org":
+            missing = not present(arguments.get(k))
+        else:
+            missing = not arguments.get(k)
+        if v and k in field_names and missing:
+            arguments[k] = v
 
 
 def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
