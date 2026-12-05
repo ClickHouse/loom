@@ -24,10 +24,10 @@ starts; those in flight finish) and records no listing; a stored copy whose requ
 ending turns keeps every copy of the source unserved until it answers or the source is
 removed, which fails closed. A resource left without a copy is tried again after a wait:
 its refresh interval or, for a snapshot, half the stale window after the upstream's denial
-or an `unsupported` answer, and half the stale window after a timeout or any other refusal
-that ended the turn. The listing the mirror read gate needs records the oldest confirmation
-of every stored copy, so a copy whose access was not confirmed within the stale window
-stops every copy of the source being served until it is confirmed or retired.
+or an `unsupported` answer, and half the stale window after a timeout or any other
+refusal. The listing the mirror read gate needs records the oldest confirmation of every
+stored copy, so a copy whose access was not confirmed within the stale window stops every
+copy of the source being served until it is confirmed or retired.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the

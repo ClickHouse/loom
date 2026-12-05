@@ -474,7 +474,7 @@ holding, in a turn no other refusal ended. Removal, namespace retirement, owner 
 and the end of a registration (below) also retire every copy of the source. A resource
 left without a copy, denied by the upstream or unsupported, is read again only after its
 refresh interval or, for a snapshot, half of `knowledge_source_acl_stale_seconds`; one
-that timed out, or whose refusal ended the turn, after half of
+that timed out or answered any other refusal, after half of
 `knowledge_source_acl_stale_seconds`. The mirror read gate needs a listing no older than
 `knowledge_source_acl_stale_seconds`, and the turn records the listing at the oldest
 confirmation among the stored copies, so a copy whose access was not confirmed in that
