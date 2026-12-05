@@ -2,13 +2,13 @@
 
 `integrations/claude-code-plugin/evals/mocks/loom/_tools.json` is a saved `tools/list`
 response (https://code.claude.com/docs/en/plugin-evals#mock-files): the eval serves a
-mocked tool with the description and input schema its entry gives, and with no
-description and a schema that accepts anything when it has no entry.
+mocked tool with the description and input schema its entry gives, and a tool with no
+mock file is not available to the model.
 
-Each tool with a mock reply takes the definition the MCP transport lists for it, from
-the first of two connections that lists it: the plugin's own endpoint
-(`?toolset=coding&schema_profile=plugin`), whose definitions a plugin session reads,
-then the `all` toolset. A mocked tool neither lists has no definition to save.
+Each tool with a mock reply takes the definition the MCP transport lists for it on the
+plugin's own connection (`?toolset=coding&schema_profile=plugin`), which is what a
+plugin session reads. A mock for a tool that connection does not list is refused: a
+plugin session cannot call it.
 
     python scripts/codegen/plugin_eval_tools.py          # rewrite the file
     python scripts/codegen/plugin_eval_tools.py --check  # exit 1 when it is stale
@@ -32,36 +32,38 @@ from server.transport.mcp_tools import _tools_descriptor  # noqa: E402
 
 COMMAND = "python scripts/codegen/plugin_eval_tools.py"
 MOCKS = ROOT / "integrations" / "claude-code-plugin" / "evals" / "mocks" / "loom"
-# (toolset, schema profile) of each connection read, in order of precedence.
-CONNECTIONS = (("coding", "plugin"), ("all", "standard"))
+# (toolset, schema profile) of the plugin's connection.
+CONNECTION = ("coding", "plugin")
 
 
 def mocked_tools() -> list[str]:
     return sorted(path.stem for path in MOCKS.glob("*.md"))
 
 
-def definitions(
-    mocked: Iterable[str], listings: Sequence[Sequence[dict[str, Any]]]
-) -> list[dict[str, Any]]:
-    """The name, description and input schema of each mocked tool, in name order, from
-    the first listing that carries it; nothing for a tool no listing carries."""
-    out = []
-    for name in sorted(mocked):
-        listed = next((d for listing in listings for d in listing if d["name"] == name), None)
-        if listed:
-            out.append({key: listed[key] for key in ("name", "description", "inputSchema")})
-    return out
-
-
-def listings() -> list[list[dict[str, Any]]]:
+def definitions(mocked: Iterable[str], listing: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The name, description and input schema `listing` gives each mocked tool, in
+    name order. Exits on a mocked tool the listing leaves out."""
+    listed = {tool["name"]: tool for tool in listing}
+    names = sorted(mocked)
+    unlisted = [name for name in names if name not in listed]
+    if unlisted:
+        raise SystemExit(
+            f"mocks for tools the plugin's connection does not list: {unlisted}. "
+            f"Answer the op through loom_op, with a reply under {MOCKS.name}/fixtures/."
+        )
     return [
-        asyncio.run(_tools_descriptor(toolset=toolset, schema_profile=profile))
-        for toolset, profile in CONNECTIONS
+        {key: listed[name][key] for key in ("name", "description", "inputSchema")} for name in names
     ]
 
 
+def listing() -> list[dict[str, Any]]:
+    """What `tools/list` answers on the plugin's connection."""
+    toolset, profile = CONNECTION
+    return asyncio.run(_tools_descriptor(toolset=toolset, schema_profile=profile))
+
+
 def render() -> str:
-    tools = definitions(mocked_tools(), listings())
+    tools = definitions(mocked_tools(), listing())
     return json.dumps({"tools": tools}, indent=2, ensure_ascii=False) + "\n"
 
 
