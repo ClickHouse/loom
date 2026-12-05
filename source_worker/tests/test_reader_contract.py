@@ -1,0 +1,277 @@
+"""What every source reader keeps, whatever its protocol. A case is one reader kind over
+a scripted upstream; the mapped reader is the first."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+from loom_source_worker.mapping import Mapping, definition_digest, digest, load
+from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.sync_types import (
+    Page,
+    ReaderError,
+    SourceReader,
+    ToolDefinition,
+    ToolResult,
+)
+
+_LIST = ToolDefinition("list", {"type": "object"}, {"type": "object"}, True)
+_GET = ToolDefinition("get", {"type": "object"}, {"type": "object"}, True)
+_NOT_FOUND = ToolResult(None, ["not_found: nothing has this id"], True)
+
+
+def _soon() -> float:
+    return asyncio.get_running_loop().time() + 30
+
+
+class _Upstream:
+    """A scripted server: five pages listed two at a time, and one tool that reads a page."""
+
+    def __init__(self) -> None:
+        self.documents = {f"page-{n}": f"The whole text of page {n}." for n in range(1, 6)}
+        self.readable = True
+        self.cursor_prefix = ""
+        self.echo: str | None = None
+        self.url = "https://docs.example.test/"
+
+    async def list_tools(self) -> list[ToolDefinition]:
+        return [_LIST, _GET]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        if not self.readable:
+            # A server that answers for what the connection cannot see as for what is not there.
+            return _NOT_FOUND
+        if name == "get":
+            return self._get(arguments["id"])
+        ids = sorted(self.documents)
+        start = int(arguments.get("after", "0").removeprefix(self.cursor_prefix))
+        more = start + 2 < len(ids)
+        # Newest first: page-1 was edited last.
+        items = [
+            {
+                "id": key,
+                "title": "Title of " + key,
+                "edited": f"2026-01-0{6 - int(key[-1])}T00:00:00Z",
+            }
+            for key in ids[start : start + 2]
+        ]
+        value = {"items": items, "next": self.cursor_prefix + str(start + 2) if more else None}
+        return ToolResult(value, [json.dumps(value)], False)
+
+    def _get(self, key: str) -> ToolResult:
+        if key not in self.documents:
+            return _NOT_FOUND
+        value = {
+            "id": self.echo or key,
+            "title": "Title of " + key,
+            "body": self.documents[key],
+            "url": self.url + key,
+        }
+        return ToolResult(value, [], False)
+
+
+def _raw() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "link_origins": ["https://docs.example.test"],
+        "limits": {"max_result_bytes": 100_000, "max_text_bytes": 10_000, "max_pages_per_turn": 8},
+        "fetch": {
+            "tool": "get",
+            "definition_sha256": definition_digest(_GET),
+            "arguments": {"id": {"$value": "document_id"}},
+            "result": "structured",
+            "id_path": ["id"],
+            "title_path": ["title"],
+            "text_path": ["body"],
+            "link_path": ["url"],
+        },
+        "list": {
+            "tool": "list",
+            "definition_sha256": definition_digest(_LIST),
+            "arguments": {"space": {"$value": "scope"}, "after": {"$value": "cursor"}},
+            "result": "structured",
+            "items_path": ["items"],
+            "id_path": ["id"],
+            "modified_path": ["edited"],
+            "title_path": ["title"],
+            "next_cursor_path": ["next"],
+            "complete": True,
+            "changed_since": False,
+        },
+        "removed": {
+            "mode": "fetch_not_found",
+            "not_found": {"is_error": True, "text_prefix": "not_found"},
+        },
+    }
+
+
+def _mapping(raw: dict[str, Any] | None = None) -> Mapping:
+    return load(json.dumps(raw or _raw()).encode())
+
+
+class _MappedCase:
+    """The mapped reader over the scripted server."""
+
+    missing, present = "page-9", "page-1"
+
+    def __init__(self) -> None:
+        self.upstream = _Upstream()
+        self.texts = [*self.upstream.documents.values(), "Title of page-1"]
+
+    def reader(self) -> SourceReader:
+        return MappedReader(_mapping(), self.upstream, items=[], scope="space")
+
+    def partial_readers(self) -> list[SourceReader]:
+        """Each way this reader's listing falls short of naming every document."""
+        bounded, undeclared, selected = _raw(), _raw(), _raw()
+        bounded["limits"]["max_pages_per_turn"] = 2
+        undeclared["list"]["complete"] = False
+        del selected["list"]
+        return [
+            MappedReader(_mapping(bounded), self.upstream, items=[], scope="space"),
+            MappedReader(_mapping(undeclared), self.upstream, items=[], scope="space"),
+            MappedReader(_mapping(selected), self.upstream, items=["page-1", "page-2"], scope=""),
+            MappedReader(_mapping(selected), self.upstream, items=[], scope=""),
+        ]
+
+    def lose_scope(self) -> None:
+        self.upstream.readable = False
+
+
+@pytest.fixture(params=[_MappedCase])
+def case(request: pytest.FixtureRequest) -> Any:
+    return request.param()
+
+
+async def _pages(
+    reader: SourceReader, checkpoint: str | None = None, *, full: bool = True
+) -> list[Page]:
+    return [page async for page in reader.list_since(checkpoint, full=full, deadline=_soon())]
+
+
+async def test_gone_needs_the_scope_to_stay_readable(case: Any) -> None:
+    reader = case.reader()
+    await _pages(reader)
+    assert await reader.removed(case.missing, deadline=_soon()) == "gone"
+    assert await reader.removed(case.present, deadline=_soon()) == "present"
+    # A reader that has read nothing from its scope has no evidence for a removal.
+    assert await case.reader().removed(case.missing, deadline=_soon()) == "unknown"
+
+    case.lose_scope()
+    lost = case.reader()
+    with pytest.raises(ReaderError):
+        await _pages(lost)
+    assert await lost.removed(case.missing, deadline=_soon()) == "unknown"
+    assert await lost.removed(case.present, deadline=_soon()) == "unknown"
+
+
+async def test_a_reader_without_a_complete_listing_never_reports_absence(case: Any) -> None:
+    pages = await _pages(case.reader())
+    assert [page.complete for page in pages] == [False, False, True]
+    assert [page.gone for page in pages] == [[], [], []]
+    for reader in case.partial_readers():
+        partial = await _pages(reader)
+        assert partial and not any(page.complete or page.gone for page in partial)
+
+
+async def test_a_checkpoint_holds_no_document_text(case: Any) -> None:
+    pages = await _pages(case.reader())
+    for reader in case.partial_readers():
+        pages += await _pages(reader)
+    for page in pages:
+        assert len(page.checkpoint.encode()) <= 4096
+        assert not any(text in page.checkpoint for text in case.texts)
+
+
+def _reordered(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _reordered(value[key]) for key in reversed(value)}
+    return [_reordered(item) for item in value] if isinstance(value, list) else value
+
+
+def test_mapping_digest_is_canonical() -> None:
+    raw = _raw()
+    compact = json.dumps(raw, separators=(",", ":")).encode()
+    spread = json.dumps(_reordered(raw), indent=3).encode()
+    assert compact != spread
+    assert digest(load(compact)) == digest(load(spread))
+    # A key written as null is the key left out.
+    raw["fetch"]["revision_path"] = None
+    assert digest(load(json.dumps(raw).encode())) == digest(load(compact))
+    raw["limits"]["max_pages_per_turn"] += 1
+    assert digest(load(json.dumps(raw).encode())) != digest(load(compact))
+
+
+async def test_a_cursor_too_long_for_the_checkpoint_is_refused() -> None:
+    upstream = _Upstream()
+    upstream.cursor_prefix = "c" * 5000
+    reader = MappedReader(_mapping(), upstream, items=[], scope="space")
+    with pytest.raises(ReaderError) as refused:
+        await _pages(reader)
+    assert refused.value.code == "protocol"
+
+
+async def test_a_listing_resumes_from_its_checkpoint_and_then_filters_by_time() -> None:
+    raw = _raw()
+    raw["limits"]["max_pages_per_turn"] = 2
+    raw["list"]["changed_since"] = True
+    raw["list"]["arguments"]["edited_after"] = {"$value": "since"}
+    seen: list[dict[str, Any]] = []
+
+    class _Recording(_Upstream):
+        async def call_tool(
+            self, name: str, arguments: dict[str, Any], *, deadline: float
+        ) -> ToolResult:
+            seen.append(arguments)
+            return await super().call_tool(name, arguments, deadline=deadline)
+
+    upstream = _Recording()
+    first = await _pages(MappedReader(_mapping(raw), upstream, items=[], scope="space"))
+    rest = await _pages(
+        MappedReader(_mapping(raw), upstream, items=[], scope="space"), first[-1].checkpoint
+    )
+    assert [len(first), len(rest)] == [2, 1] and rest[-1].complete
+    # The newest time, listed in the first turn, is carried to the end of the listing,
+    # and the next listing trails it by 60 s.
+    assert json.loads(rest[-1].checkpoint)["since"] == "2026-01-04T23:59:00Z"
+    changed = await _pages(
+        MappedReader(_mapping(raw), upstream, items=[], scope="space"),
+        rest[-1].checkpoint,
+        full=False,
+    )
+    assert seen == [
+        {"space": "space"},
+        {"space": "space", "after": "2"},
+        {"space": "space", "after": "4"},
+        {"space": "space", "edited_after": "2026-01-04T23:59:00Z"},
+        {"space": "space", "edited_after": "2026-01-04T23:59:00Z", "after": "2"},
+    ]
+    # A full listing asked for while a filtered one is unfinished starts again, unfiltered.
+    del seen[:]
+    await _pages(
+        MappedReader(_mapping(raw), upstream, items=[], scope="space"), changed[-1].checkpoint
+    )
+    assert seen == [{"space": "space"}, {"space": "space", "after": "2"}]
+
+
+async def test_a_fetched_document_echoes_the_requested_id_and_keeps_only_an_approved_link() -> None:
+    upstream = _Upstream()
+    reader = MappedReader(_mapping(), upstream, items=[], scope="space")
+    document = await reader.fetch("page-1", deadline=_soon())
+    assert (document.id, document.title) == ("page-1", "Title of page-1")
+    assert document.text == upstream.documents["page-1"]
+    assert document.link == "https://docs.example.test/page-1"
+
+    for url in ("http://docs.example.test/", "https://docs.example.test.other.test/"):
+        upstream.url = url
+        assert (await reader.fetch("page-1", deadline=_soon())).link == ""
+
+    upstream.echo = "page-2"
+    with pytest.raises(ReaderError) as refused:
+        await reader.fetch("page-1", deadline=_soon())
+    assert refused.value.code == "protocol"
