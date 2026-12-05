@@ -1304,7 +1304,9 @@ const STOPS = /(?:^|\s)(?:-[A-Za-z]*x|--exitfirst|--maxfail)/;
 // configuration file or in PYTEST_ADDOPTS, which the command does not.
 const ENDED = /^!{3,} .*(?:stopping after \d+ failures|Interrupted: ).* !{3,}$/;
 // The directory a command moves to before it runs something, and any move.
-const CD = /(?:^|[;&|(\n])\s*cd\s+([^\s;&|)]+)/g;
+// Only spaces and tabs are read between a separator and `cd`: a line's end is
+// a separator itself, and a run of blank lines is then read once.
+const CD = /(?:^|[;&|(\n])[ \t]*cd\s+([^\s;&|)]+)/g;
 const MOVE = /\b(?:cd|pushd|popd)\s/g;
 const unquoted = (word) => word.replace(/^["']|["']$/g, "");
 // pytest flags known to take no value. The word after any other flag written
@@ -1336,16 +1338,59 @@ const onlyRuns = (tail, runs = Infinity) =>
     .split(/[;&|()\n]/)
     .every((part, at) => !/[<>`]/.test(part) && (OUTPUT.test(part) || (at < runs && part.match(PYTEST))));
 // What a command may hold before the simple command of its pytest run: `cd`,
-// `export`, `source` and `.`, with no backquote. Anything else may start
-// pytest itself (`make test`, a script), and its last line and result file
-// are read as the run's where the run did not start (`make test || pytest
-// <file>`, an interpreter with no pytest).
+// `export`, `source` and `.`, with no backquote, joined to the run in any
+// way (`cd pkg && pytest <file>`).
 const SETS_UP = /^\s*(?:(?:cd|export|source|\.)\s[^`]*)?$/;
 const onlySetsUp = (head) =>
   head
     .split(/[;&|(\n]/)
     .slice(0, -1)
     .every((part) => SETS_UP.test(part));
+// Or any other commands, as a session writes them that edits and then checks
+// in one shell call (an inline script, `git diff --stat`, `sed`), where none
+// can pass for the run: a command that starts pytest itself prints a last
+// line and writes the result file, and both are read as the run's where the
+// run outlives its call. So the text before the run names no test runner
+// (`startsRunner`: `make test`, `tox`, a `run_tests` script) and no pytest
+// (`pytest.main` in an inline script), and the run does not wait on what
+// those commands returned: `;` or a line's end stands before its simple
+// command, and the command before that ends in no `&&`, `||`, `&` or pipe,
+// on the run's line or at the end of an earlier one. A comment between the
+// two is read past, as the shell reads past it: a line that is one, and one
+// after the operator (`edit &&  # then`). A list that ended before the run
+// decides nothing, whatever joins it (`git stash pop || true; pytest
+// <file>`). The text names nothing that ends the shell where a command
+// fails: `exit`, `errexit`, or a `set` with `-e` in any of its flag words
+// (`set -u -e`), read within 64 characters of the `set` so that a long line
+// costs time in proportion to its length. Nor does `tail`, the run and what
+// follows it, close a parenthesis or a quote it did not open: the run is
+// then in a group that may wait on an earlier command (`edit && (git diff;
+// pytest <file>)`), or is the text of a quoted argument (`git commit -m
+// "fix; pytest <file>"`). The text before the run is not read for either,
+// since an inline script holds quotes and parentheses of its own. A script
+// that starts pytest under another name is not told apart, nor is a shell
+// that ends another way (`exec`). The text is read once from the run
+// backwards, so a long one (an inline script of blank lines) costs time in
+// proportion to its length.
+const ENDS_SHELL = /\bset[ \t](?:[^;&|\n]{0,64}?[ \t])?-\w*e|errexit|\bexit\b/;
+const startsNoRun = (head, tail) => {
+  // Where the run's simple command starts, and the last line before it that
+  // is no comment, up to the end of its last command.
+  const start = head.length - head.split(/[;&|(\n]/).pop().length;
+  if (!/[;\n]/.test(head[start - 1] || "")) return false;
+  const before = head.slice(0, start).replace(/^[ \t]*#[^\n]*$/gm, "");
+  let end = before.length;
+  while (end > 0 && /[;\s]/.test(before[end - 1])) end -= 1;
+  const line = before.slice(before.lastIndexOf("\n", end - 1) + 1, end);
+  return (
+    !/[&|][ \t]*(?:#[^\n]*)?$/.test(line) &&
+    !/py\.?test/.test(head) &&
+    !ENDS_SHELL.test(head) &&
+    !startsRunner(head) &&
+    !closesParen(tail) &&
+    !['"', "'"].some((quote) => tail.split(quote).length % 2 === 0)
+  );
+};
 
 /** True when the output holds a whole pytest summary for each of `runs`
  *  and no other summary: `| tail -5; echo exit=$?` hides the exit status,
@@ -1423,11 +1468,14 @@ const counted = (line, kinds) =>
  * `PYTEST` does not count) writes the session's result file and prints the
  * last line. Quotes are not read there or in the run's words (`PYTEST`), so
  * a run piped into `grep -E "passed|failed"` is none, and neither is one
- * with `-k "parse and (empty or nested)"`. Nor is a run that anything stands
- * before in the command but `cd`, `export`, `source` and `.` (`onlySetsUp`):
- * a command before it may start pytest too (`make test || pytest <file>`),
- * and where the run does not start, the last line and the result file are
- * that command's.
+ * with `-k "parse and (empty or nested)"`. Nor is a run that a command stands
+ * before which may start pytest too, or after which the run may not start
+ * (`make test; pytest <file>`, `python edit.py && pytest <file>`): the last
+ * line and the result file are then that command's. What may stand before
+ * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or commands
+ * that name no test runner and nothing that ends the shell, and are followed
+ * by `;` or a line's end, before a run that closes no parenthesis and no
+ * quote of theirs (`startsNoRun`).
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1451,11 +1499,13 @@ export function fileRun(command, output = "") {
     .replace(/\\\n/g, "")
     .replace(/\d?>&\d/g, " ");
   const runs = [...text.matchAll(PYTEST)];
-  const head = runs.length === 1 ? text.slice(0, runs[0].index) : "";
-  if (runs.length !== 1 || !ranHere(head) || !onlySetsUp(head)) return null;
+  if (runs.length !== 1) return null;
+  const head = text.slice(0, runs[0].index);
+  const tail = text.slice(runs[0].index);
+  if (!ranHere(head) || !(onlySetsUp(head) || startsNoRun(head, tail))) return null;
   // Only what reads the run's output may follow it. A redirect to a file is
   // the run's own, and is left out of that reading.
-  if (!onlyRuns(text.slice(runs[0].index).replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
+  if (!onlyRuns(tail.replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
   const cd = [...head.matchAll(CD)];
   const followed =
     cd.length < 2 &&

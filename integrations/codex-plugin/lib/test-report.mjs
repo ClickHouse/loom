@@ -294,9 +294,12 @@ function scan(xml) {
  *  first testsuite's case count, its seconds to the nearest one and as
  *  written (`time`), how many cases failed or ended in an error, how many
  *  were skipped (pytest counts them as cases, and an expected failure among
- *  the skipped), and the file of its first testcase, which pytest names in
- *  the family the option sets ("" where the head holds none). null for a head
- *  with no whole testsuite tag, no case or no time. */
+ *  the skipped), and the file and the class of its first testcase ("" where
+ *  the head holds none). pytest names the file in the family the option sets:
+ *  where the case is defined, which for a case a suite reads from a data file
+ *  is that file. The class starts with the module of the test file that
+ *  collected the case. null for a head with no whole testsuite tag, no case or
+ *  no time. */
 export function runCost(head) {
   const first = (text, name) => {
     try {
@@ -313,13 +316,15 @@ export function runCost(head) {
   const seconds = Number(has.time);
   if (!Number.isInteger(tests) || tests < 1 || !has.time || !Number.isFinite(seconds) || seconds < 0) return null;
   const testcase = first(xml.slice(suite.end), "testcase");
+  const named = testcase ? attributes(testcase.attrs) : {};
   return {
     tests,
     seconds: Math.round(seconds),
     time: seconds,
     failed: (Number(has.failures) || 0) + (Number(has.errors) || 0),
     skipped: Number(has.skipped) || 0,
-    file: testcase ? attributes(testcase.attrs).file || "" : "",
+    file: named.file || "",
+    classname: named.classname || "",
   };
 }
 
