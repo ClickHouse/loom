@@ -1301,18 +1301,90 @@ async fn download_401_replacement_keeps_query_and_logical_request_id() {
 }
 
 #[cfg(unix)]
-fn fifo_writer(
-    path: std::path::PathBuf,
-    receiver: std::sync::mpsc::Receiver<()>,
-) -> thread::JoinHandle<bool> {
-    thread::spawn(move || {
-        // Opening pairs with the reader independently of the executor's heartbeat.
-        let mut output = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+struct FifoWriter {
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<thread::JoinHandle<bool>>,
+}
+
+#[cfg(unix)]
+impl FifoWriter {
+    fn join(mut self) -> bool {
+        self.worker.take().unwrap().join().unwrap()
+    }
+
+    fn cancel_and_join(self) -> bool {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.join()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for FifoWriter {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn fifo_writer(path: std::path::PathBuf, receiver: std::sync::mpsc::Receiver<()>) -> FifoWriter {
+    use std::os::unix::fs::OpenOptionsExt;
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = cancelled.clone();
+    let worker = thread::spawn(move || {
+        // Pair with the reader independently of the heartbeat, but allow cancellation.
+        let mut output = loop {
+            if cancel.load(Ordering::SeqCst) {
+                return false;
+            }
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+            {
+                Ok(output) => break output,
+                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("FIFO writer open: {error}"),
+            }
+        };
         // A missed heartbeat still releases the reader, including a late open.
         let heartbeat = receiver.recv_timeout(Duration::from_millis(500)).is_ok();
         output.write_all(BYTES).unwrap();
         heartbeat
-    })
+    });
+    FifoWriter {
+        cancelled,
+        worker: Some(worker),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_writer_cancels_and_joins_without_a_reader() {
+    if run_in_subprocess(
+        "knowledge_files::asynchronous::fifo_writer_cancels_and_joins_without_a_reader",
+        "LOOM_FIFO_CANCEL_CHILD",
+    ) {
+        return;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    for disconnected in [false, true] {
+        let dir = subprocess::fifo_dir();
+        let path = dir.path().join("unread.pdf");
+        let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: cpath belongs to this fixture and is live through mkfifo.
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let writer = fifo_writer(path, receiver);
+        if disconnected {
+            drop(sender);
+        }
+        assert!(!writer.cancel_and_join());
+    }
 }
 
 #[cfg(unix)]
@@ -1338,7 +1410,7 @@ fn fifo_cleanup_releases_a_late_reader_without_a_heartbeat() {
         }
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!(std::fs::read(path).unwrap(), BYTES);
-        assert!(!writer.join().unwrap());
+        assert!(!writer.join());
     }
 }
 
@@ -1382,7 +1454,7 @@ fn reading_a_file_does_not_block_the_async_executor() {
             drop(sender);
             drop(release);
             println!("FIFO reader absent");
-            writer.join().unwrap();
+            writer.join();
             panic!("FIFO writer completed without a reader");
         }
         let options = if subprocess::fault() == "early-error" {
@@ -1406,8 +1478,10 @@ fn reading_a_file_does_not_block_the_async_executor() {
             assert!(matches!(underlying(&failure.error), Error::Input(_)));
             no_request(&server).await;
             println!("FIFO preparation rejected");
+            assert!(!writer.cancel_and_join());
+            return;
         }
-        let heartbeat = writer.join().unwrap();
+        let heartbeat = writer.join();
         result.unwrap();
         assert!(heartbeat, "file read blocked the runtime's heartbeat");
         assert_upload_request(&server.request().await, "ns", "pipe.pdf", "");

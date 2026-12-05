@@ -144,10 +144,10 @@ def run_cases(binary: Path, root: Path) -> None:
     ]:
         compare("normal or missing", path)
     (root / "alias").symlink_to("target", target_is_directory=True)
-    (root / "nested-link").symlink_to("target/nested", target_is_directory=True)
+    (root / "nested-link").symlink_to(Path("target") / "nested", target_is_directory=True)
     (root / "absolute").symlink_to(root / "target", target_is_directory=True)
     (root / "dangling").symlink_to("missing", target_is_directory=True)
-    (root / "file-link").symlink_to("target/notes.md")
+    (root / "file-link").symlink_to(Path("target") / "notes.md")
     for path in [
         "alias/notes.md",
         "nested-link/../notes.md",

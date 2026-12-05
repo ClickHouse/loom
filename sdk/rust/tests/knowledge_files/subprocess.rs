@@ -165,9 +165,15 @@ fn fifo_failures_terminate_workers_and_remove_paths() {
             let started = Instant::now();
             let (output, timed_out) = run(test, marker, fault, Duration::from_secs(2));
             assert!(started.elapsed() < Duration::from_secs(5), "{test}: {fault}");
-            assert!(!output.status.success(), "{test}: {fault}");
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
+            if fault == "early-error" && marker == "LOOM_FIFO_EXECUTOR_CHILD" {
+                assert!(!timed_out, "{test}: early-error required deadline termination\n{stdout}\n{stderr}");
+                assert!(output.status.success(), "{test}: {stdout}\n{stderr}");
+                assert!(stdout.contains("FIFO preparation rejected"), "{stdout}\n{stderr}");
+                continue;
+            }
+            assert!(!output.status.success(), "{test}: {fault}");
             match fault {
                 "absent-reader" => {
                     assert!(timed_out, "{test}: {stdout}\n{stderr}");
@@ -177,6 +183,9 @@ fn fifo_failures_terminate_workers_and_remove_paths() {
                     assert!(stdout.contains("FIFO preparation rejected"), "{stdout}\n{stderr}");
                 }
                 "setup-failure" => {
+                    if marker == "LOOM_FIFO_EXECUTOR_CHILD" {
+                        assert!(!timed_out, "{test}: {stdout}\n{stderr}");
+                    }
                     assert!(stderr.contains("FIFO setup assertion"), "{stdout}\n{stderr}");
                 }
                 _ => unreachable!(),
