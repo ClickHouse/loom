@@ -1746,13 +1746,14 @@ async def live_revisions(
 ) -> list[dict[str, Any]]:
     """The live heads of the rows named by `memory_ids` or by full identity
     (agent, user_id, session_id, memory_key), with the identifiers a citation needs
-    (memory_id, version, content hash) and no content, inside the caller's read `scope`.
-    The hash is the one memory.get serves (`_served_hashes`), for a row whose value is at
-    most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's hash can be
-    guessed, and these reports are unaudited reads, so it is left out as memory.list
-    leaves it out. Under Postgres a row is cited only while it is its key's live head at
-    the version read, in the same redaction state, so a delete, a rewrite or a redaction
-    ClickHouse has not published is not cited."""
+    (memory_id, version, status, content hash) and no content, inside the caller's read
+    `scope`. The hash is the one memory.get serves (`_served_hashes`), for a row whose
+    value is at most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's
+    hash can be guessed, and these reports are unaudited reads, so it is left out as
+    memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
+    'size', or '' for a row that is hashed. Under Postgres a row is cited only while it
+    is its key's live head at the version read, in the same redaction state, so a delete,
+    a rewrite or a redaction ClickHouse has not published is not cited."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
@@ -1777,7 +1778,7 @@ async def live_revisions(
         f"""
         SELECT memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
-               agent, user_id, session_id, memory_type, source_class, updated_at
+               agent, user_id, session_id, memory_type, source_class, updated_at, status
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND ({" OR ".join(named)})
@@ -1790,19 +1791,23 @@ async def live_revisions(
     if heads is not None:
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
-    hashable = (
-        []
-        if hash_max_bytes <= 0
-        else [
-            r for r in rows if r["sensitivity"] != "high" and int(r["value_len"]) <= hash_max_bytes
-        ]
-    )
+    for r in rows:
+        r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
+    hashable = [r for r in rows if not r["hash_withheld"]]
     hashes = await _served_hashes(org, namespace, hashable, hash_max_bytes, ch, heads)
     for r in rows:
         r["memory_id"] = r.pop("id")
         del r["sensitivity"], r["value_len"], r["redacted"]
         r["content_sha256"] = hashes.get(_revision_key(r), "")
     return rows
+
+
+def _hash_withheld(r: dict[str, Any], hash_max_bytes: int) -> str:
+    """Why `live_revisions` reads no hash for the row: 'high' for a high-sensitivity
+    row, 'size' for a value over the bound (every value when the bound is 0), else ''."""
+    if r["sensitivity"] == "high":
+        return "high"
+    return "size" if hash_max_bytes <= 0 or int(r["value_len"]) > hash_max_bytes else ""
 
 
 def _row_key(r: dict[str, Any]) -> RowKey:
