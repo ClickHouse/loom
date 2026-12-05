@@ -352,9 +352,9 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
             role = None if invite is None else _role(invite.role)
             if invite is None or role is None:
                 raise NotFoundError(_GONE)
-            if (invite.state, invite.accepted_by) == ("accepted", subject):
-                # The accepter again, after a reply that was lost: the role they hold now,
-                # writing nothing.
+            if invite.accepted_by == subject:
+                # The accepter again, after a reply that was lost (and maybe a cancel since):
+                # the role they hold now, writing nothing.
                 if (now := await _grant_now(invite, subject)) is None:
                     raise NotFoundError(_GONE)
                 return GrantsAcceptInviteOutput(namespace=input.namespace, role=now.role)

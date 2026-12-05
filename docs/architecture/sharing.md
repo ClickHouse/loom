@@ -249,8 +249,8 @@ are never taken under it. One link never admits two people: after a failed grant
 opens again only when no grant at or above its role stands, so a failure after the grant
 row landed (a lost reply, a step after the write) leaves it used. A higher role the caller
 holds already stands. Its accepter opening the link again, as after a reply that was lost,
-is answered the role they hold now and writes nothing; once that grant is gone, the link
-is answered as used. So is a retry that lands while the first accept's grant is still
+is answered the role they hold now and writes nothing, even after an admin cancelled the
+used link; once that grant is gone, the link is answered as used. So is a retry that lands while the first accept's grant is still
 being written, as the grant runs in that request right after the spend: the server has no
 request deadline to tell a grant still running from one that is gone.
 

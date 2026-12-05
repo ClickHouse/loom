@@ -151,15 +151,21 @@ class EndUserIssuer:
 
 def _one_mailbox(raw: str) -> str:
     """`raw` when an email's From header and its SMTP envelope both read it as the same
-    one address with a domain: an unquoted `,` or `;` in a display name makes two."""
+    one address with a domain: an unquoted `,` or `;` in a display name makes two. The
+    address in ASCII, which a relay without SMTPUTF8 takes."""
     if raw:
         header = EmailMessage()
         header["From"] = raw  # refuses a line break
         boxes = [a.addr_spec for a in header["From"].addresses]
-        if len(boxes) != 1 or "@" not in boxes[0] or [a for _, a in getaddresses([raw])] != boxes:
+        if (
+            len(boxes) != 1
+            or "@" not in boxes[0]
+            or not boxes[0].isascii()
+            or [a for _, a in getaddresses([raw])] != boxes
+        ):
             raise ValueError(
-                "name one address, as `Loom <loom@example.com>`; quote a display name that "
-                "holds `,` or `;`"
+                "name one ASCII address, as `Loom <loom@example.com>` (an international "
+                "domain in its xn-- form); quote a display name that holds `,` or `;`"
             )
     return raw
 
@@ -485,7 +491,8 @@ class AuthSettings(BaseModel):
     # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
     smtp_url: Annotated[str, Field(pattern=r"^(?:smtps?://.+)?$")] = ""
     # The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at
-    # load unless it names one address (quote a display name that holds `,` or `;`). Empty
+    # load unless it names one ASCII address (an international domain in its xn-- form;
+    # quote a display name that holds `,` or `;`). Empty
     # sends none, as does an empty smtp_url or public_base_url (the link needs it).
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
     # Seconds an invitation email's whole send may take; past it the email is reported

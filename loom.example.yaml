@@ -889,9 +889,9 @@ settings:
   # self_signup_org: "dev"
 
   # The From address of an invitation email, e.g. `Loom <loom@example.com>`, refused at
-  # load unless it names one address (quote a display name that holds `,` or `;`). Empty
-  # sends none, as does an empty smtp_url or public_base_url (the link needs it).
-  # [restart]
+  # load unless it names one ASCII address (an international domain in its xn-- form;
+  # quote a display name that holds `,` or `;`). Empty sends none, as does an empty
+  # smtp_url or public_base_url (the link needs it). [restart]
   # mail_from: ""
 
   # Seconds an invitation email's whole send may take; past it the email is reported not

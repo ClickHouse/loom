@@ -481,6 +481,20 @@ async def test_its_accepter_opening_a_used_link_again_is_answered_their_role(
 
 
 @pytest.mark.asyncio
+async def test_its_accepter_is_answered_their_role_after_a_cancel_of_the_used_link(
+    world: World,
+) -> None:
+    out = await invite("robin@example.com")
+    signed_in("robin")
+    await accept(secret_of(out.link_path))
+    scope = GrantsCancelInviteInput(org="o", namespace="ns", invite_id=out.invite_id)
+    assert (await mod.handle_grants_cancel_invite(scope)).cancelled is False
+    writes = len(world.writes)
+    assert (await accept(secret_of(out.link_path))).role == "writer"
+    assert len(world.writes) == writes
+
+
+@pytest.mark.asyncio
 async def test_a_higher_role_held_already_stands(world: World) -> None:
     secret = secret_of((await invite("robin@example.com", "viewer")).link_path)
     world.grant_error = GrantWouldDowngradeError(current_role="admin", requested_role="viewer")
@@ -1004,9 +1018,16 @@ def test_a_from_value_that_names_no_single_address_is_refused_at_load() -> None:
 
     from server.settings import Settings
 
-    for sender in ("", "loom@example.com", "Loom <loom@example.com>", '"Acme, Inc." <l@x.example>'):
+    for sender in (
+        "",
+        "loom@example.com",
+        "Loom <loom@example.com>",
+        '"Acme, Inc." <l@x.example>',
+        "Lööm <l@x.example>",
+    ):
         assert Settings(_env_file=None, mail_from=sender).mail_from == sender  # type: ignore[call-arg]
-    # Each of the last four reads as two mailboxes, or as another one, when it is sent.
+    # Each of the next four reads as two mailboxes, or as another one, when it is sent; a
+    # relay without SMTPUTF8 refuses the last.
     for sender in (
         "Loom",
         "Loom <loom>",
@@ -1016,6 +1037,7 @@ def test_a_from_value_that_names_no_single_address_is_refused_at_load() -> None:
         "Acme; Inc <loom@example.com>",
         "a@b <loom@example.com>",
         "a,b@example.com",
+        "Loom <loom@bücher.example>",
     ):
         with pytest.raises(ValidationError, match="mail_from"):
             Settings(_env_file=None, mail_from=sender)  # type: ignore[call-arg]
