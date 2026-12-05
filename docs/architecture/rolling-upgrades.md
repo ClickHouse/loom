@@ -1408,6 +1408,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `source_worker/tests/test_enrollment_http.py` check N's side, and the mixed-version gate
     does not check this rule.
 
+91. **Results of a regression suite's cases** (`loom.knowledge_suite_results`, migration
+    `133_knowledge_suite_results.sql`): N-1 serves neither
+    `knowledge.suites.submit_results` nor `knowledge.suites.results`, and the
+    `knowledge_suites.delete` step of a namespace erasure it runs deletes the suites and
+    leaves the result sets. So `knowledge.suites.submit_results` answers 503 `OVERLOADED`
+    with `retry_after_s: 30` while any live replica of any deployment on the store is
+    below schema version 133, or no heartbeat has been read (`machines.fleet_at`): no
+    result set is written until every replica can erase one. `knowledge.suites.results`
+    is not held. A rollback after result sets exist leaves the rows in place, unserved,
+    and a namespace erasure N-1 runs then leaves them too; run that erasure again once N
+    serves ([regression suites](regression-suites.md#rolling-upgrades), the
+    [rollback note](../operations/upgrades.md#rollback)). The three outcomes (`pass`,
+    `fail`, `unavailable`) ship together: a later outcome is a value N-1 would refuse to
+    read back, so it takes two releases under rule 3. `tests/unit/test_suite_results.py`
+    checks the gate; the mixed-version gate does not.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

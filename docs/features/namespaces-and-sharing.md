@@ -287,7 +287,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                        | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory) | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, then proposals), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                       |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)   | The live memories that wait for a person's decision, by kind (conflicts, proposals, then stale verifications), each kind's most served key first, with the kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                  |
 | `namespace.summary`                                                              | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
 | `namespace.validate`                                                             | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
 | `namespace.audit`                                                                | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
@@ -370,14 +370,27 @@ Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 ### The worklist
 
 `namespace.worklist` (viewer) lists the live memories of one namespace that wait for a
-person's decision, in sections called kinds: `conflict` (rows marked `conflicted`) and
-`proposal` (rows written with `proposed`). These are the two counts of the Review queue
+person's decision, in sections called kinds: `conflict` (rows marked `conflicted`),
+`proposal` (rows written with `proposed`) and `stale_verification` (active or conflicted
+rows someone verified, whose content changed after the verification or whose stored
+content hash cannot confirm it). The first two are the two counts of the Review queue
 badge. A kind carries its whole count (`total`), `truncated` when it holds more rows than
 `limit` lists (10 per kind by default, at most 100), why its rows wait (`reason`), and
 the operation and role that settle one (`settle_op`, `settle_role`). An item names one
 row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
-`updated_at`, and never carries its value. A key with several live copies lists each
-copy.
+`updated_at`, and never carries its value. Under every kind it also carries who verified
+the row and when (`verified_by`, `verified_at`): empty and null when nobody did. A key
+with several live copies lists each copy.
+
+An admin settles a conflict or a proposal. A writer settles a stale verification with
+[`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
+again stands behind the content as it is, `revoke=true` withdraws the verification, and
+either way the row leaves the kind. One row stays listed after it is verified again: a
+row whose stored content hash is unset while the verified hash still matches its value
+answers `changed=false` to the actor who verified it; a revoke, or another actor's
+verification, settles it. A conflicted row with a stale verification is one item under
+each of the two kinds. A proposal is never listed as a stale verification, and neither
+is a row whose verification was revoked.
 
 Inside a kind the order is `served_count`, most first, then the oldest write.
 `served_count` is the number of retrieval reads that returned any live copy of the row's
