@@ -21,14 +21,9 @@ def _row(**over: Any) -> dict[str, Any]:
         "memory_id": "m1",
         "memory_key": "k1",
         "memory_type": "semantic",
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "s1",
         "pinned": 0,
         "verified_at": None,
         "status": "active",
-        "confidence": 0.8,
-        "expires_at": None,
         "locked": 0,
     }
     row.update(over)
@@ -316,7 +311,7 @@ def test_expire_reemits_each_revised_keys_embeddings_with_the_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the mirror does not run: the embeddings rows keep no expiry, so
-    search serves the run's rows after the sweep demoted them."""
+    search serves the run's rows past it, until the sweep's pass."""
     store = _Store([_head(1), _head(2)])
     counts = _retain(monkeypatch, store, "expire")
     expiry = T0 + timedelta(days=7)
