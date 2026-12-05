@@ -4934,7 +4934,7 @@ export interface KnowledgeSourceRemoveInput {
   name: string;
   /** Type the source name to confirm. */
   confirm: string;
-  /** Retire a namespace source's documents (default keep); implied for mirrored sources. */
+  /** Retire a namespace source's documents (default keep); implied for a mirrored source and for one assigned to a worker subject. */
   delete_documents?: boolean;
 }
 
@@ -7409,6 +7409,8 @@ export interface MemoryProposalDecision {
   decided: boolean;
   status?: string;
   reason?: string;
+  code?: string;
+  memory_id?: string;
 }
 
 export interface MemoryProposalDecideOutput {

@@ -435,6 +435,7 @@ faults went on in `faults_on_after_pass`.
 
 The driver exits 1 only for a harness error, which `harness_errors` names; the figures
 never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
+The committed runs are in [results](./results.md#source-worker-copies).
 
 ### Everything else
 

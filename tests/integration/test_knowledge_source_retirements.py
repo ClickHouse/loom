@@ -82,14 +82,14 @@ async def test_queue_roundtrip_cursor_tenant_isolation_and_erasure() -> None:
     first = queue.Retirement(
         unique_org("retire-a"), "team", "decks", source_id, "gdrive", new_mirror_name()
     )
-    other = dataclasses.replace(first, org=unique_org("retire-b"), mirror=new_mirror_name())
+    other = dataclasses.replace(first, org=unique_org("retire-b"), home=new_mirror_name())
     try:
         await ch.connect()
         for item in (first, other):
             await queue.write(item, pending=True)
         await sources.write_state(
             first.org,
-            first.mirror,
+            first.home,
             first.source_id,
             state_value="",
             detail={"error": "Private turn error", "changed": 47},
@@ -108,20 +108,20 @@ async def test_queue_roundtrip_cursor_tenant_isolation_and_erasure() -> None:
         raw = await ch.query_one(
             "SELECT org, namespace, state_key, state_value, detail FROM loom.code_index_state FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}",
-            {"org": first.org, "ns": first.mirror, "key": first.key},
+            {"org": first.org, "ns": first.home, "key": first.key},
         )
         assert raw is not None and raw["state_value"] == "pending"
         assert queue.from_row(dict(raw)) == first
         assert (raw["org"], raw["namespace"], raw["state_key"]) == (
             first.org,
-            first.mirror,
+            first.home,
             first.key,
         )
         await queue.write(first, pending=False)
         assert not await queue.pending(first) and await queue.pending(other)
-        state = await sources.read_states(first.org, first.mirror, [first.source_id])
+        state = await sources.read_states(first.org, first.home, [first.source_id])
         assert state[first.source_id]["detail"] == '{"changed": 47, "error": "Private turn error"}'
-        await _step_purge_code_index_by_ns(other.org, other.mirror)
+        await _step_purge_code_index_by_ns(other.org, other.home)
         assert not await queue.pending(other)
     finally:
         await ch.disconnect()

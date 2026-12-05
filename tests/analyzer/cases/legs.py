@@ -504,6 +504,15 @@ async def _live_revisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.memory.store.reads import pending_heads_by_keys, whole_rows
+
+    # memory.proposal_decide: every pending head of its keys, then the picked rows whole
+    await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
+    head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
+    await whole_rows(ORG, NS, [head], ch=ch)
+
+
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
 
@@ -756,6 +765,7 @@ def cases() -> list[Case]:
             {"named": ("id", "identity", "both")},
             rows=_CITED_ROWS,
         ),
+        Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("deep_evidence", DE, _deep_evidence, {}),
         Case(
             "code_links.stale_of_served",

@@ -20,6 +20,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -63,9 +64,14 @@ from server.tasks.api.models_run import (
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reported, reliance
 from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    PASS_ENVIRONMENT,
+    PASS_GOAL,
+    PASS_VERSION_BASE,
     SESSION_RUN,
     is_pass_run_id,
     is_session_run_id,
+    pass_run_id,
     session_run_of,
 )
 from server.tasks.store import runs as runs_store
@@ -1331,6 +1337,77 @@ async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[s
     outside the ledger that names runs. It authorizes nothing: the caller decides which
     namespaces its reader may see."""
     return await runs_store.existing_run_ids(get_client(), org, sorted(pairs))
+
+
+# ---------------------------------------------------------------- curator passes
+
+
+async def pass_rows(
+    org: str, namespaces: Sequence[str], lower: int, limit: int
+) -> list[RunLedgerRow]:
+    """The curator pass rows of `namespaces` that started at `lower` (epoch seconds) or
+    later, newest first (`runs_store.pass_rows`), for a reader outside the run ledger."""
+    return await runs_store.pass_rows(get_client(), org, namespaces, lower, limit)
+
+
+def pass_metadata(row: RunLedgerRow) -> dict[str, Any]:
+    """What the pass row `row` says of its pass, as `open_pass` or `close_pass` stored
+    it; empty for a metadata that is no JSON object."""
+    return _parse_metadata(row.get("metadata"))
+
+
+async def open_pass(
+    org: str, namespace: str, started_s: int, metadata: dict[str, Any]
+) -> RunLedgerRow:
+    """Write the active row of the curator pass that started in (org, namespace) at
+    `started_s`, epoch seconds, and return it. The row is the server's own: filed under
+    no user and no session, named by its start, at a version no request path writes."""
+    row: RunLedgerRow = {
+        "org": org,
+        "namespace": namespace,
+        "agent": PASS_AGENT,
+        "user_id": SENTINEL,
+        "session_id": SENTINEL,
+        "run_id": pass_run_id(started_s),
+        "goal": PASS_GOAL,
+        "user_request": "",
+        "expected_outcome": "",
+        "environment": PASS_ENVIRONMENT,
+        "model": "",
+        "consumer": "",
+        "status": "active",
+        "started_at": UNIX_EPOCH + timedelta(seconds=started_s),
+        "completed_at": None,
+        "duration_ms": 0,
+        "final_response": "",
+        "confidence": 0.0,
+        "memories_used": [],
+        "memories_written": [],
+        "metadata": _dumps(metadata),
+        "version": PASS_VERSION_BASE + time.time_ns(),
+    }
+    await runs_store.insert_runs(get_client(), [row])
+    return row
+
+
+async def close_pass(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any]) -> None:
+    """Write the closing version of the pass row `row`, as `open_pass` returned it or
+    `pass_rows` read it: `failed` or `completed`, with `metadata` in place of the row's
+    and the time since its start."""
+    now = _now()
+    closed = RunLedgerRow(**row)
+    closed.update(
+        {
+            "status": "failed" if failed else "completed",
+            "completed_at": now,
+            "duration_ms": max(
+                0, int((now - to_naive_utc(row["started_at"])).total_seconds() * 1000)
+            ),
+            "metadata": _dumps(metadata),
+            "version": PASS_VERSION_BASE + time.time_ns(),
+        }
+    )
+    await runs_store.insert_runs(get_client(), [closed])
 
 
 async def run_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

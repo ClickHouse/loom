@@ -12,6 +12,7 @@ from __future__ import annotations
 import enum
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -23,6 +24,7 @@ from server.memory.domain.read_receipts import MEMORY
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Served
+from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id
 from server.tasks.store.rows import RunLedgerRow
 
 log = logging.getLogger(__name__)
@@ -247,6 +249,35 @@ RUN_TEXT_MATCH = (
 # Leaves out a curator pass's row, by the shape of its id (`is_pass_run_id`). The row is
 # the server's record of a pass: no agent's work, and owed no grade.
 NOT_A_PASS = "NOT match(run_id, '^cur-[0-9]{10}$')"
+
+
+async def pass_rows(
+    ch: Any, org: str, namespaces: Sequence[str], lower: int, limit: int
+) -> list[RunLedgerRow]:
+    """The curator pass rows of `namespaces` that started at `lower` (epoch seconds) or
+    later, newest first, at most `limit`: one range of the sort key a namespace. Every
+    read of a pass goes through this statement, so each applies the version floor: a
+    row a caller holds under a pass-shaped id is never read as a pass."""
+    rows: list[RunLedgerRow] = await ch.query_all(
+        f"""
+        SELECT {_RUN_SELECT}
+        FROM loom.agent_runs FINAL
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND run_id >= {{lower:String}} AND run_id < 'cur.'
+          AND version >= {{floor:UInt64}}
+        ORDER BY run_id DESC
+        LIMIT {{lim:UInt32}}
+        """,
+        params={
+            "org": org,
+            "nss": list(namespaces),
+            "lower": pass_run_id(max(lower, 0)),
+            "floor": PASS_VERSION_BASE,
+            "lim": limit,
+        },
+    )
+    return rows
+
 
 # run.list's orders. Each ends on started_at and run_id (unique in a namespace under
 # FINAL), so an OFFSET page boundary never repeats or skips a run.
