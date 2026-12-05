@@ -283,26 +283,85 @@ def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
-    """Each namespace's name and owner, each grant's subject and each end user under its
-    org's key: one the source revoked outright reaches the bundle, a lapsed revocation and
-    a subject the bundle does not bring do not."""
+    """Each namespace's name and owner, each grant's subject and each end user of the
+    rows, an end user's under its org, whether it wrote rows or only holds a grant: one the
+    source revoked outright reaches the bundle, a lapsed revocation and a subject the
+    bundle does not bring do not. Case folds beyond ASCII, as the server's check does."""
     from server.cli.instance_export import REVOKED, _revocation_keys
 
     rows = [
-        {"namespace": "Alice", "owner_email": "alice"},
-        {"namespace": "team", "owner_email": "Owner"},
+        {"org": "acme", "namespace": "Alice", "owner_email": "alice"},
+        {"org": "acme", "namespace": "team", "owner_email": "Owner"},
     ]
-    grants = [{"subject": "Bob"}, {"subject": "dave@x"}]
+    grants = [
+        {"org": "acme", "subject": "Bob"},
+        {"org": "acme", "subject": "Ölaf@x"},
+        {"org": "beta", "subject": "user:9"},  # an end user with a grant and no rows
+    ]
     keys = _revocation_keys(rows, grants, {("acme", "U42"), ("acme", "7")})
-    assert keys == ["acme/user:7", "acme/user:u42", "alice", "bob", "dave@x", "owner", "team"]
+    assert keys == [
+        "acme/user:7",
+        "acme/user:u42",
+        "alice",
+        "beta/user:9",
+        "bob",
+        "owner",
+        "team",
+        "ölaf@x",
+    ]
     setup = [
         ddl("revoked_tokens"),
         "INSERT INTO loom.revoked_tokens (jti, expires_at, reason) VALUES "
         "('Bob', now() + 3600, 'op'), ('acme/user:7', now() + 3600, 'op'), "
+        "('beta/user:9', now() + 3600, 'op'), ('ÖLAF@X', now() + 3600, 'op'), "
         "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op')",
     ]
     revoked = run(setup, REVOKED, {"lowered": keys})
-    assert sorted(r["subject"] for r in revoked) == ["acme/user:7", "bob"]
+    assert sorted(r["subject"] for r in revoked) == [
+        "acme/user:7",
+        "beta/user:9",
+        "bob",
+        "ölaf@x",
+    ]
+
+
+async def test_the_lists_a_statement_binds_fit_one_form_field_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list parameter travels as one HTTP form field, which ClickHouse caps: the
+    revocations, the held keys and the stored refusals are read in parts that each fit,
+    every value asked for once, and their answers joined."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_export as exp
+    from server.cli import instance_import as imp
+    from server.core.ch_params import fits
+
+    parts: list[list[str]] = []
+
+    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        parts.append(params.get("lowered") or params["ids"])
+        return [{"subject": parts[-1][0], "id": parts[-1][0]}]
+
+    async def stream_rows(ch: Any, sql: str, params: dict[str, Any], **_: Any) -> Any:
+        parts.append(params["keys"])
+        yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": params["keys"][0]}
+
+    monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    ch: Any = SimpleNamespace(query_all=query_all)
+    many = [f"subject-{i:06d}" for i in range(20_000)]
+    long_keys = [f"{i:03d}" + "k" * 3000 for i in range(100)]  # a key has no length cap
+    ids = [str(uuid.uuid4()) for _ in range(5000)]
+    for values, read in (
+        (many, lambda: exp.revoked_among(ch, many)),
+        (long_keys, lambda: imp._held_keys(ch, "o", "n", long_keys)),
+        (ids, lambda: imp._stored(ch, ids)),
+    ):
+        parts.clear()
+        got = await read()
+        assert len(parts) > 1 and all(fits(part) for part in parts)
+        assert [v for part in parts for v in part] == values
+        assert len(got) == len(parts)  # one answer per part, all kept
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -518,7 +577,7 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     links = {"acme": {"carol": ["carol.sso@x"]}}
     p = _plan(rows, subjects={"C@x", "carol.sso@x"}, revoked={"carol"}, links=links)
     assert {s.subject: (s.action, s.note) for s in p.subjects if "@" in s.subject} == {
-        e: ("drop", "a revoked account's email") for e in ("C@x", "carol.sso@x")
+        e: ("drop", "revoked on the source") for e in ("C@x", "carol.sso@x")
     }
     mapped = _plan(
         rows,
@@ -718,7 +777,7 @@ async def test_the_export_refuses_before_it_writes(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> None:
+def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() -> None:
     """A copy whose source is registered there, or retiring its copies, stays behind; one
     of a source removed with its copies kept, which no source writes again, moves, as do a
     recording's transcript and the copies no source of their own namespace marks."""
@@ -747,17 +806,10 @@ async def test_a_synced_copy_stays_behind_only_while_a_source_writes_it_again() 
         )
     ]
     setup = [ddl("knowledge_sources"), *sources, ddl("documents"), *docs]
-
-    class Local:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return run(setup, sql, params)
-
-    tags = await exp._source_tags(Local(), ["o"])
-    assert sorted(tags) == ["o/n/source:drive", "o/n/source:gone"]
     stays = run(
         setup,
         f"SELECT source_uri FROM loom.documents WHERE {exp._RESYNCED} ORDER BY source_uri",
-        {"sync": SYNC_WORKER_ACTOR, "sources": tags},
+        {"sync": SYNC_WORKER_ACTOR, "orgs": ["o"]},
     )
     assert [r["source_uri"] for r in stays] == ["retiring.md", "synced.md"]
 

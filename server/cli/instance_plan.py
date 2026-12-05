@@ -609,7 +609,7 @@ def _plan_subject(o: _Org, subject: str) -> None:
         if subject.lower() in o.revoked:
             # On the source single sign-on admits no one by an address a revoked account
             # names; that account lands with none, so on the target it would.
-            o.subject(SubjectDecision(o.org, subject, "drop", note="a revoked account's email"))
+            o.subject(SubjectDecision(o.org, subject, "drop", note="revoked on the source"))
             return
         # An email grant admits whoever proves the address at sign-in, on the target as on
         # the source; it is never tied to an account whose email the source did not verify.
@@ -758,17 +758,15 @@ def plan(
                 and s.action == "map"
                 and revoked_subject(o.revoked, org, s.subject)
             ):
-                other = (
-                    "claim"
-                    if s.subject in accounts
-                    else "keep"
-                    if s.subject.startswith(USER)
-                    else ""
-                )
+                if s.subject in accounts:
+                    fix = "claim or drop it"
+                elif s.subject.startswith(USER):
+                    fix = "keep or drop it"
+                else:
+                    fix = "drop it"
                 o.problem(
                     f"subjects.{org}/{s.subject}: the source revoked {s.subject!r}; mapping it "
-                    f"gives its content to {s.target!r}, whose access stays: "
-                    f"{f'{other} or drop' if other else 'drop'} it"
+                    f"gives its content to {s.target!r}, whose access stays: {fix}"
                 )
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.
     names = {f"{org}/{n}" for org, ns in selected.items() for n in ns}

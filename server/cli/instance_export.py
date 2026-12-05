@@ -14,33 +14,37 @@ the accounts table: it is written with owner-only permissions.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from server.cli.instance_bundle import BundleWriter
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
 # SCIM's revocation key prefix (`server.auth.revocation.SCIM_PREFIX`) as a SQL literal.
 _SCIM = "\\0scim:"
 # The subjects among {lowered} revoked outright, by an operator or by SCIM and under any
-# case (grants fold case).
+# case (grants fold case), read through `revoked_among`.
 REVOKED = (
-    f"SELECT lower(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
+    f"SELECT lowerUTF8(replaceOne(jti, '{_SCIM}', '')) AS subject, reason "
     "FROM loom.revoked_tokens FINAL "
-    f"WHERE lower(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
+    f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
 PG_PAGE = 5000  # Postgres heads per read, export and import alike
 # A knowledge source's copy that a source registered there writes again, or one removed
-# with its copies retires: it keeps only its own copies, those its `source:<name>` tag marks
-# (`source_sync.ours`), with `{sources}` from `_source_tags`. A recording source lists its
-# last weeks only and its transcripts are settled when written, so its copies move, as do
-# those of a source removed with its copies kept, which no source writes again.
+# with its copies retires: it keeps only its own copies, those its `source:<name>` tag
+# (`source_tag`) marks (`source_sync.ours`), of a source of {orgs} that is registered or
+# removed with its copies to retire. A recording source lists its last weeks only and its
+# transcripts are settled when written, so its copies move, as do those of a source removed
+# with its copies kept, which no source writes again.
 _RESYNCED = (
     "actor = {sync:String} AND JSONExtractString(metadata, 'source_kind') != 'recording' "
-    "AND arrayExists(t -> has({sources:Array(String)}, concat(org, '/', namespace, '/', t)), tags)"
+    "AND hasAny(arrayMap(t -> concat(org, '/', namespace, '/', t), tags), "
+    "(SELECT groupArray(concat(org, '/', namespace, '/source:', name)) "
+    "FROM loom.knowledge_sources FINAL WHERE org IN {orgs:Array(String)} "
+    "AND (active OR pending_delete)))"
 )
 _STREAM_SETTINGS = {
     "max_execution_time": 0,
@@ -179,14 +183,27 @@ def _write(w: BundleWriter, section: str, rows: Iterable[dict[str, Any]]) -> Non
             sink.write(r)
 
 
-async def _table(w: BundleWriter, ch: Any, section: str, sql: str, params: dict[str, Any]) -> None:
+async def _table(
+    w: BundleWriter,
+    ch: Any,
+    section: str,
+    sql: str,
+    params: dict[str, Any],
+    keep: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> None:
     with w.section(section) as sink:
         async for r in stream_rows(ch, sql, params):
-            sink.write(r)
+            if keep is None or keep(r):
+                sink.write(r)
 
 
-def _pairs(selected: dict[str, list[str]]) -> list[tuple[str, str]]:
-    return [(org, ns) for org, names in selected.items() for ns in names]
+async def revoked_among(ch: Any, lowered: Sequence[str]) -> list[dict[str, Any]]:
+    """`REVOKED` over `lowered`, in parts one form field carries (`ch_params.chunks`)."""
+    from server.core.ch_params import chunks
+
+    return [
+        r for part in chunks(lowered) for r in await ch.query_all(REVOKED, params={"lowered": part})
+    ]
 
 
 async def _identity_sections(
@@ -195,23 +212,42 @@ async def _identity_sections(
     orgs: list[str],
     selected: dict[str, list[str]],
 ) -> None:
-    p: dict[str, Any] = {"orgs": orgs, "pairs": _pairs(selected)}
+    p: dict[str, Any] = {"orgs": orgs}
     in_orgs = "org IN {orgs:Array(String)}"
-    in_ns = "(org, namespace) IN {pairs:Array(Tuple(String, String))}"
+    # The selected namespaces of the orgs, kept here: a list of them could pass what one
+    # parameter carries, and these tables hold an org's few rows per namespace.
+    pairs = {(org, ns) for org, names in selected.items() for ns in names}
+
+    def mine(r: Mapping[str, Any]) -> bool:
+        return (r["org"], r["namespace"]) in pairs
+
     await _table(
-        w, ch, "namespace_types", f"SELECT * FROM loom.namespace_types FINAL WHERE {in_ns}", p
+        w,
+        ch,
+        "namespace_types",
+        f"SELECT * FROM loom.namespace_types FINAL WHERE {in_orgs}",
+        p,
+        mine,
     )
     # A policy only restricts: carried as written, it never widens what a caller may do.
     await _table(
         w,
         ch,
         "namespace_policies",
-        f"SELECT * FROM loom.namespace_policies FINAL WHERE {in_ns} AND tombstoned_at IS NULL",
+        f"SELECT * FROM loom.namespace_policies FINAL WHERE {in_orgs} AND tombstoned_at IS NULL",
         p,
+        mine,
     )
-    await _table(w, ch, "namespace_guides", f"SELECT * FROM loom.namespace_guides WHERE {in_ns}", p)
     await _table(
-        w, ch, "sso_links", f"SELECT * FROM loom.sso_links FINAL WHERE {in_ns} AND linked = 1", p
+        w, ch, "namespace_guides", f"SELECT * FROM loom.namespace_guides WHERE {in_orgs}", p, mine
+    )
+    await _table(
+        w,
+        ch,
+        "sso_links",
+        f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
+        p,
+        mine,
     )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
@@ -246,12 +282,10 @@ async def _identity_sections(
         w,
         ch,
         "blacklist",
-        f"""
-        SELECT * FROM loom.blacklist FINAL
-        WHERE ({in_ns} OR (org IN {{orgs:Array(String)}} AND namespace = '*') OR org = '*')
-          AND tombstoned_at IS NULL
-        """,
+        f"SELECT * FROM loom.blacklist FINAL WHERE ({in_orgs} OR org = '*') "
+        "AND tombstoned_at IS NULL",
         p,
+        lambda r: r["org"] == "*" or r["namespace"] == "*" or mine(r),
     )
 
 
@@ -260,13 +294,20 @@ def _revocation_keys(
 ) -> list[str]:
     """The keys the source may have revoked a subject the bundle brings under, lower-cased
     as `REVOKED` compares them: each namespace's name (an account's) and owner, each grant's
-    subject, and each end user's `<org>/user:<id>` (`end_user_revocation_subject`)."""
+    subject and each end user of the rows, an end user's under its org
+    (`end_user_revocation_subject`), as no token's is revoked bare."""
     from server.core.principals import USER, end_user_revocation_subject
 
-    keys = {str(r["namespace"]) for r in rows} | {str(g["subject"]) for g in grants}
-    keys |= {str(r["owner_email"]) for r in rows if r.get("owner_email")}
-    keys |= {end_user_revocation_subject(org, f"{USER}{user}") for org, user in users}
-    return sorted({k.lower() for k in keys})
+    named = {(str(r["org"]), str(r["namespace"])) for r in rows}
+    named |= {(str(r["org"]), str(r["owner_email"])) for r in rows if r.get("owner_email")}
+    named |= {(str(g["org"]), str(g["subject"])) for g in grants}
+    named |= {(org, f"{USER}{user}") for org, user in users}
+    return sorted(
+        {
+            (end_user_revocation_subject(org, s) if s.lower().startswith(USER) else s).lower()
+            for org, s in named
+        }
+    )
 
 
 Counts = dict[str, dict[str, dict[str, int]]]  # org → namespace → section → rows
@@ -325,20 +366,8 @@ async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, An
         yield r
 
 
-async def _source_tags(ch: Any, orgs: list[str]) -> list[str]:
-    """`<org>/<namespace>/source:<name>` of each knowledge source of `orgs` that writes its
-    copies again or retires them: one registered, or one removed with its copies to retire
-    (`_RESYNCED`)."""
-    rows = await ch.query_all(
-        "SELECT org, namespace, name FROM loom.knowledge_sources FINAL "
-        "WHERE org IN {orgs:Array(String)} AND (active OR pending_delete)",
-        params={"orgs": orgs},
-    )
-    return [f"{r['org']}/{r['namespace']}/{source_tag(str(r['name']))}" for r in rows]
-
-
 async def _documents(
-    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts, sources: list[str]
+    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
 ) -> None:
     """Each namespace's live documents and the originals they serve. An original the
     source cannot read back fails the export: a bundle that silently drops it would leave
@@ -358,7 +387,7 @@ async def _documents(
                     "SELECT * FROM loom.documents FINAL WHERE org = {org:String} "
                     "AND namespace = {ns:String} AND superseded_at IS NULL AND user_id = '-' "
                     f"AND NOT ({_RESYNCED})",
-                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "sources": sources},
+                    {"org": org, "ns": ns, "sync": SYNC_WORKER_ACTOR, "orgs": [org]},
                 ):
                     if d.get("blob_path") and not d.get("blob_erased_at"):
                         originals.append((org, ns, str(d["blob_path"]), str(d["source_uri"])))
@@ -376,12 +405,12 @@ async def _documents(
 
 
 async def _left_behind(
-    ch: Any, orgs: list[str], only: dict[str, list[str]] | None, sources: list[str]
+    ch: Any, orgs: list[str], only: dict[str, list[str]] | None
 ) -> dict[str, Any]:
     """What the target rebuilds or its owners redo, named in the manifest for the plan: of
     the whole orgs, or with `--namespace` of the exported namespaces (org → names) only."""
     keys = [f"{o}/{n}" for o, names in (only or {}).items() for n in names]
-    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR, "sources": sources}
+    p = {"orgs": orgs, "keys": keys, "sync": SYNC_WORKER_ACTOR}
     scope = "org IN {orgs:Array(String)}" + (
         " AND concat(org, '/', namespace) IN {keys:Array(String)}" if only is not None else ""
     )
@@ -457,13 +486,11 @@ async def export(
     _write(w, "grants", grants)
     await _identity_sections(w, ch, orgs, selected)
     counts: Counts = {}
-    sources = await _source_tags(ch, orgs)
     users = await _memories(w, ch, content, counts)
-    await _documents(w, ch, content, counts, sources)
+    await _documents(w, ch, content, counts)
     # No grant of a subject the source revoked lands, and an account it revoked lands with
     # no password (`instance_import._grants`, `_land`).
-    keys = _revocation_keys(rows, grants, users)
-    await _table(w, ch, "revoked", REVOKED, {"lowered": keys})
+    _write(w, "revoked", await revoked_among(ch, _revocation_keys(rows, grants, users)))
     return w.finish(
         {
             "source": {
@@ -475,8 +502,6 @@ async def export(
             "namespaces": selected,
             "content": content,  # the namespaces whose content moves; the rest are rows only
             "counts": counts,
-            "left_behind": await _left_behind(
-                ch, orgs, None if namespaces is None else content, sources
-            ),
+            "left_behind": await _left_behind(ch, orgs, None if namespaces is None else content),
         }
     )

@@ -32,7 +32,7 @@ from itertools import batched
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError
-from server.cli.instance_export import PG_PAGE, REVOKED, stream_rows
+from server.cli.instance_export import PG_PAGE, revoked_among, stream_rows
 from server.cli.instance_plan import (
     MapFile,
     NsDecision,
@@ -59,7 +59,8 @@ LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
 DONE = "instance.import.done"
 _BATCH = 500  # not a setting: rows per write call; each writer bounds its statements
-# Bundle keys per held-key read, well inside a request's size. Ceiling: a read filters on
+# Bundle keys per held-key read (each read binds them in parts one form field carries,
+# `_held_keys`). Ceiling: a read filters on
 # org and namespace, the head of loom.memory's sort key, and on the memory_key ngram
 # index, which cannot rule out a granule for a key under three characters: a chunk
 # holding one reads the whole namespace, so those keys share the first chunks. A
@@ -113,9 +114,7 @@ async def load_target(
         params=p,
     )
     lowered = sorted({str(r["name"]).lower() for r in landings})
-    gone = frozenset(
-        str(r["subject"]) for r in await ch.query_all(REVOKED, params={"lowered": lowered})
-    )
+    gone = frozenset(str(r["subject"]) for r in await revoked_among(ch, lowered))
     out: dict[str, TargetOrg] = {}
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
@@ -223,11 +222,7 @@ async def _claim_problems(
     # One the source revoked lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
     lowered = sorted({d.target.lower() for d in claims if d.source.lower() not in revoked})
-    gone = (
-        {str(r["subject"]) for r in await ch.query_all(REVOKED, params={"lowered": lowered})}
-        if lowered
-        else set()
-    )
+    gone = {str(r["subject"]) for r in await revoked_among(ch, lowered)}
     for d in claims:
         if d.source.lower() not in revoked and d.target.lower() in gone:
             why = "is revoked on the target, in every org: no token for it would sign in"
@@ -391,14 +386,15 @@ def _pattern_id(b: Mapping[str, Any], d: NsDecision) -> str:
 
 async def _stored(ch: Any, ids: list[str]) -> set[str]:
     """Those of `ids` the target's blacklist holds, removed ones included."""
-    if not ids:
-        return set()
-    rows = await ch.query_all(
+    from server.core.ch_params import chunks
+
+    sql = (
         "SELECT DISTINCT toString(pattern_id) AS id FROM loom.blacklist "
-        "WHERE pattern_id IN {ids:Array(UUID)}",
-        params={"ids": ids},
+        "WHERE pattern_id IN {ids:Array(UUID)}"
     )
-    return {str(r["id"]) for r in rows}
+    return {
+        str(r["id"]) for part in chunks(ids) for r in await ch.query_all(sql, params={"ids": part})
+    }
 
 
 def refusals(patterns: Iterable[Mapping[str, Any]], d: NsDecision) -> list[Any]:
@@ -449,7 +445,6 @@ class _Run:
     """One apply: the plan, the bundle and what was written, for the receipt."""
 
     def __init__(self, ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> None:
-        from server.core.datetimes import naive_utc_now_seconds
         from server.memory.app.provenance import writer_actor
 
         self.ch = ch
@@ -1008,6 +1003,7 @@ async def _held_keys(
     and answer last: one committed since its last publication to ClickHouse is there
     only."""
     from server.core import pg
+    from server.core.ch_params import chunks
     from server.memory.store import pg_memory
 
     sql = (
@@ -1016,10 +1012,11 @@ async def _held_keys(
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND memory_key IN {keys:Array(String)} GROUP BY agent, user_id, session_id, memory_key"
     )
-    params = {"org": org, "ns": namespace, "keys": keys}
-    held = {
-        key_in_namespace(r): is_namespace_definition(r) async for r in stream_rows(ch, sql, params)
-    }
+    held: dict[KeyInNamespace, bool] = {}
+    for part in chunks(keys):  # a key has no length cap
+        params = {"org": org, "ns": namespace, "keys": part}
+        async for r in stream_rows(ch, sql, params):
+            held[key_in_namespace(r)] = is_namespace_definition(r)
     if pg.enabled():
         after = None
         while True:

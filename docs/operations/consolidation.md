@@ -173,14 +173,14 @@ subjects: # "<org>/<subject>": rule
   its grants stay behind, the grants to its emails too: nobody signs in to it, so the
   plan checks none of its emails. When the source revoked it after an earlier bundle
   landed it as an account that signs in, the plan refuses, whatever the map now does
-  with it, until the target revokes that account (`loom revoke-token --subject
-<handle>`), which also ends the tokens and sessions it has had there since. The plan
-  reads earlier landings only in the target org each source org lands in now. The
-  revocation reaches the handle in every org of the target deployment; where another org
-  has an account under it, deleting the landed account (`namespace.delete`) ends this
-  refusal instead, but ends only its sign-in: a token it already holds keeps its grants
-  until it expires. For a landing an earlier run did not finish, the plan then proposes
-  another handle.
+  with it, until the target revokes that account
+  (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
+  has had there since. The plan reads earlier landings only in the target org each
+  source org lands in now. The revocation reaches the handle in every org of the target
+  deployment; where another org has an account under it, deleting the landed account
+  (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a token it
+  already holds keeps its grants until it expires. For a landing an earlier run did not
+  finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users; a merged one's end users, and its grant subjects when it
   carries its grants; none of a skipped one's. A grant to an email admits whoever proves
