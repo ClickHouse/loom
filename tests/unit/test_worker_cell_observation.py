@@ -229,3 +229,55 @@ async def test_worker_cleanup_preserves_first_failure_and_attempts_both_closings
         for task in value.tasks + value.producers:
             task.cancel()
         await asyncio.gather(*value.tasks, *value.producers, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_worker_child_opens_the_source_worker_directory_around_its_work(
+    worker_boot, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    from server.knowledge.app import mcp_worker_runtime
+
+    value = worker_boot
+    routes = SimpleNamespace()
+
+    @asynccontextmanager
+    async def opened(loaded):
+        assert loaded == ("route",)
+        value.events.append("routes opened")
+        try:
+            yield routes
+        finally:
+            value.events.append("routes closed")
+
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/routes.json")
+    monkeypatch.setattr(mcp_worker_runtime.pg, "enabled", lambda: True)
+    monkeypatch.setattr(mcp_worker_runtime, "load_worker_routes", lambda path: ("route",))
+    monkeypatch.setattr(mcp_worker_runtime, "open_worker_routes", opened)
+    monkeypatch.setattr(mcp_worker_runtime, "live_directory", lambda r: ("directory", r))
+    seen = []
+    start = worker_main.get_supervisor().start_all
+
+    class Supervisor:
+        def start_all(self):
+            seen.append(mcp_worker_runtime.current_directory())
+            start()
+
+        async def stop_all(self, **_kwargs):
+            value.events.append("supervisor stopped")
+
+    monkeypatch.setattr(worker_main, "get_supervisor", Supervisor)
+    try:
+        async with asyncio.timeout(1.0):
+            await worker_main._serve(-1, -1)
+        # The sync's turns see the directory; its channels close after the work stops.
+        assert seen == [("directory", routes)]
+        assert value.events.index("routes opened") < value.events.index("supervisor")
+        assert value.events.index("supervisor stopped") < value.events.index("routes closed")
+        assert mcp_worker_runtime.current_directory() is None
+    finally:
+        for task in value.tasks + value.producers:
+            task.cancel()
+        await asyncio.gather(*value.tasks, *value.producers, return_exceptions=True)

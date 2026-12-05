@@ -4076,10 +4076,37 @@ pub(crate) fn default_worker_enroll_output_connection_id() -> Option<String> {
 pub(crate) fn default_worker_enroll_output_connection_generation() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+pub(crate) fn default_worker_preview_output_reader_policy() -> Option<ReaderPolicy> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_preview_output_stores_copy() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_preview_output_disclosure() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_preview_output_selected() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_preview_output_fingerprint() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_preview_output_evidence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_preview_output_expires_at() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 pub(crate) fn default_worker_profiles_output_profiles() -> Vec<WorkerProfileChoice> {
     serde_json::from_str("[]").expect("schema default")
 }
 pub(crate) fn default_worker_profiles_output_next_page() -> Option<WorkerProfileCursor> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_register_output_source_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+pub(crate) fn default_worker_register_output_name() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 pub(crate) fn default_knowledge_synthesize_output_citations() -> Vec<String> {
@@ -5515,6 +5542,9 @@ pub(crate) fn default_memory_proposal_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 pub(crate) fn default_memory_proposal_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+pub(crate) fn default_memory_proposal_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 pub(crate) fn default_memory_proposal_memory_type() -> String {

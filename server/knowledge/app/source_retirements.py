@@ -15,7 +15,6 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     home,
-    is_worker_source,
     mirror_uri_suffix,
     turn_lease_name,
 )
@@ -88,12 +87,8 @@ async def _run_once() -> None:
 
 
 def _blocks_retirement(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
-    # A queue entry can precede inactivation or outlive its native registration.
-    return (
-        current is not None
-        and current.source_id == item.source_id
-        and (current.active or is_worker_source(current))
-    )
+    # A queue entry can precede inactivation or outlive its registration.
+    return current is not None and current.source_id == item.source_id and current.active
 
 
 async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:

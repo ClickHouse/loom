@@ -780,6 +780,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.source.worker_preview",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.source.worker_register",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("connection.list", true, true, &["org"], &[]),
     ("connection.disconnect", true, false, &["org"], &[]),
     (
@@ -28565,6 +28579,173 @@ impl WorkerEnrollInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum WorkerPreviewOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "name_taken")]
+    NameTaken,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "timeout")]
+    Timeout,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReaderPolicy {
+    #[serde(rename = "owner_only")]
+    OwnerOnly,
+    #[serde(rename = "current_team_access")]
+    CurrentTeamAccess,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerPreviewOutput {
+    pub status: WorkerPreviewOutputStatus,
+    #[serde(default = "default_worker_preview_output_reader_policy")]
+    pub reader_policy: Option<ReaderPolicy>,
+    #[serde(default = "default_worker_preview_output_stores_copy")]
+    pub stores_copy: Option<bool>,
+    #[serde(default = "default_worker_preview_output_disclosure")]
+    pub disclosure: Option<String>,
+    #[serde(default = "default_worker_preview_output_selected")]
+    pub selected: Option<Integer>,
+    #[serde(default = "default_worker_preview_output_fingerprint")]
+    pub fingerprint: Option<String>,
+    #[serde(default = "default_worker_preview_output_evidence")]
+    pub evidence: Option<String>,
+    #[serde(default = "default_worker_preview_output_expires_at")]
+    pub expires_at: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerPreviewInputMode {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "selected_refresh")]
+    SelectedRefresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ResourceIdentityType {
+    #[serde(rename = "resource")]
+    Resource,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ResourceIdentity {
+    #[serde(rename = "type")]
+    pub r#type: ResourceIdentityType,
+    pub id: String,
+}
+impl ResourceIdentity {
+    pub fn new(r#type: ResourceIdentityType, id: impl Into<String>) -> Self {
+        Self {
+            r#type,
+            id: id.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerPreviewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+    pub mode: WorkerPreviewInputMode,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub interval_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub team_access: Option<bool>,
+    pub selection: Vec<ResourceIdentity>,
+}
+impl WorkerPreviewInput {
+    pub fn new(
+        name: impl Into<String>,
+        worker_id: impl Into<String>,
+        profile_digest: impl Into<String>,
+        connection_id: impl Into<String>,
+        mode: WorkerPreviewInputMode,
+        selection: Vec<ResourceIdentity>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            worker_id: worker_id.into(),
+            profile_digest: profile_digest.into(),
+            connection_id: connection_id.into(),
+            mode,
+            interval_seconds: None,
+            team_access: None,
+            selection,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn interval_seconds(mut self, interval_seconds: impl Into<Integer>) -> Self {
+        self.interval_seconds = Some(Some(interval_seconds.into()));
+        self
+    }
+    pub fn interval_seconds_null(mut self) -> Self {
+        self.interval_seconds = Some(None);
+        self
+    }
+    pub fn team_access(mut self, team_access: bool) -> Self {
+        self.team_access = Some(team_access);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerPreviewOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_preview", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum WorkerProfilesOutputStatus {
     #[serde(rename = "ok")]
     Ok,
@@ -28700,6 +28881,141 @@ impl WorkerProfilesInput {
     ) -> Result<crate::CallResult<WorkerProfilesOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker_profiles", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerRegisterOutputStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "name_taken")]
+    NameTaken,
+    #[serde(rename = "stale")]
+    Stale,
+    #[serde(rename = "overloaded")]
+    Overloaded,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerRegisterOutput {
+    pub status: WorkerRegisterOutputStatus,
+    #[serde(default = "default_worker_register_output_source_id")]
+    pub source_id: Option<String>,
+    #[serde(default = "default_worker_register_output_name")]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerRegisterInputMode {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "selected_refresh")]
+    SelectedRefresh,
+}
+
+/// Required fields for the request constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkerRegisterInputRequired {
+    pub name: String,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+    pub mode: WorkerRegisterInputMode,
+    pub selection: Vec<ResourceIdentity>,
+    pub fingerprint: String,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WorkerRegisterInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub worker_id: String,
+    pub profile_digest: String,
+    pub connection_id: String,
+    pub mode: WorkerRegisterInputMode,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub interval_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub team_access: Option<bool>,
+    pub selection: Vec<ResourceIdentity>,
+    pub fingerprint: String,
+    pub evidence: String,
+}
+impl WorkerRegisterInput {
+    pub fn new(required: WorkerRegisterInputRequired) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: required.name,
+            worker_id: required.worker_id,
+            profile_digest: required.profile_digest,
+            connection_id: required.connection_id,
+            mode: required.mode,
+            interval_seconds: None,
+            team_access: None,
+            selection: required.selection,
+            fingerprint: required.fingerprint,
+            evidence: required.evidence,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn interval_seconds(mut self, interval_seconds: impl Into<Integer>) -> Self {
+        self.interval_seconds = Some(Some(interval_seconds.into()));
+        self
+    }
+    pub fn interval_seconds_null(mut self) -> Self {
+        self.interval_seconds = Some(None);
+        self
+    }
+    pub fn team_access(mut self, team_access: bool) -> Self {
+        self.team_access = Some(team_access);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<WorkerRegisterOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker_register", &self, options)
             .await
     }
 }
@@ -39317,6 +39633,8 @@ pub struct MemoryProposal {
     pub content_sha256: String,
     #[serde(default = "default_memory_proposal_agent")]
     pub agent: String,
+    #[serde(default = "default_memory_proposal_actor")]
+    pub actor: String,
     #[serde(default = "default_memory_proposal_memory_type")]
     pub memory_type: String,
     #[serde(default = "default_memory_proposal_value_preview")]
@@ -39417,6 +39735,12 @@ pub struct MemoryProposalsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub memory_keys: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub only: Option<MemoryProposalsInputOnly>,
     #[serde(
         default,
@@ -39443,6 +39767,7 @@ impl MemoryProposalsInput {
             namespace: None,
             prefix: None,
             tags: None,
+            memory_keys: None,
             only: None,
             limit: None,
             count_only: None,
@@ -39462,6 +39787,10 @@ impl MemoryProposalsInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn memory_keys(mut self, memory_keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.memory_keys = Some(memory_keys.into_iter().map(Into::into).collect());
         self
     }
     pub fn only(mut self, only: MemoryProposalsInputOnly) -> Self {

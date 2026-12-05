@@ -3,14 +3,14 @@ each source's sync state (a `loom.code_index_state` row under
 `knowledge_source:<name>`).
 
 Both tables are ReplacingMergeTree(version): every write is a full version row and every
-read uses FINAL. A registry row changes only on add, update, rotate, remove and the
-retirement when its namespace goes (`code.repo.remove`, `namespace.delete`,
-`collection.delete`, the erasure step `knowledge_sources.retire`), all under the
-namespace's lease, and on `loom secrets reseal`. The reseal also takes the lease, reads
-the row again under it, leaves one that was erased since its scan, and writes the rest
-at version + 1; a crawl approval is resealed in place across its raw versions, under the
-namespace's lease. The sync state is a separate row, so a sync never rewrites the row
-that holds the credential.
+read uses FINAL. A registry row changes only on add, a worker source's registration,
+update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
+`namespace.delete`, `collection.delete`, the erasure step `knowledge_sources.retire`),
+all under the namespace's lease, and on `loom secrets reseal`. The reseal also takes the
+lease, reads the row again under it, leaves one that was erased since its scan, and
+writes the rest at version + 1; a crawl approval is resealed in place across its raw
+versions, under the namespace's lease. The sync state is a separate row, so a sync never
+rewrites the row that holds the credential.
 
 A source a build without items can read (`id_list_config` is not None) is written as
 that build writes it, `kind`, `config_json` and the credential in `credential_enc`,
@@ -31,6 +31,7 @@ from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import has_live_chunks_sql
+from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -39,6 +40,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -390,10 +392,12 @@ async def active_count(
     owner_subject: str = "",
     ch: _CHClient | None = None,
 ) -> int:
+    """The namespace's active sources of one quota class: with `connected`, the sources on a
+    person's own account, connected and worker sources alike; otherwise the rest."""
     row = await (ch or _default_client()).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        "AND (credential_mode = 'connected') = {connected:Bool} "
+        "AND (credential_mode IN ('connected', 'worker')) = {connected:Bool} "
         "AND ({owner:String} = '' OR owner_subject = {owner:String})",
         params={"org": org, "ns": namespace, "connected": connected, "owner": owner_subject},
     )
@@ -445,6 +449,34 @@ async def worker_owner_namespaces(
     return [str(row["namespace"]) for row in rows]
 
 
+async def worker_owner_sources(
+    org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Each distinct registration, by name and id, among the namespace's raw worker rows
+    `worker_owner_rows(before)` matches: what retirement needs to find its copies."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT name, toString(source_id) AS source_id "
+            f"FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)} "
+            "ORDER BY name, source_id",
+            params={"org": org, "ns": namespace, "owner": subject, "before": before},
+        )
+    return [
+        KnowledgeSource(
+            org=org,
+            namespace=namespace,
+            name=str(row["name"]),
+            kind="mcp",
+            source_id=str(row["source_id"]),
+            access=MIRRORED_ACCESS,
+            credential_mode="worker",
+            owner_subject=subject,
+            active=False,
+        )
+        for row in rows
+    ]
+
+
 async def erase_worker_owner(
     org: str, namespace: str, subject: str, *, before: int | None, ch: _CHClient | None = None
 ) -> None:
@@ -458,21 +490,26 @@ async def erase_worker_owner(
     )
 
 
+def _history_columns(src: KnowledgeSource, history: WorkerSourceHistory) -> dict[str, str]:
+    """A worker row's raw columns, its history unchanged except a crawl row's selected
+    addresses, which retirement clears as it does a native crawl's."""
+    return {
+        "kind": history.legacy_kind,
+        "source_kind": history.source_kind,
+        "config_json": history.config_json,
+        "items_json": history.items_json,
+        "options_json": "{}" if src.credential_mode == "crawl" else history.options_json,
+    }
+
+
 def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
-    """The columns whose bytes another build may own. A worker row is written only
-    inactive, with its history unchanged except a crawl row's selected addresses, which
-    retirement clears as it does a native crawl's."""
+    """The columns whose bytes another build may own. A worker row is written here only
+    inactive; `insert_worker_registration` writes the one active worker row."""
     if is_worker_source(src):
         history = src.worker_history
         if src.active or history is None:
             raise ValueError("only inactive worker source history may be written")
-        return {
-            "kind": history.legacy_kind,
-            "source_kind": history.source_kind,
-            "config_json": history.config_json,
-            "items_json": history.items_json,
-            "options_json": "{}" if src.credential_mode == "crawl" else history.options_json,
-        }
+        return _history_columns(src, history)
     # A live crawl source's options are written strictly; retirement and restore write a
     # retired one with none.
     retired_without = not src.active and not src.crawl_options
@@ -495,7 +532,22 @@ async def insert_source(src: KnowledgeSource, *, ch: _CHClient | None = None) ->
     version is left to the column's DEFAULT, the ClickHouse servers' clocks, not the
     writing replica's: the lease-serialized writes stay ordered while those clocks
     differ by less than the lease's handoff between writes."""
-    raw = _raw_columns(src)
+    await _insert(src, _raw_columns(src), ch=ch)
+
+
+async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
+    """Write a new worker source registration: the only active worker row any path
+    writes, and only one that decodes as a current registration. Every other write of a
+    worker row goes through `insert_source`, which writes it inactive."""
+    history = src.worker_history
+    if not src.active or history is None:
+        raise ValueError("only an active worker source registration may be written here")
+    # Raises WorkerSourceRefused, a ValueError, for anything but a current registration.
+    decode_worker_source(src)
+    await _insert(src, _history_columns(src, history), ch=ch)
+
+
+async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
     now = naive_utc_now_seconds()
     row = {
         "org": src.org,
@@ -591,6 +643,31 @@ async def source_documents(
         params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR},
     )
     return [dict(r) for r in rows]
+
+
+async def copies_at(
+    org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Which of `uris` hold a live document the sync wrote under `tag`: every one asked
+    for, however many the namespace holds."""
+    if not uris:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {str(r["source_uri"]) for r in rows}
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -727,12 +804,14 @@ __all__ = [
     "TABLE",
     "active_count",
     "all_active_sources",
+    "copies_at",
     "count_documents",
     "directory_row",
     "every_copy",
     "get_source",
     "inactive_namespaces",
     "insert_source",
+    "insert_worker_registration",
     "latest_source",
     "list_sources",
     "pending_delete_sources",
