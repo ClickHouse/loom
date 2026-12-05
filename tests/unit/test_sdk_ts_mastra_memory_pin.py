@@ -14,6 +14,10 @@ def test_every_install_command_names_the_tested_mastra_memory() -> None:
     package = json.loads((ROOT / "sdk/typescript/package.json").read_text())
     tested = package["devDependencies"]["@mastra/memory"]
     for page in PAGES:
-        named = re.findall(r"@mastra/memory@([0-9][^\s`]*)", (ROOT / page).read_text())
+        text = (ROOT / page).read_text()
+        # An import specifier is quoted; any other mention tells the reader what to install.
+        unpinned = re.findall(r"(?<![\"'])@mastra/memory(?!@)", text)
+        assert not unpinned, f"{page} names @mastra/memory without a version"
+        named = re.findall(r"@mastra/memory@([0-9][^\s`]*)", text)
         assert named, f"{page} names no @mastra/memory version"
         assert set(named) == {tested}, f"{page} names {sorted(set(named))}; CI tests {tested}"
