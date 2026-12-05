@@ -16,8 +16,12 @@ writes a zero-byte output so the converter treats it as an empty index.
 
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Documents
-are told apart by the raw path bytes; the path is decoded only to ask which
-project owns it. A document python-protobuf would refuse (a string field
+are told apart by the raw path bytes, and ownership compares those bytes:
+the member's own name arrives as argv text, which Python decodes with
+`surrogateescape`, and a document's raw bytes decode to the same spelling
+under `surrogateescape`, so a member whose directory is not UTF-8 owns its
+documents and two directories that differ by one undecodable byte stay two
+owners. A document python-protobuf would refuse (a string field
 that is not UTF-8) reaches the converter, which decides what to do with it. A
 record, fixed-width value, varint, tag or group that the protobuf parser would
 refuse is corrupt: the merge stops and names the part, as the whole-index parse
@@ -111,7 +115,13 @@ def merge_indexes(
     """Write the merged index; return the paths whose document it holds, as text."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
-    owners = known_projects if known_projects is not None else (projects or [])
+    # The plan names a member as argv text, where a directory whose name is not UTF-8
+    # arrives surrogate-escaped; a document's raw bytes decoded with `surrogateescape`
+    # are the same spelling. Ownership compares the two in that key, so two members that
+    # differ by one undecodable byte stay two owners — `owner_key` folds both to one
+    # U+FFFD text, and a member selected alone would then keep, or lose, the other's
+    # documents with its own. The returned set is the store's key, `replace`-decoded.
+    owners = list(known_projects if known_projects is not None else (projects or []))
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
     external_symbols: list[Any] = []
@@ -128,9 +138,10 @@ def merge_indexes(
                 elif field == _DOCUMENT:
                     # Key on the raw bytes: two names that differ only by a
                     # malformed byte and a literal U+FFFD decode alike but are
-                    # two documents. Ownership reads the decoded text.
+                    # two documents. Ownership reads the same raw bytes, in the
+                    # spelling a member's argv name holds (`surrogateescape`).
                     raw = _document_path_bytes(payload)
-                    rel = raw.decode("utf-8", "replace")
+                    rel = raw.decode("utf-8", "surrogateescape")
                     if project is None or _keeps(project, rel, owners):
                         documents[raw] = payload
                 elif field == _EXTERNAL_SYMBOL:

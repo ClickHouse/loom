@@ -319,11 +319,14 @@ async def _envelope_line(
         remaining = [p for p in paths if p and p not in covered]
         if remaining:
             covered |= await repo.scip_covered_paths(org, ns, remaining)
+        # a file marked stale may hold a caller no edge shows
+        marked = await repo.scip_stale_sample(org, ns, limit=1)
         env = envelope(
             unresolved=unresolved,
             ambiguous=ambiguous,
             seed_paths=paths,
             scip_paths=covered,
+            scip_stale=bool(marked),
         )
     except Exception:  # noqa: BLE001 — a pack line degrades to absence
         return ""

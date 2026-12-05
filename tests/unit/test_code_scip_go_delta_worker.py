@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index import scip_delta as sd
 from server.code.app.index.output_mask import Unmasked
 from server.code.workers import scip_go_delta as w
 from tests.unit.code_fixtures import repo_config
@@ -155,7 +156,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
     applied: list[str] = []
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         applied.append(delta.paths[0])
         from server.code.app.index.scip_delta import ScipApplyStats
 
@@ -264,7 +265,7 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
         )
         return Unmasked(b"done lib\n")
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -299,16 +300,20 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
     assert state["scip_commit_go"] == "b" * 40
 
 
-def test_harness_env_carries_the_entrys_generated_rule_and_the_modules(monkeypatch, tmp_path):
+def test_harness_env_carries_the_entrys_generated_rule_and_the_module_list(monkeypatch, tmp_path):
+    """The selected modules go in a NUL-separated file, not a newline-joined variable: a
+    module directory is a path, and one ending in a newline would be cut by the join."""
     monkeypatch.setenv("PATH", "/usr/local/go/bin:/host/go/bin:/usr/bin")
     monkeypatch.setattr(w.settings, "code_scip_go_bin_dir", str(tmp_path))
     monkeypatch.setattr(w.settings, "code_scip_go_private", "go.example.com")
-    env = w._harness_env(tmp_path, ["svc", "lib"], _Cfg())
-    assert env["MODULES"] == "svc\nlib" and env["EXCLUDE_GENERATED"] == "1"
+    env = w._harness_env(tmp_path, ["svc", "svc/e\n"], _Cfg())
+    assert "MODULES" not in env
+    assert Path(env["MODULES_FILE"]).read_bytes() == b"svc\0svc/e\n\0"
+    assert env["EXCLUDE_GENERATED"] == "1"
     assert env["GOPRIVATE"] == "go.example.com" and env["GOFLAGS"] == "-mod=mod"
     assert env["PATH"].startswith(str(tmp_path))
     assert "/usr/local/go/bin" in env["PATH"] and "/host/go/bin" in env["PATH"]
-    assert "MODULES" not in w._harness_env(tmp_path, [], _Cfg())
+    assert "MODULES_FILE" not in w._harness_env(tmp_path, [], _Cfg())
 
 
 def test_harness_env_carries_no_credential_into_module_downloads(monkeypatch, tmp_path):
@@ -778,7 +783,7 @@ async def test_a_refused_retry_holds_its_own_run_not_the_window(
             )
         return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -834,7 +839,7 @@ async def test_two_refused_retries_are_both_held_and_the_window_runs(
             )
         return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -906,7 +911,7 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
             log += _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
         return Unmasked(log.encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1072,7 +1077,7 @@ async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored
             log += line
         return Unmasked(log.encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1188,7 +1193,7 @@ async def test_the_refusals_cap_line_survives_a_module_failing_then_building_bes
                 )
         return Unmasked((log[0] if "lib" in modules else "done svc\n").encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1376,3 +1381,94 @@ async def test_a_stored_retry_map_names_the_root_module_as_a_dot(
     with p1, p2:
         await w.run_pass()
     assert calls == [("a" * 40, "b" * 40, ["."])]
+
+
+# ---------------------------------------------------------------- the fetch gate
+# `scip_unavailable:go` names the modules a pass could not fetch; the retirement holds
+# those modules' files and no others, and rebases the list each pass.
+
+GATE_KEY = "scip_unavailable:go"
+
+
+def _gate(state: dict[str, str]) -> list[str]:
+    return json.loads(state.get(GATE_KEY, "[]"))
+
+
+def _unreachable(module: str) -> str:
+    """The harness line for a module whose dependency this host cannot fetch."""
+    return f"{_PRIVATE.replace('svc', module)}\n"
+
+
+def _gate_host(monkeypatch, tmp_path: Path, state: dict[str, str], logs: dict[str, str]):
+    """A pass over `lib`, `mod_a`, `mod_b` that returns `logs[m]` for each module it runs,
+    writing no delta. The host is set up once; every pass reads the same state."""
+    _host(monkeypatch, tmp_path)
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        ran = modules or ["lib", "mod_a", "mod_b"]
+        return Unmasked("".join(logs[m] for m in ran).encode())
+
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "mod_a", "mod_b"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    return _stateful_repo(state)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_cannot_fetch_two_modules_writes_both_and_the_next_rebases_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """`lib` builds; `mod_a` and `mod_b` cannot be fetched. The gate names the two
+    unfetched dirs and not the built one. The next pass attempts `mod_a` only, and fetches
+    it: the gate is rebased as `previous - attempted`, so only `mod_b` is left."""
+    state = {"git_head": "b" * 40, "scip_commit_go": ""}
+    logs = {"lib": "done lib\n", "mod_a": _unreachable("mod_a"), "mod_b": _unreachable("mod_b")}
+    repo = _gate_host(monkeypatch, tmp_path, state, logs)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    assert _gate(state) == ["mod_a", "mod_b"]  # the unfetched dirs, not the built one
+
+    logs["mod_a"] = "done mod_a\n"  # the next window touches mod_a only, and it fetches
+    state["git_head"] = "c" * 40
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["mod_a/x.go"]))
+    with p1, p2:
+        await w.run_pass()
+    assert _gate(state) == ["mod_b"]  # `previous - attempted`, not `previous + unfetched`
+
+
+@pytest.mark.asyncio
+async def test_a_module_fetched_again_loses_its_gate(monkeypatch, tmp_path: Path) -> None:
+    """A module the last pass could not fetch, fetched in this one, leaves the gate: the
+    pass attempted it, so nothing is left for the gate to hold."""
+    state = {
+        "git_head": "b" * 40,
+        "scip_commit_go": "a" * 40,
+        GATE_KEY: json.dumps(["mod_a"]),
+    }
+    logs = {"lib": "done lib\n", "mod_a": "done mod_a\n", "mod_b": "done mod_b\n"}
+    repo = _gate_host(monkeypatch, tmp_path, state, logs)
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["mod_a/x.go"]))
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    assert _gate(state) == []
+
+
+@pytest.mark.asyncio
+async def test_the_gate_a_pass_writes_is_the_one_retirement_gates(monkeypatch, tmp_path: Path):
+    """What the pass writes is read by `retire_published_marks`: the unfetched module's
+    files are held, and a file outside every dir the gate names retires."""
+    state = {"git_head": "b" * 40, "scip_commit_go": ""}
+    logs = {"lib": "done lib\n", "mod_a": _unreachable("mod_a"), "mod_b": "done mod_b\n"}
+    repo = _gate_host(monkeypatch, tmp_path, state, logs)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+
+    gated = await sd._unbuilt_modules(repo, "org", "code-go", "go", "scip_commit_go")
+    assert gated == {"mod_a"}
+    assert sd._under_module("mod_a/x.go", gated)  # gated: no apply covered it
+    assert not sd._under_module("lib/y.go", gated)  # retires on its record
+    assert not sd._under_module("mod_b/z.go", gated)  # built, so it retires too
