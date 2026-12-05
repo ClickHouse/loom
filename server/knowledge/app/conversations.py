@@ -207,6 +207,67 @@ async def _store_turn_embedding(
     return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
 
 
+async def _replay_import_turn(
+    conversation_repo: Any,
+    input: ConversationAppendInput,
+    msg_id: str,
+    msg_ts: datetime,
+) -> ConversationAppendOutput:
+    """Finish any missing embedding when an imported turn already landed (e.g.
+    cancelled between message insert and embedding write), using stored content
+    and preserving deletion and sensitivity checks."""
+    with traced("ch.query.conversation_message_state"):
+        stored = await conversation_repo.message_state(
+            input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
+        )
+    if stored is None:
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+    if stored.tombstoned:
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, stored=False, reason="deleted")
+    if stored.role not in ("user", "assistant") or await asyncio.to_thread(
+        reads_high, stored.content
+    ):
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, reason="duplicate")
+    with traced("ch.query.conversation_embedding_state"):
+        emb = await conversation_repo.embedding_state(
+            input.org,
+            input.namespace,
+            input.agent,
+            input.thread_id,
+            msg_id,
+            user_id=input.user_id,
+            embedding_model=get_embedder().model_name,
+        )
+    if emb.current > 0:
+        return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, reason="duplicate")
+
+    embedded = await _embed_turn(
+        stored.content,
+        org=input.org,
+        namespace=input.namespace,
+        thread_id=input.thread_id,
+        msg_id=msg_id,
+    )
+    replay_row = conversation_repo.MessageInsert(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        thread_id=input.thread_id,
+        msg_id=msg_id,
+        role=stored.role,
+        content=stored.content,
+        user_id=input.user_id,
+        run_id=stored.run_id,
+        ts=max(stored.ts, emb.version_ts or stored.ts),
+    )
+    out = await _store_turn_embedding(
+        conversation_repo, replay_row, input, msg_id, stored.ts, embedded
+    )
+    if not out.stored:
+        return out
+    return ConversationAppendOutput(msg_id=msg_id, ts=stored.ts, reason="duplicate")
+
+
 async def _append_turn(
     input: ConversationAppendInput,
     *,
@@ -243,6 +304,9 @@ async def _append_turn(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
 
+    skip_embed = input.role not in ("user", "assistant") or await asyncio.to_thread(
+        reads_high, input.content
+    )
     meta = dict(input.metadata)
     if source_class:
         meta["source_class"] = source_class
@@ -274,11 +338,12 @@ async def _append_turn(
                 already = await conversation_repo.message_exists(
                     input.org, input.namespace, input.agent, input.thread_id, msg_id
                 )
-            if already:
-                return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
-            await _insert_message_row(
-                conversation_repo, msg_row, input, msg_id, once_per_identity=True
-            )
+            if not already:
+                await _insert_message_row(
+                    conversation_repo, msg_row, input, msg_id, once_per_identity=True
+                )
+        if already:
+            return await _replay_import_turn(conversation_repo, input, msg_id, msg_ts)
     else:
         with traced("ch.query.conversation_message_exists"):
             already = await conversation_repo.message_exists(
@@ -287,9 +352,7 @@ async def _append_turn(
         if already:
             return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
 
-    if input.role not in ("user", "assistant") or await asyncio.to_thread(
-        reads_high, input.content
-    ):
+    if skip_embed:
         if not once_per_identity:
             await _insert_message_row(
                 conversation_repo, msg_row, input, msg_id, once_per_identity=False

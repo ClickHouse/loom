@@ -825,3 +825,146 @@ def test_transcript_export_max_content_chars_setting_bounds_redact_head(
 
     monkeypatch.setattr(settings, "transcript_export_max_content_chars", 42)
     assert len(redact_head("x" * 100)) == 42
+
+
+@pytest.mark.asyncio
+async def test_conversation_import_replay_finishes_missing_embedding_after_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
+
+    stored_msgs: dict[str, dict[str, Any]] = {}
+    stored_embs: dict[str, h.EmbeddedTurn] = {}
+    cancel_next_embed = True
+
+    @asynccontextmanager
+    async def fake_lock(*a: Any, **k: Any) -> Any:
+        yield
+
+    async def enabled(*a: Any, **k: Any) -> bool:
+        return True
+
+    async def fake_exists(
+        org: str, ns: str, agent: str, tid: str, msg_id: str, *, live_only: bool = False, **k: Any
+    ) -> bool:
+        rec = stored_msgs.get(msg_id)
+        if rec is None:
+            return False
+        return not (live_only and rec["tombstoned"])
+
+    async def fake_append(msg: Any, *, once_per_identity: bool = False, **k: Any) -> None:
+        stored_msgs[msg.msg_id] = {
+            "role": msg.role,
+            "content": msg.content,
+            "run_id": msg.run_id,
+            "ts": msg.ts,
+            "tombstoned": False,
+        }
+
+    async def fake_state(
+        org: str, ns: str, agent: str, tid: str, msg_id: str, *, user_id: str, **k: Any
+    ) -> StoredMessage | None:
+        rec = stored_msgs.get(msg_id)
+        if rec is None:
+            return None
+        return StoredMessage(
+            role=rec["role"],
+            content=rec["content"],
+            run_id=rec["run_id"],
+            ts=rec["ts"],
+            owners=(user_id,),
+            tombstoned=rec["tombstoned"],
+            unsaved=0,
+        )
+
+    async def fake_emb_state(*a: Any, **k: Any) -> StoredEmbedding:
+        msg_id = a[4]
+        return StoredEmbedding(current=1 if msg_id in stored_embs else 0, unsaved=0, foreign=0)
+
+    async def fake_embed(
+        content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+    ) -> h.EmbeddedTurn:
+        if cancel_next_embed:
+            raise asyncio.CancelledError
+        return h.EmbeddedTurn(content[:50], [0.1, 0.2], 2, "fake-model", "")
+
+    async def fake_store_emb(msg: Any, embedded: h.EmbeddedTurn) -> None:
+        stored_embs[msg.msg_id] = embedded
+
+    async def no_owner(*a: Any, **k: Any) -> None:
+        return None
+
+    async def noop_tombstone(*a: Any, **k: Any) -> None:
+        return None
+
+    async def fake_retention(*a: Any, **k: Any) -> int:
+        return 30
+
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", fake_lock)
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "message_state", fake_state)
+    monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
+    monkeypatch.setattr(conversation_repo, "saved_message_owner", no_owner)
+    monkeypatch.setattr(conversation_repo, "tombstone_embedding_if_message_gone", noop_tombstone)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    monkeypatch.setattr(h, "_embed_turn", fake_embed)
+    monkeypatch.setattr(h, "_store_embedding", fake_store_emb)
+    monkeypatch.setattr(h, "get_embedder", lambda: SimpleNamespace(model_name="fake-model"))
+    monkeypatch.setattr(h, "reads_high", lambda text: "TOPSECRET" in text)
+
+    recent = datetime.now(UTC) - timedelta(days=2)
+    req = ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="ingest-cli",
+        thread_id="thr-cancel",
+        msg_id="m-cancel",
+        role="user",
+        content="stored historical prose",
+        ts=recent,
+        source_class="imported",
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await h.handle_conversation_import(req)
+    assert "m-cancel" in stored_msgs and "m-cancel" not in stored_embs
+
+    # Replay finishes the missing embedding using stored content even if replay sends other text.
+    cancel_next_embed = False
+    out = await h.handle_conversation_import(req.model_copy(update={"content": "benign replay"}))
+    assert out.stored is True and out.reason == "duplicate"
+    assert stored_embs["m-cancel"].excerpt == "stored historical prose"
+
+    # Sensitivity check on stored content blocks embedding on replay.
+    stored_msgs["m-sens"] = {
+        "role": "user",
+        "content": "contains TOPSECRET",
+        "run_id": "-",
+        "ts": recent.replace(tzinfo=None),
+        "tombstoned": False,
+    }
+    out_sens = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-sens", "content": "benign text"})
+    )
+    assert out_sens.stored is True and out_sens.reason == "duplicate"
+    assert "m-sens" not in stored_embs
+
+    # Deletion check prevents embedding tombstoned turns on replay.
+    stored_msgs["m-del"] = {
+        "role": "user",
+        "content": "normal deleted turn",
+        "run_id": "-",
+        "ts": recent.replace(tzinfo=None),
+        "tombstoned": True,
+    }
+    out_del = await h.handle_conversation_import(req.model_copy(update={"msg_id": "m-del"}))
+    assert out_del.stored is False and out_del.reason == "deleted"
+    assert "m-del" not in stored_embs
