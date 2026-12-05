@@ -126,6 +126,8 @@ _REGISTRY = [
     ("o1", "team", "broke", "namespace", "shared", "gdrive", 1, 1),
     ("o1", "team", "drive", "mirrored", "shared", "gdrive", 1, 1),  # a mirrored source
     ("o1", "team", "mine", "mirrored", "connected", "notion", 1, 1),  # a person's own
+    ("o1", "team", "linked", "namespace", "connected", "gdrive", 1, 1),  # a connected one
+    ("o1", _MIRROR, "drive-id", "namespace", "shared", "gdrive", 1, 1),  # in a mirror
     ("o1", "team", "gone", "namespace", "shared", "gdrive", 1, 1),
     ("o1", "team", "gone", "namespace", "shared", "gdrive", 0, 2),  # removed since
     ("o1", "team", "agent", "namespace", "shared", "mcp", 1, 1),  # a worker source
@@ -147,6 +149,7 @@ _STATES = [
     ("o1", "team", "knowledge_source:broke", "failed", "2026-03-01T00:00:00+00:00", 2),
     ("o1", "team", "knowledge_source:drive", "failed", "2026-03-09T00:00:00+00:00", 1),
     ("o1", "team", "knowledge_source:mine", "credential_invalid", "2026-03-09T00:00:00+00:00", 1),
+    ("o1", "team", "knowledge_source:linked", "failed", "2026-03-09T00:00:00+00:00", 1),
     ("o1", _MIRROR, "knowledge_source:drive-id", "failed", "2026-03-09T00:00:00+00:00", 1),
     ("o1", "team", "knowledge_source:gone", "failed", "2026-03-09T00:00:00+00:00", 1),
     ("o1", "team", "knowledge_source:agent", "failed", "2026-03-09T00:00:00+00:00", 1),
