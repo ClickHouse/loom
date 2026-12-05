@@ -773,7 +773,8 @@ def test_nonmodel_principal_command_enrolls_before_acceptance(monkeypatch):
     assert retirement.get_gate().closed and retirement.get_gate().active == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.usefixtures("_request_clock")
 async def test_stream_and_response_background_cleanup_remain_counted(monkeypatch):
     import asyncio
 
