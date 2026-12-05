@@ -191,13 +191,14 @@ async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     defaults filled in moves to the caller's home among the fan-out set. The
     set is memory-kind only, so a caller whose saved default is a code
     namespace lands on its first memory namespace. An explicit namespace is
-    never rewritten (the gate refuses it if it must)."""
+    never rewritten (the gate refuses it if it must). The fan-out is read for the
+    org as the gates read it, so a padded org is that org."""
     if arguments.get("namespace_scope") != "all_mine":
         return
     from server.auth.fanout import resolve_fanout
 
     try:
-        fanout = await resolve_fanout(str(arguments.get("org") or ""))
+        fanout = await resolve_fanout(present(arguments.get("org")) or "")
     except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
         log.warning("loom_search namespace resolution failed (non-fatal): %s", e)
         return
