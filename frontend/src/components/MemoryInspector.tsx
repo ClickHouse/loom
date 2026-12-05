@@ -54,10 +54,10 @@ import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../fl
 import { navigationHref, useStore } from "../lib/state";
 import { openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
-import { isPublicationPending } from "../lib/errors";
+import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
 import { DiffView } from "./DiffView";
-import { keepOpenOnToasts, toast, toastError } from "./Toast";
+import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
@@ -571,15 +571,28 @@ export function MemoryInspector({
     if (!detail || verifyReason) return;
     const live = detail.verification === "human" || detail.verification === "process";
     try {
-      const r = await verifyMemory(identity, memoryKey, {
+      // At the row's own identity: the hash is that row's, and the drawer's agent may
+      // name another row or none.
+      const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
         revoke: live,
-        userId: detail.user_id || undefined,
-        sessionId: detail.session_id || undefined,
+        ifMatchSha256: detail.content_sha256,
       });
+      if (!r.found) {
+        // The row went after the drawer read it: nothing was attested or revoked.
+        toast("This memory is no longer live", "info");
+        await reread();
+        return;
+      }
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       toast(live ? "Verification removed" : `Verified as ${r.verified_by}`, "ok");
       onChanged();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
+        // The row holds other content than the drawer shows: show what it holds.
+        toastWithId("This memory changed since it was opened. Check the current content, then try again.", "info", e);
+        await reread();
+        return;
+      }
       toastError("Verify failed", e);
     }
   };
