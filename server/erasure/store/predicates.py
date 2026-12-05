@@ -213,6 +213,10 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A stewardship row that names the user: as the steward (an account's subject, stored
+# lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
+# (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
+STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

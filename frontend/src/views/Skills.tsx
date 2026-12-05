@@ -2,7 +2,7 @@
 // a skill's own page, a check of a folder against the package rules, and the authoring of a
 // namespace's skill: a draft written or imported, and a delete. Every name, description,
 // count and state shown is the server's: the page keeps no record of its own.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -58,6 +58,7 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
 import { useRowNav } from "../lib/useRowNav";
+import { useUrlParam } from "../lib/useUrlParam";
 import { AnswerText, inline } from "./assistant/AnswerText";
 import { CodeBlock } from "./assistant/CodeBlock";
 import { CheckFolder } from "./skills/CheckFolder";
@@ -103,16 +104,9 @@ interface Editing {
 }
 
 export function Skills() {
-  // The skill whose page is open is the address's (`?skill=`), read on every render: a row
-  // opened here, Back and Forward, a reload and a copied link all show the same page.
-  const [, setMoves] = useState(0);
-  useStore((s) => s.navSeq); // a navigation renders the page again
-  useEffect(() => {
-    const onPop = () => setMoves((n) => n + 1);
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
-  const address = urlParam("skill");
+  // The skill whose page is open is the address's (`?skill=`): a row opened here, Back and
+  // Forward, a reload and a copied link all show the same page.
+  const address = useUrlParam("skill");
   return address === null ? <SkillList /> : <SkillPage key={address} address={address} />;
 }
 
