@@ -398,7 +398,8 @@ model's structured output: the call is re-sent without the format, the directive
 names the schema, and later requests send theirs. It strips code
 fences and marks the system block cacheable, for the provider's default five minutes;
 inside `cache_ttl` (the deferred-extraction worker's replays) the breakpoint asks for
-one hour, and a 400 that names the lifetime drops it for the model like any refused
+the lifetime the scope names, one hour unless `LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`
+is `5m`, and a 400 that names the lifetime drops it for the model like any refused
 field.
 The caller parses (`server/llm/json_text.py`).
 

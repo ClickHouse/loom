@@ -3125,7 +3125,7 @@
             "5m"
           ],
           "type": "string",
-          "description": "Cache lifetime an Anthropic model is asked for on a replay's system prompt: `1h` (a write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x)."
+          "description": "Cache lifetime a replay asks for its system prompt, on the `anthropic` provider only: `1h` (a write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x)."
         },
         "facts_traverse_hub_share": {
           "default": 0.01,

@@ -701,9 +701,10 @@ spent, under the request's namespace, agent, user and session, whether the repla
 finished, failed or was cut short. It counts toward the namespace's and the user's
 [daily spend caps](../observability/cost-and-usage.md#daily-spend-caps).
 
-On an Anthropic model, a replay's calls ask the provider to keep their cached system
-prompt for one hour instead of its default five minutes
-(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`). The provider reads a cached
+Through the `anthropic` provider, a replay's calls ask for their cached system prompt
+to be kept one hour instead of the default five minutes
+(`LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`, `1h` or `5m`); no other provider is sent a
+lifetime, a Claude model on `bedrock` included. The provider reads a cached
 system prompt only when all of it matches: the instructions, the namespace's categories,
 the request's `extraction_instructions` and the operator policy. With five minutes, a
 replay that starts more than five minutes after the last one with the same system prompt

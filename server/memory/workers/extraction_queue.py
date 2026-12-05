@@ -65,7 +65,7 @@ class ExtractionQueueConfig:
     # four-way concurrent ingest of the same sessions). Across namespaces
     # nothing links, so they run in parallel for throughput.
     namespace_concurrency: int = 4
-    # Cache lifetime an Anthropic model is asked for on a replay's system prompt.
+    # Cache lifetime the `anthropic` provider is asked for on a replay's system prompt.
     prompt_cache_ttl: Literal["5m", "1h"] = "1h"
 
 
