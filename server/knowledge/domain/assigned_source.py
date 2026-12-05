@@ -11,6 +11,7 @@ every reader of the namespace reads them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import unicodedata
 from typing import Annotated, Any, Literal
@@ -44,6 +45,19 @@ MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
 MAX_DOCUMENTS_CEILING = 200_000  # not a setting: the bound of a stored registration
 DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
+
+
+def assigned_prefix(source_id: str) -> str:
+    """The start of every address one assigned source's copies live at: one key range of
+    `loom.documents`, so what the source owns is found by its id, never by its name."""
+    return f"source-doc:{source_id}:"
+
+
+def assigned_uri(source_id: str, document_id: str) -> str:
+    """The `source_uri` of an assigned source's copy of the host's document
+    `document_id`: the id is hashed, so the address has one form whatever the host's
+    id holds."""
+    return assigned_prefix(source_id) + hashlib.sha256(document_id.encode("utf-8")).hexdigest()
 
 
 class AssignedSourceRefused(ValueError):
@@ -194,6 +208,8 @@ __all__ = [
     "AssignedItem",
     "AssignedSourceConfig",
     "AssignedSourceRefused",
+    "assigned_prefix",
+    "assigned_uri",
     "decode_assigned_source",
     "encode_assigned_source",
 ]
