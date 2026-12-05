@@ -1,10 +1,14 @@
 """A worker subject's turn on an assigned document source, against a real ClickHouse,
 its Keeper lease table and a running server: what a commit writes is what a reader of
-the namespace is shown, one source has one turn however many claims race for it, and a
-caller the source is not assigned to is answered as for a source that does not exist."""
+the namespace is shown, one source has one turn however many claims race for it, a
+caller the source is not assigned to is answered as for a source that does not exist,
+and a document the turn uploads is the namespace's until the upstream takes it away."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -65,6 +69,27 @@ def _assigned(
     )
     assert made.status_code == 200, made.text[:300]
     return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
+
+
+def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
+    """The turn a claim of the org's one source answers."""
+    answer = _post(base, worker, "knowledge.source.worker.claim", {"org": org, **POLL})
+    assert answer.status_code == 200, answer.text[:300]
+    assert answer.json()["status"] == "claimed", answer.text[:300]
+    return dict(answer.json())
+
+
+def _upload(document_id: str, text: str, **fields: Any) -> dict[str, Any]:
+    """The body of a put of `text` as the host's document `document_id`."""
+    return {
+        "document_id": document_id,
+        "revision": "r1",
+        "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+        "title": f"Page {document_id}",
+        "mime_type": "text/markdown",
+        "payload": text,
+        **fields,
+    }
 
 
 def _shown(base: str, token: str, org: str) -> dict[str, Any]:
@@ -154,7 +179,11 @@ def test_claim_commit_and_list_agree(
     ]
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     asked = _post(control_plane_url, writer, "knowledge.source.sync_now", at)
-    assert asked.status_code == 200 and asked.json() == {"name": "notes", "enabled": True}
+    assert asked.status_code == 200 and asked.json() == {
+        "name": "notes",
+        "enabled": True,
+        "starts_after": "",
+    }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(
         control_plane_url, worker, "knowledge.source.worker.claim", {"org": org, **POLL}
@@ -305,3 +334,451 @@ async def test_a_claim_reads_only_the_callers_home(
     assert len(scoped) == 4, scoped
     for query in scoped:
         assert f"(org = '{org}') AND (namespace = '{HOME}')" in query, query
+
+
+def test_an_uploaded_document_is_found_by_search_and_read_by_get(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a document a turn uploads is not what a member of the namespace
+    searches and reads, is not written as the sync's imported document naming its
+    uploader, or when a worker op answers the document's text."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-upload"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    turn = _claimed(control_plane_url, worker, org)
+    mine = {**at, "name": "notes", "claim": turn["claim"]}
+    text = "# Lighthouse rota\n\nThe quillfeather lamp is trimmed at dusk by the second keeper."
+    link = "https://pages.example.com/page-1"
+    put = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-1", text, source_link=link)},
+    )
+    assert put.status_code == 200, put.text[:300]
+    uri = put.json()["source_uri"]
+    assert put.json()["status"] == "stored" and uri.startswith(
+        f"source-doc:{turn['source']['source_id']}:"
+    )
+
+    found = _post(
+        control_plane_url,
+        member,
+        "knowledge.search",
+        {**at, "query": "quillfeather lamp second keeper", "top_k": 5},
+    )
+    assert found.status_code == 200, found.text[:300]
+    assert uri in {hit["source_uri"] for hit in found.json()["results"]}
+    got = _post(control_plane_url, member, "knowledge.get", {**at, "source_uri": uri})
+    assert got.status_code == 200 and got.json()["found"], got.text[:300]
+    assert "quillfeather lamp" in got.text
+
+    # The row is the sync's, imported, and names the worker subject that uploaded it.
+    (row,) = ch_client.query(
+        "SELECT actor, source_class, tags, metadata FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    assert (row[0], row[1]) == ("worker:knowledge-source-sync", "imported")
+    assert set(row[2]) == {
+        "source-kind:design_doc",
+        "source:notes",
+        f"source-id:{turn['source']['source_id']}",
+    }
+    metadata = json.loads(row[3])
+    assert metadata == {
+        "source_kind": "mcp",
+        "source_reader": "pages",
+        "source_name": "notes",
+        "source_revision": "r1",
+        "source_document_id": "page-1",
+        "source_link": link,
+        "source_worker_subject": WORKER,
+        "ingested_from": "page-1",
+        "ingested_format": "markdown",
+    }
+
+    # The worker reads back the id, the revision and the stored hash, never the text.
+    stored = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+    assert stored.status_code == 200, stored.text[:300]
+    (item,) = stored.json()["items"]
+    assert (item["document_id"], item["revision"], item["searchable"]) == ("page-1", "r1", True)
+    assert len(item["content_sha256"]) == 64 and stored.json()["next"] == ""
+    assert "quillfeather" not in stored.text and "Lighthouse" not in stored.text
+    # The same upload again writes nothing.
+    again = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-1", text, source_link=link)},
+    )
+    assert again.status_code == 200 and again.json() == {"status": "unchanged", "source_uri": uri}
+    assert "quillfeather" not in put.text + again.text
+    # A member's own document at an address of the same form is not the source's: the
+    # page does not list it, and an upload of that document id does not replace it.
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    look_alike = uri.rsplit(":", 1)[0] + ":" + hashlib.sha256(b"page-7").hexdigest()
+    added = _post(
+        control_plane_url,
+        writer,
+        "knowledge.add",
+        {**at, "source_uri": look_alike, "content": "A member's own page."},
+    )
+    assert added.status_code == 200, added.text[:300]
+    taken = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**mine, **_upload("page-7", "The worker's page seven.")},
+    )
+    assert taken.status_code == 409, taken.text[:300]
+    assert taken.json()["detail"]["code"] == "SOURCE_ADDRESS_TAKEN"
+    theirs = _post(control_plane_url, member, "knowledge.get", {**at, "source_uri": look_alike})
+    assert theirs.json()["found"] and "A member's own page." in theirs.text
+    # Anyone but the source's worker subject is answered as for a turn that is not theirs.
+    for op, body in (
+        ("knowledge.source.worker.stored", mine),
+        ("knowledge.source.worker.put", {**mine, **_upload("page-9", "Not the worker's.")}),
+    ):
+        refused = _post(control_plane_url, writer, op, body)
+        assert refused.status_code == 409, refused.text[:300]
+        assert refused.json()["detail"]["code"] == "CLAIM_LOST"
+    left = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+    assert [i["document_id"] for i in left.json()["items"]] == ["page-1"]
+    # A page reads the chunks of its own addresses: the copies of each page are
+    # searchable, and the pages together list every copy once.
+    for n in (2, 3):
+        more = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload(f"page-{n}", f"The worker's page {n}.")},
+        )
+        assert more.status_code == 200 and more.json()["status"] == "stored", more.text[:300]
+    paged = {**mine, "limit": 2}
+    first = _post(control_plane_url, worker, "knowledge.source.worker.stored", paged).json()
+    assert len(first["items"]) == 2 and first["next"]
+    rest = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.stored",
+        {**paged, "after": first["next"]},
+    ).json()
+    listed = first["items"] + rest["items"]
+    assert sorted(i["document_id"] for i in listed) == ["page-1", "page-2", "page-3"]
+    assert all(i["searchable"] for i in listed) and rest["next"] == ""
+    # The next claim counts the copies against the source's cap.
+    done = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {**mine, "seq": 1, "done": True, "listing": "partial"},
+    )
+    assert done.status_code == 200, done.text[:300]
+    assert _claimed(control_plane_url, worker, org)["source"]["remaining_documents"] == 1997
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "knowledge.search",
+        "search.query",
+        "knowledge.get",
+        "knowledge.list",
+        "context.pack",
+        "namespace.snapshot",
+    ],
+)
+def test_a_retired_copy_is_absent_from_every_read(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    read: str,
+) -> None:
+    """Fails when a copy the worker reported gone is still answered by `read`, when the
+    audit rows of its retirement name it, or when the copy of a document the worker did
+    not report goes with it."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-retire"
+    )
+    # A snapshot is an administrator's read; every other one is any member's.
+    role = "admin" if read == "namespace.snapshot" else "viewer"
+    member = mint_test_token(org=org, namespaces=[HOME], roles=[role], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    turn = _claimed(control_plane_url, worker, org)
+    mine = {**at, "name": "notes", "claim": turn["claim"]}
+    texts = {
+        "page-1": "The brindlewick ferry timetable: first crossing at six, last at nine.",
+        "page-2": "The ostlethwaite ferry tariff: a bicycle crosses free on market days.",
+    }
+    uris = {}
+    for document_id, text in texts.items():
+        put = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload(document_id, text)},
+        )
+        assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+        uris[document_id] = put.json()["source_uri"]
+    asked = "brindlewick ferry timetable first crossing"
+    bodies: dict[str, dict[str, Any]] = {
+        "knowledge.search": {"query": asked, "top_k": 10},
+        "search.query": {"query": asked, "top_k": 10},
+        "knowledge.get": {"source_uri": uris["page-1"]},
+        "knowledge.list": {"limit": 50},
+        "context.pack": {"agent": "reader", "query": asked, "include_knowledge": True},
+        "namespace.snapshot": {"include_audit_tail_n": 50},
+    }
+
+    def answer() -> str:
+        got = _post(control_plane_url, member, read, {**at, **bodies[read]})
+        assert got.status_code == 200, got.text[:300]
+        if read == "knowledge.get":  # a miss names the address it was asked for
+            return got.text if got.json()["found"] else ""
+        return got.text
+
+    marks = (uris["page-1"], "brindlewick")
+    # The sentinel: the copy is read. A snapshot holds no document at any time; its case
+    # is that the audit rows it carries name none either.
+    assert any(mark in answer() for mark in marks) is (read != "namespace.snapshot"), read
+    retired = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {
+            **mine,
+            "seq": 1,
+            "observations": [
+                {"document_id": "page-1", "kind": "gone"},
+                {"document_id": "never-uploaded", "kind": "denied"},
+            ],
+        },
+    )
+    assert retired.status_code == 200 and retired.json()["retired"] == 1, retired.text[:300]
+    after = answer()
+    assert not any(mark in after for mark in marks), read
+    # The other document's copy stays, and the source lists it alone.
+    kept = _post(control_plane_url, member, "knowledge.get", {**at, "source_uri": uris["page-2"]})
+    assert kept.json()["found"] and "ostlethwaite" in kept.text
+    stored = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+    assert [item["document_id"] for item in stored.json()["items"]] == ["page-2"]
+
+
+def _live_chunk_versions(ch_client: Any, org: str, uri: str) -> list[int]:
+    """The document versions whose chunks at `uri` a search still reads."""
+    from server.knowledge.domain.live_chunks import LIVE_CHUNK_SQL
+
+    rows = ch_client.query(
+        "SELECT DISTINCT doc_version FROM loom.chunks WHERE org = {org:String} "
+        f"AND namespace = {{ns:String}} AND source_uri = {{uri:String}} AND {LIVE_CHUNK_SQL} "
+        "ORDER BY doc_version",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    return [int(row[0]) for row in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_put_in_flight_at_removal_is_retired_by_the_queue(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload whose statements land after its source was removed leaves a
+    copy that the retirement queue does not take away, or the entry is cleared while
+    such an upload can still land."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
+    from server.knowledge.app import source_retirements as cleanup
+    from server.knowledge.app import source_worker_turns as turns
+    from server.knowledge.store import source_retirements as queue
+    from server.operations.base import Role
+    from tests.integration.test_assigned_source_ch import _aged, _scan_from
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-in-flight"
+    )
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    turn = _claimed(control_plane_url, worker, org)
+    source_id = turn["source"]["source_id"]
+    mine = {**at, "name": "notes", "claim": turn["claim"]}
+    text = "The harbour master's vellichor ledger lists every mooring by its ring."
+
+    def held(uri: str) -> bool:
+        got = _post(control_plane_url, member, "knowledge.get", {**at, "source_uri": uri})
+        assert got.status_code == 200, got.text[:300]
+        return bool(got.json()["found"])
+
+    # The seam: the source is removed once the upload has proved its turn for the last
+    # time, so its statements land after the removal.
+    still_current, proofs = turns._still_current, []
+
+    async def removed_after_the_last_proof(found: Any) -> None:
+        await still_current(found)
+        proofs.append(found)
+        if len(proofs) == 2:
+            removed = await asyncio.to_thread(
+                _post,
+                control_plane_url,
+                host,
+                "knowledge.source.remove",
+                {**at, "name": "notes", "confirm": "notes"},
+            )
+            assert removed.status_code == 200, removed.text[:300]
+
+    monkeypatch.setattr(turns, "_still_current", removed_after_the_last_proof)
+    auth = AuthInfo(
+        subject=WORKER, org=org, namespaces=(HOME,), roles=(Role.WRITER,), is_service_account=True
+    )
+    ch = get_client()
+    await ch.connect()
+    token = current_auth_var.set(auth)
+    try:
+        put = await turns.handle_knowledge_source_worker_put(
+            KnowledgeSourceWorkerPutInput(**mine, **_upload("page-1", text))
+        )
+        assert put.status == "stored" and len(proofs) == 2
+        # The copy landed although its source is gone: the queue's entry is what ends it.
+        assert held(put.source_uri)
+        listed = _post(control_plane_url, member, "knowledge.source.list", at)
+        assert listed.json()["sources"] == []
+        # The turn's next op is refused, which gives its lease up to the worker.
+        lost = _post(
+            control_plane_url, worker, "knowledge.source.worker.commit", {**mine, "seq": 1}
+        )
+        assert lost.status_code == 409 and lost.json()["detail"]["code"] == "CLAIM_LOST"
+        entry = queue.Retirement(org, HOME, "notes", source_id, "mcp", HOME)
+        assert await queue.pending(entry)
+        with _scan_from(entry):
+            await cleanup.run_once()
+        assert not held(put.source_uri)
+        found = _post(
+            control_plane_url,
+            member,
+            "knowledge.search",
+            {**at, "query": "vellichor ledger mooring", "top_k": 5},
+        )
+        assert put.source_uri not in {hit["source_uri"] for hit in found.json()["results"]}
+        # The entry outlives a turn's bound, so a later straggler is retired as well.
+        assert await queue.pending(entry)
+        await queue.write(_aged(entry), pending=True)
+        with _scan_from(entry):
+            await cleanup.run_once()
+        assert not await queue.pending(entry)
+    finally:
+        current_auth_var.reset(token)
+        await ch.disconnect()
+        if pg.enabled():
+            await pg.close_pool()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writes_first", ["a", "b"])
+async def test_two_identical_puts_in_flight_leave_one_live_chunk_set(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    writes_first: str,
+) -> None:
+    """Fails when two uploads of one document that both read its address as free, then
+    write one after the other in either order, leave two versions' chunks searchable or
+    two live documents."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    import contextvars
+
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
+    from server.knowledge.app import source_worker_turns as turns
+    from server.operations.base import Role
+
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-twice"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    turn = _claimed(control_plane_url, worker, org)
+    text = "The petrichor almanac gives the first rain of each season by parish."
+    body = KnowledgeSourceWorkerPutInput(
+        **at, name="notes", claim=turn["claim"], **_upload("page-1", text)
+    )
+
+    # The seam: each upload stops at its first proof of the turn, which follows its read
+    # of the address, until the test lets it write.
+    still_current = turns._still_current
+    which: contextvars.ContextVar[str] = contextvars.ContextVar("which")
+    arrived = {name: asyncio.Event() for name in "ab"}
+    go = {name: asyncio.Event() for name in "ab"}
+
+    async def held_at_the_first_proof(found: Any) -> None:
+        name = which.get()
+        if not arrived[name].is_set():
+            arrived[name].set()
+            await go[name].wait()
+        await still_current(found)
+
+    async def put(name: str) -> Any:
+        which.set(name)
+        return await turns.handle_knowledge_source_worker_put(body)
+
+    monkeypatch.setattr(turns, "_still_current", held_at_the_first_proof)
+    auth = AuthInfo(
+        subject=WORKER, org=org, namespaces=(HOME,), roles=(Role.WRITER,), is_service_account=True
+    )
+    ch = get_client()
+    await ch.connect()
+    token = current_auth_var.set(auth)
+    try:
+        tasks = {name: asyncio.create_task(put(name)) for name in "ab"}
+        await asyncio.gather(*(arrived[name].wait() for name in "ab"))
+        later = "b" if writes_first == "a" else "a"
+        go[writes_first].set()
+        first = await tasks[writes_first]
+        go[later].set()
+        second = await tasks[later]
+    finally:
+        current_auth_var.reset(token)
+        await ch.disconnect()
+        if pg.enabled():
+            await pg.close_pool()
+    assert (first.status, second.status) == ("stored", "stored")
+    assert first.source_uri == second.source_uri
+    uri = first.source_uri
+    live = ch_client.query(
+        "SELECT version FROM loom.documents FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = {uri:String} AND superseded_at IS NULL",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    assert len(live) == 1
+    assert _live_chunk_versions(ch_client, org, uri) == [int(live[0][0])]
+    found = _post(
+        control_plane_url,
+        member,
+        "knowledge.search",
+        {**at, "query": "petrichor almanac first rain", "top_k": 10},
+    )
+    assert [hit["source_uri"] for hit in found.json()["results"]].count(uri) == 1
+    # A third upload finds the copy as the second left it.
+    stored = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.put",
+        {**at, "name": "notes", "claim": turn["claim"], **_upload("page-1", text)},
+    )
+    assert stored.json() == {"status": "unchanged", "source_uri": uri}

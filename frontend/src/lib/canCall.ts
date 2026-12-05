@@ -49,16 +49,15 @@ const ADMIN = { min: "admin", by: "namespace" } as const satisfies OpGate;
 const ADMIN_CLAIM = { min: "admin", by: "claim" } as const satisfies OpGate;
 
 export const OP_MIN_ROLE = {
-  // Gated at a call site: Sidebar badge polls, Recent / MemoryInspector
-  // conflict chips, Health's workers panel.
+  // Gated at a call site: Sidebar badge polls, Recent / MemoryInspector conflict chips,
+  // Health's workers panel. This table loads at boot: an op only `callReason` or `needsLine`
+  // is asked about goes in callReason.ts's `PAGE_OP_MIN_ROLE`, which loads with the pages.
   "conflicts.list": VIEWER,
   "cost.budget_status": VIEWER,
-  "cost.summary": VIEWER,
   "agents.connected": VIEWER,
   "audit.list": VIEWER,
-  "erasure.list": VIEWER,
   "admin/workers.status": ADMIN_CLAIM,
-  // Setup's "Don't save these" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
+  // Setup's "Never save" panel (`views/admin/Blacklist.tsx::PrivacyFilters`) must
   // not list the blacklist for every visitor — that is one AUTH_INSUFFICIENT per page
   // load from a viewer token with no memory namespace. The blacklist ops are
   // namespace-scoped (`server/memory/api/ops_blacklist.py`: list VIEWER, add and sweep
@@ -68,36 +67,8 @@ export const OP_MIN_ROLE = {
   "blacklist.list": VIEWER,
   "blacklist.add": WRITER,
   "blacklist.remove": ADMIN,
-  "blacklist.sweep": WRITER,
   "memory.auto_retirements": VIEWER,
   "memory.list": VIEWER,
-  // The Memories view's "Usage audit" panel offers the button only to a role that reaches
-  // `namespace.audit` (VIEWER); the inspector's Rename says what `memory.move` (WRITER) needs.
-  "namespace.audit": VIEWER,
-  // The mentor brief reads the ledger for one agent; a viewer of the namespace may ask.
-  "mentor.brief": VIEWER,
-  // The Assistant page's four reads.
-  "namespace.inventory": VIEWER,
-  "memory.inspect": VIEWER,
-  "knowledge.inspect": VIEWER,
-  "namespace.tune": VIEWER,
-  // The Assistant page's chat: its route admits whom `assistant.ask` admits.
-  "assistant.ask": VIEWER,
-  "memory.move": WRITER,
-  "memory.pin": WRITER,
-  // The inspector's and the Memories list's Restore, and the Review queue's Auto-resolved Undo.
-  "memory.restore": WRITER,
-  "memory.unpin": ADMIN,
-  // The inspector's lifecycle actions.
-  "memory.lock": WRITER,
-  "memory.unlock": ADMIN,
-  "memory.reject": WRITER,
-  "memory.promote": ADMIN,
-  "memory.demote": ADMIN,
-  "memory.redact": ADMIN,
-  "memory.outcome": WRITER,
-  // The Record conversations switch: a namespace setting, ADMIN on the namespace.
-  "conversation.set_logging": ADMIN,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
   // and every verb on a document source; the Library's Sources section (`canCall`) and its
   // writes (`needsLine`).
@@ -110,66 +81,12 @@ export const OP_MIN_ROLE = {
   "knowledge.source.sync_now": WRITER,
   // The Library's gaps tile lists other people's questions.
   "knowledge.gaps.list": ADMIN,
-  // Listed for the registry mirror, not yet consulted at a call site: the
-  // other namespace-scoped ops a view reads on mount. Each is the page's
-  // own content (the view renders the humanized 403) or a secondary read
-  // of a memory the caller has already listed. Org-level ops whose gate the
-  // client cannot mirror (`namespace.list_mine`, `namespace.browse`) are
-  // deliberately absent; `code.repos` is not a role gate either — see
-  // `canCallCodeRepos` below.
-  "memory.get": VIEWER,
-  "memory.bulk_get": VIEWER,
-  "memory.history": VIEWER,
-  "memory.related": VIEWER,
-  "memory.lineage": VIEWER,
-  "memory.provenance": VIEWER,
-  "memory.search_trace_log": VIEWER,
-  "conversation.threads": VIEWER,
-  "conversation.list": VIEWER,
-  "namespace.get": VIEWER,
-  "namespace.taxonomy": VIEWER,
-  "knowledge.list": VIEWER,
-  "facts.list": VIEWER,
-  "run.list": VIEWER,
-  "run.get": VIEWER,
-  "grants.list": VIEWER,
-  "learnings.list": VIEWER,
-  "policy.decisions": VIEWER,
-  "consolidations.list": VIEWER,
-  "conflicts.allowlist_list": VIEWER,
   // Proposal acceptance requires an authenticated human administrator.
-  "memory.proposals": VIEWER,
   "memory.proposal_decide": ADMIN,
   // The assistant's draft of a namespace guide opens the guide editor.
   "namespace.guide_set": WRITER,
-  // The task inbox plane. The header bell polls `task.counts` only for a known role; the
-  // Tasks view shows each action, unavailable to a role that does not reach it (the handler
-  // still authorizes against the inbox's owner namespace).
-  "task.get": VIEWER,
-  "task.list": VIEWER,
+  // The header bell polls `task.counts` only for a known role.
   "task.counts": VIEWER,
-  "task.history": VIEWER,
-  "inbox.list": VIEWER,
-  "inbox.policy_list": VIEWER,
-  "task.create": WRITER,
-  "task.accept": WRITER,
-  "task.defer": WRITER,
-  "task.block": WRITER,
-  "task.unblock": WRITER,
-  "task.resume": WRITER,
-  "task.wont_do": WRITER,
-  "task.cancel": WRITER,
-  "task.reopen": WRITER,
-  "task.update": WRITER,
-  "task.reassign": WRITER,
-  "inbox.register": ADMIN,
-  "inbox.policy_set": ADMIN,
-  "inbox.principals": ADMIN,
-  // The Skills page: its list and a skill's own page read on open, and Check a folder
-  // stays in view with its reason.
-  "skill.list": VIEWER,
-  "skill.get": VIEWER,
-  "skill.check": VIEWER,
 } as const satisfies Record<string, OpGate>;
 
 export type GatedOp = keyof typeof OP_MIN_ROLE;

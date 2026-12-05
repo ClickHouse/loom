@@ -2686,6 +2686,13 @@
           "type": "integer",
           "description": "Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due."
         },
+        "curator_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests."
+        },
         "curator_enabled": {
           "default": false,
           "type": "boolean",
@@ -3818,7 +3825,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
+          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
@@ -3836,7 +3843,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass."
+          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass. Also the documents the turns a sync request starts may fetch, write or retire in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,
@@ -3872,6 +3879,12 @@
           "minimum": 180,
           "type": "integer",
           "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
+        },
+        "knowledge_source_sync_request_gap_seconds": {
+          "default": 120,
+          "minimum": 15,
+          "type": "integer",
+          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed."
         },
         "knowledge_source_worker_copies_enabled": {
           "default": false,

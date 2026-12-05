@@ -306,6 +306,62 @@ describe("Skills", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  // Fails if a skill's page drops what the server's notice says of the namespace token, or
+  // the checks beside a draft leave out the finding for a namespace's name written out.
+  it("shows what the namespace token means for this reader", async () => {
+    const token = "{{loom.skill_namespace}}";
+    const text = `${TEAM_TEXT}Save the tag to ${token}.\n`;
+    vi.mocked(getSkill).mockResolvedValue({
+      ...DRAFT,
+      revision: 2,
+      revision_state: "published",
+      notice:
+        `Revision 2 is the published revision of this skill. \`${token}\` in its text names \`ns\`, the ` +
+        "namespace that holds this skill. The caller reads that namespace and may not write to it: a step that " +
+        "writes there is refused, and a copy of this skill saved in a namespace the caller may write to names " +
+        "that namespace.",
+      content: text,
+      unserved_content: "",
+      unserved_files: [],
+    });
+    at("/skills?skill=ns/deploy-notes&revision=2");
+    render(<Skills />);
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
+    const notice = screen.getByText(/The caller reads that namespace and may not write to it/);
+    expect(notice.textContent).toContain(`${token} in its text names ns, the namespace that holds this skill.`);
+    // The text is the stored one: the token is drawn as written.
+    expect(screen.getByTestId("skill-raw").textContent).toBe(text);
+    cleanup();
+
+    const finding = {
+      code: "literal_namespace",
+      path: "SKILL.md",
+      line: 6,
+      message: `SKILL.md line 6: the checked namespace's own name; \`${token}\` in its place names the namespace that holds the skill, in a copy saved elsewhere too`,
+    };
+    vi.mocked(checkSkill).mockResolvedValue({
+      ok: true,
+      refusals: [],
+      findings: [finding],
+      name: "deploy-notes",
+      description: "How this team deploys.",
+      content_sha256: "f".repeat(64),
+      bytes: 80,
+      file_count: 1,
+      operations: [],
+    });
+    at("/skills");
+    render(<Skills />);
+    // Once the list is read, the page holds the one New skill.
+    expect(await screen.findByText("No skills yet")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "New skill" }));
+    const dialog = await screen.findByRole("dialog", { name: "New skill" });
+    const listed = await within(dialog).findByRole("list", { name: "Worth a look" });
+    expect(within(listed).getByRole("listitem").textContent).toBe(`${finding.message} literal_namespace`);
+    // A finding refuses nothing: the list of what blocks a save stays empty.
+    expect(within(dialog).getByText("No package rule refuses it.")).toBeInTheDocument();
+  });
+
   // Fails if a list that could not be read draws as an empty one, or prints a count.
   it("shows the error and no count when the list cannot be read", async () => {
     vi.mocked(listSkills).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));

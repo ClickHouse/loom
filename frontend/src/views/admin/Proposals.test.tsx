@@ -9,6 +9,7 @@ import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
 import { repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
+import { readSuiteResults } from "../../api/suiteResults";
 
 vi.mock("../../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 vi.mock("../../api", async (importOriginal) => {
@@ -20,6 +21,11 @@ vi.mock("../../api", async (importOriginal) => {
     decideProposals: vi.fn(async () => ({ decided: 1, results: [] })),
   };
 });
+// The review's Suite checks panel reads on open: no suite covers a key unless a test says so.
+vi.mock("../../api/suiteResults", () => ({
+  readSuiteResults: vi.fn(async () => ({ covered: false })),
+  getSuiteAt: vi.fn(),
+}));
 
 const P: MemoryProposal = {
   content_sha256: "a".repeat(64),
@@ -1405,5 +1411,49 @@ describe("a batch of proposals", () => {
     await userEvent.click(within(accept).getByRole("button", { name: "Accept 2 proposals" }));
     await within(accept).findByText("Accepted 1 of 2");
     expect(await axeViolations(accept)).toEqual([]);
+  });
+});
+
+describe("the review's suite checks", () => {
+  it("are read for the hash the review shows, and sit between the text and the reason", async () => {
+    // Fails when the panel reads for the hash the list served, which an edit since leaves
+    // behind, or is drawn away from the text it is about.
+    const currentHash = "b".repeat(64);
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { content_sha256: currentHash }));
+    await show([P]);
+    const dialog = await open();
+    const checks = await within(dialog).findByRole("region", { name: "Suite checks" });
+    expect(await within(checks).findByText("No regression suite covers this key.")).toBeInTheDocument();
+    expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
+      [SCOPE, P.memory_key, currentHash],
+    ]);
+    const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(within(dialog).getByText("The complete proposal text"), checks)).toBe(true);
+    expect(after(checks, within(dialog).getByRole("textbox", { name: "Reason for rejecting" }))).toBe(true);
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("a failed read of the checks leaves both decisions as they are", async () => {
+    // Fails when the review cannot be decided because its checks could not be read.
+    vi.mocked(readSuiteResults).mockRejectedValueOnce(new api.ApiError({ status: 500, message: "boom" }));
+    await show([P]);
+    const dialog = await open();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/^Couldn't load the suite checks: /);
+    expect(within(dialog).getByRole("button", { name: "Reject" })).not.toHaveAttribute("aria-disabled");
+    const accept = within(dialog).getByRole("button", { name: "Accept reviewed fact" });
+    expect(accept).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(accept);
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+  });
+
+  it("are not read for a proposal the review could not show", async () => {
+    // Fails when checks are asked for, or drawn, under a text that is not on screen.
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(whole(P, { found: false }));
+    await show([P]);
+    await userEvent.click(screen.getAllByRole("button", { name: P.memory_key })[0]);
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    await within(dialog).findByText("This proposal is no longer available. Refresh the list.");
+    expect(within(dialog).queryByRole("region", { name: "Suite checks" })).toBeNull();
+    expect(readSuiteResults).not.toHaveBeenCalled();
   });
 });

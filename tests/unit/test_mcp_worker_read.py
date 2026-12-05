@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from server.knowledge.app import mcp_worker_protected
 from server.knowledge.app.mcp_worker_authority import RequestedResource
-from server.knowledge.app.mcp_worker_live import _display_link, read_selected_live
+from server.knowledge.app.mcp_worker_live import display_link, read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
     _CLOCK_SKEW_S,
@@ -397,9 +397,9 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
     def test_only_https_document_links_are_rendered_as_links(self) -> None:
         url = "https://source.example.test/document#section"
-        self.assertEqual(_display_link(url), url)
+        self.assertEqual(display_link(url), url)
         for untrusted in ("urn:ref", "https://name@source.example.test/doc", "https://[invalid"):
-            self.assertIsNone(_display_link(untrusted))
+            self.assertIsNone(display_link(untrusted))
 
     async def test_refuses_worker_redirect_without_forwarding_grant(self) -> None:
         seen = []

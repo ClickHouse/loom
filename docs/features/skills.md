@@ -56,6 +56,20 @@ A reader below `writer` is served what was published and nothing else. Its list 
 
 A collection holds no skill: `skill.save` refuses one.
 
+### Name the namespace in a skill
+
+A team's skill usually says where to write: "save the decision to our namespace". Write that namespace as the token `{{loom.skill_namespace}}`, never as its name:
+
+```markdown
+Save each decision with `memory.set` in the namespace `{{loom.skill_namespace}}`.
+```
+
+The token always means the namespace that holds the skill, so the same text is right in every namespace that saves a copy. Loom stores and serves the token as written and never fills it in: the text a session reads is the text an administrator approved, under the same `content_sha256`. The reader replaces it. `skill.get` answers `binding.namespace`, the namespace the token names, and `binding.writable`, whether the caller may write there. When the text holds the token, `notice` says the same in words, and tells a caller who only reads that namespace that a step writing there is refused.
+
+`skill.check` and `skill.save` report the finding `literal_namespace` when the text holds the checked namespace's own name as a whole word, with the file and the line of up to five such lines. It refuses nothing. A namespace name under four characters is not searched for.
+
+The token is the only one. Other values of a team, such as a channel or a tracker project, belong in the [namespace's guide](namespaces-and-sharing.md#a-namespaces-guide): the skill tells the agent to read it with `namespace.guide_get` on `{{loom.skill_namespace}}`.
+
 ## Operations by surface
 
 | Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
@@ -158,6 +172,7 @@ loom skill show loom-memory --builtin --files
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `found`                               | `false` when there is no such skill; every other field is then empty                                                        |
 | `notice`                              | For a built-in: the server's version and how this server serves the skill                                                   |
+| `binding`                             | For a namespace's skill: the namespace `{{loom.skill_namespace}}` names, and whether the caller may write there             |
 | `content`                             | `SKILL.md`, as stored                                                                                                       |
 | `frontmatter`                         | The mapping the frontmatter loads to; `description` is its `description`                                                    |
 | `files`                               | Every other file: `path`, `bytes`, `sha256`, and `text` when asked for                                                      |

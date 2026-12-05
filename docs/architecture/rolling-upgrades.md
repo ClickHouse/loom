@@ -1275,6 +1275,13 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and `revoked`, and N-1 shows no worker row's `sync`. A rewrite of the row by N-1
     changes its version, which ends the turn in progress: its next commit answers
     `CLAIM_LOST`.
+    N also serves `knowledge.source.worker.stored` and `knowledge.source.worker.put`,
+    which N-1 answers as unknown. A copy a turn uploads is a document row and chunk
+    rows of the shape N-1 already reads, and a copy a turn retires is a tombstone N-1
+    honours. A retirement entry with `reason` `revoked` is filed as a removal's is, so
+    N-1's queue scan never reads it. A commit N-1 serves keeps the `retired` key of the
+    sync state it read, so `sync.removed` can include an earlier turn's count until N
+    serves the first commit of a turn.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
@@ -1468,6 +1475,44 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     reads it, so a rollback leaves nothing behind. No gate holds the rollout.
     `tests/unit/test_run_ledger.py` and `tests/unit/test_extraction_queue.py` check
     N's side, and the mixed-version gate does not check this rule.
+
+95. **The curator mode `assist`** (no migration): N accepts `assist` in
+    `namespace.register` and stores the word in `loom.namespaces.curator_mode`; a pass
+    of N over such a namespace asks a model about its pending proposals and adds
+    `prompt_version`, `model`, `llm_calls`, `spend_usd`, `opinions` and `unanswered` to
+    its row's metadata ([the model step](curator.md#the-model-step)). N-1 refuses the
+    word on a write with 422, serves a stored one as it is, keeps it through a register
+    that omits the field, and its worker runs the namespace's pass as `findings`: it
+    calls no model and records `findings` as the mode it ran in. While both builds
+    serve, a namespace set to `assist` therefore gets its opinions from the passes a
+    replica of N runs. N's tick takes a namespace whose newest closed pass ran in
+    another mode, so a pass of N-1 is followed by one of N at N's next tick: one more
+    pass a cadence at the most. N-1's `curator.status`
+    refuses `sections: ["opinions"]`, as it refuses any section it does not know, and
+    answers no `opinions`, no `proposals.with_opinion` and no `model`, `llm_calls` or
+    `spend_usd` on `last_pass`; a client reads each as not computed. No gate holds the
+    rollout. A rollback leaves the stored mode and the pass rows: N-1 serves a row's
+    metadata, opinions included, as it serves any run's, and sends nothing to a model.
+    `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
+    check how a build treats a mode it does not know, and the mixed-version gate does
+    not check this rule.
+
+96. **A sync request's marker** (`knowledge_source_request:<name>` rows of
+    `loom.code_index_state`, no migration): build N writes a marker beside a sync request
+    and its `knowledge_source_requests` worker starts the source's turn from it; N-1
+    writes none, reads none (its reads of the table are by exact key or by another key
+    prefix) and runs no such worker. The request is `requested_at` in the source's sync
+    state on both builds, so a request N-1 recorded, or one whose marker no N worker
+    reads, is served by the sync worker's pass of either build, and a turn N-1 runs
+    leaves the marker for N's worker, which clears it once the request is gone. N-1's
+    `knowledge.source.sync_now` answers without `starts_after`, which a client reads as
+    empty, and its `/v1/admin/workers.status` rows carry no `max_pass_seconds`, where the
+    dashboard keeps three intervals as the bound. A namespace erasure of either build
+    purges the markers with the table's other rows. A rollback leaves markers no build
+    reads; they cost nothing and N settles them when it serves again. No gate holds the
+    rollout. `tests/unit/test_knowledge_source_requests.py` and
+    `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
+    does not check this rule.
 
 ## What checks them
 
