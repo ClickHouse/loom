@@ -4483,6 +4483,11 @@ fn knowledge_source_sync_now() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.sync_now:enabled"
     );
+    assert_eq!(
+        encoded["starts_after"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.sync_now:starts_after"
+    );
 }
 #[test]
 fn knowledge_source_worker_assign() {

@@ -249,6 +249,38 @@ describe("WorkersPanel", () => {
     expect(within(indexing).getAllByRole("cell")[3]).toHaveTextContent("back to back");
   });
 
+  it("does not read a worker inside one long pass as stalled", async () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const worker = {
+      enabled: true,
+      effective: true,
+      interval_seconds: 15,
+      max_pass_seconds: 600,
+      last_run_at: ago(120),
+      last_duration_ms: 420,
+      consecutive_failures: 0,
+      last_pass_status: "ok",
+    };
+    respond({
+      workers: {
+        // 120 s since its last report: past 3 × 15 s, inside one wait and one 600 s pass.
+        knowledge_source_requests: worker,
+        // Past one wait and one whole pass.
+        embedding_worker: { ...worker, last_run_at: ago(700) },
+        // A pass bound under twice the interval changes nothing: 3 × 15 s still decides.
+        dedup_worker: { ...worker, max_pass_seconds: 20, last_run_at: ago(60) },
+      },
+    });
+    render(<WorkersPanel />);
+    const status = (label: string) =>
+      within(screen.getByText(label).closest("tr") as HTMLElement).getAllByRole("cell")[1];
+    await waitFor(() => expect(screen.getByText("Sync requests")).toBeInTheDocument());
+    expect(screen.getByText("Starts a source's sync when someone asks for it.")).toBeInTheDocument();
+    expect(status("Sync requests")).toHaveTextContent("Healthy");
+    expect(status("Memory indexing")).toHaveTextContent("Stalled");
+    expect(status("Memory dedup")).toHaveTextContent("Stalled");
+  });
+
   it("draws the first read as the table's header over a skeleton, marked busy", async () => {
     vi.stubGlobal(
       "fetch",

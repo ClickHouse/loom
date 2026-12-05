@@ -609,6 +609,23 @@ async def test_admin_workers_status_returns_the_union_with_its_provenance(
     assert unreported and all("last_run_at" not in w[k] for k in unreported)
 
 
+async def test_admin_workers_status_states_how_long_a_pass_may_run(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row lacks its pass bound: the health page judges a stall by the
+    cadence alone, and a worker inside one long pass reads as stalled."""
+    from server.insights.app import admin_routes as admin
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
+    row = (await admin.admin_workers_status()).workers["knowledge_source_requests"]
+    bound = float(settings.knowledge_source_sync_max_pass_seconds)
+    assert (row["interval_seconds"], row["max_pass_seconds"]) == (60, bound)
+    monkeypatch.setattr(settings, "knowledge_source_sync_enabled", False)
+    off = (await admin.admin_workers_status()).workers["knowledge_source_requests"]
+    assert off["effective"] is False and off["max_pass_seconds"] is None  # never imported
+
+
 # --------------------------------------------------------------------------- namespace and trigger
 
 

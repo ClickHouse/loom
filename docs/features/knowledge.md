@@ -255,7 +255,7 @@ know never reads as one it knows.
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; nothing is written.                                                              |
 | [`knowledge.source.rotate`](../reference/operations/knowledge.md#knowledgesourcerotate)           | admin  | Probe a new credential, then replace the stored one.                                                                                                          |
 | [`knowledge.source.remove`](../reference/operations/knowledge.md#knowledgesourceremove)           | writer | Retire a source (`confirm` equals the name); `delete_documents` records a request to retire its documents.                                                    |
-| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync pass over this source (`full`: list every document).                                                                              |
+| [`knowledge.source.sync_now`](../reference/operations/knowledge.md#knowledgesourcesync_now)       | writer | Record a request for a sync of this source (`full`: list every document); answers `starts_after`.                                                             |
 
 A source reads its items, of mixed types, each an object with a `type`: at most 300
 (`MAX_ITEMS`) for `gdrive`, and 20 for `linear` and `notion`, whose turns read every
@@ -652,6 +652,23 @@ rest from where the previous pass stopped. A source whose namespace is inactive 
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
 
+A request does not wait for that pass. `sync_now`, and an `update` that asks for a full
+sync, leave a marker beside the request, and the `knowledge_source_requests` worker,
+which looks for markers every 60 seconds, starts the source's turn: the same turn, under
+the same lease, with the same result in `sync`. It does so for a source shown to every
+reader of its namespace whose last turn ended `ok`; any other source's request waits for
+the sync worker's pass, as does every request while the worker is stopped or the
+namespace has an erasure open. A source asked for again soon after a turn waits until
+`LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` (default 120) have passed since that
+turn finished, and `sync_now` answers the earliest time the turn starts as
+`starts_after` (empty when the request waits for the sync worker's pass). The request
+is finished once `sync.requested_at` is empty again. The turns started this way handle
+`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` documents per sync interval between
+them, beside the same number the sync worker's pass handles, and a source they leave
+part-way is finished by the sync worker's pass. They mine nothing: a document such a
+turn writes is [mined](#mining-decisions) by the sync worker's next pass, which also
+updates `sync.pending_extract`.
+
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
 the first turn after `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (default a day)
@@ -872,7 +889,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 
 | Field                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `requested_at`           | A `sync_now` request no turn has finished yet.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `requested_at`           | A `sync_now` request no turn has finished yet; empty again once a turn finished it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `last_synced_at`         | When the last turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `status`                 | `ok`, `rate_limited` (the next pass retries), `credential_invalid` (the stored key no longer opens or is refused: rotate it) or `failed`; a source assigned to a worker subject has [its own statuses](#a-source-assigned-to-a-worker-subject).                                                                                                                                                                                                                                                                                                      |
 | `documents_seen`         | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

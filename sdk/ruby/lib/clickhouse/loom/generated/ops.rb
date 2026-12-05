@@ -1580,7 +1580,7 @@ module ClickHouse
         end
 
         # `knowledge.source.sync_now` (writer, writes, Idempotency-Key, experimental).
-        # Record a request to sync one document source in its sync state: the sync
+        # Record a request to sync one document source in its sync state. Nothing is
         # Required: org, namespace, name.
         def source_sync_now(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.sync_now", body, fields, request_options)

@@ -4995,6 +4995,8 @@ export interface KnowledgeSourceSyncNowInput {
 export interface KnowledgeSourceSyncNowOutput {
   name: string;
   enabled?: boolean;
+  /** The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shar */
+  starts_after?: string;
 }
 
 export interface KnowledgeSourceUpdateInput {

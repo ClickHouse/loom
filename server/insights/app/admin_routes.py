@@ -166,7 +166,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
     `store` says what the table contributed.
     """
     from server.workers import status_store
-    from server.workers.registry import worker_meta
+    from server.workers.registry import pass_deadline_seconds, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
@@ -185,6 +185,9 @@ async def admin_workers_status() -> WorkersStatusOutput:
             "effective": enabled,
             "interval_seconds": m["interval_seconds"],
             "idle_interval_seconds": m["idle_interval_seconds"],
+            # How long one pass may run before it reports again: a worker inside a
+            # long pass has not stalled. None for a worker that is off.
+            "max_pass_seconds": pass_deadline_seconds(name) if enabled else None,
             "disabled_reason": reason,
             "disabled_detail": detail,
         }

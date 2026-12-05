@@ -896,7 +896,7 @@ Replace a registered document source's credential.
 
 ## `knowledge.source.sync_now`
 
-Record a request to sync one document source in its sync state: the sync worker starts its next pass with it.
+Record a request to sync one document source in its sync state.
 
 `POST /v1/knowledge.source.sync_now` · MCP `loom_knowledge_source_sync_now` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -911,6 +911,7 @@ Record a request to sync one document source in its sync state: the sync worker 
 | --- | --- | --- |
 | `name` | `str` | The source the request was recorded for. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker; false: the request waits until it does. |
+| `starts_after` | `str` | The earliest time the request worker starts this source's turn, ISO UTC; empty when the request waits for the sync worker's next pass (a source that is not shared with the whole namespace, or one whose last turn did not end ok). |
 
 ## `knowledge.source.update`
 

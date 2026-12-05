@@ -28775,6 +28775,8 @@ pub struct KnowledgeSourceSyncNowOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_sync_now_output_enabled")]
     pub enabled: bool,
+    #[serde(default = "default_knowledge_source_sync_now_output_starts_after")]
+    pub starts_after: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69526,6 +69528,9 @@ fn default_knowledge_source_rotate_output_rotated_at() -> String {
 }
 fn default_knowledge_source_sync_now_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_sync_now_output_starts_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_update_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
     serde_json::from_str("null").expect("schema default")

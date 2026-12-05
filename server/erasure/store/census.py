@@ -731,7 +731,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "the namespace a pass reached, not a tenant axis over memory rows; the sensitivity "
         "sweep's cursor names an org, a namespace and an agent, never a user or a memory "
         "key; the document_blob_gc cursor is a bucket key: an org, a namespace and an "
-        "original's sha256, no bytes; no user axis, no memory row; 30-day TTL."
+        "original's sha256, no bytes; the knowledge_source_requests cursor names an org, a "
+        "namespace and a document source, no document; no user axis, no memory row; "
+        "30-day TTL."
     ),
     "loom.qa_link_candidates": (
         "issue and PR numbers of the public tracker record with scores and titles, keyed by "

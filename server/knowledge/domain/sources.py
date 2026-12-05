@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.errors import BadConfigError
@@ -779,6 +779,20 @@ def sync_of(detail: str) -> dict[str, Any]:
     return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
 
 
+def prompt_not_before(detail: dict[str, Any], *, gap_s: float) -> datetime | None:
+    """The earliest time the request worker may start a turn on a source with the sync
+    state `detail`: `gap_s` after its last turn finished, so a source gets one turn per
+    gap however often it is asked for. None for a source no turn has finished on, which
+    may start at once."""
+    try:
+        last = datetime.fromisoformat(str(detail.get("last_synced_at") or ""))
+    except ValueError:
+        return None
+    if last.tzinfo is None:
+        return None
+    return last + timedelta(seconds=gap_s)
+
+
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds.
 _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
@@ -849,6 +863,7 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "prompt_not_before",
     "served",
     "shown",
     "source_id_tag",
