@@ -146,11 +146,13 @@ async def test_never_synced_sources_of_several_orgs_take_turns(monkeypatch) -> N
 async def test_the_one_synced_longest_ago_goes_first_whatever_its_org(monkeypatch) -> None:
     turns = _phase(monkeypatch, 1)
     sources = [_of(org, "team", f"w{org}{i}") for org in "abc" for i in range(2)]
-    synced = {"wc1": "2000-01-01T00:00:00+00:00", "wc0": "2000-01-02T00:00:00+00:00"}
-    synced |= {"wa0": synced["wc0"], "wb1": "2000-01-03T00:00:00+00:00"}
+    tie = "2000-01-02T00:00:00+00:00"
+    synced = {"wc1": "2000-01-01T00:00:00+00:00", "wa0": tie, "wa1": tie, "wb0": tie}
+    synced |= {"wb1": "2000-01-03T00:00:00+00:00"}
     await _run_sources(sources, synced)
-    # Never synced first, its orgs in turn; then by last sync, orgs in turn at one time.
-    assert turns.started == ["wa1", "wb0", "wc1", "wa0", "wc0", "wb1"]
+    # Never synced first, then by last sync; at one time the orgs take turns, so wb0 goes
+    # between org a's two sources.
+    assert turns.started == ["wc0", "wc1", "wa0", "wb0", "wa1", "wb1"]
 
 
 @pytest.mark.asyncio
