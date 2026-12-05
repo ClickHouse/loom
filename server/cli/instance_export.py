@@ -32,14 +32,15 @@ REVOKED = (
     f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
-# The registry rows naming one of {emails} (lower-cased) as their contact, in any org,
-# deleted ones too (they keep it): single sign-on reaches an account by its contact only,
-# and makes none for an address a row whose name or owner is revoked names
-# (`server.auth.jit._provision_jit`).
+# The registry rows naming one of {emails} (lower-cased) as their contact, in any org
+# and any state (a deleted row keeps it), for `_revocations`.
 _NAMING = (
-    "SELECT lowerUTF8(contact_email) AS email, namespace, owner_email FROM loom.namespaces "
-    "FINAL WHERE lowerUTF8(contact_email) IN {emails:Array(String)}"
+    "SELECT lowerUTF8(contact_email) AS email, namespace, owner_email, active "
+    "FROM loom.namespaces FINAL WHERE lowerUTF8(contact_email) IN {emails:Array(String)}"
 )
+# The SCIM users among {ids} (`scim.user_id` of an email) it deactivated, deleted ones too,
+# as `scim.any_deactivated` reads them.
+_DEACTIVATED = "SELECT id FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)} AND active = 0"
 PG_PAGE = 5000  # Postgres heads per read, export and import alike
 # A knowledge source's copy that a source registered there writes again, or one removed
 # with its copies retires: it keeps only its own copies, those its `source:<name>` tag
@@ -151,13 +152,12 @@ def select_namespaces(
     rows: list[dict[str, Any]],
     grants: list[dict[str, Any]],
     wanted: list[str] | None,
-    links: Iterable[dict[str, Any]] = (),
 ) -> dict[str, list[str]]:
     """Per org, the namespaces the bundle carries: every exported namespace, or the
     `wanted` ones together with the accounts that own them or hold grants on them, by
-    handle or by an email of theirs (contact or single sign-on `links`), so the plan can
-    place every subject they name: on the source, single sign-on by an account's contact
-    email reaches that account, once a link vouches for its password or it has none."""
+    handle or by contact email, so the plan can place every subject they name: on the
+    source, single sign-on by an account's contact email reaches that account (a link's
+    email is the contact of the account it links)."""
     from server.cli.instance_plan import is_account
 
     out: dict[str, set[str]] = {}
@@ -172,14 +172,9 @@ def select_namespaces(
         for g in grants:
             if g["namespace"] in out.get(str(g["org"]), set()):
                 named.setdefault(str(g["org"]), set()).add(str(g["subject"]).lower())
-        linked: dict[tuple[str, str], set[str]] = {}
-        for link in links:
-            key = (str(link["org"]), str(link["namespace"]))
-            linked.setdefault(key, set()).add(str(link["email"]).lower())
         for r in rows:
             org, name = str(r["org"]), str(r["namespace"])
-            email = str(r.get("contact_email") or "")
-            spelled = {name.lower(), email.lower(), *linked.get((org, name), ())}
+            spelled = {name.lower(), str(r.get("contact_email") or "").lower()}
             if is_account(r) and exported_namespace(r) and (spelled - {""}) & named.get(org, set()):
                 out.setdefault(org, set()).add(name)
     return {org: sorted(names) for org, names in out.items()}
@@ -207,23 +202,37 @@ async def _table(
 
 async def _revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     """The source's outright revocations of `keys` (`_revocation_keys`), and each email
-    among them that a row it revoked names as its contact, in any org (`_NAMING`): on the
-    source such an address admits no one, so no grant to it lands on the target either."""
+    among them single sign-on there refuses for a revocation, as its sign-in does: one SCIM
+    deactivated (`server.auth.oauth._account_for`); one whose active account, the row
+    naming it as its contact, is revoked by its name or owner; and, with no active row
+    naming it, one any row naming it is revoked by, deleted ones too (`jit._provision_jit`,
+    which reads the org it provisions in, one the export cannot know, so it reads all).
+    The target would refuse none of them, so no grant to one lands there."""
+    from server.auth.scim import user_id
     from server.core.ch_params import chunks
 
     emails = [k for k in keys if "@" in k]
-    naming = [
-        (str(r["email"]), {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""})
-        for part in chunks(emails)
-        for r in await ch.query_all(_NAMING, params={"emails": part})
-    ]
-    names = sorted(set(keys).union(*(subjects for _, subjects in naming)))
-    revoked = await revoked_among(ch, names)
+    naming: dict[str, list[tuple[bool, set[str]]]] = {}
+    for part in chunks(emails):
+        for r in await ch.query_all(_NAMING, params={"emails": part}):
+            subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
+            naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
+    reached = set().union(*(s for rows in naming.values() for _, s in rows))
+    revoked = await revoked_among(ch, sorted(set(keys) | reached))
     gone = {str(r["subject"]) for r in revoked}
+    reasons: dict[str, str] = {}
+    by_id = {user_id(e): e for e in emails}
+    for part in chunks(sorted(by_id)):
+        for r in await ch.query_all(_DEACTIVATED, params={"ids": part}):
+            reasons[by_id[str(r["id"])]] = "deactivated by SCIM"
+    for email, rows in naming.items():
+        # Two active rows naming one address: either one revoked refuses it.
+        deciding = [s for active, s in rows if active] or [s for _, s in rows]
+        if any(s & gone for s in deciding):
+            reasons.setdefault(email, "the contact of a revoked row")
     wanted = set(keys)
-    held = {email for email, subjects in naming if subjects & gone} - gone
     return [r for r in revoked if r["subject"] in wanted] + [
-        {"subject": email, "reason": "a revoked account's email"} for email in sorted(held)
+        {"subject": e, "reason": reasons[e]} for e in sorted(reasons.keys() - gone)
     ]
 
 
@@ -494,11 +503,7 @@ async def export(
             p,
         )
     ]
-    links = await ch.query_all(
-        f"SELECT email, org, namespace FROM loom.sso_links FINAL {in_orgs} AND linked = 1",
-        params=p,
-    )
-    selected = select_namespaces(rows, grants, namespaces, links)
+    selected = select_namespaces(rows, grants, namespaces)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {
         org: [n for n in names if namespaces is None or n in namespaces]

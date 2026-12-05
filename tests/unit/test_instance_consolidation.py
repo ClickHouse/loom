@@ -326,12 +326,14 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_an_email_a_revoked_account_names_is_revoked_in_any_org() -> None:
-    """Single sign-on reaches an account by its contact email only, across the
-    deployment, and makes none for an address a revoked row names: an email the bundle
-    names that a row the source revoked (by its name or its owner) names as its contact,
-    in an org the bundle does not bring or deleted, counts as revoked. A live account's
-    does not, nor a link's address, which reaches no account, nor an owner's address."""
+async def test_an_email_single_sign_on_refuses_for_a_revocation_is_revoked() -> None:
+    """Single sign-on on the source refuses an address SCIM deactivated, and takes any
+    other to the active account naming it as its contact; with none, it makes one unless
+    a row naming it, deleted ones too, is revoked by its name or owner. An email the
+    bundle names that it refuses so, in an org the bundle does not bring too, counts as
+    revoked. A live account's contact does not, beside a deleted revoked row naming it
+    too, nor an address SCIM keeps active, a link's address or an owner's."""
+    from server.auth.scim import user_id
     from server.cli import instance_export as exp
 
     setup = [
@@ -339,26 +341,34 @@ async def test_an_email_a_revoked_account_names_is_revoked_in_any_org() -> None:
         "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active) "
         "VALUES ('a', 'carol', 'carol', 'C@x', true), ('a', 'dan', 'dan', 'dan@x', true), "
         "('a', 'eve', 'eve', 'eve@x', false), ('b', 'notes', 'own@x', '', true), "
-        "('b', 'team', 'bob', 'team@x', true)",
+        "('b', 'team', 'bob', 'team@x', true), ('c', 'fay', 'fay', 'fay@x', false), "
+        "('s', 'fay-s', 'fay-s', 'fay@x', true)",
         ddl("sso_links"),
         "INSERT INTO loom.sso_links (email, org, namespace, linked) "
         "VALUES ('carol.sso@x', 'a', 'carol', 1)",
         ddl("revoked_tokens"),
         "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('carol', now() + 3600), "
-        "('eve', now() + 3600), ('bob', now() + 3600), ('notes', now() + 3600)",
+        "('eve', now() + 3600), ('bob', now() + 3600), ('notes', now() + 3600), "
+        "('fay', now() + 3600)",
+        ddl("scim_users"),
+        f"INSERT INTO loom.scim_users (id, active, deleted) VALUES ('{user_id('P@x')}', 0, 1), "
+        f"('{user_id('q@x')}', 1, 0)",
     ]
 
     class Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return run(setup, sql, params)
 
-    keys = ["b/user:9", "c@x", "carol.sso@x", "dan@x", "eve@x", "notes", "own@x", "team@x"]
+    keys = [
+        *("b/user:9", "c@x", "carol.sso@x", "dan@x", "eve@x", "fay@x", "notes", "own@x"),
+        *("p@x", "q@x", "team@x"),
+    ]
     assert await exp._revocations(Local(), keys) == [
         {"subject": "notes", "reason": ""},
-        *(
-            {"subject": e, "reason": "a revoked account's email"}
-            for e in ("c@x", "eve@x", "team@x")
-        ),
+        {"subject": "c@x", "reason": "the contact of a revoked row"},
+        {"subject": "eve@x", "reason": "the contact of a revoked row"},
+        {"subject": "p@x", "reason": "deactivated by SCIM"},
+        {"subject": "team@x", "reason": "the contact of a revoked row"},
     ]
 
 
@@ -380,7 +390,16 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
         ((name, values),) = params.items()
         parts.append((name, values))
         first = values[0]
-        return [{"subject": first, "id": first, "email": first, "namespace": "", "owner_email": ""}]
+        return [
+            {
+                "subject": first,
+                "id": first,
+                "email": first,
+                "namespace": "",
+                "owner_email": "",
+                "active": 1,
+            }
+        ]
 
     async def stream_rows(ch: Any, sql: str, params: dict[str, Any], **_: Any) -> Any:
         parts.append(("keys", params["keys"]))
@@ -591,13 +610,9 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     assert select_namespaces(rows, grants, None) == {
         "acme": ["acl-reviews", "alice", "bob", "carol", "team"]
     }
-    # A grant to an email brings the accounts naming it, by contact or link.
-    rows.append(_account("acme", "dan", "dan@x"))
-    links = [{"org": "acme", "namespace": "dan", "email": "Dan.SSO@x"}]
-    by_email = [{"org": "acme", "namespace": "team", "subject": s} for s in ("C@x", "dan.sso@x")]
-    assert select_namespaces(rows, by_email, ["team"], links) == {
-        "acme": ["alice", "carol", "dan", "team"]
-    }
+    # A grant to an email brings the account whose contact it is.
+    by_email = [{"org": "acme", "namespace": "team", "subject": "C@x"}]
+    assert select_namespaces(rows, by_email, ["team"]) == {"acme": ["alice", "carol", "team"]}
 
 
 def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
@@ -633,6 +648,8 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
         revoked=gone,
     )
     assert any("the source revoked 'c@x'" in s for s in mapped.problems)
+    kept = _plan(rows, subjects={"c@x"}, rules={"subjects": {"acme/c@x": "keep"}}, revoked=gone)
+    assert any("refuses 'c@x' for a revocation" in s for s in kept.problems), kept.problems
 
 
 def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_first() -> None:

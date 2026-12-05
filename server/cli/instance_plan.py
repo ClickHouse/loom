@@ -308,7 +308,7 @@ class _Org:
     emails: dict[str, str]
     shared: bool  # the target org serves others, or another source org lands in it
     # The bundle's revocations, lower-cased: the source subjects revoked outright and the
-    # contact emails of rows it revoked, in any org (`instance_export._revocations`).
+    # emails its single sign-on refuses for a revocation (`instance_export._revocations`).
     revoked: set[str]
 
     def problem(self, text: str, key: str = "", section: str = "", fix: Any = None) -> None:
@@ -592,9 +592,17 @@ def _plan_subject(o: _Org, subject: str) -> None:
         return
     if "@" in subject:
         if subject.lower() in o.revoked:
-            # On the source single sign-on makes no account for an address a revoked row
-            # names as its contact; that account lands with none, so on the target it would.
-            o.subject(SubjectDecision(o.org, subject, "drop", note="revoked on the source"))
+            # Single sign-on on the source refuses the address; on the target nothing would.
+            if action == "keep":
+                o.problem(
+                    f"single sign-on on the source refuses {subject!r} for a revocation, so "
+                    "no grant to it lands: drop it",
+                    key,
+                    "subjects",
+                    "drop",
+                )
+            else:
+                o.subject(SubjectDecision(o.org, subject, "drop", note="revoked on the source"))
             return
         # An email grant admits whoever proves the address at sign-in, on the target as on
         # the source; it is never tied to an account whose email the source did not verify.
@@ -668,7 +676,7 @@ def plan(
     decided where the namespace needs it (`_needs`); `links` its accounts' single sign-on link
     emails; `targets` the target state of each target org; `signs_in` every target
     account by email; `revoked` the bundle's revocations, lower-cased: the source
-    subjects revoked outright and the contact emails of rows it revoked."""
+    subjects revoked outright and the emails its single sign-on refuses for one."""
     p = Plan(
         bundle=bundle,
         orgs={},

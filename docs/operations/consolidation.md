@@ -177,12 +177,14 @@ subjects: # "<org>/<subject>": rule
     made on the source lands as one it did not make on the target, so the target never
     gives back an owner grant the source revoked.
   - **Revoked accounts.** An account the source revoked, by an operator or by SCIM,
-    lands with no password, email or links, and its grants stay behind. So does a grant
-    to an address a row the source revoked (by its name or its owner) names as its
-    contact, deleted rows too, in any org of the bundle: single sign-on there makes no
-    account for that address, and the export lists it as revoked whichever org of the
-    source the row is in. Nobody signs in to the account, so the plan checks none of its
-    emails.
+    lands with no password, email or links, and its grants stay behind. So do the grants
+    to an address the source's single sign-on refuses for a revocation, in any org of
+    the bundle: one SCIM deactivated; one whose active account (the row naming it as its
+    contact) is revoked by its name or owner; and, where no active row names it, one a
+    revoked row names, deleted rows too, in any org of the source, as the export cannot
+    tell which org single sign-on makes accounts in there. The plan refuses a map entry
+    that keeps or maps one. Nobody signs in to the account, so the plan checks none of
+    its emails.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
     with it, until the target revokes that account
