@@ -578,10 +578,10 @@ class CodeSymbolHistoryInput(_CodeIdentity):
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
     function, their test presence, CI result and first release, the issues traced back
-    to them, and the open issues that name it today. `name` is a qualified symbol or a
-    `path:line`; `symbol_id` wins when given."""
+    to them, and the open issues that name it today. `name` is a qualified symbol, a
+    `path:symbol` or a `path:line`; `symbol_id` wins when given."""
 
-    # A qualified symbol name or `path:line`.
+    # A qualified symbol name, `path:symbol` or `path:line`.
     name: str = Field(default="", max_length=300)
     # An index symbol id; wins over `name`.
     symbol_id: str = Field(default="", max_length=200)
