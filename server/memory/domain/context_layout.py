@@ -66,6 +66,16 @@ def author_label(actors: Any) -> str:
     return f" by={','.join(names[:3]) or 'unknown'}"
 
 
+def guide_item(revision: int, writer: str, summary: str, content: str, *, cut: bool = False) -> str:
+    """The namespace's guide as the pack's one item of its section: a line naming its
+    revision, its writer (`writer`, a ` by=` label) and its summary, then its text. Every
+    line of the text is indented under that line, so a line of the stored text cannot pass
+    as an item with its own by=. `cut` names where the full text is, for a guide longer
+    than the section's budget."""
+    pointer = " (full text: namespace.guide_get)" if cut else ""
+    return one_item(f"- [guide/{revision}{writer}] {summary}{pointer}\n{content}")
+
+
 def _procedure_line(m: Any, label: str, steps: str, avoid: str) -> str:
     """One procedure in the pack. A mined procedure whose single step IS its situation (a fix
     recipe stored as one sentence) prints that sentence once, not as `when X: X`."""
@@ -210,8 +220,14 @@ def _ordered_section_names(block_order: list[str]) -> list[str]:
     return ordered
 
 
+def tokens_of(chars: int) -> int:
+    """The token estimate of text `chars` characters long: 4 characters a token, and at
+    least one token for any text."""
+    return max(1, chars // 4) if chars else 0
+
+
 def _tokens_estimate(text: str) -> int:
-    return max(1, len(text) // 4) if text else 0
+    return tokens_of(len(text))
 
 
 def _stable_sections(input: Any) -> set[str]:
