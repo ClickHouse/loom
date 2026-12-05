@@ -146,7 +146,17 @@ _USAGE = (
     f"('{_DEPLOY}', 'o', 'n', 0, 0, 1, 0, '2026-01-06 00:00:00', '2026-01-06 00:00:00'), "
     f"('{_TEA}', 'o', 'n', 0, 0, 1, 0, '2026-01-06 00:00:00', '2026-01-06 00:00:00')"
 )
-_SETUP = (ddl("memory"), ddl("agent_runs"), ddl("memory_usage_totals"), _MEMORY, _RUNS, _USAGE)
+# Not folded on insert: a key's older version is stored beside its newer one, as it is
+# until a merge.
+_SETUP = (
+    "SET optimize_on_insert = 0",
+    ddl("memory"),
+    ddl("agent_runs"),
+    ddl("memory_usage_totals"),
+    _MEMORY,
+    _RUNS,
+    _USAGE,
+)
 
 # The listing as one statement, which reads a value under FINAL for every row it scans:
 # the reference the locate and the fetch are compared with.
@@ -459,7 +469,7 @@ async def test_the_answer_is_unchanged_for_the_fixture_namespace(listing: Any) -
 async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> None:
     """Fails when the two statements, run against one table, return other rows than the
     one statement: the located version's text, cut at the same byte, none for a `high`
-    row."""
+    row. Fails too when the fetch answers a version other than the one a pair names."""
     ch = LocalCH(*_SETUP)
     old = run(list(_SETUP), _ONE_STATEMENT, {"org": "o", "ns": "n", "cap": 2000})
     located = await store.locate_pending(
@@ -476,3 +486,6 @@ async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> N
     ]
     assert [r["memory_key"] for r in old] == list(_ANSWERS)
     assert new == old
+    # The table holds the draft beside the located version, and a pair reads its own text.
+    draft = await store.fetch_previews(ch, "o", "n", [(_DEPLOY, 2)], WHOLE_NAMESPACE)
+    assert draft == {(_DEPLOY, 2): "an earlier draft"}
