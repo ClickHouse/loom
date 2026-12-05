@@ -1223,7 +1223,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 
 ## `knowledge.source.worker_unlink`
 
-Unlink a reader's worker account from a worker source: the caller's own link, or, for a collection administrator, any reader's.
+Unlink a reader's worker account from a worker source.
 
 `POST /v1/knowledge.source.worker_unlink` · MCP `loom_knowledge_source_worker_unlink` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 

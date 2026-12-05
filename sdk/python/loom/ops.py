@@ -13718,7 +13718,7 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
-    "Unlink a reader's worker account from a worker source: the caller's own link, or,"
+    "Unlink a reader's worker account from a worker source."
 
     org: Required[str]
     namespace: Required[str]
@@ -13727,7 +13727,7 @@ class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerUnlinkBody(TypedDict, total=False):
-    "Unlink a reader's worker account from a worker source: the caller's own link, or,"
+    "Unlink a reader's worker account from a worker source."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

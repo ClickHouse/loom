@@ -1475,6 +1475,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     reads it, so a rollback leaves nothing behind. No gate holds the rollout.
     `tests/unit/test_run_ledger.py` and `tests/unit/test_extraction_queue.py` check
     N's side, and the mixed-version gate does not check this rule.
+
 95. **The curator mode `assist`** (no migration): N accepts `assist` in
     `namespace.register` and stores the word in `loom.namespaces.curator_mode`; a pass
     of N over such a namespace asks a model about its pending proposals and adds

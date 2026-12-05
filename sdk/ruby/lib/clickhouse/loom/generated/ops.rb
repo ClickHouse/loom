@@ -1686,7 +1686,7 @@ module ClickHouse
         end
 
         # `knowledge.source.worker_unlink` (viewer, writes, Idempotency-Key, experimental).
-        # Unlink a reader's worker account from a worker source: the caller's own link, or,
+        # Unlink a reader's worker account from a worker source.
         # Required: org, namespace, name.
         def source_worker_unlink(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_unlink", body, fields, request_options)

@@ -261,8 +261,9 @@ class WorkerLinkOutput(BaseModel):
 
 
 class WorkerUnlinkInput(BaseModel):
-    """Unlink a reader's worker account from a worker source: the caller's own link, or,
-    for a collection administrator, any reader's."""
+    """Unlink a reader's worker account from a worker source.
+
+    The caller's own link, or, for a collection administrator, any reader's."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
