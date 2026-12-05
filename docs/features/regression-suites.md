@@ -135,19 +135,41 @@ who holds `viewer` on the entry's namespace, and only while the run still exists
 leaves the others out without a marker. Publishing a file as `get` served it therefore
 loses no stored entry and, with nothing else changed, writes nothing.
 
-## Review suites in the dashboard
+## Maintain a suite in the dashboard
 
 An administrator of the namespace finds its suites on the dashboard's
 [Regression suites](dashboard.md#regression-suites) page (`/admin/suites`, in the admin
 drawer's Review group on a memory namespace). The page lists each suite with what it
-covers, its cases by kind and its revision, and marks a suite that covers nothing. A
-suite's own page shows its keys, its prefixes and its cases; a case opens to its expected
-behaviour or rubric, its withdrawn statement and the origin runs the reader was served.
+covers, its cases by kind and its revision, and marks a suite that covers nothing.
+
+**New suite** creates a suite from a name, at least one memory key or key prefix, and a
+first case. The name cannot be changed afterwards. A name the namespace already uses is
+refused in the dialog.
+
+A suite's own page shows its keys, its prefixes and its cases, and edits them: add or
+remove a key or a prefix, add a case, open a case to change it, or remove one. A case
+made in the page has no origin run, and an edited case keeps the origin it was stored
+with. The id of a case that a published revision holds cannot be changed, as
+[What a suite holds](#what-a-suite-holds) explains.
+
+Edits are unpublished changes until **Publish**, which lists them and sends them
+together: a session of edits writes one revision, not one for each field. The publish is
+made from the revision the page read. When someone published the suite in between, nothing
+is written: the page reads the newer revision, applies the unpublished changes to it,
+names the cases that were changed on both sides, and publishes only when **Publish** is
+chosen again. A refusal from the table in
+[Maintain a suite from a file](#maintain-a-suite-from-a-file) is shown in the server's
+words and the changes are kept.
+
+Unpublished changes exist only in the open page. Leaving the page or switching the
+namespace asks before it discards them, and a reload discards them after the browser's
+own prompt.
 
 **Retire…** in a suite's menu publishes the suite's current cases with nothing covered,
 as [Retire a suite](#retire-a-suite) describes, on the revision the list showed. A suite
-published after the list was read is not retired, and the page reads the list again. The
-page does not create or edit a suite: publish it from a file.
+published after the list was read is not retired, and the page reads the list again. A
+retired suite is edited like any other: adding a key or a prefix and publishing makes it
+cover keys again.
 
 ## What others can see
 

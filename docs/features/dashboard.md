@@ -539,7 +539,7 @@ entry that would answer 403.
 | Review  | **Review queue**      | `/admin/review_queue` | Conflicts (pairs of memories that disagree, each with a suggested decision on request, except a sensitive one), learnings proposed for promotion, memories Loom retired on its own (Auto-resolved, each with an Undo), exceptions (the allowlist of pairs that may coexist), proposals (facts on trial, each opened from its key and accepted or rejected; `/admin/review_queue?tab=proposals&key=<key>` opens one), duplicate memories and documents with the namespace-wide repairs, the namespace's definitions (Definitions: for every role, the names whose definitions differ, each with its definitions side by side; for an admin, the shared definitions: whether each is governed, why a lapsed one lapsed and what brings it back, and the names another definition serves), and what the namespace needs from a person (Curator: the proposal queue in counts, the facts to look at again, the startup budget, and the facts to pin or unpin). In the drawer for every admin of a memory namespace, even when empty; it counts open conflicts plus pending proposals. See [conflicts and refusal](memory/conflicts-and-refusal.md). |
 | Review  | **Guardrails**        | `/admin/guardrails`   | Blacklist patterns: content Loom should never store, each with a sweep that deletes the stored memories it already matches; for an org admin, the org's and the namespace's extraction rules and the org's model-call switch.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Review  | **Policies**          | `/admin/policies`     | History policy rules, a dry run of a hypothetical call, and the decision ledger.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Review  | **Regression suites** | `/admin/suites`       | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision; a suite's page shows its cases, and Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Review  | **Regression suites** | `/admin/suites`       | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes and cases and publishes the changes as one revision; Retire leaves a suite covering no key. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Observe | **Health**            | `/admin/health`       | Worker status and how agents in the namespace spend their calls; the namespace's memory report over a window of 7, 30, 90 or 365 days (it counts the memories older than the window that were not recalled in it), search gates and recent extractions; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore); an org admin's projection failures, retried or dismissed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Observe | **Audit log**         | `/admin/activity`     | The audit feed, one readable line per event; the Erasures tab lists erasures with each one's details and, by role, erases or exports one namespace or one user; the Exposure tab shows which readers read the namespace's memories and one user's owner report.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Observe | **Flow**              | `/flow`               | Read-only: where memories flow — writes and recalls, cross-namespace reach, producer and consumer agents, memberships; collections and repositories are listed apart from the namespaces.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -623,25 +623,52 @@ its revision, and who published that revision and when. A row names the first th
 and the first three prefixes and counts the rest. A suite that covers no key is retired
 and says **Covers nothing**. The drawer lists the page on a memory namespace only.
 
+**New suite** opens a dialog for the suite's name, which cannot be changed afterwards, at
+least one memory key or key prefix, and the first case. It publishes the suite's first
+revision and opens the suite's page. When the namespace already holds a suite of that
+name the dialog stays open and says so.
+
 A row opens the suite's own page. Its address (`?suite=<name>`) reopens the page after a
 reload, from a copied link and with Back; a namespace switch returns to the list. The
 page shows the suite's current revision: every key and prefix it covers, and a table of
 its cases with each case's id, its kind as **Expected answer**, **Should decline** or
-**Must not state**, and its prompt. A case's id opens its row to the whole prompt, the
-expected behaviour or rubric, the withdrawn statement, and the origin runs the server
-served the reader, as text. A name the namespace holds no suite under shows one
+**Must not state**, and its prompt. A name the namespace holds no suite under shows one
 not-found state.
+
+The suite's page is where the suite is edited. A key or prefix is added in its field and
+removed with its own button. **Add case** and a case's id open the case form: the id,
+the kind, the prompt, the expected behaviour or rubric, and for **Must not state** the
+withdrawn statement. The id of a case that a published revision holds is fixed, and the
+origin runs the server served the reader are shown as text. **Remove** in a case's menu
+removes it, and **Restore** puts it back before the next publish. Each edit is an
+unpublished change, marked **Added**, **Edited** or **Removed** on its row, and nothing
+is sent until **Publish**. **Publish** counts the changes, lists them for confirmation
+and sends the whole suite as one revision, made from the revision the page read:
+
+- When the suite was published after the page read it, nothing is written. The page reads
+  the newer revision, applies the unpublished changes to it, names the cases changed on
+  both sides and waits for a second **Publish**.
+- A refusal shows the server's message, which names the case and the field or the key and
+  the other suite, and keeps the changes.
+- The page itself refuses a malformed or repeated case id, a case without the field its
+  kind needs, and a suite that covers a key but holds no case.
+
+Unpublished changes are kept in the open page only. The page's Back link, a navigation
+to another page, the browser's Back and a namespace switch ask before they discard them,
+and the browser asks before a reload or a closed tab.
 
 **Retire…** in a row's menu asks first, then publishes the suite's cases with no key and
 no prefix, on the revision the row showed. The suite then covers nothing, and its cases
 stay stored until the namespace is erased. When the suite was published after the list
 was read, nothing is retired: the page says the suite changed and reads the list again.
-The page creates and edits no suite; that is done
-[from a file](regression-suites.md#maintain-a-suite-from-a-file).
+A retired suite covers keys again once a key or a prefix is added on its page and
+published.
 
-The page needs `admin` on the namespace. Below admin it reads nothing and names the role
-it needs. A namespace with no suite says that a suite is published from a file and links
-to that guide. A server that does not serve the suite operations, as a replica of the
+The page needs `admin` on the namespace. Below admin it reads nothing, names the role it
+needs and shows no control that sends. A namespace with no suite offers **New suite** and
+links to the guide for publishing one
+[from a file](regression-suites.md#maintain-a-suite-from-a-file). A server that does not
+serve the suite operations, as a replica of the
 earlier build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows one
 line saying regression suites are not available, with no action.
 

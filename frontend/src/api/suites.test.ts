@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getSuite, listSuites, retireSuite, type SuiteCase } from "./suites";
+import { getSuite, listSuites, publishSuite, retireSuite, type SuiteCase } from "./suites";
 
-// The three requests the Regression suites page makes: what each sends, and that retiring
+// The requests the Regression suites page makes: what each sends, and that retiring
 // publishes the cases it was handed with nothing covered.
 
 function stubFetch(body: unknown) {
@@ -50,6 +50,17 @@ describe("the regression suites client", () => {
     expect(url).toMatch(/\/v1\/knowledge\.suites\.get$/);
     expect(body).toMatchObject({ ...ID, suite: "finance" });
     expect(body).not.toHaveProperty("revision");
+  });
+
+  // Fails if a publish sends part of the document, or leaves out the revision the
+  // document was made from: the server could not refuse a suite that moved.
+  it("publishes the whole document on the revision it was made from", async () => {
+    const fetchMock = stubFetch({ written: true, conflict: false, revision: 1 });
+    const document = { memory_keys: ["billing/refund-window"], memory_key_prefixes: ["billing/plans/"], cases: CASES };
+    expect(await publishSuite(ID, "finance", 0, document)).toEqual({ written: true, conflict: false, revision: 1 });
+    const { url, body } = sent(fetchMock);
+    expect(url).toMatch(/\/v1\/knowledge\.suites\.publish$/);
+    expect(body).toMatchObject({ ...ID, suite: "finance", expected_revision: 0, ...document });
   });
 
   // Fails if retiring keeps a key or a prefix, drops or rewrites a case, or publishes

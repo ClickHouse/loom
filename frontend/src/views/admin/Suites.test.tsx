@@ -2,23 +2,25 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../../api";
-import { getSuite, listSuites, retireSuite, type SuiteDetail, type SuiteHead } from "../../api/suites";
+import { getSuite, listSuites, publishSuite, retireSuite, type SuiteDetail, type SuiteHead } from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
+import { ToastViewport } from "../../components/Toast";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { readPlace, restorePlace } from "../../lib/place";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Suites } from "./Suites";
 
-// The Regression suites page: the list of a namespace's suites, one suite's cases at its
-// address, Retire, and what the page says to a role below admin and on a server that does
-// not serve suites.
+// The Regression suites page: the list of a namespace's suites with New suite and Retire,
+// one suite at its address with its unpublished changes and Publish, and what the page
+// says to a role below admin and on a server that does not serve suites.
 
 vi.mock("../../api/suites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suites")>()),
   listSuites: vi.fn(),
   getSuite: vi.fn(),
   retireSuite: vi.fn(),
+  publishSuite: vi.fn(),
 }));
 
 const HOME = "/admin/suites";
@@ -130,26 +132,65 @@ function seed(role: MyNamespaceEntry["role"]) {
 
 const table = () => screen.findByRole("table", { name: "Regression suites" });
 const rowOf = async (name: string) => {
-  const row = within(await table())
-    .getByRole("button", { name })
-    .closest("tr");
+  // Found, not got: a list read again (after Back, a switch) draws its table before its rows.
+  const row = (await within(await table()).findByRole("button", { name })).closest("tr");
   if (!row) throw new Error(`no row for ${name}`);
   return row;
 };
 
-/** The page with the confirm dialog App mounts beside it. */
+/** The page with the confirm dialog and the toasts App mounts beside it. */
 const page = () =>
   render(
     <>
       <Suites />
       <ConfirmViewport />
+      <ToastViewport />
     </>,
   );
 
-async function chooseRetire(user: ReturnType<typeof userEvent.setup>, suite: string) {
+type User = ReturnType<typeof userEvent.setup>;
+
+async function chooseRetire(user: User, suite: string) {
   await user.click(await screen.findByRole("button", { name: `Actions for ${suite}` }));
   await user.click(await screen.findByRole("menuitem", { name: "Retire…" }));
 }
+
+/** The suite's page, opened from its row so the list is the entry behind it. */
+async function openSuite(user: User) {
+  const view = page();
+  await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+  await screen.findByRole("heading", { level: 1, name: "finance" });
+  return view;
+}
+
+async function fill(user: User, field: HTMLElement, text: string) {
+  await user.clear(field);
+  await user.click(field);
+  await user.paste(text);
+}
+
+const REWORDED = "How many days does a customer have to ask for a refund?";
+
+/** Two unpublished changes: a case's prompt reworded, and a memory key added. */
+async function makeChanges(user: User) {
+  await user.click(screen.getByRole("button", { name: "refund-window" }));
+  const dialog = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+  await fill(user, within(dialog).getByLabelText("Prompt"), REWORDED);
+  await user.click(within(dialog).getByRole("button", { name: "Save case" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.type(screen.getByRole("textbox", { name: "Add a memory key" }), "billing/tax{Enter}");
+  expect(await screen.findByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+}
+
+/** Publish, confirmed in its dialog. */
+async function publishNow(user: User, label: string) {
+  await user.click(screen.getByRole("button", { name: label }));
+  const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+  await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+}
+
+const leaveDialog = () => screen.findByRole("dialog", { name: "Discard unpublished changes?" });
+const suiteAddress = () => new URLSearchParams(window.location.search).get("suite");
 
 describe("Suites", () => {
   beforeEach(() => {
@@ -158,6 +199,7 @@ describe("Suites", () => {
     vi.mocked(listSuites).mockResolvedValue({ suites: [FINANCE, LEGACY] });
     vi.mocked(getSuite).mockResolvedValue(DETAIL);
     vi.mocked(retireSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
+    vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     at(HOME);
   });
   afterEach(() => {
@@ -193,8 +235,9 @@ describe("Suites", () => {
 
   // Fails if the open suite is page state instead of the address (a reload would land on
   // the list and Back would leave the page), if a case's kind is drawn as its wire name,
-  // or if a closed row shows the expected answer.
-  it("a case row opens its expectation and the origin it was served", async () => {
+  // if a row shows the expected answer before its case is opened, or if an origin run can
+  // be edited or followed.
+  it("a case row opens the case with its expectation and the origin it was served", async () => {
     const user = userEvent.setup();
     const { container } = page();
     await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
@@ -215,18 +258,26 @@ describe("Suites", () => {
     expect(screen.queryByText("Thirty days from delivery.")).toBeNull();
     expect(screen.queryByText("team / run-41")).toBeNull();
 
-    const toggle = within(cases).getByRole("button", { name: "refund-window" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("Thirty days from delivery.")).toBeVisible();
-    // The origin is text: the run may be one this caller's page cannot open.
-    const origin = screen.getByText("team / run-41");
-    expect(origin.closest("a, button")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
 
+    await user.click(within(cases).getByRole("button", { name: "refund-window" }));
+    const opened = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+    expect(within(opened).getByLabelText("Expected behaviour or rubric")).toHaveValue("Thirty days from delivery.");
+    expect(within(opened).getByRole("radio", { name: "Expected answer" })).toBeChecked();
+    // The origin is text: the run may be one this caller's page cannot open, and the
+    // server alone sets it.
+    const origin = within(opened).getByText("team / run-41");
+    expect(origin.closest("a, button, input, textarea")).toBeNull();
+    await user.click(within(opened).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
     await user.click(within(cases).getByRole("button", { name: "old-refund-window" }));
-    expect(screen.getByText("The refund window is fourteen days.")).toBeVisible();
+    const withdrawn = await screen.findByRole("dialog", { name: "Edit case old-refund-window" });
+    expect(within(withdrawn).getByLabelText("Withdrawn statement")).toHaveValue("The refund window is fourteen days.");
+    await user.click(within(withdrawn).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Looking at a case changes nothing: there is nothing to publish or to ask about.
+    expect(screen.getByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
 
     // Back restores the list.
     expect(screen.getByRole("button", { name: "Back to Regression suites" })).toBeInTheDocument();
@@ -409,7 +460,9 @@ describe("Suites", () => {
     vi.mocked(listSuites).mockResolvedValue({ suites: [] });
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("No regression suites")).toBeInTheDocument();
-    expect(screen.getByText(/A suite is published from a file\./)).toBeInTheDocument();
+    expect(screen.getByText(/Create one here, or publish it from a file\./)).toBeInTheDocument();
+    // New suite is the empty list's one action: the header does not repeat it.
+    expect(screen.getAllByRole("button", { name: "New suite" })).toHaveLength(1);
     const guide = screen.getByRole("link", { name: /Publish a suite from a file/ });
     expect(guide).toHaveAttribute(
       "href",
@@ -417,5 +470,384 @@ describe("Suites", () => {
     );
     expect(container.textContent).not.toMatch(/knowledge\.suites|LOOM_/);
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the confirmation leaves a change out, if Publish sends before it is
+  // confirmed, sends part of the suite, or sends on a revision other than the one read.
+  it("Publish lists the changes and sends the whole document with the revision it read", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    const idle = screen.getByRole("button", { name: "Publish" });
+    expect(idle).toHaveAttribute("aria-disabled", "true");
+    expect(idle).toHaveAccessibleDescription("This suite has no unpublished changes.");
+
+    await makeChanges(user);
+    await user.click(screen.getByRole("button", { name: "Actions for plan-secrets" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Remove billing/plans/" }));
+    await user.click(screen.getByRole("button", { name: "Add case" }));
+    const form = await screen.findByRole("dialog", { name: "Add case" });
+    await fill(user, within(form).getByLabelText("Case id"), "tax-rate");
+    await fill(user, within(form).getByLabelText("Prompt"), "What is the tax rate?");
+    await fill(user, within(form).getByLabelText("Expected behaviour or rubric"), "Twenty percent.");
+    await user.click(within(form).getByRole("button", { name: "Add case" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Each row says what Publish will do with it; a removed case stays until then.
+    const cases = screen.getByRole("table", { name: "Cases" });
+    for (const [id, word] of [
+      ["tax-rate", "Added"],
+      ["refund-window", "Edited"],
+      ["plan-secrets", "Removed"],
+    ])
+      expect(within(within(cases).getByText(id).closest("tr") as HTMLElement).getByText(word)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Publish (5)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Publish finance?" });
+    for (const [group, name] of [
+      ["Cases added", "tax-rate"],
+      ["Cases edited", "refund-window"],
+      ["Cases removed", "plan-secrets"],
+      ["Memory keys added", "billing/tax"],
+      ["Key prefixes removed", "billing/plans/"],
+    ])
+      expect(within(within(dialog).getByRole("list", { name: group })).getByText(name)).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("list")).toHaveLength(5);
+    expect(await axeViolations(dialog)).toEqual([]);
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(publishSuite).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      "finance",
+      3,
+      {
+        memory_keys: ["billing/refund-window", "billing/tax"],
+        memory_key_prefixes: [],
+        cases: [
+          DETAIL.cases[0],
+          // A case edited in the page goes back with the origin it was served.
+          { ...DETAIL.cases[2], prompt: REWORDED },
+          // A case made in the page has no origin.
+          {
+            case_id: "tax-rate",
+            kind: "expect",
+            prompt: "What is the tax rate?",
+            expectation: "Twenty percent.",
+            withdrawn: "",
+            origin: [],
+          },
+        ],
+      },
+    ]);
+    expect(await screen.findByText("Published revision 4")).toBeInTheDocument();
+    // The changes are gone, and the suite is read again.
+    expect(await screen.findByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(vi.mocked(getSuite)).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("Removed")).toBeNull();
+  });
+
+  // Fails if a publish the server answered as already made is reported as a new revision,
+  // or leaves the changes waiting to be sent again.
+  it("says nothing changed when the suite already holds the changes", async () => {
+    vi.mocked(publishSuite).mockResolvedValue({ written: false, conflict: false, revision: 3 });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    await publishNow(user, "Publish (2)");
+    expect(await screen.findByText("Nothing changed: the suite already holds these changes.")).toBeInTheDocument();
+    expect(screen.queryByText(/Published revision/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  // Fails if a publish refused as stale loses the changes, sends them again by itself, or
+  // sends the document made on the old revision under the newer revision's number.
+  it("on a conflict keeps the changes and shows the newer revision", async () => {
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: false, conflict: true, revision: 4 });
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    // Someone else published since: another key, and the edited case's answer.
+    const newer: SuiteDetail = {
+      ...DETAIL,
+      revision: 4,
+      memory_keys: ["billing/invoice-day", "billing/refund-window"],
+      cases: [DETAIL.cases[0], DETAIL.cases[1], { ...DETAIL.cases[2], expectation: "Sixty days from delivery." }],
+    };
+    vi.mocked(getSuite).mockResolvedValue(newer);
+    await publishNow(user, "Publish (2)");
+
+    const moved = await screen.findByRole("alert");
+    expect(moved).toHaveTextContent("is now at revision 4");
+    expect(moved).toHaveTextContent("Changed here and there: refund-window.");
+    expect(screen.getByText(/^Revision 4/)).toBeInTheDocument();
+    // Both sides' keys show, the changes are still counted, and nothing more was sent.
+    const keys = within(screen.getByRole("list", { name: "Memory keys" }));
+    expect(keys.getByText("billing/invoice-day")).toBeInTheDocument();
+    expect(keys.getByText("billing/tax")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+    expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(publishSuite).mock.calls[0][2]).toBe(3);
+
+    // The second Publish sends the changes applied to the newer revision, on its number.
+    await publishNow(user, "Publish (2)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(2));
+    const [, , revision, sent] = vi.mocked(publishSuite).mock.calls[1];
+    expect(revision).toBe(4);
+    expect(sent.memory_keys).toEqual(["billing/invoice-day", "billing/refund-window", "billing/tax"]);
+    expect(sent.cases.map((c) => c.case_id)).toEqual(["old-refund-window", "plan-secrets", "refund-window"]);
+    expect(sent.cases[2]).toMatchObject({ prompt: REWORDED, origin: DETAIL.cases[2].origin });
+    expect(await screen.findByText("Published revision 4")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if a refusal clears the changes, or the page words the failure itself in place
+  // of the server's message, which names the case and field or the key and other suite.
+  it("a refusal shows the server's message and keeps the changes", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    vi.mocked(publishSuite).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "'billing/tax' overlaps suite 'tax': a memory key is covered by one suite",
+      }),
+    );
+    await publishNow(user, "Publish (2)");
+    const refused = await screen.findByRole("alert");
+    expect(refused).toHaveTextContent("Couldn't publish, and your changes are kept.");
+    expect(refused).toHaveTextContent("'billing/tax' overlaps suite 'tax'");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    // Another publish being saved: the server says to retry, and the changes stay.
+    vi.mocked(publishSuite).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "another publish to this namespace's suites is being saved; retry shortly",
+      }),
+    );
+    await publishNow(user, "Publish (2)");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("retry shortly"));
+    expect(screen.getByRole("alert")).not.toHaveTextContent("overlaps");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Memory keys" })).getByText("billing/tax")).toBeInTheDocument();
+  });
+
+  // Fails if the page's Back, a navigation to another page or the browser's Back drops
+  // the changes without asking, or keeps the page after the answer is to discard them.
+  it("leaving with unpublished changes asks first", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+
+    // The page's own way back, which is the browser's Back to the list.
+    await user.click(screen.getByRole("button", { name: "Back to Regression suites" }));
+    const ask = await leaveDialog();
+    expect(within(ask).getByText("finance has 2 unpublished changes. Leaving this page discards them.")).toBeVisible();
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(suiteAddress()).toBe("finance");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    // A navigation to another page waits for the answer.
+    act(() => useStore.getState().navigate("memories"));
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useStore.getState().view).toBe("admin:suites");
+    expect(suiteAddress()).toBe("finance");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    // Discard leaves, and the suite opened again has nothing unpublished.
+    await user.click(screen.getByRole("button", { name: "Back to Regression suites" }));
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Discard" }));
+    await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+    expect(await screen.findByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "refund-window" }).closest("tr")).not.toHaveTextContent("Edited");
+
+    // With nothing unpublished a navigation is not asked about.
+    act(() => useStore.getState().navigate("memories"));
+    expect(useStore.getState().view).toBe("memories");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if changes made in one namespace are still there to publish after a switch to
+  // another, where a suite of the same name is another suite.
+  it("a namespace switch does not publish one namespace's changes to another", async () => {
+    act(() => useStore.setState({ myNamespaces: [member("admin"), { ...member("admin"), namespace: "other" }] }));
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+
+    const other = { org: "acme", namespace: "other", agent: "loom-ui" };
+    act(() => useStore.getState().setIdentity(other));
+    // The switch waits for the answer: staying keeps the namespace and the changes.
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useStore.getState().identity?.namespace).toBe("team");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+
+    act(() => useStore.getState().setIdentity(other));
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(useStore.getState().identity?.namespace).toBe("other"));
+    await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+    await waitFor(() => expect(vi.mocked(getSuite).mock.lastCall?.[0]).toMatchObject({ namespace: "other" }));
+    expect(await screen.findByRole("button", { name: "Publish" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(screen.getByRole("list", { name: "Memory keys" })).queryByText("billing/tax")).toBeNull();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the dialog lets a name be chosen without saying it is final, sends a suite
+  // the server would refuse, closes on a taken name, or does not open the suite it made.
+  it("New suite says the name cannot be changed and stays open when the name is taken", async () => {
+    const user = userEvent.setup();
+    page();
+    await table();
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    const name = within(dialog).getByLabelText("Name");
+    expect(name).toHaveAccessibleDescription(
+      "Lower-case letters, digits, _ . and -, at most 64 characters. The name cannot be changed.",
+    );
+
+    // Nothing filled in: the dialog says what is missing and sends nothing.
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    expect(within(dialog).getByText("Add at least one memory key or key prefix.")).toBeInTheDocument();
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(within(dialog).getByLabelText("Prompt")).toHaveAccessibleDescription("Enter the prompt.");
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+    expect(await axeViolations(dialog)).toEqual([]);
+
+    await fill(user, name, "finance");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a key prefix" }), "tax/{Enter}");
+    await fill(user, within(dialog).getByLabelText("Case id"), "tax-rate");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What is the tax rate?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Twenty percent.");
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: false, conflict: true, revision: 3 });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    expect(
+      await within(dialog).findByText("A suite named finance already exists in this namespace. Choose another name."),
+    ).toBeInTheDocument();
+    expect(vi.mocked(publishSuite).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      "finance",
+      0,
+      {
+        memory_keys: [],
+        memory_key_prefixes: ["tax/"],
+        cases: [
+          {
+            case_id: "tax-rate",
+            kind: "expect",
+            prompt: "What is the tax rate?",
+            expectation: "Twenty percent.",
+            withdrawn: "",
+            origin: [],
+          },
+        ],
+      },
+    ]);
+    expect(suiteAddress()).toBeNull();
+
+    // Another name creates the suite and opens its page.
+    await fill(user, name, "tax");
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: true, conflict: false, revision: 1 });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(suiteAddress()).toBe("tax"));
+    expect(vi.mocked(publishSuite).mock.calls[1].slice(1, 3)).toEqual(["tax", 0]);
+    expect(await screen.findByText("tax created at revision 1")).toBeInTheDocument();
+  });
+
+  // Fails if the withdrawn statement can be typed on a kind that takes none, is not asked
+  // for on the kind that needs it, or is sent after the kind is changed back.
+  it("Must not state shows and requires the withdrawn statement", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.click(screen.getByRole("button", { name: "Add case" }));
+    const form = await screen.findByRole("dialog", { name: "Add case" });
+    expect(within(form).queryByLabelText("Withdrawn statement")).toBeNull();
+    await user.click(within(form).getByRole("radio", { name: "Must not state" }));
+    const withdrawn = within(form).getByLabelText("Withdrawn statement");
+    await fill(user, within(form).getByLabelText("Case id"), "old-tax-rate");
+    await fill(user, within(form).getByLabelText("Prompt"), "Is the tax rate ten percent?");
+
+    await user.click(within(form).getByRole("button", { name: "Add case" }));
+    expect(withdrawn).toHaveAttribute("aria-invalid", "true");
+    expect(withdrawn).toHaveAccessibleDescription("Enter the statement the answer must not make.");
+    expect(screen.getByRole("dialog", { name: "Add case" })).toBeInTheDocument();
+    // The case form with a field error.
+    expect(await axeViolations(form)).toEqual([]);
+
+    await fill(user, withdrawn, "The tax rate is ten percent.");
+    // Changed to a kind that takes no withdrawn statement, its text is not sent.
+    await user.click(within(form).getByRole("radio", { name: "Should decline" }));
+    expect(within(form).queryByLabelText("Withdrawn statement")).toBeNull();
+    await user.click(within(form).getByRole("button", { name: "Add case" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await publishNow(user, "Publish (1)");
+    await waitFor(() => expect(vi.mocked(publishSuite)).toHaveBeenCalledTimes(1));
+    const added = vi.mocked(publishSuite).mock.calls[0][3].cases.find((c) => c.case_id === "old-tax-rate");
+    expect(added).toMatchObject({ kind: "decline", withdrawn: "" });
+  });
+
+  // Fails if a case a published revision holds can be given another id (a result names
+  // its case by it), if a case not published yet cannot, or if two cases can share an id.
+  it("a published case's id cannot be edited", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.click(screen.getByRole("button", { name: "refund-window" }));
+    const published = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+    const fixed = within(published).getByLabelText("Case id");
+    expect(fixed).toHaveAttribute("readonly");
+    expect(fixed).toHaveAccessibleDescription(
+      "The id of a published case cannot be changed: a result names its case by it.",
+    );
+    await user.type(fixed, "x");
+    expect(fixed).toHaveValue("refund-window");
+    await user.click(within(published).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // A case added in the page takes another id until it is published, but not one in use.
+    await user.click(screen.getByRole("button", { name: "Add case" }));
+    const form = await screen.findByRole("dialog", { name: "Add case" });
+    await fill(user, within(form).getByLabelText("Case id"), "plan-secrets");
+    await fill(user, within(form).getByLabelText("Prompt"), "What does the plan cost?");
+    await user.click(within(form).getByRole("radio", { name: "Should decline" }));
+    await user.click(within(form).getByRole("button", { name: "Add case" }));
+    expect(within(form).getByLabelText("Case id")).toHaveAccessibleDescription(
+      /Another case of this suite has this id\.$/,
+    );
+    await fill(user, within(form).getByLabelText("Case id"), "plan-cost");
+    await user.click(within(form).getByRole("button", { name: "Add case" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "plan-cost" }));
+    const unpublished = await screen.findByRole("dialog", { name: "Edit case plan-cost" });
+    expect(within(unpublished).getByLabelText("Case id")).not.toHaveAttribute("readonly");
+    await fill(user, within(unpublished).getByLabelText("Case id"), "plan-price");
+    await user.click(within(unpublished).getByRole("button", { name: "Save case" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "plan-price" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "plan-cost" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Publish (1)" })).toBeInTheDocument();
+  });
+
+  // Fails if a suite that covers nothing cannot be given a key again, or a suite that
+  // would cover a key with no case is offered to the server.
+  it("a retired suite covers again once a key is added, and needs a case to cover one", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, memory_keys: [], memory_key_prefixes: [], cases: [] });
+    const user = userEvent.setup();
+    await openSuite(user);
+    expect(screen.getByText(/^Covers nothing\. This suite is retired/)).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Add a memory key" }), "billing/tax{Enter}");
+    const blocked = await screen.findByRole("button", { name: "Publish (1)" });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(blocked).toHaveAccessibleDescription("A suite that covers a key holds at least one case.");
+    await user.click(blocked);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(/^Covers nothing/)).toBeNull();
   });
 });
