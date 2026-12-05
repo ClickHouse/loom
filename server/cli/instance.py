@@ -32,8 +32,8 @@ def register_instance_cli(sub: Any) -> None:
         dest="namespaces",
         action="append",
         default=None,
-        help="Export only this namespace, with the accounts its grants name (repeat; "
-        "default: every memory namespace of the orgs)",
+        help="Export only this namespace, with the accounts that own it or hold grants on it "
+        "(repeat; default: every memory namespace of the orgs)",
     )
     e.add_argument("--out", required=True, type=Path, help="A new or empty directory")
     e.set_defaults(func=_cmd_export)

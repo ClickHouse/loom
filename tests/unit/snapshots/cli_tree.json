@@ -8606,7 +8606,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Export only this namespace, with the accounts its grants name (repeat; default: every memory namespace of the orgs)",
+           "help": "Export only this namespace, with the accounts that own it or hold grants on it (repeat; default: every memory namespace of the orgs)",
            "metavar": null
           },
           {

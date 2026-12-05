@@ -326,35 +326,39 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_an_email_a_revoked_account_holds_is_revoked_in_any_org() -> None:
-    """Single sign-on finds an account by email across the deployment: an email the bundle
-    names that an account the source revoked holds, as its contact or a link, in an org
-    the bundle does not bring as well, counts as revoked; a live account's, a deleted
-    one's and an address a namespace is only owned by do not."""
+async def test_an_email_a_revoked_account_names_is_revoked_in_any_org() -> None:
+    """Single sign-on reaches an account by its contact email only, across the
+    deployment, and makes none for an address a revoked row names: an email the bundle
+    names that a row the source revoked (by its name or its owner) names as its contact,
+    in an org the bundle does not bring or deleted, counts as revoked. A live account's
+    does not, nor a link's address, which reaches no account, nor an owner's address."""
     from server.cli import instance_export as exp
 
     setup = [
         ddl("namespaces"),
         "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, active) "
         "VALUES ('a', 'carol', 'carol', 'C@x', true), ('a', 'dan', 'dan', 'dan@x', true), "
-        "('a', 'eve', 'eve', 'eve@x', false), ('b', 'notes', 'own@x', 'own@x', true)",
+        "('a', 'eve', 'eve', 'eve@x', false), ('b', 'notes', 'own@x', '', true), "
+        "('b', 'team', 'bob', 'team@x', true)",
         ddl("sso_links"),
         "INSERT INTO loom.sso_links (email, org, namespace, linked) "
-        "VALUES ('Carol.SSO@x', 'a', 'carol', 1)",
+        "VALUES ('carol.sso@x', 'a', 'carol', 1)",
         ddl("revoked_tokens"),
-        "INSERT INTO loom.revoked_tokens (jti, expires_at) "
-        "VALUES ('carol', now() + 3600), ('eve', now() + 3600), ('notes', now() + 3600)",
+        "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('carol', now() + 3600), "
+        "('eve', now() + 3600), ('bob', now() + 3600), ('notes', now() + 3600)",
     ]
 
     class Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return run(setup, sql, params)
 
-    keys = ["b/user:9", "c@x", "carol.sso@x", "dan@x", "eve@x", "notes", "own@x"]
+    keys = ["b/user:9", "c@x", "carol.sso@x", "dan@x", "eve@x", "notes", "own@x", "team@x"]
     assert await exp._revocations(Local(), keys) == [
         {"subject": "notes", "reason": ""},
-        {"subject": "c@x", "reason": "a revoked account's email"},
-        {"subject": "carol.sso@x", "reason": "a revoked account's email"},
+        *(
+            {"subject": e, "reason": "a revoked account's email"}
+            for e in ("c@x", "eve@x", "team@x")
+        ),
     ]
 
 
@@ -370,14 +374,16 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
     from server.cli import instance_import as imp
     from server.core.ch_params import fits
 
-    parts: list[list[str]] = []
+    parts: list[tuple[str, list[str]]] = []
 
     async def query_all(sql: str, params: dict[str, Any]) -> Any:
-        parts.append(params.get("lowered") or params["ids"])
-        return [{"subject": parts[-1][0], "id": parts[-1][0]}]
+        ((name, values),) = params.items()
+        parts.append((name, values))
+        first = values[0]
+        return [{"subject": first, "id": first, "email": first, "namespace": "", "owner_email": ""}]
 
     async def stream_rows(ch: Any, sql: str, params: dict[str, Any], **_: Any) -> Any:
-        parts.append(params["keys"])
+        parts.append(("keys", params["keys"]))
         yield {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": params["keys"][0]}
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
@@ -385,16 +391,20 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
     many = [f"subject-{i:06d}" for i in range(20_000)]
     long_keys = [f"{i:03d}" + "k" * 3000 for i in range(100)]  # a key has no length cap
     ids = [str(uuid.uuid4()) for _ in range(5000)]
-    for values, read in (
-        (many, lambda: exp.revoked_among(ch, many)),
-        (long_keys, lambda: imp._held_keys(ch, "o", "n", long_keys)),
-        (ids, lambda: imp._stored(ch, ids)),
+    emails = [f"person-{i:06d}@x" for i in range(10_000)]
+    for name, values, read in (
+        ("lowered", many, lambda: exp.revoked_among(ch, many)),
+        ("keys", long_keys, lambda: imp._held_keys(ch, "o", "n", long_keys)),
+        ("ids", ids, lambda: imp._stored(ch, ids)),
+        ("emails", emails, lambda: exp._revocations(ch, emails)),
     ):
         parts.clear()
         got = await read()
-        assert len(parts) > 1 and all(fits(part) for part in parts)
-        assert [v for part in parts for v in part] == values
-        assert len(got) == len(parts)  # one answer per part, all kept
+        mine = [part for kind, part in parts if kind == name]
+        assert len(mine) > 1 and all(fits(part) for _, part in parts), name
+        assert [v for part in mine for v in part] == values, name
+        if name != "emails":
+            assert len(got) == len(mine)  # one answer per part, all kept
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -581,8 +591,7 @@ def test_one_namespace_brings_the_accounts_its_grants_name() -> None:
     assert select_namespaces(rows, grants, None) == {
         "acme": ["acl-reviews", "alice", "bob", "carol", "team"]
     }
-    # A grant to an email brings the accounts naming it, by contact or link: single sign-on
-    # admits no one by an address a revoked or password account names.
+    # A grant to an email brings the accounts naming it, by contact or link.
     rows.append(_account("acme", "dan", "dan@x"))
     links = [{"org": "acme", "namespace": "dan", "email": "Dan.SSO@x"}]
     by_email = [{"org": "acme", "namespace": "team", "subject": s} for s in ("C@x", "dan.sso@x")]
@@ -605,14 +614,16 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
         revoked={"carol"},
     )
     assert any("the source revoked 'carol'" in s for s in mapped.problems)
-    # No one signs in by its emails on the source; with none of them landing, a grant to
-    # one would admit whoever proves it on the target. The bundle lists them as revoked
-    # (`instance_export._revocations`).
-    gone = {"carol", "c@x", "carol.sso@x"}
+    # No one signs in by its contact email on the source; with it not landing, a grant to
+    # it would admit whoever proves it on the target. The bundle lists it as revoked
+    # (`instance_export._revocations`). A link's email reaches no account by itself, so a
+    # grant to it is an email grant as any other.
+    gone = {"carol", "c@x"}
     links = {"acme": {"carol": ["carol.sso@x"]}}
     p = _plan(rows, subjects={"C@x", "carol.sso@x"}, revoked=gone, links=links)
     assert {s.subject: (s.action, s.note) for s in p.subjects if "@" in s.subject} == {
-        e: ("drop", "revoked on the source") for e in ("C@x", "carol.sso@x")
+        "C@x": ("drop", "revoked on the source"),
+        "carol.sso@x": ("keep", "email"),
     }
     mapped = _plan(
         rows,

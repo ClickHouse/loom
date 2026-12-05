@@ -115,25 +115,29 @@ subjects: # "<org>/<subject>": rule
 - **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none
-  reinforcing a row. It only adds: a key the target namespace holds or has held under
-  the same agent, user and session is left as the target has it. Under the `newest_wins`
-  policy, where a same-key write retires the older rows in other sessions too, a key is
-  also left alone where the target holds or has held it for the same user in any agent
-  or session, or, for a row with no user, for anyone; a namespace definition, which no
-  other write of its key retires, holds only its own row. Each write reads that again
-  just before it, so a key the target's owners write while the run goes on stays theirs
-  too. Of the rows the bundle brings that a write of one would retire (one key under one
-  agent, user and session, across two merged namespaces too, and under `newest_wins` one
-  user's rows of a key, or the rows of a key with no user), the newest by `valid_at`
-  (its `created_at` where it has none), then the first in the bundle, lands, and the
-  receipt counts the others as `memories_superseded`. Under `newest_wins` the rows with
-  no user are written first, so a named row of the same key, which a later write with no
-  user would retire, lands beside them, as the source served both. A namespace
-  definition, which no other write of its key retires, is written before them. Admission
-  may still mark a target row a merged one contradicts as conflicted, and retire one:
-  under `newest_wins`, a row that states the same attribute of the same subject with
-  another value, unless the merged row is the older statement by `valid_at`, and, with
-  the conflict resolver on, one it judges the merged row updates.
+  reinforcing a row.
+  - **Held keys.** It only adds: a key the target namespace holds or has held under the
+    same agent, user and session is left as the target has it. Under the `newest_wins`
+    policy, where a same-key write retires the older rows in other sessions too, a key
+    is also left alone where the target holds or has held it for the same user in any
+    agent or session, or, for a row with no user, for anyone; a namespace definition,
+    which no other write of its key retires, holds only its own row. Each write reads
+    that again just before it, so a key the target's owners write while the run goes on
+    stays theirs too.
+  - **Rows of one key.** Of the rows the bundle brings that a write of one would retire
+    (one key under one agent, user and session, across two merged namespaces too, and
+    under `newest_wins` one user's rows of a key, or the rows of a key with no user),
+    the newest by `valid_at` (its `created_at` where it has none), then the first in the
+    bundle, lands, and the receipt counts the others as `memories_superseded`. Under
+    `newest_wins` the rows with no user are written first, so a named row of the same
+    key, which a later write with no user would retire, lands beside them, as the source
+    served both. A namespace definition, which no other write of its key retires, is
+    written before them.
+  - **Conflicts.** Admission may still mark a target row a merged one contradicts as
+    conflicted, and retire one: under `newest_wins`, a row that states the same
+    attribute of the same subject with another value, unless the merged row is the older
+    statement by `valid_at`, and, with the conflict resolver on, one it judges the
+    merged row updates.
 - **Merged rows.** The source's refusals that reach the source namespace refuse the rows
   it brings, and none is stored on the target's namespace. A merge writes the rows reads
   serve, active or conflicted (the target's admission judges the pair again): a row in
@@ -156,33 +160,39 @@ subjects: # "<org>/<subject>": rule
   first in the bundle brings an address both hold. Under the Postgres authority a
   document that commits but whose publication is owed counts as written, and the run
   goes on.
-- **Accounts.** An account lands as a claimable password account under its handle. The
-  plan refuses a handle the target holds, or one that already holds access there (a
-  grant, a namespace, a token, a task, or a setting such as `LOOM_PLATFORM_ADMINS` names
-  it), a handle the target revoked outright, in any org, which no token would sign in
-  as, unless the source revoked that account too, an email any target account signs in
-  with, and an email another account of the bundle lands with, which single sign-on
-  would refuse; it proposes a new handle or `drop`. Mapping an account onto a target
-  account gives that account the source account's content and grants, and nothing proves
-  a target account's contact email: map only the same person. A single sign-on account
-  has no password to prove the person, so it needs a mapping, or `sso_same_issuer: true`
-  when both deployments use the same identity provider, which also carries its links. An
-  account single sign-on made on the source lands as one it did not make on the target,
-  so the target never gives back an owner grant the source revoked. An account the
-  source revoked, by an operator or by SCIM, lands with no password, email or links, and
-  its grants stay behind, the grants to its emails too, in any org of the bundle: single
-  sign-on finds an account by email across the deployment, so the export reads which
-  addresses the bundle names a revoked account holds in any org of the source. Nobody
-  signs in to it, so the plan checks none of its emails. When the source revoked it
-  after an earlier bundle landed it as an account that signs in, the plan refuses,
-  whatever the map now does with it, until the target revokes that account
-  (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
-  has had there since. The plan reads earlier landings only in the target org each
-  source org lands in now. The revocation reaches the handle in every org of the target
-  deployment; where another org has an account under it, deleting the landed account
-  (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a token it
-  already holds keeps its grants until it expires. For a landing an earlier run did not
-  finish, the plan then proposes another handle.
+- **Accounts.** An account lands as a claimable password account under its handle.
+  - **Refused handles and emails.** The plan refuses a handle the target holds, or one
+    that already holds access there (a grant, a namespace, a token, a task, or a setting
+    such as `LOOM_PLATFORM_ADMINS` names it), a handle the target revoked outright, in
+    any org, which no token would sign in as, unless the source revoked that account
+    too, an email any target account signs in with, and an email another account of the
+    bundle lands with, which single sign-on would refuse; it proposes a new handle or
+    `drop`.
+  - **Mappings.** Mapping an account onto a target account gives that account the source
+    account's content and grants, and nothing proves a target account's contact email:
+    map only the same person.
+  - **Single sign-on accounts.** A single sign-on account has no password to prove the
+    person, so it needs a mapping, or `sso_same_issuer: true` when both deployments use
+    the same identity provider, which also carries its links. An account single sign-on
+    made on the source lands as one it did not make on the target, so the target never
+    gives back an owner grant the source revoked.
+  - **Revoked accounts.** An account the source revoked, by an operator or by SCIM,
+    lands with no password, email or links, and its grants stay behind. So does a grant
+    to an address a row the source revoked (by its name or its owner) names as its
+    contact, deleted rows too, in any org of the bundle: single sign-on there makes no
+    account for that address, and the export lists it as revoked whichever org of the
+    source the row is in. Nobody signs in to the account, so the plan checks none of its
+    emails.
+  - **Revoked after a landing.** When the source revoked an account after an earlier
+    bundle landed it as one that signs in, the plan refuses, whatever the map now does
+    with it, until the target revokes that account
+    (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
+    has had there since. The plan reads earlier landings only in the target org each
+    source org lands in now. The revocation reaches the handle in every org of the
+    target deployment; where another org has an account under it, deleting the landed
+    account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
+    token it already holds keeps its grants until it expires. For a landing an earlier
+    run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users; a merged one's end users, and its grant subjects when it
   carries its grants; none of a skipped one's. A grant to an email admits whoever proves

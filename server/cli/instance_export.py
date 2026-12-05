@@ -32,13 +32,13 @@ REVOKED = (
     f"WHERE lowerUTF8(replaceOne(jti, '{_SCIM}', '')) IN {{lowered:Array(String)}} "
     "AND issued_before IS NULL AND expires_at > now()"
 )
-# The accounts holding one of {emails} (lower-cased) as their contact or a single sign-on
-# link, in any org: single sign-on finds an account by email across the deployment.
-_ACCOUNT_EMAILS = (
-    "SELECT lowerUTF8(contact_email) AS email, namespace FROM loom.namespaces FINAL "
-    "WHERE owner_email = namespace AND active AND lowerUTF8(contact_email) IN "
-    "{emails:Array(String)} UNION ALL SELECT lowerUTF8(email) AS email, namespace "
-    "FROM loom.sso_links FINAL WHERE linked = 1 AND lowerUTF8(email) IN {emails:Array(String)}"
+# The registry rows naming one of {emails} (lower-cased) as their contact, in any org,
+# deleted ones too (they keep it): single sign-on reaches an account by its contact only,
+# and makes none for an address a row whose name or owner is revoked names
+# (`server.auth.jit._provision_jit`).
+_NAMING = (
+    "SELECT lowerUTF8(contact_email) AS email, namespace, owner_email FROM loom.namespaces "
+    "FINAL WHERE lowerUTF8(contact_email) IN {emails:Array(String)}"
 )
 PG_PAGE = 5000  # Postgres heads per read, export and import alike
 # A knowledge source's copy that a source registered there writes again, or one removed
@@ -156,8 +156,8 @@ def select_namespaces(
     """Per org, the namespaces the bundle carries: every exported namespace, or the
     `wanted` ones together with the accounts that own them or hold grants on them, by
     handle or by an email of theirs (contact or single sign-on `links`), so the plan can
-    place every subject they name: single sign-on on the source admits no one by an
-    address a revoked or password account names."""
+    place every subject they name: on the source, single sign-on by an account's contact
+    email reaches that account, once a link vouches for its password or it has none."""
     from server.cli.instance_plan import is_account
 
     out: dict[str, set[str]] = {}
@@ -207,21 +207,21 @@ async def _table(
 
 async def _revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     """The source's outright revocations of `keys` (`_revocation_keys`), and each email
-    among them that an account it revoked holds, in any org: single sign-on on the source
-    admits no one by such an address, so no grant to it lands on the target either."""
+    among them that a row it revoked names as its contact, in any org (`_NAMING`): on the
+    source such an address admits no one, so no grant to it lands on the target either."""
     from server.core.ch_params import chunks
 
     emails = [k for k in keys if "@" in k]
-    holders = [
-        r
+    naming = [
+        (str(r["email"]), {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""})
         for part in chunks(emails)
-        for r in await ch.query_all(_ACCOUNT_EMAILS, params={"emails": part})
+        for r in await ch.query_all(_NAMING, params={"emails": part})
     ]
-    names = sorted(set(keys) | {str(r["namespace"]).lower() for r in holders})
+    names = sorted(set(keys).union(*(subjects for _, subjects in naming)))
     revoked = await revoked_among(ch, names)
     gone = {str(r["subject"]) for r in revoked}
     wanted = set(keys)
-    held = {str(r["email"]) for r in holders if str(r["namespace"]).lower() in gone} - gone
+    held = {email for email, subjects in naming if subjects & gone} - gone
     return [r for r in revoked if r["subject"] in wanted] + [
         {"subject": email, "reason": "a revoked account's email"} for email in sorted(held)
     ]

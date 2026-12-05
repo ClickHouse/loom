@@ -318,7 +318,7 @@
  ],
  "loom instance export": [
   "usage: loom instance export [-h] --org ORGS [--namespace NAMESPACES] --out OUT",
-  "options: -h, --help show this help message and exit --org ORGS An org to export (repeat) --namespace NAMESPACES Export only this namespace, with the accounts its grants name (repeat; default: every memory namespace of the orgs) --out OUT A new or empty directory"
+  "options: -h, --help show this help message and exit --org ORGS An org to export (repeat) --namespace NAMESPACES Export only this namespace, with the accounts that own it or hold grants on it (repeat; default: every memory namespace of the orgs) --out OUT A new or empty directory"
  ],
  "loom instance import": [
   "usage: loom instance import [-h] --bundle BUNDLE [--map MAP] [--expect-plan EXPECT_PLAN] [--apply | --dry-run]",
