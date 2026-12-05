@@ -1044,6 +1044,10 @@
               "body",
               "options"
             ],
+            "source_worker_assign": [
+              "body",
+              "options"
+            ],
             "source_worker_enroll": [
               "body",
               "options"
