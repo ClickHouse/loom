@@ -8,20 +8,23 @@ import { OP_MIN_ROLE } from "../lib/canCall";
 // Vite serves a file outside the project's root under `/@fs/`, URL-encoded, which is not a
 // path on disk.
 const onDisk = (rel: string) => decodeURIComponent(new URL(rel, import.meta.url).pathname).replace(/^\/@fs\//, "/");
-const SDK_TREE = onDisk("../../../sdk/typescript");
-const GENERATED_OPS = onDisk("../../../sdk/typescript/src/generated/ops.ts");
 
-/** The generated op table's source, or null in a frontend-only checkout. A checkout with the
- *  SDK tree must have the table: a partial list would pass every check that reads it. */
-export async function generatedOpsText(): Promise<string | null> {
+/** The text of `file` in `tree`, a directory named from the repository's root, or null in a
+ *  checkout without that tree (a frontend-only one). A checkout with the tree must have the
+ *  file: without it a check passes against a partial list, or against the test's own copy. */
+export async function repositoryText(tree: string, file: string): Promise<string | null> {
   // vitest runs on node; the frontend tsconfig carries no node types, so the module is
   // reached through a computed specifier, and the cast names the two calls used here.
   type Fs = { existsSync(p: string): boolean; readFileSync(p: string, enc: "utf8"): string };
   const fs = (await import(/* @vite-ignore */ "node:" + "fs")) as Fs;
-  if (fs.existsSync(GENERATED_OPS)) return fs.readFileSync(GENERATED_OPS, "utf8");
-  if (fs.existsSync(SDK_TREE)) throw new Error(`sdk/typescript is here but ${GENERATED_OPS} is not`);
+  const path = onDisk(`../../../${tree}/${file}`);
+  if (fs.existsSync(path)) return fs.readFileSync(path, "utf8");
+  if (fs.existsSync(onDisk(`../../../${tree}`))) throw new Error(`${tree} is here but ${path} is not`);
   return null;
 }
+
+/** The generated op table's source, or null in a frontend-only checkout. */
+export const generatedOpsText = () => repositoryText("sdk/typescript", "src/generated/ops.ts");
 
 export async function opNames(): Promise<{ names: Set<string>; fromRegistry: boolean }> {
   const names = new Set(Object.keys(OP_MIN_ROLE).filter((op) => op.includes(".")));
