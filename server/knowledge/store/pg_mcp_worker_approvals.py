@@ -66,6 +66,27 @@ AND (active OR (worker_id, profile_digest) IN (SELECT * FROM unnest($5::uuid[], 
 ORDER BY worker_id, profile_digest
 LIMIT $7
 """
+# The active approvals of the given keys that keep a mode the provision still allows,
+# each with the caller's own account on its profile: a linked one first, then the latest
+# written. No other subject's account row is read.
+_MEMBER_PAGE = """
+SELECT a.worker_id, a.profile_digest, a.modes, a.team_access,
+       account.connection_id, account.generation AS connection_generation,
+       account.active AS account_active
+FROM loom.mcp_worker_approvals AS a
+JOIN unnest($4::uuid[], $5::text[], $6::smallint[]) AS p(worker_id, profile_digest, modes)
+  ON a.worker_id = p.worker_id AND a.profile_digest = p.profile_digest
+LEFT JOIN LATERAL (
+    SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
+    WHERE org = $1 AND namespace = $2 AND subject = $3
+      AND worker_id = a.worker_id AND profile_digest = a.profile_digest
+    ORDER BY active DESC, updated_at DESC, connection_id
+    LIMIT 1
+) AS account ON true
+WHERE a.org = $1 AND a.namespace = $2 AND a.active AND (a.modes & p.modes) <> 0
+ORDER BY a.worker_id, a.profile_digest
+LIMIT $7
+"""
 _CREATE = """
 INSERT INTO loom.mcp_worker_approvals
     (org, namespace, worker_id, profile_digest, modes, team_access,
@@ -149,6 +170,60 @@ async def page_after(
         limit + 1,
     )
     return {(row["worker_id"], row["profile_digest"]): _approval(row) for row in rows}
+
+
+@dataclass(frozen=True, repr=False)
+class MemberAccount:
+    connection_id: UUID
+    generation: int
+    active: bool
+
+
+@dataclass(frozen=True, repr=False)
+class MemberApproval:
+    modes: int
+    team_access: bool
+    account: MemberAccount | None
+
+
+async def member_page(
+    org: str,
+    namespace: str,
+    subject: str,
+    *,
+    provisioned: tuple[tuple[UUID, str, int], ...],
+    limit: int,
+) -> dict[tuple[UUID, str], MemberApproval]:
+    """Up to `limit` of the `provisioned` (worker, digest, allowed mode bits) keys, in key
+    order, that the collection actively approves with an allowed mode, each with
+    `subject`'s own account on that profile."""
+    if (
+        not 1 <= limit <= MAX_WORKER_PROFILE_PAGE + 1
+        or len(provisioned) > MAX_WORKER_PROFILE_PAGE
+        or len({key[:2] for key in provisioned}) != len(provisioned)
+        or not all(0 < key[2] <= _ALL_MODES for key in provisioned)
+    ):
+        raise ValueError("invalid source worker member page")
+    rows = await pg.fetch(
+        _MEMBER_PAGE,
+        org,
+        namespace,
+        subject,
+        [key[0] for key in provisioned],
+        [key[1] for key in provisioned],
+        [key[2] for key in provisioned],
+        limit,
+    )
+    return {(row["worker_id"], row["profile_digest"]): _member(row) for row in rows}
+
+
+def _member(row: Record) -> MemberApproval:
+    account = None
+    if row["connection_id"] is not None:
+        account = MemberAccount(
+            row["connection_id"], row["connection_generation"], row["account_active"]
+        )
+    return MemberApproval(row["modes"], row["team_access"], account)
 
 
 async def replace_on(

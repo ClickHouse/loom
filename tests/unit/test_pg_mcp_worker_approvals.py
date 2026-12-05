@@ -113,6 +113,61 @@ class TestWorkerApprovals(unittest.IsolatedAsyncioTestCase):
                     )
             fetch.assert_not_awaited()
 
+    async def test_a_member_page_reads_active_approvals_and_only_the_callers_accounts(
+        self,
+    ) -> None:
+        keys = ((UUID(int=2), "a" * 64, approvals.LIVE), (UUID(int=3), "b" * 64, 3))
+        linked = {"worker_id": UUID(int=2), "profile_digest": "a" * 64, "modes": approvals.LIVE}
+        linked |= {"team_access": True, "connection_id": UUID(int=9)}
+        linked |= {"connection_generation": 2**53 + 1, "account_active": True}
+        bare = linked | {"worker_id": UUID(int=3), "profile_digest": "b" * 64}
+        bare |= {"connection_id": None, "connection_generation": None, "account_active": None}
+        with patch.object(approvals.pg, "fetch", AsyncMock(return_value=[linked, bare])) as fetch:
+            found = await approvals.member_page("org", "team", "alice", provisioned=keys, limit=3)
+        account = approvals.MemberAccount(UUID(int=9), 2**53 + 1, True)
+        self.assertEqual(
+            found,
+            {
+                keys[0][:2]: approvals.MemberApproval(approvals.LIVE, True, account),
+                keys[1][:2]: approvals.MemberApproval(approvals.LIVE, True, None),
+            },
+        )
+        query, *args = fetch.await_args.args
+        self.assertIn("WHERE a.org = $1 AND a.namespace = $2 AND a.active", query)
+        self.assertIn("(a.modes & p.modes) <> 0", query)
+        self.assertIn("WHERE org = $1 AND namespace = $2 AND subject = $3", query)
+        self.assertIn("ORDER BY active DESC, updated_at DESC, connection_id", query)
+        self.assertIn("ORDER BY a.worker_id, a.profile_digest", query)
+        self.assertEqual(
+            args,
+            [
+                "org",
+                "team",
+                "alice",
+                [UUID(int=2), UUID(int=3)],
+                ["a" * 64, "b" * 64],
+                [approvals.LIVE, 3],
+                3,
+            ],
+        )
+
+    async def test_a_member_page_is_bounded(self) -> None:
+        key = (UUID(int=2), "a" * 64, approvals.LIVE)
+        with patch.object(approvals.pg, "fetch", AsyncMock()) as fetch:
+            for provisioned, limit in (
+                ((key, key), 2),
+                (tuple((UUID(int=i), "a" * 64, approvals.LIVE) for i in range(51)), 50),
+                (((UUID(int=2), "a" * 64, 0),), 1),
+                (((UUID(int=2), "a" * 64, 8),), 1),
+                ((), 0),
+                ((), 52),
+            ):
+                with self.assertRaises(ValueError):
+                    await approvals.member_page(
+                        "org", "team", "alice", provisioned=provisioned, limit=limit
+                    )
+            fetch.assert_not_awaited()
+
 
 def test_every_worker_mode_has_its_own_approval_bit() -> None:
     bits = approvals.MODE_BITS

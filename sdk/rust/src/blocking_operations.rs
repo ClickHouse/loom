@@ -2042,6 +2042,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::WorkerApproveOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker_approve", &request, options)
     }
+    /// Call `knowledge.source.worker_accounts`.
+    pub fn knowledge_source_worker_accounts(
+        &self,
+        request: crate::WorkerAccountsInput,
+    ) -> Result<crate::WorkerAccountsOutput, crate::Error> {
+        self.knowledge_source_worker_accounts_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker_accounts` with per-request options and metadata.
+    pub fn knowledge_source_worker_accounts_with_options(
+        &self,
+        request: crate::WorkerAccountsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkerAccountsOutput>, crate::CallFailure> {
+        self.call("knowledge.source.worker_accounts", &request, options)
+    }
     /// Call `knowledge.source.worker_enroll`.
     pub fn knowledge_source_worker_enroll(
         &self,

@@ -262,6 +262,22 @@ are. `unavailable`, answered only once the caller check passes, means the deploy
 no routes file or Postgres authority, the collection does not approve the profile, the
 worker has no enrollment key, or the worker failed to answer.
 
+The experimental
+[`knowledge.source.worker_accounts`](../reference/operations/knowledge.md#knowledgesourceworker_accounts)
+shows a member what to link and which account to register a source on. It pages, up to
+50 at a time and ordered by worker and digest, through the profiles the routes file
+provisions for the organization that the collection actively approves with at least one
+mode the provision still allows. Each entry gives the approved modes and team access
+within that provision, whether the worker has an enrollment key, and the caller's own
+account on the profile: whether it is linked, its connection ID and its generation as
+exact decimal text, `0` when the caller has none. When the caller holds several accounts
+on one profile, a linked one is shown first, then the one written last. A member never
+sees a profile the collection does not approve, an approval generation, or another
+subject's account. The caller check is the one `knowledge.source.worker_enroll` runs,
+and it runs again after the reads; `denied` and `unavailable` mean what they mean there
+and for the administrator's list. The cursor is the last entry shown, and a next page is
+returned exactly when another approved profile sorts after it.
+
 ## Source registration
 
 Two experimental operations let a collection writer register a live source on their own
