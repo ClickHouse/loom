@@ -2160,7 +2160,8 @@
           "exclude_globs",
           "langs",
           "namespaces",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "history": [
           "name",
@@ -2266,7 +2267,8 @@
           "pr_number",
           "namespaces",
           "presence",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "test_gate": [
           "files",

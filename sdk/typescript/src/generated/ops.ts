@@ -1022,6 +1022,7 @@ export interface CodeGrepInput {
   deadline_ms?: number | null;
   /** Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. */
   lead?: boolean;
+  at_commit?: string;
 }
 
 export interface RelatedGrepEvidence {
@@ -1889,6 +1890,7 @@ export interface CodeSymbolInput {
   neighbour_k?: number;
   /** Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. */
   lead?: boolean;
+  at_commit?: string;
 }
 
 export interface CodeSymbolHistoryInput {
