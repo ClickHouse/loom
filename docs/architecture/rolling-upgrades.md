@@ -179,7 +179,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     behind another memory, and the `relations` of `memory.set`, `memory.update` and
     `memory.update_by_id` are dropped there, so that write graphs none of the facts it
     names. `memory.get_by_id`'s `omit_high_value` does not hold there either: N-1 answers
-    a `high` row with its value and hash, and audits that read as a sensitive one. N's
+    a `high` row with its value and hash, and audits that read as a sensitive one.
+    `memory.verify`'s `if_match_sha256` does not hold on an N-1 replica, which attests or
+    revokes the row it reads. N's
     conflict resolver does not read the `memory.unsupersede` record of an Undo
     made on an N-1 replica, or before the upgrade: it carries neither the restored hash
     nor the restore version. The restored row then reads as a statement made at the Undo,

@@ -1981,6 +1981,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:content_sha256"
     );
     assert_eq!(
+        encoded["canonical_content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:canonical_content_sha256"
+    );
+    assert_eq!(
         encoded["verified_by"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:verified_by"

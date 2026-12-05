@@ -1568,6 +1568,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         pinned=row.pinned,
         # The hash of a short secret names it as well as the value does.
         content_sha256="" if omit_value else sha,
+        canonical_content_sha256="" if omit_value else served_content_sha256(row.value),
         verified_by=getattr(row, "verified_by", "") or "",
         actor=getattr(row, "actor", "") or "",
         source_class=getattr(row, "source_class", "") or "",

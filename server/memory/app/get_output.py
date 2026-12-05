@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core.hashing import served_content_sha256
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain import lock as _lock
@@ -51,6 +52,7 @@ def row_output(
         superseded_by=superseded_by,
         duplicate_of=duplicate_of,
         content_sha256=sha,
+        canonical_content_sha256=served_content_sha256(row.value),
         tags=list(row.tags),
         entities=public_entities(row.entities),
         recall_count=row.recall_count,

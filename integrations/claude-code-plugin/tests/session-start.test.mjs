@@ -1493,3 +1493,31 @@ test("a plugin's new session asks the pack for no search and prints the memories
     assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
   }
 });
+
+/** The `token_budget` of every `context.pack` a memory-mode session sends with
+ *  LOOM_CONTEXT_TOKEN_BUDGET set to `value`; undefined leaves it unset. */
+async function sentBudgets(t, value) {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  await startSession(loom.url, dir, home, {
+    env: {
+      LOOM_MODE: "memory",
+      // A checkout above the temporary folder does not answer for it.
+      GIT_CEILING_DIRECTORIES: path.dirname(dir),
+      ...(value === undefined ? {} : { LOOM_CONTEXT_TOKEN_BUDGET: value }),
+    },
+  });
+  return loom.packs.map((body) => body.token_budget);
+}
+
+// `context.pack` takes a `token_budget` of 200 to 12,000 and refuses any
+// other: a budget sent as typed outside that range is a session with no primer.
+test("a budget below the server's floor is sent as the floor", async (t) => {
+  assert.deepEqual(await sentBudgets(t, "150"), [200]);
+  assert.deepEqual(await sentBudgets(t, undefined), [1200]);
+});
+
+test("a budget above its ceiling is sent as the ceiling", async (t) => {
+  assert.deepEqual(await sentBudgets(t, "20000"), [12000]);
+});

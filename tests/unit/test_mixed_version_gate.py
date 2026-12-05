@@ -2,9 +2,148 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from scripts.gates import mixed_version
+
+
+@pytest.fixture
+def two_commit_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setattr(mixed_version, "ROOT", tmp_path)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "user.name=Gate Test",
+                "-c",
+                "user.email=gate@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                f"core.hooksPath={os.devnull}",
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "--initial-branch=main")
+    (tmp_path / "payload.txt").write_text("original format\n")
+    git("add", "payload.txt")
+    git("commit", "-m", "Base format")
+    base = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", base)
+    git("checkout", "-b", "change")
+    (tmp_path / "payload.txt").write_text("changed format\n")
+    git("add", "payload.txt")
+    git("commit", "-m", "Change format")
+    first = git("rev-parse", "HEAD")
+    (tmp_path / "unrelated.txt").write_text("second commit\n")
+    git("add", "unrelated.txt")
+    git("commit", "-m", "Unrelated change")
+    return {"base": base, "first": first}
+
+
+class BaseSelected(Exception):
+    pass
+
+
+@pytest.fixture
+def selected_base(
+    two_commit_branch: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, str]]:
+    selected: list[tuple[str, str]] = []
+    real_run = subprocess.run
+    real_base_tree = mixed_version.base_tree
+
+    def run(cmd, **kwargs):
+        if cmd == ["docker", "info"]:
+            return subprocess.CompletedProcess(cmd, 0)
+        assert cmd[0] in {"git", "tar"}, f"unexpected external command: {cmd}"
+        return real_run(cmd, **kwargs)
+
+    def base_tree(rev: str, into: Path) -> Path:
+        tree = real_base_tree(rev, into)
+        selected.append((rev, (tree / "payload.txt").read_text()))
+        raise BaseSelected
+
+    monkeypatch.setattr(mixed_version.shutil, "which", lambda name: name)
+    monkeypatch.setattr(mixed_version.subprocess, "run", run)
+    monkeypatch.setattr(mixed_version.tempfile, "mkdtemp", lambda **kwargs: str(tmp_path / "gate"))
+    monkeypatch.setattr(mixed_version, "clickhouse", lambda keep: contextlib.nullcontext(1))
+    monkeypatch.setattr(mixed_version, "base_tree", base_tree)
+    return selected
+
+
+def test_default_base_precedes_both_branch_commits(
+    two_commit_branch: dict[str, str], selected_base: list[tuple[str, str]]
+) -> None:
+    with pytest.raises(BaseSelected):
+        mixed_version.main([])
+    assert selected_base == [(two_commit_branch["base"], "original format\n")]
+    assert (mixed_version.ROOT / "payload.txt").read_text() == "changed format\n"
+
+
+@pytest.mark.parametrize("base", ["HEAD~1", "main", "sha"])
+def test_explicit_base_selects_exact_revision(
+    two_commit_branch: dict[str, str], selected_base: list[tuple[str, str]], base: str
+) -> None:
+    revision = two_commit_branch["first"] if base == "sha" else base
+    with pytest.raises(BaseSelected):
+        mixed_version.main(["--base", revision])
+    expected = (
+        (two_commit_branch["first"], "changed format\n")
+        if base in {"HEAD~1", "sha"}
+        else (two_commit_branch["base"], "original format\n")
+    )
+    assert selected_base == [expected]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_missing_origin_main_does_not_fall_back_to_parent(
+    selected_base: list[tuple[str, str]], required: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subprocess.run(
+        ["git", "-C", str(mixed_version.ROOT), "update-ref", "-d", "refs/remotes/origin/main"],
+        check=True,
+    )
+    assert mixed_version.main(["--require"] if required else []) == int(required)
+    assert selected_base == []
+    assert "no origin/main to take the base build from (pass --base)" in capsys.readouterr().out
+
+
+def test_explicit_base_works_without_origin_main(
+    two_commit_branch: dict[str, str], selected_base: list[tuple[str, str]]
+) -> None:
+    subprocess.run(
+        ["git", "-C", str(mixed_version.ROOT), "update-ref", "-d", "refs/remotes/origin/main"],
+        check=True,
+    )
+    with pytest.raises(BaseSelected):
+        mixed_version.main(["--base", "HEAD~1", "--require"])
+    assert selected_base == [(two_commit_branch["first"], "changed format\n")]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_missing_explicit_base_does_not_fall_back(
+    selected_base: list[tuple[str, str]], required: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = ["--base", "missing-revision"]
+    assert mixed_version.main(args + (["--require"] if required else [])) == int(required)
+    assert selected_base == []
+    assert "the base revision missing-revision is unavailable" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("previous_repair", [False, True])

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import http.client
 import io
 import json
@@ -30,6 +31,45 @@ REPOSITORY = "owner/project"
 REPOSITORY_ID = 1234
 BASE = "a" * 40
 HEAD = "b" * 40
+WIRE_PATH = "sdk/rust/src/wire_models.rs"
+WIRE_FILE = {
+    "filename": WIRE_PATH,
+    "status": "modified",
+    "additions": 11,
+    "deletions": 0,
+    "patch": """@@ -36055,6 +36055,12 @@ pub struct MemoryHistoryInput {
+         skip_serializing_if = "Option::is_none",
+         deserialize_with = "present_value"
+     )]
++    pub memory_id: Option<String>,
++    #[serde(
++        default,
++        skip_serializing_if = "Option::is_none",
++        deserialize_with = "present_value"
++    )]
+     pub limit: Option<Integer>,
+ }
+ impl MemoryHistoryInput {
+@@ -36067,6 +36073,7 @@ impl MemoryHistoryInput {
+             session_id: None,
+             run_id: None,
+             memory_key: memory_key.into(),
++            memory_id: None,
+             limit: None,
+         }
+     }
+@@ -36094,6 +36101,10 @@ impl MemoryHistoryInput {
+         self.run_id = Some(run_id.into());
+         self
+     }
++    pub fn memory_id(mut self, memory_id: impl Into<String>) -> Self {
++        self.memory_id = Some(memory_id.into());
++        self
++    }
+     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+         self.limit = Some(limit.into());
+         self""",
+}
 ENDPOINT = f"https://api.github.com/repos/{REPOSITORY}/dependency-graph/compare/{BASE}...{HEAD}"
 CANONICAL = (
     f"https://api.github.com/repositories/{REPOSITORY_ID}/dependency-graph/compare/{BASE}...{HEAD}"
@@ -99,7 +139,442 @@ def comparison(paths, *, merge_base=BASE):
     )
 
 
+def wire_comparison(*files, merge_base=BASE):
+    return Response({"merge_base_commit": {"sha": merge_base}, "files": [WIRE_FILE, *files]})
+
+
+def tree_entry(path, mode="100644", kind="blob", sha="d" * 40):
+    return {"path": path, "mode": mode, "type": kind, "sha": sha}
+
+
+def regular_tree(sha):
+    return {
+        "sha": {BASE: "e" * 40, HEAD: "f" * 40, "c" * 40: "d" * 40}[sha],
+        "truncated": False,
+        "tree": [
+            *(tree_entry(path, "040000", "tree") for path in ("sdk", "sdk/rust", "sdk/rust/src")),
+            tree_entry(
+                WIRE_PATH,
+                sha=(
+                    "c667a6cafeb6fa95ed57a2e6587714634e6785b2"
+                    if sha == BASE
+                    else "b5bd8582e795b4425bd290a5c131b79362b7f311"
+                ),
+            ),
+        ],
+    }
+
+
+def proof_responses(commit, tree=None):
+    regular = regular_tree(commit)
+    return (
+        Response({"sha": commit, "tree": {"sha": regular["sha"]}}),
+        Response(regular if tree is None else tree),
+    )
+
+
+def add_tree_path(tree, path, mode="120000", kind="blob", sha="d" * 40):
+    parts = path.split("/")
+    existing = {entry["path"] for entry in tree["tree"]}
+    tree["tree"].extend(
+        tree_entry("/".join(parts[:i]), "040000", "tree")
+        for i in range(1, len(parts))
+        if "/".join(parts[:i]) not in existing
+    )
+    tree["tree"].append(tree_entry(path, mode, kind, sha))
+    return tree
+
+
+def main_result(opener):
+    with tempfile.TemporaryDirectory() as directory:
+        event_path = Path(directory) / "event.json"
+        event_path.write_text(
+            json.dumps(
+                {
+                    "repository": {"id": REPOSITORY_ID},
+                    "pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}},
+                }
+            )
+        )
+        output = io.StringIO()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "GITHUB_EVENT_PATH": str(event_path),
+                    "GITHUB_REPOSITORY": REPOSITORY,
+                    "GITHUB_TOKEN": "test-token",
+                },
+            ),
+            patch.object(POLICY.urllib.request, "build_opener", return_value=opener),
+            redirect_stdout(output),
+        ):
+            code = POLICY.main()
+        return code, output.getvalue()
+
+
 class DependencyReviewTests(unittest.TestCase):
+    def test_missing_snapshot_accepts_actual_wire_content_edit_with_regular_tree_proof(self):
+        opener = Opener(
+            missing_head([]),
+            wire_comparison(),
+            *proof_responses(BASE),
+            *proof_responses(HEAD),
+        )
+        result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+        self.assertEqual(result["snapshot_inputs"], "unchanged")
+        self.assertTrue(POLICY.affects_snapshot(WIRE_PATH, WIRE_FILE))
+        self.assertEqual(len(opener.requests), 6)
+        urls = [request.full_url for request, _ in opener.requests]
+        root = f"https://api.github.com/repos/{REPOSITORY}"
+        self.assertEqual(
+            urls[2:],
+            [
+                f"{root}/git/commits/{BASE}",
+                f"{root}/git/trees/{'e' * 40}?recursive=1",
+                f"{root}/git/commits/{HEAD}",
+                f"{root}/git/trees/{'f' * 40}?recursive=1",
+            ],
+        )
+        self.assertTrue(all(timeout == 20 for _, timeout in opener.requests))
+
+    def test_wire_proof_keeps_added_high_advisory_and_main_exit_one(self):
+        opener = Opener(
+            missing_head([change()]),
+            wire_comparison(),
+            *proof_responses(BASE),
+            *proof_responses(HEAD),
+        )
+        code, output = main_result(opener)
+        self.assertEqual(code, 1)
+        result = json.loads(output)
+        self.assertEqual(result["snapshot_inputs"], "unchanged")
+        self.assertEqual(result["blocked_advisories"], 1)
+        self.assertEqual(result["findings"][0]["advisory"], "GHSA-abcd-1234-5678")
+
+    def test_wire_proof_requires_existing_modified_exact_path_without_rename_metadata(self):
+        for fields in (
+            {"status": "added"},
+            {"status": "removed"},
+            {"status": "deleted"},
+            {"status": "renamed", "previous_filename": "sdk/rust/src/old.rs"},
+            {"status": "modified", "previous_filename": WIRE_PATH},
+            {
+                "filename": "sdk/rust/src/new.rs",
+                "status": "renamed",
+                "previous_filename": WIRE_PATH,
+            },
+            {"filename": "sdk/rust/src/lib.rs"},
+            {"filename": "sdk/rust/build.rs"},
+            {"filename": "sdk/rust/src/main.rs"},
+            {"filename": "sdk/rust/src/other.rs"},
+            {"filename": "sdk/rust/src/Wire_models.rs"},
+        ):
+            opener = Opener(
+                missing_head([]),
+                Response({"merge_base_commit": {"sha": BASE}, "files": [{**WIRE_FILE, **fields}]}),
+            )
+            with self.subTest(fields=fields), self.assertRaises(POLICY.ReviewError):
+                POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+            self.assertEqual(len(opener.requests), 2)
+
+    def test_wire_proof_does_not_skip_paired_changed_inputs_in_either_order(self):
+        for path in (
+            "Cargo.toml",
+            "sdk/rust/Cargo.toml",
+            "sdk/rust/Cargo.lock",
+            ".cargo/config",
+            "sdk/rust/.cargo/config.toml",
+            ".mvn/maven.config",
+            "sdk/java/pom.xml",
+            "sdk/rust/src/lib.rs",
+            ".github/workflows/rust-dependency-graph.yml",
+            ".github/workflows/maven-dependency-graph.yml",
+            ".github/scripts/rust-dependency-snapshot.py",
+            ".github/scripts/test_rust_dependency_snapshot.py",
+            "unittest/__init__.py",
+            "pathlib.py",
+            "sitecustomize.py",
+            "usercustomize.py",
+        ):
+            other = {"filename": path, "status": "modified"}
+            for files in ([WIRE_FILE, other], [other, WIRE_FILE]):
+                with self.subTest(path=path, first=files[0]), self.assertRaises(POLICY.ReviewError):
+                    review(
+                        missing_head([]),
+                        Response({"merge_base_commit": {"sha": BASE}, "files": files}),
+                        *proof_responses(BASE),
+                        *proof_responses(HEAD),
+                    )
+
+    def test_wire_proof_checks_both_sides_and_caches_only_within_one_review(self):
+        merge = "c" * 40
+        for _ in range(2):
+            opener = Opener(
+                missing_head([]),
+                wire_comparison(merge_base=merge),
+                *proof_responses(merge),
+                *proof_responses(HEAD),
+                wire_comparison(merge_base=merge),
+                *proof_responses(BASE),
+            )
+            result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+            self.assertEqual(result["snapshot_inputs"], "unchanged")
+            self.assertEqual(len(opener.requests), 9)
+            urls = [request.full_url for request, _ in opener.requests]
+            self.assertEqual(sum(f"/git/commits/{merge}" in url for url in urls), 1)
+            self.assertIn(f"/compare/{merge}...{BASE}?per_page=1", urls[6])
+        tree = regular_tree(BASE)
+        tree["tree"][-1]["mode"] = "100755"
+        with self.assertRaises(POLICY.ReviewError):
+            review(
+                missing_head([]),
+                wire_comparison(merge_base=merge),
+                *proof_responses(merge),
+                *proof_responses(HEAD),
+                wire_comparison(merge_base=merge),
+                *proof_responses(BASE, tree),
+            )
+        with self.assertRaises(POLICY.ReviewError):
+            review(
+                missing_head([]),
+                wire_comparison(merge_base=merge),
+                *proof_responses(merge),
+                *proof_responses(HEAD),
+                wire_comparison(
+                    {"filename": ".cargo/config", "status": "modified"}, merge_base=merge
+                ),
+                *proof_responses(BASE),
+            )
+
+    def test_wire_proof_refuses_missing_candidate_and_nonregular_endpoints(self):
+        for commit in (BASE, HEAD):
+            for fields in (
+                {"mode": "100755"},
+                {"mode": "120000"},
+                {"mode": "160000", "type": "commit"},
+                {"mode": "040000", "type": "tree"},
+                {"type": "tree"},
+                {"sha": None},
+                {"sha": "A" * 40},
+                {"sha": "main"},
+            ):
+                tree = regular_tree(commit)
+                tree["tree"][-1].update(fields)
+                before = proof_responses(BASE) if commit == HEAD else ()
+                with (
+                    self.subTest(commit=commit, fields=fields),
+                    self.assertRaises(POLICY.ReviewError),
+                ):
+                    review(
+                        missing_head([]), wire_comparison(), *before, *proof_responses(commit, tree)
+                    )
+            tree = regular_tree(commit)
+            tree["tree"].pop()
+            with self.subTest(commit=commit, missing=True), self.assertRaises(POLICY.ReviewError):
+                review(
+                    missing_head([]),
+                    wire_comparison(),
+                    *(proof_responses(BASE) if commit == HEAD else ()),
+                    *proof_responses(commit, tree),
+                )
+
+    def test_wire_proof_refuses_ancestor_aliases_and_relevant_input_aliases(self):
+        for ancestor in ("sdk", "sdk/rust", "sdk/rust/src"):
+            for mode, kind in (("120000", "blob"), ("160000", "commit"), ("100644", "blob")):
+                tree = regular_tree(BASE)
+                next(entry for entry in tree["tree"] if entry["path"] == ancestor).update(
+                    mode=mode, type=kind
+                )
+                with (
+                    self.subTest(ancestor=ancestor, mode=mode),
+                    self.assertRaises(POLICY.ReviewError),
+                ):
+                    review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+        for path in (
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo",
+            ".cargo/config.toml",
+            ".mvn",
+            "sdk/rust/Cargo.toml",
+            "sdk/rust/README.md",
+            "sdk/java/pom.xml",
+            ".github/scripts",
+            ".github/scripts/rust-dependency-snapshot.py",
+            ".github/scripts/test_rust_dependency_snapshot.py",
+            "unittest",
+            "pathlib.py",
+            "sitecustomize.py",
+            "usercustomize.py",
+            "unknown-link",
+            "loom-change",
+            ".agents",
+            ".agents/skills",
+            ".agents/skills/unknown-link",
+        ):
+            for mode, kind in (("120000", "blob"), ("160000", "commit")):
+                tree = add_tree_path(regular_tree(HEAD), path, mode, kind)
+                with self.subTest(path=path, mode=mode), self.assertRaises(POLICY.ReviewError):
+                    review(
+                        missing_head([]),
+                        wire_comparison(),
+                        *proof_responses(BASE),
+                        *proof_responses(HEAD, tree),
+                    )
+
+    def test_wire_proof_excludes_only_exact_known_instruction_link_targets(self):
+        names = (
+            "loom-address-review loom-bench loom-change loom-debug loom-deploy "
+            "loom-dev-setup loom-file-issue loom-investigate-ci loom-pre-push "
+            "loom-release loom-review loom-ship-pr loom-writing"
+        ).split()
+        trees = []
+        for commit in (BASE, HEAD):
+            tree = regular_tree(commit)
+            for name in names:
+                target = ("../../.claude/skills/" + name).encode()
+                sha = hashlib.sha1(
+                    b"blob " + str(len(target)).encode() + b"\0" + target, usedforsecurity=False
+                ).hexdigest()
+                add_tree_path(tree, ".agents/skills/" + name, sha=sha)
+            trees.append(tree)
+        self.assertEqual(
+            review(
+                missing_head([]),
+                wire_comparison(),
+                *proof_responses(BASE, trees[0]),
+                *proof_responses(HEAD, trees[1]),
+            )["snapshot_inputs"],
+            "unchanged",
+        )
+        trees[0]["tree"][-1]["sha"] = "d" * 40
+        with self.assertRaises(POLICY.ReviewError):
+            review(missing_head([]), wire_comparison(), *proof_responses(BASE, trees[0]))
+
+    def test_wire_proof_rejects_unbound_commit_and_tree_identities(self):
+        for data in (
+            None,
+            [],
+            {},
+            {"sha": HEAD, "tree": {"sha": "e" * 40}},
+            {"sha": BASE},
+            {"sha": BASE, "tree": None},
+            {"sha": BASE, "tree": []},
+            {"sha": BASE, "tree": {}},
+            {"sha": BASE, "tree": {"sha": "main"}},
+            {"sha": BASE, "tree": {"sha": "E" * 40}},
+        ):
+            opener = Opener(missing_head([]), wire_comparison(), Response(data))
+            with self.subTest(data=data), self.assertRaises(POLICY.ReviewError):
+                POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+            self.assertEqual(len(opener.requests), 3)
+        tree = regular_tree(BASE)
+        tree["sha"] = "f" * 40
+        with self.assertRaises(POLICY.ReviewError):
+            review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+
+    def test_wire_proof_requires_complete_wellformed_unique_trees(self):
+        for fields in (
+            {"truncated": True},
+            {"truncated": None},
+            {"truncated": 0},
+            {"tree": None},
+            {"tree": {}},
+            {"tree": []},
+            {"sha": None},
+        ):
+            tree = {**regular_tree(BASE), **fields}
+            with self.subTest(fields=fields), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+        for field in ("truncated", "sha", "tree"):
+            tree = regular_tree(BASE)
+            del tree[field]
+            with self.subTest(missing=field), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+        for entry in (
+            None,
+            [],
+            {},
+            tree_entry("sdk"),
+            tree_entry("missing/parent/file"),
+            tree_entry("sdk//file"),
+            tree_entry("/absolute"),
+            tree_entry("sdk/../file"),
+            tree_entry("sdk/./file"),
+            tree_entry("sdk/file/"),
+            tree_entry("sdk\\file"),
+            tree_entry("sdk/\nfile"),
+            tree_entry("sdk/\x7ffile"),
+            tree_entry("x" * 4097),
+            tree_entry(123),
+            tree_entry("other", "100664"),
+            tree_entry("other", None),
+            tree_entry("other", "100644", "commit"),
+            tree_entry("other", sha="bad"),
+            tree_entry("other", sha=None),
+        ):
+            tree = regular_tree(BASE)
+            tree["tree"].append(entry)
+            with self.subTest(entry=entry), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+        for index in range(4):
+            tree = regular_tree(BASE)
+            tree["tree"].append(dict(tree["tree"][index]))
+            with self.subTest(duplicate=index), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+        for index in range(3):
+            tree = regular_tree(BASE)
+            tree["tree"].pop(index)
+            with self.subTest(missing_ancestor=index), self.assertRaises(POLICY.ReviewError):
+                review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+
+    def test_wire_proof_api_errors_refuse_without_retry_at_every_read(self):
+        for index in range(4):
+            for failure in (
+                TimeoutError("private proof diagnostic"),
+                urllib.error.URLError("private proof diagnostic"),
+                http.client.BadStatusLine("private proof diagnostic"),
+                *(
+                    urllib.error.HTTPError(ENDPOINT, code, "failure", {}, None)
+                    for code in (302, 403, 404, 429, 503)
+                ),
+                Response({}, status=302),
+                Response({}, read_error=http.client.IncompleteRead(b"private proof diagnostic", 5)),
+            ):
+                responses = [*proof_responses(BASE), *proof_responses(HEAD)]
+                responses[index] = failure
+                opener = Opener(missing_head([]), wire_comparison(), *responses)
+                with self.subTest(index=index, failure=type(failure).__name__):
+                    code, output = main_result(opener)
+                    self.assertEqual(code, 2)
+                    self.assertNotIn("private proof diagnostic", output)
+                    self.assertNotIn("test-token", output)
+                    self.assertEqual(len(opener.requests), index + 3)
+
+    def test_wire_proof_response_entry_and_commit_limits_fail_closed(self):
+        for index in range(4):
+            for raw in (b"{", b" " * (POLICY.MAX_COMPARE_BYTES + 1)):
+                responses = [*proof_responses(BASE), *proof_responses(HEAD)]
+                responses[index] = Response({}, raw=raw)
+                opener = Opener(missing_head([]), wire_comparison(), *responses)
+                with self.subTest(index=index, size=len(raw)):
+                    self.assertEqual(main_result(opener)[0], 2)
+                    self.assertEqual(len(opener.requests), index + 3)
+        tree = regular_tree(BASE)
+        tree["tree"].extend(
+            tree_entry(f"file-{index}") for index in range(POLICY.MAX_TREE_ENTRIES - 3)
+        )
+        with self.assertRaisesRegex(POLICY.ReviewError, "Incomplete Git tree"):
+            review(missing_head([]), wire_comparison(), *proof_responses(BASE, tree))
+        opener = Opener()
+        cache = {str(index): True for index in range(POLICY.MAX_PROOF_COMMITS)}
+        with self.assertRaisesRegex(POLICY.ReviewError, "commit limit"):
+            POLICY.source_tree_proof(
+                "https://api.github.com/repos/owner/project", BASE, "token", opener, cache
+            )
+        self.assertEqual(opener.requests, [])
+
     def test_added_high_and_critical_fail_but_lower_and_removed_pass(self):
         result = review(
             Response([change("low"), change("moderate"), change("critical", "removed")])

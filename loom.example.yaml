@@ -670,8 +670,8 @@ settings:
 
   # Comma-separated login handles and emails promoted to platform_admin (org-wide
   # visibility). A handle matches a password account's subject; an email matches only an
-  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no
-  # platform admins. [restart]
+  # IdP-verified (OIDC) email, never the unverified self-signup address. Empty names
+  # nobody here; `oidc_platform_admin_group` also confers the role. [restart]
   # platform_admins: ""
 
   # True: every operation requires a valid bearer JWT. False (laptop demos only):
@@ -739,6 +739,11 @@ settings:
   # Comma-separated email domains JIT provisioning admits; empty admits any verified
   # email. [restart]
   # oidc_jit_email_domains: ""
+
+  # An IdP group whose members sign in as platform_admin (an exact `groups` entry in the
+  # verified ID token); a refresh keeps the role while listed, never adds it. Empty =
+  # none. [restart]
+  # oidc_platform_admin_group: ""
 
   # Seconds one call to an identity provider may take: OIDC discovery, the token and
   # revocation endpoints, its signing keys, a machine issuer's discovery, and an
@@ -825,8 +830,8 @@ settings:
   # `jwt_public_keys_json`. Loom's own tokens (iss = jwt_issuer) pass. [restart]
   # jwt_trusted_issuers: ""
 
-  # Clock-skew tolerance on iat/exp, seconds; small enough to give replay no useful
-  # post-exp window. [restart]
+  # Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID
+  # tokens, seconds; small enough to give replay no useful post-exp window. [restart]
   # jwt_leeway_seconds: 30
 
   # Seconds the `loom.revoked_tokens` snapshot is cached; verify checks both jti and sub

@@ -1688,14 +1688,21 @@ async def live_revisions(
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "ids": list(memory_ids),
-        "identities": list(identities),
-        # Each id and identity names one row.
-        "cap": len(memory_ids) + len(identities),
-    }
+    # Each id and identity names one row.
+    params: dict[str, Any] = {"org": org, "ns": namespace, "cap": len(memory_ids) + len(identities)}
+    # A branch is sent only for a list that names a row. Beside an `IN` over an empty
+    # list, a server that does not fold it away cannot prune the other branch by the
+    # sorting key or the memory_id index, and reads the whole namespace.
+    named: list[str] = []
+    if memory_ids:
+        params["ids"] = list(memory_ids)
+        named.append("memory_id IN {ids:Array(UUID)}")
+    if identities:
+        params["identities"] = list(identities)
+        named.append(
+            "(agent, user_id, session_id, memory_key)"
+            " IN {identities:Array(Tuple(String, String, String, String))}"
+        )
     # The id is selected under another name: an alias named memory_id would shadow the
     # column in WHERE.
     rows = await ch.query_all(
@@ -1705,9 +1712,7 @@ async def live_revisions(
                agent, user_id, session_id, memory_type, source_class, updated_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
-          AND (memory_id IN {{ids:Array(UUID)}}
-               OR (agent, user_id, session_id, memory_key)
-                  IN {{identities:Array(Tuple(String, String, String, String))}})
+          AND ({" OR ".join(named)})
           {scope_and(scope, params)}
         LIMIT {{cap:UInt32}}
         """,

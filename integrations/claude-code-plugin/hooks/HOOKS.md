@@ -897,7 +897,15 @@ in.
   asks for tests module-level code, and a unit of a source file the index
   could not parse, count too: a pytest fixture in `conftest.py` and a CI
   definition written as assignments are module-level code outside any test
-  directory. The hook reads whether a request asks for tests as the search
+  directory. The same units, among them the lines of a class outside its
+  methods (the index chunks them as it chunks module-level code), count as
+  the first result of a picked answer (**The listwise pick**, below). The pick
+  model's candidates hold such units, and it read the request against them
+  before it put that one first; a fix can be made outside any definition, in
+  a setting or a class attribute. A result below the first counts as in an
+  answer with no pick, a definition always and such a unit only for a request
+  that asks for tests: the reply marks none of them as a pick. The hook reads
+  whether a request asks for tests as the search
   ranking does: from every search term (a word or a part of an identifier) of
   a request of at most 48 terms, and from the first 16 of a longer one, so an
   issue that names a test where the fault showed does not ask for tests.
@@ -1582,7 +1590,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_HOOK_DEBUG` (off)                                                                                                                       | hooks ending in `runHookMain` | swallowed errors to stderr, redacted                                                            |
 | `LOOM_AUTO_SIGNUP` (on)                                                                                                                       | session-start, headers helper | first-session sign-up                                                                           |
 | `LOOM_INJECT_CONTEXT` (on)                                                                                                                    | session-start                 | the primer                                                                                      |
-| `LOOM_CONTEXT_TOKEN_BUDGET` (1200), `LOOM_CONTEXT_RUNS` (off), `LOOM_CONTEXT_RUNS_LIMIT` (8)                                                  | session-start                 | primer budget and the runs shortlist                                                            |
+| `LOOM_CONTEXT_TOKEN_BUDGET` (1200), `LOOM_CONTEXT_RUNS` (off), `LOOM_CONTEXT_RUNS_LIMIT` (8)                                                  | session-start                 | primer budget, kept within the 200 to 12,000 `context.pack` takes, and the runs shortlist       |
 | `LOOM_CODE_MAP` (on), `LOOM_CODE_MAP_TOKEN_BUDGET` (0 = no map)                                                                               | session-start                 | the repo map                                                                                    |
 | `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                 | the task inbox line                                                                             |
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                 | the collections line                                                                            |

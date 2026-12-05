@@ -5750,6 +5750,7 @@ export interface MemoryGetOutput {
   tags?: string[];
   entities?: string[];
   content_sha256?: string;
+  canonical_content_sha256?: string;
   char_limit?: number | null;
   recall_count?: number;
   last_recalled_at?: string | null;
@@ -6386,6 +6387,7 @@ export interface MemoryGetByIdOutput {
   valid_to?: string | null;
   pinned?: boolean;
   content_sha256?: string;
+  canonical_content_sha256?: string;
   verified_by?: string;
   verified_at?: string | null;
   verification?: string;
@@ -8058,6 +8060,7 @@ export interface MemoryVerifyInput {
   session_id?: string;
   memory_key?: string;
   revoke?: boolean;
+  if_match_sha256?: string;
   actor?: string;
 }
 

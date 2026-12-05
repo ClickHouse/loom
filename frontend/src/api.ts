@@ -569,6 +569,8 @@ export interface MemoryDetail {
   sensitivity?: string;
   /** SHA-256 of the live value; a write sends it as if_match_sha256. */
   content_sha256?: string;
+  /** SHA-256 of the full returned value; verification sends it as if_match_sha256. */
+  canonical_content_sha256?: string;
   /** When the fact became true, and the closing bound of its validity; null when unset. */
   valid_at?: string | null;
   valid_to?: string | null;
@@ -647,6 +649,7 @@ export interface MemoryById {
   user_id?: string;
   session_id?: string;
   content_sha256?: string;
+  canonical_content_sha256?: string;
   memory_id: string;
   namespace: string;
   memory_key: string;
@@ -792,20 +795,20 @@ export interface VerifyResult {
 
 /** Attest to one memory as the signed-in person, or revoke the attestation.
  *  The server derives the actor from the token (`human:<subject>`), so the
- *  UI never chooses it. Binds to the row's current content. */
+ *  UI never chooses it. `id` may name the row's agent, user and session
+ *  (`rowIdentity`); user and session default to '-'. `ifMatchSha256` is the hash of
+ *  the content the page shows: a row that holds other content answers 409. */
 export async function verifyMemory(
   id: Identity,
   key: string,
-  opts: { revoke?: boolean; userId?: string; sessionId?: string } = {},
+  opts: { revoke?: boolean; ifMatchSha256?: string } = {},
 ): Promise<VerifyResult> {
   return post<VerifyResult>("/v1/memory.verify", {
-    org: id.org,
-    namespace: id.namespace,
-    agent: id.agent,
-    user_id: opts.userId || "-",
-    session_id: opts.sessionId || "-",
+    ...id,
     memory_key: key,
     revoke: !!opts.revoke,
+    // An undefined field is left out of the body: no hash, no precondition.
+    if_match_sha256: opts.ifMatchSha256 || undefined,
   });
 }
 

@@ -825,6 +825,17 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
     assert.deepEqual(await (await contractFixture(t, misplaced(pick))).ask(report), SILENT, pick);
   const unpicked = await contractFixture(t, misplaced(""));
   assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
+  // A first pick that is module-level code is a place: the model read the candidates and put it first.
+  const setting = { path: "src/defaults.py", start_line: 305, end_line: 307, symbol: "", kind: "other" };
+  const outside = (pick) => ({
+    "code.search": { ...answer(pick)["code.search"], results: [setting, ...results.slice(1)] },
+  });
+  for (const pick of ["high", "medium"]) {
+    const block = context(await (await contractFixture(t, outside(pick))).ask(report));
+    assert.match(block, /^[^\n]+\n- src\/defaults\.py:305-307\n- src\/parser2\.py:10-14 combine2\n/, pick);
+  }
+  const served = await contractFixture(t, outside(""));
+  assert.match(context(await served.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
 });
 
 test("a bug report waits for the pick's bound, a question for its own, and neither past it", async (t) => {

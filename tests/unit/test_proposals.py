@@ -604,6 +604,16 @@ def test_a_linked_alias_cannot_approve_its_own_proposal(repo, monkeypatch):
     assert not out[0].decided and ch.inserts == []
 
 
+def test_a_human_administrator_can_accept_what_a_pipeline_proposed(repo):
+    """A pipeline's actor names no principal, so every reviewer is independent of it."""
+    repo["rows"]["p1"] = repo["rows"]["p1"].model_copy(update={"actor": "process:consolidation"})
+    ch = _CH()
+    out = asyncio.run(
+        p.decide("o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch)
+    )
+    assert out[0].decided and len(ch.inserts) == 1
+
+
 async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops

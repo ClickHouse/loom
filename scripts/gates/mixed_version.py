@@ -1,6 +1,6 @@
 """Builds N-1 and N side by side on one ClickHouse (a rolling upgrade).
 
-Boots the base build (default: HEAD~1) on an empty
+Boots the base build (default: the merge base with origin/main) on an empty
 ClickHouse, then this checkout, which applies its newer migrations, then the
 base again: the N-1 replica restarting on N's schema. A third process runs
 this checkout with a changed dashboard bundle, as N+1's frontend would be.
@@ -1404,8 +1404,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument(
         "--base",
-        default="HEAD~1",
-        help="the N-1 revision (default: HEAD~1)",
+        default="",
+        help="the N-1 revision (default: merge base with origin/main)",
     )
     ap.add_argument("--keep", action="store_true", help="keep ClickHouse and the logs")
     ap.add_argument(
@@ -1422,6 +1422,18 @@ def main(argv: list[str] | None = None) -> int:
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
         return _skip("the docker daemon is not reachable", required=args.require)
     base = args.base
+    if not base:
+        mb = subprocess.run(
+            ["git", "-C", str(ROOT), "merge-base", "HEAD", "origin/main"],
+            capture_output=True,
+            text=True,
+        )
+        if mb.returncode != 0:
+            return _skip(
+                "no origin/main to take the base build from (pass --base)",
+                required=args.require,
+            )
+        base = mb.stdout.strip()
     resolved = subprocess.run(
         ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{base}^{{commit}}"],
         capture_output=True,
