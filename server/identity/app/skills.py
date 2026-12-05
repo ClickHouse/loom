@@ -36,11 +36,14 @@ UNOWNED_TOOLS = ("loom_op", "loom_activate")
 def _op_facts(op: Operation, *, code_upload_tools: bool) -> dict[str, object]:
     from server.operations.toolsets import hidden_from_mcp, op_toolsets
 
+    # A toolset can list an op the other listings hide: `tool` wherever one lists it.
     toolsets = op_toolsets(op.name)
-    if hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
+    if toolsets:
+        mcp = "tool"
+    elif hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
         mcp = "none"
     else:
-        mcp = "tool" if toolsets else "loom_op"
+        mcp = "loom_op"
     return {"required_role": op.required_role.name, "mcp": mcp, "toolsets": toolsets}
 
 
@@ -49,21 +52,17 @@ def operations_report(
 ) -> list[SkillOperation]:
     """One entry per name the package mentions: whether `registry` holds the op, or lists
     the tool, and for a known one its role and how MCP serves it."""
-    from server.operations.toolsets import hidden_from_mcp
-
-    by_tool = {
-        op.mcp_tool_name: op
-        for op in registry.values()
-        if not hidden_from_mcp(op.name, code_upload_tools=code_upload_tools)
+    facts = {
+        op.name: _op_facts(op, code_upload_tools=code_upload_tools) for op in registry.values()
     }
+    # A tool name is one the build serves: the op's, unless MCP does not serve the op.
+    by_tool = {op.mcp_tool_name: op for op in registry.values() if facts[op.name]["mcp"] != "none"}
     out: list[SkillOperation] = []
     for m in mentions:
         entry = SkillOperation(name=m.name, kind=m.kind, known=False, path=m.path, line=m.line)
         op = registry.get(m.name) if m.kind == "op" else by_tool.get(m.name)
         if op is not None:
-            entry = entry.model_copy(
-                update={"known": True, **_op_facts(op, code_upload_tools=code_upload_tools)}
-            )
+            entry = entry.model_copy(update={"known": True, **facts[op.name]})
         elif m.kind == "tool" and m.name in UNOWNED_TOOLS:
             entry = entry.model_copy(update={"known": True, "mcp": "tool"})
         out.append(entry)
@@ -82,7 +81,8 @@ async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
 
     files = [(f.path, f.text) for f in input.files]
     groups = frozenset(name.split(".")[0] for name in OPERATIONS_BY_NAME)
-    # Off the event loop: a package at the size limits takes hundreds of milliseconds.
+    # Off the event loop: a package at the size limits takes hundreds of milliseconds,
+    # and one over them is not read, so that is the most a request costs.
     report, mentions = await asyncio.to_thread(_check, files, groups)
     return SkillCheckOutput(
         ok=report.ok,

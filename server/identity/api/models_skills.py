@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 # The bounds below keep a request parseable; the package limits are refusals with a
 # code (`server.identity.domain.skill_format`), so a package over one is answered, not
-# rejected.
+# rejected. Text past a size limit is refused and not read, so a check costs what one
+# package costs.
 
 
 class SkillFile(BaseModel):
@@ -23,8 +24,8 @@ class SkillCheckInput(BaseModel):
     safe to follow) and which operations it names.
 
     The answer is always a report: a package that breaks a rule answers `ok=false` with
-    every refusal, never an error. Nothing is stored, no file is run and no model is
-    called."""
+    every refusal, never an error. Text past a size limit is refused and not read.
+    Nothing is stored, no file is run and no model is called."""
 
     org: str
     namespace: str
@@ -51,8 +52,9 @@ class SkillOperation(BaseModel):
     known: bool
     # The minimum role's name; empty for an unknown name and for a tool no op owns.
     required_role: str = ""
-    # How MCP serves it on this build: `tool` (a toolset lists it), `loom_op` (called by
-    # name through the `loom_op` tool) or `none` (not served over MCP); empty when unknown.
+    # How MCP serves it on this build: `tool` (a toolset in `toolsets` lists it),
+    # `loom_op` (on no listing, called by name through the `loom_op` tool) or `none` (not
+    # served over MCP); empty when unknown.
     mcp: Literal["", "tool", "loom_op", "none"] = ""
     # The MCP toolsets whose listing carries it, as `ops.capabilities` answers them.
     toolsets: list[str] = Field(default_factory=list)
@@ -69,17 +71,20 @@ class SkillCheckOutput(BaseModel):
     refusals: list[SkillNote] = Field(default_factory=list)
     # What a reviewer may want to read; a finding refuses nothing.
     findings: list[SkillNote] = Field(default_factory=list)
-    # The frontmatter's `name`; empty when the frontmatter did not load.
+    # The frontmatter's `name`; empty when the frontmatter did not load or the name rule
+    # refuses the value.
     name: str = ""
     # The frontmatter's `description`; empty when the frontmatter did not load.
     description: str = ""
     # SHA-256 of the manifest `<sha256 of the file's UTF-8 bytes>  <path>\n` over every
-    # file, sorted by the path's UTF-8 bytes; empty when a path rule refused.
+    # file, sorted by the path's UTF-8 bytes; empty when a path rule refused or the
+    # package is over its byte or file limit.
     content_sha256: str = ""
     # The package's size in UTF-8 bytes.
     bytes: int = 0
     # How many files the package holds.
     file_count: int = 0
     # The operations and MCP tools the text names in code spans, each at its first
-    # mention. A report: it refuses nothing and does not change `ok`.
+    # mention; empty for a package over its byte or file limit, whose text is not read.
+    # A report: it refuses nothing and does not change `ok`.
     operations: list[SkillOperation] = Field(default_factory=list)

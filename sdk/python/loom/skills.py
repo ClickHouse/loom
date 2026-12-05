@@ -44,8 +44,14 @@ class FolderFiles(list[dict[str, str]]):
 def _read(full: Path, rel: str, root: Path) -> str:
     if not full.resolve().is_relative_to(root):
         raise FolderError(f"{rel}: resolves outside the folder")
+    # `O_NONBLOCK` and `O_NOFOLLOW` are Unix flags: where the platform has no
+    # `O_NOFOLLOW`, the listing and the check above are what refuse a link. `O_BINARY` is
+    # where an open is otherwise in text mode, which does not return the file's bytes.
+    flags = os.O_RDONLY
+    for name in ("O_NONBLOCK", "O_NOFOLLOW", "O_BINARY"):
+        flags |= getattr(os, name, 0)
     try:
-        fd = os.open(full, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(full, flags)
     except OSError as e:
         raise FolderError(f"{rel}: cannot be opened without following a link") from e
     with os.fdopen(fd, "rb") as f:

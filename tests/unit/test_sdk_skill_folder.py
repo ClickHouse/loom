@@ -145,6 +145,27 @@ def test_a_file_that_is_not_regular_is_refused(tmp_path: Path) -> None:
         read_folder(root)
 
 
+def test_the_reader_opens_a_file_on_a_platform_without_the_unix_open_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where `os` has no `O_NONBLOCK` the read still opens the file, and where it has
+    `O_BINARY` the open asks for the file's bytes, not text-mode ones."""
+    root = _folder(tmp_path, {"SKILL.md": SKILL, "references/steps.md": "1.\n"})
+    binary, flags, real_open = 1 << 30, [], os.open
+
+    def open_binary(path: Any, asked: int, *args: Any, **kwargs: Any) -> int:
+        flags.append(asked)
+        return real_open(path, asked & ~binary, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.delattr(os, "O_NONBLOCK")
+        m.setattr(os, "O_BINARY", binary, raising=False)
+        m.setattr(os, "open", open_binary)
+        files = read_folder(root)
+    assert [f["text"] for f in files] == [SKILL, "1.\n"]
+    assert len(flags) == 2 and all(asked & binary for asked in flags)
+
+
 def test_a_path_that_is_no_folder_is_refused(tmp_path: Path) -> None:
     with pytest.raises(FolderError, match="not a folder"):
         read_folder(tmp_path / "missing")
@@ -239,6 +260,28 @@ def test_a_folder_that_cannot_be_read_exits_2_and_sends_nothing(
     assert "logo.md: not UTF-8 text; nothing was sent" in err
     assert cli.main(["skill", "check", str(tmp_path / "missing")]) == 2
     assert server.checks == []
+
+
+def test_a_file_name_cannot_carry_terminal_escapes_into_the_report(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hide = "\x1b[8m"
+    root = _folder(tmp_path, {"SKILL.md": SKILL, f".{hide}": "x"})
+    assert cli.main(["skill", "check", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "left out   .\\x1b[8m\n" in out and "\x1b" not in out
+    assert "ok: the package rules pass" in out
+    # A name that is sent: the server's messages name its place, and the report its path.
+    (root / f"notes{hide}.md").write_text("`memory.gone`\nline two\x00\n")
+    assert cli.main(["skill", "check", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "refused    path_invalid" in out and "refused    content_control" in out
+    assert "notes\\x1b[8m.md:1" in out and "\x1b" not in out
+    # A folder that cannot be read names the path the same way.
+    (root / f"logo{hide}.md").write_bytes(b"\xff\xfe")
+    assert cli.main(["skill", "check", str(root)]) == 2
+    err = capsys.readouterr().err
+    assert "logo\\x1b[8m.md: not UTF-8 text; nothing was sent" in err and "\x1b" not in err
 
 
 def test_a_server_without_the_op_exits_2_and_says_so(

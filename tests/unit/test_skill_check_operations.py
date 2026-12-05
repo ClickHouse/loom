@@ -155,6 +155,23 @@ def test_an_upload_op_is_served_over_mcp_only_where_the_deployment_serves_it() -
     assert [(e.known, e.mcp) for e in on] == [(True, "loom_op"), (True, "loom_op")]
 
 
+def test_a_plane_search_only_the_assistant_toolset_lists_is_a_tool() -> None:
+    """The other listings hide `memory.search` in favour of `loom_search`; the assistant
+    toolset lists it, so `mcp` and `toolsets` say the same thing."""
+    registry = index_by_name(
+        [OPERATIONS_BY_NAME["memory.search"], OPERATIONS_BY_NAME["knowledge.search"]]
+    )
+    text = "`memory.search` `loom_memory_search` `knowledge.search` `loom_knowledge_search`"
+    mentions = sf.operation_mentions(text, {"memory", "knowledge"})
+    report = skills.operations_report(mentions, registry, code_upload_tools=False)
+    assert sorted((e.name, e.known, e.mcp, e.toolsets) for e in report) == [
+        ("knowledge.search", True, "tool", ["assistant"]),
+        ("loom_knowledge_search", True, "tool", ["assistant"]),
+        ("loom_memory_search", True, "tool", ["assistant"]),
+        ("memory.search", True, "tool", ["assistant"]),
+    ]
+
+
 def test_the_first_mention_does_not_depend_on_the_order_of_the_files() -> None:
     files = [
         ("references/b.md", "`notes.read`\n"),
@@ -199,6 +216,18 @@ def test_the_report_changes_neither_ok_nor_a_refusal() -> None:
     assert [e["name"] for e in refused["operations"]] == ["memory.gone"]
 
 
+def test_a_package_over_a_size_limit_is_answered_without_its_text_being_read() -> None:
+    named = {"path": "SKILL.md", "text": FRONT + "\n`memory.gone`\n!`date`\n"}
+    parts = [{"path": f"part{i}.md", "text": "x" * 90_000} for i in range(5)]
+    answer = _check([named, *parts])
+    assert [r["code"] for r in answer["refusals"]] == ["skill_too_large"]
+    assert (answer["operations"], answer["content_sha256"]) == ([], "")
+    assert (answer["name"], answer["file_count"]) == ("deploy-notes", 6)
+    within = _check([named, *parts[:4]])
+    assert [r["code"] for r in within["refusals"]] == ["shell_form"]
+    assert [e["name"] for e in within["operations"]] == ["memory.gone"]
+
+
 def test_the_handler_reads_the_serving_registry() -> None:
     answer = _check(
         [{"path": "SKILL.md", "text": FRONT + "\n`skill.check` `memory.set` `loom_search`\n"}]
@@ -233,3 +262,10 @@ def test_the_ledger_keeps_the_name_and_hash_and_no_file() -> None:
     answer = _check(body["files"])  # type: ignore[arg-type]
     kept = project_result(answer, op_name="skill.check")
     assert kept == {"out_name": "deploy-notes", "out_content_sha256": answer["content_sha256"]}
+    # A name the rules refuse is not answered, so the ledger keeps none of its text.
+    front = "---\nname: Deploy notes password=hunter2xyz\ndescription: Use when deploying.\n---\n"
+    refused = _check([{"path": "SKILL.md", "text": front}])
+    assert {r["code"] for r in refused["refusals"]} == {"name_invalid", "secret"}
+    assert refused["name"] == "" and refused["description"] == "Use when deploying."
+    kept = project_result(refused, op_name="skill.check")
+    assert kept == {"out_name": "", "out_content_sha256": refused["content_sha256"]}

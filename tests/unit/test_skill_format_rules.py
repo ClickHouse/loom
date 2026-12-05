@@ -63,10 +63,21 @@ def test_the_root_skill_file_is_required_and_no_other_is_allowed() -> None:
     ["/etc/notes.md", "../notes.md", "a/../b.md", "a\\b.md", "a//b.md", "a/", "", "a\x07.md"],
 )
 def test_a_path_that_cannot_name_a_package_file_is_invalid(path: str) -> None:
-    report = sf.check_package(_with(path))
-    assert {r.code for r in report.refusals} == {"path_invalid"}
-    # The path is answered in its field and never repeated in the message.
-    assert report.refusals[0].path == path and "file 2 of the request" in report.refusals[0].message
+    # The file also breaks a content rule and holds a finding.
+    report = sf.check_package(_with(path, "\x00 <!-- a note -->\n"))
+    assert {r.code for r in report.refusals} == {"path_invalid", "content_control"}
+    assert {f.code for f in report.findings} == {"html_comment"}
+    # The path is answered in its field; every message names the entry's place instead.
+    for note in [*report.refusals, *report.findings]:
+        assert note.path == path and note.message.startswith("file 2 of the request"), note
+        assert not path or path not in note.message, note
+
+
+def test_a_rule_about_the_package_is_not_named_by_a_file_with_an_empty_path() -> None:
+    messages = {r.code: r.message for r in sf.check_package([("", "\x00")]).refusals}
+    assert set(messages) == {"path_invalid", "content_control", "no_skill_md"}
+    assert messages["content_control"].startswith("file 1 of the request line 1: ")
+    assert messages["no_skill_md"].startswith("the package has no ")
 
 
 def test_a_dotted_file_name_is_not_a_parent_segment() -> None:
@@ -131,6 +142,21 @@ def test_hidden_text_is_refused_in_a_file_and_in_what_the_frontmatter_yields() -
     assert [(r.code, r.line) for r in report.refusals] == [("hidden_text", 4)]
 
 
+def test_a_control_character_that_a_yaml_escape_yields_is_refused() -> None:
+    # The file's text holds the escape; the loaded value holds the character.
+    for escape in ("\\e[2J", "\\0", "\\a", "\\x9b", "\\uD83D"):
+        report = sf.check_package(_front(f'license: "MIT{escape}"\n'))
+        assert [(r.code, r.line) for r in report.refusals] == [("content_control", 4)], escape
+    described = '---\nname: deploy-notes\ndescription: "Use when deploying.\\e[2J"\n---\n'
+    report = sf.check_package([("SKILL.md", described)])
+    assert [(r.code, r.line) for r in report.refusals] == [("content_control", 3)]
+    # A tab and a line feed are text in a value as they are in a file, and a file with
+    # carriage return and line feed line ends yields no carriage return.
+    assert _codes(_front('license: "MIT\\tor\\nApache-2.0"\n')) == set()
+    windows = sf.check_package([("SKILL.md", SKILL.replace("\n", "\r\n"))])
+    assert windows.ok and windows.description == "Use when deploying."
+
+
 def test_an_implicit_directional_mark_is_a_finding() -> None:
     for mark in ("\u200e", "\u200f", "\u061c", "\u00ad", "\u200b", "\ufe0f"):
         files = _body(f"text {mark} text")
@@ -164,10 +190,13 @@ def test_a_credential_is_refused_at_its_line_and_a_placeholder_is_not() -> None:
     report = sf.check_package(_body(f"first\naws_access_key_id = {secret}\n"))
     assert [(r.code, r.line) for r in report.refusals] == [("secret", 8)]
     assert secret not in report.refusals[0].message
-    # A documented placeholder: a variable's name, and a value in angle brackets.
-    assert _codes(_body("Set `LOOM_API_KEY=<your token>` before the call.\n")) == set()
+    # A key word joined to a prefix by `_`, a value that holds a space, and a variable.
+    assert _codes(_body("Set `LOOM_API_KEY=<your-token>` before the call.\n")) == set()
+    assert _codes(_body("Set `api_key=<your token>` before the call.\n")) == set()
     assert _codes(_body('export LOOM_API_KEY="<token>"\n')) == set()
     assert _codes(_body("curl -H 'Authorization: Bearer $LOOM_API_KEY'\n")) == set()
+    # Angle brackets are not what passes: eight characters with no space after a key word.
+    assert _codes(_body("Set `api_key=<your-api-key>` before the call.\n")) == {"secret"}
 
 
 def test_the_size_limits_are_refusals_with_a_code() -> None:
@@ -180,6 +209,39 @@ def test_the_size_limits_are_refusals_with_a_code() -> None:
     many = [(f"n{i}.md", "x") for i in range(sf.FILES_MAX)]
     assert _codes([("SKILL.md", SKILL), *many]) == {"too_many_files"}
     assert _codes([("SKILL.md", SKILL), *many[:-1]]) == set()
+
+
+def test_text_past_a_size_limit_is_not_read() -> None:
+    shell = "!`date`\n<!-- a note -->\n`memory.set`\n"
+    # A file over the file limit: no content rule reads it, and the other files are read.
+    big = shell + "x" * sf.FILE_BYTES_MAX
+    report = sf.check_package([("SKILL.md", SKILL + shell), ("big.md", big)])
+    assert [(r.code, r.path) for r in report.refusals] == [
+        ("file_too_large", "big.md"),
+        ("shell_form", "SKILL.md"),
+    ]
+    assert [(f.code, f.path) for f in report.findings] == [("html_comment", "SKILL.md")]
+    assert len(report.content_sha256) == 64
+    # A package over a package limit: no content rule reads any file, and no hash and no
+    # operation is answered. The path and frontmatter rules still answer.
+    five = [(f"part{i}.md", shell + "x" * 90_000) for i in range(5)]
+    many = [(f"n{i}.md", shell) for i in range(sf.FILES_MAX)]
+    for extra, code in ((five, "skill_too_large"), (many, "too_many_files")):
+        files = [("SKILL.md", SKILL + shell), *extra]
+        report = sf.check_package(files)
+        assert [r.code for r in report.refusals] == [code] and not report.findings
+        assert (report.name, report.content_sha256) == ("deploy-notes", "")
+        assert report.file_count == len(files)
+        assert report.bytes == sum(len(text.encode()) for _, text in files)
+        assert sf.package_mentions(files, {"memory"}) == []
+        assert [m.name for m in sf.package_mentions(files[:2], {"memory"})] == ["memory.set"]
+    unnamed = [("SKILL.md", "---\nname: Deploy Notes\n---\n"), ("run.sh", "x"), *five]
+    assert _codes(unnamed) == {
+        "skill_too_large",
+        "file_type",
+        "name_invalid",
+        "frontmatter_value",
+    }
 
 
 def test_findings_are_reported_and_refuse_nothing() -> None:
@@ -241,7 +303,7 @@ def test_no_message_repeats_a_value_of_the_package() -> None:
         assert canary not in message.lower(), note
 
 
-def test_the_limits_say_why_they_are_not_settings() -> None:
+def test_the_served_skills_generator_imports_the_two_byte_limits() -> None:
     # The served-skills generator holds the same two numbers by importing them.
     from scripts.codegen import served_skills
 

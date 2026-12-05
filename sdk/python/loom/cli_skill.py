@@ -81,6 +81,15 @@ def local_findings(
     return found
 
 
+def _shown(text: object) -> str:
+    """`text` with each character that is not printable written as its escape (`\\x1b`).
+    A file name can hold any of them, and a terminal that acts on one can hide the lines
+    after it."""
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(text)
+    )
+
+
 def _operation_line(entry: dict[str, Any], build: str) -> str:
     head = f"  {entry.get('name'):<34} {entry.get('kind'):<5}"
     where = f"{entry.get('path')}:{entry.get('line')}"
@@ -110,7 +119,7 @@ def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> s
         lines.append(f"ok: the package rules pass ({size}). This does not say the text is safe.")
     else:
         lines.append(f"refused: {len(answer.get('refusals') or [])} rules broken ({size})")
-    return "\n".join(lines)
+    return "\n".join(_shown(line) for line in lines)
 
 
 async def _check(
@@ -143,7 +152,7 @@ def run(args: argparse.Namespace, server: str | None) -> int:
     try:
         files = read_folder(folder)
     except (FolderError, OSError) as e:
-        print(f"loom skill check: {e}; nothing was sent", file=sys.stderr)
+        print(f"loom skill check: {_shown(e)}; nothing was sent", file=sys.stderr)
         return 2
     answer, build = asyncio.run(_check(args, files, server))
     if answer is None:

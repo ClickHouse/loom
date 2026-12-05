@@ -25,11 +25,11 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `ok` | `bool` | Whether the package rules pass (`refusals` is empty), never whether the text is safe to follow. |
 | `refusals` | `list[SkillNote]` | Every rule the package breaks. |
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
-| `name` | `str` | The frontmatter's `name`; empty when the frontmatter did not load. |
+| `name` | `str` | The frontmatter's `name`; empty when the frontmatter did not load or the name rule refuses the value. |
 | `description` | `str` | The frontmatter's `description`; empty when the frontmatter did not load. |
-| `content_sha256` | `str` | SHA-256 of the manifest `<sha256 of the file's UTF-8 bytes> <path>\n` over every file, sorted by the path's UTF-8 bytes; empty when a path rule refused. |
+| `content_sha256` | `str` | SHA-256 of the manifest `<sha256 of the file's UTF-8 bytes> <path>\n` over every file, sorted by the path's UTF-8 bytes; empty when a path rule refused or the package is over its byte or file limit. |
 | `bytes` | `int` | The package's size in UTF-8 bytes. |
 | `file_count` | `int` | How many files the package holds. |
-| `operations` | `list[SkillOperation]` | The operations and MCP tools the text names in code spans, each at its first mention. |
+| `operations` | `list[SkillOperation]` | The operations and MCP tools the text names in code spans, each at its first mention; empty for a package over its byte or file limit, whose text is not read. |
 
 <!-- prettier-ignore-end -->

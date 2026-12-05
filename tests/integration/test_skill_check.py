@@ -31,13 +31,12 @@ SKILL = (
 )
 
 
-@pytest.fixture(scope="module")
-def viewer() -> str:
-    from server.auth.jwt import mint_token
-
-    return mint_token(
-        subject="sa:skill-check", org=ORG, namespaces=[NS], roles=["viewer"], ttl_seconds=600
+@pytest.fixture
+def viewer(mint_test_token: Any) -> str:
+    token: str = mint_test_token(
+        org=ORG, namespaces=[NS], roles=["viewer"], subject="sa:skill-check"
     )
+    return token
 
 
 def _check(base: str, token: str, files: list[dict[str, str]], *, namespace: str = NS) -> Any:
@@ -98,6 +97,14 @@ def test_only_a_request_past_the_transport_bounds_is_rejected(
     answered = _check(control_plane_url, viewer, many[:200])
     assert answered.status_code == 200, answered.text
     assert {x["code"] for x in answered.json()["refusals"]} == {"no_skill_md", "too_many_files"}
+    # Its text is not read: no content rule, no operation and no hash is answered.
+    parts = [{"path": f"part{i}.md", "text": "!`date`\n" + "x" * 90_000} for i in range(5)]
+    large = _check(control_plane_url, viewer, [{"path": "SKILL.md", "text": SKILL}, *parts])
+    assert large.status_code == 200, large.text
+    answer = large.json()
+    assert [x["code"] for x in answer["refusals"]] == ["skill_too_large"]
+    assert (answer["operations"], answer["content_sha256"]) == ([], "")
+    assert (answer["name"], answer["file_count"]) == ("deploy-notes", 6)
 
 
 def test_a_viewer_of_another_namespace_is_refused(control_plane_url: str, viewer: str) -> None:

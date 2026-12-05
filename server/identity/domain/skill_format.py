@@ -7,6 +7,10 @@ the package is not accepted, a finding is reported and changes nothing. A rule a
 breaks on several lines is answered once, at the first. `ok` says the rules pass, never
 that the content is safe to follow.
 
+Text past a size limit is refused and not read: no content rule runs on a file over the
+file limit, and a package over a package limit has no content rule run, no hash and no
+operation named. A check costs what one package costs, whatever the request holds.
+
 `operation_mentions` takes the operation and MCP tool names out of a text's code spans.
 It reads no registry: the caller passes the op groups of the serving build, so a
 repository test and the server take the same names from one text.
@@ -20,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -147,30 +151,32 @@ class _Notes:
         self.refusals: list[Note] = []
         self.findings: list[Note] = []
         self._seen: set[tuple[str, str, str]] = set()
+        # An invalid path is not echoed: each message about its file names the entry's
+        # place in the request instead.
+        self._places: dict[str, str] = {}
+
+    def name_by_place(self, path: str, place: str) -> None:
+        self._places.setdefault(path, place)
 
     def _add(
-        self, into: list[Note], code: str, where: str, path: str, line: int, rule: str, subject: str
+        self, into: list[Note], code: str, path: str, line: int, rule: str, subject: str = ""
     ) -> None:
         if (code, path, subject) in self._seen:
             return
         self._seen.add((code, path, subject))
+        where = self._places.get(path, path)
         place = f"{where} line {line}" if line else where
-        into.append(Note(code, path, line, f"{place}: {rule}" if place else rule))
+        into.append(Note(code, path, line, f"{place}: {rule}"))
 
-    def refuse(
-        self,
-        code: str,
-        path: str,
-        line: int,
-        rule: str,
-        *,
-        where: str | None = None,
-        subject: str = "",
-    ) -> None:
-        self._add(self.refusals, code, path if where is None else where, path, line, rule, subject)
+    def refuse(self, code: str, path: str, line: int, rule: str, *, subject: str = "") -> None:
+        self._add(self.refusals, code, path, line, rule, subject)
+
+    def refuse_package(self, code: str, rule: str) -> None:
+        """A rule about the package as a whole: it names no file and no line."""
+        self.refusals.append(Note(code, "", 0, rule))
 
     def find(self, code: str, path: str, line: int, rule: str, *, subject: str = "") -> None:
-        self._add(self.findings, code, path, path, line, rule, subject)
+        self._add(self.findings, code, path, line, rule, subject)
 
 
 def _utf8(text: str) -> bytes:
@@ -206,8 +212,8 @@ def _check_paths(paths: Sequence[str], notes: _Notes) -> None:
     for index, path in enumerate(paths, start=1):
         fault = _path_fault(path)
         if fault:
-            # The message names the entry, not the path: an invalid path is not echoed.
-            notes.refuse("path_invalid", path, 0, fault, where=f"file {index} of the request")
+            notes.name_by_place(path, f"file {index} of the request")
+            notes.refuse("path_invalid", path, 0, fault)
             continue
         key = unicodedata.normalize("NFC", path).casefold()
         if key in folded:
@@ -238,21 +244,33 @@ def _check_paths(paths: Sequence[str], notes: _Notes) -> None:
         if len(segments) > 1 and name.casefold() == SKILL_FILE.casefold():
             notes.refuse("nested_skill", path, 0, f"a `{SKILL_FILE}` below the package root")
     if SKILL_FILE not in paths:
-        notes.refuse("no_skill_md", "", 0, f"the package has no `{SKILL_FILE}` at its root")
+        notes.refuse_package("no_skill_md", f"the package has no `{SKILL_FILE}` at its root")
 
 
-def _check_sizes(files: Sequence[tuple[str, str]], notes: _Notes) -> int:
+def _within_package_limits(count: int, sizes: Iterable[int]) -> bool:
+    """Whether a package of `count` files of these byte `sizes` is within `FILES_MAX` and
+    `SKILL_BYTES_MAX`. The text of one that is not is not read. Stops at the limit."""
+    if count > FILES_MAX:
+        return False
     total = 0
-    for path, text in files:
-        size = len(_utf8(text))
+    for size in sizes:
         total += size
+        if total > SKILL_BYTES_MAX:
+            return False
+    return True
+
+
+def _check_sizes(files: Sequence[tuple[str, str]], notes: _Notes) -> list[int]:
+    """Refuse a file and a package over a size limit; return each file's size in bytes."""
+    sizes = [len(_utf8(text)) for _, text in files]
+    for (path, _), size in zip(files, sizes, strict=True):
         if size > FILE_BYTES_MAX:
             notes.refuse("file_too_large", path, 0, f"the file is over {FILE_BYTES_MAX:,} bytes")
-    if total > SKILL_BYTES_MAX:
-        notes.refuse("skill_too_large", "", 0, f"the package is over {SKILL_BYTES_MAX:,} bytes")
+    if sum(sizes) > SKILL_BYTES_MAX:
+        notes.refuse_package("skill_too_large", f"the package is over {SKILL_BYTES_MAX:,} bytes")
     if len(files) > FILES_MAX:
-        notes.refuse("too_many_files", "", 0, f"the package holds over {FILES_MAX} files")
-    return total
+        notes.refuse_package("too_many_files", f"the package holds over {FILES_MAX} files")
+    return sizes
 
 
 def _secret_line(text: str) -> int:
@@ -265,13 +283,7 @@ def _secret_line(text: str) -> int:
 
 def _check_content(path: str, text: str, notes: _Notes) -> None:
     if m := _CONTROL.search(text):
-        notes.refuse(
-            "content_control",
-            path,
-            _line_of(text, m.start()),
-            "a control character other than tab, line feed and a carriage return before a "
-            "line feed, or half of a surrogate pair",
-        )
+        notes.refuse("content_control", path, _line_of(text, m.start()), _CONTROL_RULE)
     if m := _HIDDEN.search(text):
         notes.refuse("hidden_text", path, _line_of(text, m.start()), _HIDDEN_RULE)
     if m := _SHELL.search(text):
@@ -307,6 +319,10 @@ def _check_content(path: str, text: str, notes: _Notes) -> None:
             notes.find(code, path, _line_of(text, m.start()), rule)
 
 
+_CONTROL_RULE = (
+    "a control character other than tab, line feed and a carriage return before a line "
+    "feed, or half of a surrogate pair"
+)
 _HIDDEN_RULE = (
     "a character that hides or reorders text: a tag character, an explicit bidirectional "
     "control, or a variation selector that follows no CJK ideograph"
@@ -417,6 +433,11 @@ def _value_fault(key: str, value: Any, node: yaml.Node) -> str:
     return ""
 
 
+def _is_name(value: str) -> bool:
+    """Whether `value` passes the name rule."""
+    return len(value) <= NAME_CHARS_MAX and _NAME.fullmatch(value) is not None
+
+
 def _check_keys(root: yaml.MappingNode, data: dict[str, Any], notes: _Notes) -> None:
     for key_node, value_node in root.value:
         key, line = key_node.value, key_node.start_mark.line + 2
@@ -449,7 +470,7 @@ def _check_keys(root: yaml.MappingNode, data: dict[str, Any], notes: _Notes) -> 
         if key not in data:
             notes.refuse("frontmatter_value", SKILL_FILE, 1, f"`{key}` is absent", subject=key)
     name = data.get("name")
-    if isinstance(name, str) and not (len(name) <= NAME_CHARS_MAX and _NAME.fullmatch(name)):
+    if isinstance(name, str) and not _is_name(name):
         notes.refuse(
             "name_invalid",
             SKILL_FILE,
@@ -488,7 +509,8 @@ def _load_frontmatter(text: str, notes: _Notes) -> tuple[yaml.MappingNode, dict[
 
 def _check_frontmatter(text: str, notes: _Notes) -> tuple[str, str]:
     """Check `SKILL.md`'s frontmatter; return its `name` and `description`, each '' when
-    the frontmatter did not load or the value is no string."""
+    the frontmatter did not load or the value is no string, and the `name` also when the
+    name rule refuses it: a refused name is text, and a caller keeps the name as a name."""
     if text.startswith("\ufeff"):
         notes.find(
             "bom_before_frontmatter",
@@ -518,13 +540,19 @@ def _check_frontmatter(text: str, notes: _Notes) -> tuple[str, str]:
     if loaded is None:
         return "", ""
     root, data = loaded
-    hidden = [s.start_mark.line + 2 for s in _scalars(root) if _HIDDEN.search(s.value)]
-    if hidden:
-        notes.refuse("hidden_text", SKILL_FILE, min(hidden), _HIDDEN_RULE)
+    # A quoted value can spell with an escape a character the file's text does not hold.
+    scalars = list(_scalars(root))
+    for code, pattern, rule in (
+        ("content_control", _CONTROL, _CONTROL_RULE),
+        ("hidden_text", _HIDDEN, _HIDDEN_RULE),
+    ):
+        lines = [s.start_mark.line + 2 for s in scalars if pattern.search(s.value)]
+        if lines:
+            notes.refuse(code, SKILL_FILE, min(lines), rule)
     _check_keys(root, data, notes)
     name, description = data.get("name"), data.get("description")
     return (
-        name if isinstance(name, str) else "",
+        name if isinstance(name, str) and _is_name(name) else "",
         description if isinstance(description, str) else "",
     )
 
@@ -541,10 +569,15 @@ def check_package(files: Sequence[tuple[str, str]]) -> PackageReport:
     """Every rule the package of `(path, text)` breaks. `ok` is "no refusal"."""
     notes = _Notes()
     _check_paths([path for path, _ in files], notes)
-    total = _check_sizes(files, notes)
+    sizes = _check_sizes(files, notes)
+    # The content rules and the hash cost time in proportion to the text, and a request
+    # holds many times a package: they read text within the limits only. The frontmatter
+    # has its own limit, so its rules always answer.
+    within = _within_package_limits(len(files), sizes)
     name = description = ""
-    for path, text in files:
-        _check_content(path, text, notes)
+    for (path, text), size in zip(files, sizes, strict=True):
+        if within and size <= FILE_BYTES_MAX:
+            _check_content(path, text, notes)
     skill = next((text for path, text in files if path == SKILL_FILE), None)
     if skill is not None:
         name, description = _check_frontmatter(skill, notes)
@@ -555,8 +588,8 @@ def check_package(files: Sequence[tuple[str, str]]) -> PackageReport:
         findings=notes.findings,
         name=name,
         description=description,
-        content_sha256="" if path_refused else content_sha256(files),
-        bytes=total,
+        content_sha256=content_sha256(files) if within and not path_refused else "",
+        bytes=sum(sizes),
         file_count=len(files),
     )
 
@@ -604,7 +637,10 @@ def operation_mentions(text: str, op_groups: Collection[str], *, path: str = "")
 
 def package_mentions(files: Sequence[tuple[str, str]], op_groups: Collection[str]) -> list[Mention]:
     """`operation_mentions` over the package's Markdown files, `SKILL.md` first and the
-    rest by the path's UTF-8 bytes, so the first mention does not depend on input order."""
+    rest by the path's UTF-8 bytes, so the first mention does not depend on input order.
+    Empty for a package over a package size limit, whose text is not read."""
+    if not _within_package_limits(len(files), (len(_utf8(text)) for _, text in files)):
+        return []
     found: dict[tuple[str, str], Mention] = {}
     markdown = [(p, t) for p, t in files if p.lower().endswith(".md")]
     for path, text in sorted(markdown, key=lambda f: (f[0] != SKILL_FILE, _utf8(f[0]))):
