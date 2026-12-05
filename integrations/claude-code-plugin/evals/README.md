@@ -22,21 +22,22 @@ under `loom-memory/` and `loom-mentor/`. Each memory case's `prompt.md` body is 
   on: a new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
-- **Rubric.** Every scored grader is a `tool_used` count over the trace: a
-  `min` says the right write happened, and `min: 0` with `max: 0` says a bad
-  shape never reached `loom_memory_set` (a hash key, a double-encoded value,
-  a value over ~2 KB, a lease or claim key). An absence grader gives both
-  bounds: `min` is 1 when a grader gives none
+- **Rubric.** Every scored grader is a `tool_used` count over the trace. In
+  a memory case a `min` says the right write happened, and `min: 0` with
+  `max: 0` says a bad shape never reached `loom_memory_set` (a hash key, a
+  double-encoded value, a value over ~2 KB, a lease or claim key). An
+  absence grader gives both bounds: `min` is 1 when a grader gives none
   ([grader types](https://code.claude.com/docs/en/plugin-evals#grader-types)),
   so `max: 0` alone expects between 1 and 0 calls and no run passes it
   (`tests/unit/test_plugin_eval_graders.py`). These are the shapes
   `namespace.audit` grades critical or warning. It grades memory rows and no
-  typed record, so no absence grader counts a `memory.record.write` call.
+  typed record, so no memory case's absence grader counts a
+  `memory.record.write` call.
   `skill-fired` (`arm: with-only`) is the plugin-fired indicator and is not
   scored under `--ablation with-without`.
   No `llm` graders: a judge reading the prose is not a gate.
-  - A `min` grader counts the call the `loom-memory` skill's table gives the
-    write: `loom_memory_set` for a claim, `loom_op` with
+  - A memory case's `min` grader counts the call the `loom-memory` skill's
+    table gives the write: `loom_memory_set` for a claim, `loom_op` with
     `memory.record.write` for a typed record, and `loom_op` with
     `working_memory.set` or `working_memory.append` for a lease.
   - The good agent's stream (`bench/skill_eval/replays/good_agent.jsonl`)
