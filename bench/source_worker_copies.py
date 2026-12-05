@@ -464,6 +464,9 @@ def build_metrics(
                 e.ms for e in exchanges if e.operation == "check" and e.outcome == "confirmed"
             ),
             "confirmed": sum(e.outcome == "confirmed" for e in exchanges),
+            "errors": sum(p.errors for p in passes),
+            "written": sum(t.changed for p in passes for t in p.turns),
+            "retired": sum(t.removed for p in passes for t in p.turns),
             "outcomes": dict(sorted(Counter(e.outcome for e in exchanges).items())),
             "overloaded": sum(e.outcome == "overloaded" for e in exchanges),
             "worker_429": sum(_worker_429(p.worker_counts) for p in passes),
@@ -517,6 +520,9 @@ _TOTALS = {
     "copy_latency_ms": dict,
     "check_latency_ms": dict,
     "confirmed": int,
+    "errors": int,
+    "written": int,
+    "retired": int,
     "outcomes": dict,
     "overloaded": int,
     "worker_429": int,
@@ -1051,10 +1057,13 @@ async def _run(config: Config) -> dict[str, Any]:
         write_metrics(config.out, snapshot())  # a run stopped in setup still leaves a document
         async with httpx.AsyncClient(base_url=config.base_url, timeout=120) as client:
             started = time.monotonic()
+            limit = asyncio.timeout(SETUP_ALLOWANCE_SECONDS)
             try:
-                async with asyncio.timeout(SETUP_ALLOWANCE_SECONDS):
+                async with limit:
                     setup = await run_setup(config, harness, plans, client)
             except TimeoutError:
+                if not limit.expired():
+                    raise  # a timeout inside setup, not its allowance running out
                 # No pass can run without every source, so the run measured nothing.
                 state.stopped = "setup_time"
                 raise HarnessError(
@@ -1076,7 +1085,10 @@ async def _run(config: Config) -> dict[str, Any]:
             )
     except Exception as error:  # noqa: BLE001 — any failure is recorded beside the passes kept
         errors.append(f"{type(error).__name__}: {error}")
-    return snapshot()
+    final = snapshot()
+    # On disk before the connection closes, so a failure after this keeps the run's state.
+    write_metrics(config.out, final)
+    return final
 
 
 def finish(config: Config, metrics: dict[str, Any]) -> int:
@@ -1113,6 +1125,11 @@ def main(argv: list[str] | None = None) -> int:
         return finish(config, metrics)
     from server.cli._ch import run_connected
 
+    # An earlier run's document at `--out` is never taken for this run's.
+    write_metrics(
+        config.out,
+        build_metrics(config=config, environment={}, setup={}, passes=[], errors=[]),
+    )
     try:
         metrics = run_connected(lambda _ch: _run(config), orgs=(org,))
     except Exception as error:  # noqa: BLE001 — `_run` records its own; this is the connection

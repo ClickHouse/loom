@@ -297,6 +297,12 @@ def test_the_timed_sync_seams_exist():
     assert exchange.parameters["content"].kind is inspect.Parameter.KEYWORD_ONLY
     assert list(inspect.signature(source_sync_worker.turn).parameters) == ["src", "state", "run"]
     assert isinstance(source_sync_worker._LISTED, str)
+    # The faults wait for stored copies, which a turn's copy state marks with their digest.
+    assert isinstance(source_sync_worker._COPIES, str)
+    assert "kind_state[_COPIES] = {" in inspect.getsource(source_sync_worker._keep)
+    assert 'copy.entry["sha"] = reading.content_sha256' in inspect.getsource(
+        source_sync_worker._Turn._write
+    )
     # The sync looks the turn up at call time, so the wrapped one runs.
     assert "return source_sync_worker.turn" in inspect.getsource(source_sync._turn_of)
     assert list(inspect.signature(source_sync.run_sync).parameters) == [
@@ -683,19 +689,81 @@ def test_a_failure_after_the_run_keeps_its_document(tmp_path, monkeypatch):
     _harness(tmp_path)
     argv = _paths(tmp_path)
     config = parse_config(argv)
-    write_metrics(
-        config.out,
-        build_metrics(config=config, environment={}, setup={}, passes=[_record()], errors=[]),
-    )
 
-    def disconnect_fails(*_args, **_kwargs):
+    def run_then_fail(*_args, **_kwargs):
+        # The run wrote its document; closing the connection then failed.
+        write_metrics(
+            config.out,
+            build_metrics(config=config, environment={}, setup={}, passes=[_record()], errors=[]),
+        )
         raise RuntimeError("disconnect")
 
-    monkeypatch.setattr(ch, "run_connected", disconnect_fails)
+    monkeypatch.setattr(ch, "run_connected", run_then_fail)
     assert main(argv) == 1
     kept = _document(config.out)
     assert len(kept["passes"]) == 1
     assert kept["harness_errors"] == ["connection: RuntimeError: disconnect"]
-    config.out.unlink()
+
+
+def test_an_earlier_runs_document_is_never_taken_for_this_one(tmp_path, monkeypatch):
+    import server.cli._ch as ch
+
+    _harness(tmp_path)
+    argv = _paths(tmp_path)
+    config = parse_config(argv)
+    earlier = build_metrics(config=config, environment={}, setup={}, passes=[_record()], errors=[])
+    write_metrics(config.out, earlier)
+
+    def connect_fails(*_args, **_kwargs):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(ch, "run_connected", connect_fails)
     assert main(argv) == 1
-    assert _document(config.out)["passes"] == []
+    fresh = _document(config.out)
+    assert fresh["passes"] == []
+    assert fresh["harness_errors"] == ["connection: RuntimeError: refused"]
+
+
+def test_the_run_writes_its_final_document_before_returning(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+
+    async def passes(_config, _harness, _plans, _client, _state, records, _on_pass, _end):
+        records.append(PassRecord(index=0, started_s=0.0, seconds=1.0, sources=2))
+        # No per-pass write here: only the final one can leave this pass on disk.
+        raise RuntimeError("after the pass")
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", _stub_setup([], config.out))
+    monkeypatch.setattr(swc, "run_passes", passes)
+    returned = asyncio.run(swc._run(config))
+    assert _document(config.out) == returned
+    assert len(returned["passes"]) == 1
+
+
+def test_a_timeout_inside_setup_is_not_its_allowance(tmp_path, monkeypatch):
+    _harness(tmp_path)
+    config = parse_config(_paths(tmp_path))
+
+    async def setup_times_out(*_args):
+        raise TimeoutError("a read inside setup")
+
+    monkeypatch.setattr(swc, "_environment", _copies_on)
+    monkeypatch.setattr(swc, "run_setup", setup_times_out)
+    metrics = asyncio.run(swc._run(config))
+    assert metrics["harness_errors"] == ["TimeoutError: a read inside setup"]
+    assert metrics["run"]["stopped"] == ""
+
+
+def test_totals_sum_the_pass_counts():
+    metrics = build_metrics(
+        config=_config(), environment={}, setup={}, passes=[_record(), _record()], errors=[]
+    )
+    totals = metrics["totals"]
+    assert (totals["written"], totals["retired"], totals["errors"]) == (2, 2, 0)
+    record = _record()
+    record.errors = 3
+    totals = build_metrics(config=_config(), environment={}, setup={}, passes=[record], errors=[])[
+        "totals"
+    ]
+    assert totals["errors"] == 3

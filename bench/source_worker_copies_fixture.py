@@ -23,12 +23,14 @@ collection and profile, and `harness.json`, the driver's inputs (no credential i
 - a plain loopback stats endpoint, `GET /stats`, which answers the worker's request counts
   by route and HTTP status and drains the duration samples taken since the last call.
 
-Per-resource faults come from `faults.json` in the fixture directory, which the driver
-writes once setup is done (setup proves every resource, so none fails before then):
+Per-resource faults come from `faults.json` in the fixture directory. The driver writes it
+after the first pass at whose end every faulted resource holds a stored copy, and the
+metrics document's `run.faults_on_after_pass` names that pass; until then no file exists
+and every resource answers normally, so setup's proof and the first copies succeed:
 `{"<resource id>": "denied" | "unsupported" | "timeout" | "unavailable" | "slow"}`.
-`denied` answers the read itself with HTTP 403 (the upstream's access refusal), `unavailable`
-with 503, `timeout` stalls past the worker's read deadline, `slow` adds `--slow-ms`, and
-`unsupported` returns an empty document. The file is read again when it changes.
+`denied` answers the read itself with HTTP 403 (the upstream's access refusal),
+`unavailable` with 503, `timeout` stalls past the worker's read deadline, `slow` adds
+`--slow-ms`, and `unsupported` returns an empty document. The file is read again when it changes.
 """
 
 from __future__ import annotations
