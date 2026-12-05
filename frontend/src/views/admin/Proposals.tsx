@@ -269,12 +269,13 @@ export function ProposalsPanel() {
   const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
   const selected = selection.selected;
   // The selection bar leaves with its last row, and the count that takes its place holds no
-  // control: the focus one of the bar's controls held goes to the panel.
+  // control: the focus one of the bar's controls held goes to the panel. The panel holds the
+  // whole table, so the focus must not scroll it into view.
   const selecting = selected.size > 0;
   const wasSelecting = useRef(selecting);
   useLayoutEffect(() => {
     const lost = !document.activeElement || document.activeElement === document.body;
-    if (wasSelecting.current && !selecting && lost) panel.current?.focus();
+    if (wasSelecting.current && !selecting && lost) panel.current?.focus({ preventScroll: true });
     wasSelecting.current = selecting;
   }, [selecting]);
   const openBatch = (decision: Batch["decision"]) => {
