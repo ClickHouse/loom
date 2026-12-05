@@ -1364,9 +1364,10 @@ Concurrency 2 shortened the total pass time by 32% in pair A and 12% in pair B, 
 mean turn by 37% and 15%. Per-request latency rose in both pairs (copy p50 by 27% and
 60%), since two requests in flight share the runner and the worker. In pair A at
 concurrency 1, the seventh pass spent its 45 s mirrored phase before five sources' turns
-started; every other pass reached every source. The two concurrency-1 runs, on different
-builds and runners, differ by 23% in pass time and 21% in copy p50, the same order as the
-effect; the two concurrency-2 runs differ by under 1% in pass time. This is one run per
+started; every other pass reached every source. The two committed concurrency-1 runs, on
+different builds and runners, differ by 23% in pass time and 21% in copy p50, the same
+order as the pass-time effect but less than the latency rise; the two concurrency-2 runs
+differ by under 1% in pass time. This is one run per
 arm in each pair, and there is no interval. The p99 turn in every run is the stalled
 read's turn, about 6 s. Every run wrote all 240 copies, retired two and lapsed the same
 source, the one whose upstream answers 503. Most marks fall in the first five passes,
@@ -1393,10 +1394,13 @@ after the fourth pass and 20 never were. No check fell due within the 429 s of p
 and the faults never went on. Copy latency was 304 ms p50 and 407 ms p99, higher than in
 the 2,000-resource run, on another runner; the cause was not isolated.
 
-Exclusions: a run on a build whose capacity driver did not yet wire the composition root,
-and an earlier concurrency-1 run, with the concurrency-2 run first compared with it, on a
-build that predated the copy concurrency setting and other sync-path changes. The
-same-build pairs above replace that comparison.
+Exclusions: a run on a build whose capacity driver did not yet wire the composition root;
+an earlier concurrency-1 run on a build that predated the copy concurrency setting and
+other sync-path changes, and the concurrency-2 run first compared with it, on the build
+that added the setting; and a concurrency-1 run on the defaults whose concurrency-2 partner
+ran on the next build, which leaves it without a same-build pair (its copy p50, 200 ms,
+lies between the two committed concurrency-1 runs). The same-build pairs above replace
+those comparisons.
 
 Limits: the errors and the lapse in every run come from the injected faults, and a lapse
 is the fail-closed result the [stored copies
