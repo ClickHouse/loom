@@ -1399,12 +1399,12 @@ over 64 collections, with 1,000 copies a pass. Setup, which writes the 1,000 sou
 the operations and seeds the 9,000, and every pass's scan, which read all 10,000 rows and
 kept 1,000 usable sources, took:
 
-| 10,000 registered           | Copy 2, turn 1 | Copy 1, turn 1 | Copy 1, turn 4 | Turn 4, 4 orgs |
-| --------------------------- | -------------: | -------------: | -------------: | -------------: |
-| Setup, seeding included (s) |          881.9 |          797.2 |          701.5 |          803.0 |
-| Seeding (s)                 |           34.7 |           27.8 |           25.2 |           25.9 |
-| Scan per pass (s)           |    0.287–0.315 |    0.227–0.274 |    0.214–0.237 |    0.230–0.271 |
-| Selection per pass (s)      |    0.269–0.374 |    0.195–0.228 |    0.175–0.184 |    0.176–0.181 |
+| 10,000 registered           | Copy 2, turn 1 | Copy 1, turn 1 | Copy 1, turn 4 | Copy 1, turn 4, 4 orgs |
+| --------------------------- | -------------: | -------------: | -------------: | ---------------------: |
+| Setup, seeding included (s) |          881.9 |          797.2 |          701.5 |                  803.0 |
+| Seeding (s)                 |           34.7 |           27.8 |           25.2 |                   25.9 |
+| Scan per pass (s)           |    0.287–0.315 |    0.227–0.274 |    0.214–0.237 |            0.230–0.271 |
+| Selection per pass (s)      |    0.269–0.374 |    0.195–0.228 |    0.175–0.184 |            0.176–0.181 |
 
 The first run is at copy concurrency 2 and turn concurrency 1, in one org, on a build
 without the turn concurrency setting: 4 passes 180 s apart, a 1,200 s stale window and the
@@ -1458,18 +1458,19 @@ In the first pass two orgs were fully served and the fourth got none: in this ru
 that had never synced ran in registry order, grouped by org. Copy latency was 360 ms p50 and
 513 ms p99, check latency 486 ms p50 and 646 ms p99, the turn 0.675 s p50 and 1.112 s p99.
 The first pass wrote 580 copies, against 695 in the one-org run at turn concurrency 4, and
-the copy p50 was 360 ms against 297 ms; the two runs differ in org count, build and runner,
-and the cause was not isolated. The injected faults failed one turn (the 503 source) and
-retired one copy (the upstream denial), both in the third pass, with no `overloaded`
-refusal, worker 429 or lapse.
+over the run the copy p50 was 360 ms against 297 ms; the two runs differ in org count, build
+and runner, and the cause was not isolated. The injected faults failed one turn (the 503
+source) and retired one copy (the upstream denial), both in the third pass, with no
+`overloaded` refusal, worker 429 or lapse.
 
 Exclusions: a run on a build whose capacity driver did not yet wire the composition root; an
 earlier concurrency-1 run on a build that predated the copy concurrency setting and other
 sync-path changes, and the concurrency-2 run first compared with it, on the build that added
-the setting; and a concurrency-1 run on the defaults whose concurrency-2 partner ran on the
-next build, which leaves it without a same-build pair; and a run of 1,000 single-resource
-sources without extra registrations on a build before the `registered` input, which the
-10,000-registered runs supersede. The same-build pairs above replace those comparisons.
+the setting; a concurrency-1 run on the defaults whose concurrency-2 partner ran on the next
+build, which leaves it without a same-build pair; and a run of 1,000 single-resource sources
+without extra registrations on a build before the `registered` input, which the
+10,000-registered runs supersede. The same-build pairs above replace the comparisons among
+the earlier of these runs.
 
 Limits: the errors and the lapse in every run come from the injected faults, and a lapse is
 the fail-closed result the [stored copies
