@@ -256,6 +256,17 @@ class SourceRetiringError(LoomServerError):
     status_code = 409
 
 
+class ClaimLostError(LoomServerError):
+    """409 — the turn a worker subject claimed on a document source is no longer its
+    own: the turn ran past its bound, the source's registration was rewritten (changed,
+    paused or removed), the claim is not one the server issued, or the caller is not
+    the source's worker subject. Nothing was written. Call
+    `knowledge.source.worker.claim` again for the next turn."""
+
+    code = "CLAIM_LOST"
+    status_code = 409
+
+
 class ErasureRunningError(LoomServerError):
     """409 — an erasure that will still run covers the namespace: a document source added
     or updated now would outlast it, since its first step may already have read the

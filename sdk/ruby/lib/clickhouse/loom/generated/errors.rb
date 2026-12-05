@@ -230,6 +230,11 @@ module ClickHouse
       CODE = "CHAR_LIMIT_EXCEEDED"
     end
 
+    # `CLAIM_LOST`: HTTP 409. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not…
+    class ClaimLost < Error
+      CODE = "CLAIM_LOST"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -1020,7 +1025,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (203 codes); a code not
+    # The Error subclass for each server code (204 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1068,6 +1073,7 @@ module ClickHouse
       "CATEGORY_NOT_FOUND" => CategoryNotFound,
       "CELL_NOT_READY" => CellNotReady,
       "CHAR_LIMIT_EXCEEDED" => CharLimitExceeded,
+      "CLAIM_LOST" => ClaimLost,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,

@@ -469,7 +469,7 @@ After a rollback to a build without copy rules, the stored rules stay and nothin
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
-([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 88).
+([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 89).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
