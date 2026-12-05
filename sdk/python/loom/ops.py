@@ -210,6 +210,7 @@ OpName = Literal[
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
@@ -609,6 +610,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.rotate",
     "knowledge.source.sync_now",
     "knowledge.source.update",
+    "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
     "knowledge.source.worker_enroll",
@@ -2888,6 +2890,18 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+    ),
+    "knowledge.source.worker_accounts": OpSpec(
+        "knowledge.source.worker_accounts",
+        "KnowledgeSourceWorkerAccountsInput",
+        "KnowledgeSourceWorkerAccountsBody",
+        "KnowledgeSourceWorkerAccountsOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        True,
     ),
     "knowledge.source.worker_approve": OpSpec(
         "knowledge.source.worker_approve",
@@ -6972,6 +6986,7 @@ class CodeGrepInput(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepBody(TypedDict, total=False):
@@ -7007,6 +7022,7 @@ class CodeGrepBody(TypedDict, total=False):
     neighbour_k: NotRequired[int]
     deadline_ms: NotRequired[Optional[int]]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeGrepOutput(TypedDict, total=False):
@@ -8295,6 +8311,7 @@ class CodeSymbolInput(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolBody(TypedDict, total=False):
@@ -8325,6 +8342,7 @@ class CodeSymbolBody(TypedDict, total=False):
     neighbours: NotRequired[Optional[bool]]
     neighbour_k: NotRequired[int]
     lead: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolHistoryInput(TypedDict, total=False):
@@ -12842,6 +12860,51 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     probe: NotRequired["KnowledgeSourceProbe"]
 
 
+class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
+    "List the worker profiles the collection approves, with the caller's own account."
+
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerProfileCursor(TypedDict, total=False):
+    "Position in an organization's ordered profile list."
+
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerAccountsBody(TypedDict, total=False):
+    "List the worker profiles the collection approves, with the caller's own account."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+    after: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class KnowledgeSourceWorkerAccountsOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "unavailable"]]
+    profiles: NotRequired[list["WorkerAccountChoice"]]
+    next_page: NotRequired[Optional["WorkerProfileCursor"]]
+
+
+class WorkerAccountChoice(TypedDict, total=False):
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    approved_modes: Required[list["WorkerMode"]]
+    approved_team_access: Required[bool]
+    enrollment_configured: Required[bool]
+    account_linked: Required[bool]
+    connection_id: NotRequired[Optional[str]]
+    connection_generation: Required[str]
+
+
+WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
 class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
     "Set or revoke the collection's approval of one provisioned worker profile."
 
@@ -12852,9 +12915,6 @@ class KnowledgeSourceWorkerApproveInput(TypedDict, total=False):
     modes: Required[list["WorkerMode"]]
     team_access: NotRequired[bool]
     expected_generation: Required[str]
-
-
-WorkerMode = Literal["live", "snapshot", "selected_refresh"]
 
 
 class KnowledgeSourceWorkerApproveBody(TypedDict, total=False):
@@ -13005,13 +13065,6 @@ class KnowledgeSourceWorkerProfilesInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     after: NotRequired[Optional["WorkerProfileCursor"]]
-
-
-class WorkerProfileCursor(TypedDict, total=False):
-    "Position in an organization's ordered profile list."
-
-    worker_id: Required[str]
-    profile_digest: Required[str]
 
 
 class KnowledgeSourceWorkerProfilesBody(TypedDict, total=False):

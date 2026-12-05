@@ -123,6 +123,19 @@ async def test_test_gate_sends_at_commit_only_when_given() -> None:
     assert given == {**unset, "at_commit": "a" * 40}
 
 
+async def test_grep_and_symbol_send_at_commit_only_when_given() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    await c.grep("parseInput")
+    await c.grep("parseInput", at_commit="a" * 40)
+    await c.symbol("DB::f")
+    await c.symbol("DB::f", at_commit="a" * 40)
+    grep_unset, grep_given, symbol_unset, symbol_given = (b for _, b in ag.transport.calls)
+    assert "at_commit" not in grep_unset and grep_given == {**grep_unset, "at_commit": "a" * 40}
+    assert "at_commit" not in symbol_unset
+    assert symbol_given == {**symbol_unset, "at_commit": "a" * 40}
+
+
 async def test_review_brief_sends_tier_and_only_the_named_optionals() -> None:
     ag = _Agent()
     c = CodeClient(ag)  # type: ignore[arg-type]

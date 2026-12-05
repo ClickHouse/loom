@@ -1687,6 +1687,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.update", body, **options),
         )
 
+    async def source_worker_accounts(
+        self, body: _ops.KnowledgeSourceWorkerAccountsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerAccountsOutput:
+        """`knowledge.source.worker_accounts`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerAccountsOutput",
+            await self._agent.call("knowledge.source.worker_accounts", body, **options),
+        )
+
     async def source_worker_approve(
         self, body: _ops.KnowledgeSourceWorkerApproveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerApproveOutput:

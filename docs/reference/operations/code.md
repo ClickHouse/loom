@@ -790,6 +790,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 | `neighbour_k` | `int` | `5` | With `neighbours`: at most this many callers and callees per anchor (1..20). |
 | `deadline_ms` | `int \| None` | `None` | The request's wall-clock budget in ms, from arrival (values under 200 read as 200). |
 | `lead` | `bool` | `True` | Lead with the callers through overrides, test coverage and changing PRs of the enclosing definition the pattern names, else the first such one; default true. |
+| `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `lead` block answers as of, such as the merge commit of the reviewed PR: the PRs whose merge it contains, and the tests and callers in files it holds; '' is the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1673,6 +1674,7 @@ Find an exact definition by name or path:line.
 | `neighbours` | `bool \| None` | `None` | The neighbours graph block for the resolved definitions themselves — k callers, callees, tests and citing documents per definition, in the same call. |
 | `neighbour_k` | `int` | `5` | How many callers, callees, tests and citing documents (each) the `neighbours` block lists per definition. |
 | `lead` | `bool` | `True` | Lead with the first definition's callers through overrides, test coverage and changing PRs; default true. |
+| `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `lead` block answers as of, such as the merge commit of the reviewed PR: the PRs whose merge it contains, and the tests and callers in files it holds; '' is the indexed head. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1724,7 +1726,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `symbol` | `dict[str, Any]` | {qualified_name, path, start_line, end_line, tier} |
 | `ambiguous` | `bool` | As on code.callers: the name resolved to several distinct definitions; no history was read, `candidates` are their qualified names (qualify the name or pass symbol_id). |
 | `candidates` | `list[str]` | With `ambiguous`: up to 20 qualified names to pick from. |
-| `prs` | `list[dict[str, Any]]` | newest first: {pr_number, title, author, merged_at, is_revert, is_fix, touches_symbol true\|named\|false\|unknown, linked_issues[{number,title,state}], comments_on_symbol, qa{has_test, ci_result, first_release, caused[], names[]}} |
+| `prs` | `list[dict[str, Any]]` | newest first: {pr_number, title, author, merged_at, merge_sha (when recorded), is_revert, is_fix, touches_symbol true\|named\|false\|unknown, linked_issues[{number,title,state}], comments_on_symbol, qa{has_test, ci_result, first_release… |
 | `review_comments` | `list[dict[str, Any]]` | inline review comments inside the symbol's span, newest first (≤5) |
 | `open_issues_naming` | `list[dict[str, Any]]` | open issues whose text names the function (QA), most severe first (≤5) |
 | `summary` | `dict[str, Any]` | {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[], open_issues_naming, last_touched, oldest_in_window, authors[], note} |

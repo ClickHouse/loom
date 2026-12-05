@@ -522,6 +522,7 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
 NARROW_REFUSED_OPS = frozenset(
     {
         "knowledge.source.live",
+        "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",
         "knowledge.source.worker_assign",
         "knowledge.source.worker_enroll",
