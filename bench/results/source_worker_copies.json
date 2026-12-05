@@ -1,0 +1,3067 @@
+{
+ "description": "Four runs of bench/source_worker_copies.py in the MCP source worker copy capacity workflow, each on one GitHub-hosted ubuntu-24.04 runner: one Loom process from the checkout with its own ClickHouse and Postgres, the bundled source worker and two owned fixture MCP upstreams. runs[i] is the source-worker-copies.json that reproduce[i] wrote, unchanged except config.harness, which held the runner's absolute path and is cut to its basename. Runs 1 and 2 are the workflow defaults at copy concurrency 1 and 2. Run 1's build did not record LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY in environment.loom; it ran at that build's default of 1, which reproduce[0] sets explicitly. Run 3 stops every pass at its document bound; run 4 writes all 2000 copies and keeps them served. No model, provider or external service was called.",
+ "models": {
+  "embedder": "fake-ngram-1024",
+  "llm": "fake",
+  "reader": null,
+  "judge": null
+ },
+ "reproduce": [
+  "gh workflow run mcp-source-worker-capacity.yml -f sources=24 -f resources=10 -f passes=8 -f max_pass_seconds=180 -f acl_stale_seconds=240 -f mirror_documents_per_pass=40 -f copy_concurrency=1 -f collections=4 -f pass_interval=60 -f refresh_interval=300 -f faults=denied=1,unsupported=1,timeout=1,unavailable=1,slow=2 -f upstream_latency_ms=20 -f credential_latency_ms=2 -f worker_concurrent=8 -f worker_concurrent_per_org=4",
+  "gh workflow run mcp-source-worker-capacity.yml -f sources=24 -f resources=10 -f passes=8 -f max_pass_seconds=180 -f acl_stale_seconds=240 -f mirror_documents_per_pass=40 -f copy_concurrency=2 -f collections=4 -f pass_interval=60 -f refresh_interval=300 -f faults=denied=1,unsupported=1,timeout=1,unavailable=1,slow=2 -f upstream_latency_ms=20 -f credential_latency_ms=2 -f worker_concurrent=8 -f worker_concurrent_per_org=4",
+  "gh workflow run mcp-source-worker-capacity.yml -f sources=100 -f resources=20 -f max_pass_seconds=600 -f passes=4 -f acl_stale_seconds=1200 -f mirror_documents_per_pass=400 -f copy_concurrency=2 -f collections=4 -f pass_interval=60 -f refresh_interval=300 -f faults=denied=1,unsupported=1,timeout=1,unavailable=1,slow=2 -f upstream_latency_ms=20 -f credential_latency_ms=2 -f worker_concurrent=8 -f worker_concurrent_per_org=4",
+  "gh workflow run mcp-source-worker-capacity.yml -f sources=100 -f resources=20 -f max_pass_seconds=600 -f passes=5 -f acl_stale_seconds=600 -f mirror_documents_per_pass=2000 -f copy_concurrency=2 -f collections=4 -f pass_interval=60 -f refresh_interval=300 -f faults=denied=1,unsupported=1,timeout=1,unavailable=1,slow=2 -f upstream_latency_ms=20 -f credential_latency_ms=2 -f worker_concurrent=8 -f worker_concurrent_per_org=4"
+ ],
+ "runs": [
+  {
+   "schema": "loom.bench.source_worker_copies.v1",
+   "config": {
+    "base_url": "http://localhost:7777",
+    "harness": "harness.json",
+    "out": "source-worker-copies.json",
+    "sources": 24,
+    "resources": 10,
+    "passes": 8,
+    "pass_interval": 60.0,
+    "refresh_interval": 300,
+    "faults": {
+     "denied": 1,
+     "unsupported": 1,
+     "timeout": 1,
+     "unavailable": 1,
+     "slow": 2
+    }
+   },
+   "environment": {
+    "loom": {
+     "knowledge_source_worker_copies_enabled": true,
+     "knowledge_source_acl_stale_seconds": 240,
+     "knowledge_source_sync_interval_seconds": 60,
+     "knowledge_source_sync_max_pass_seconds": 180,
+     "knowledge_source_mirror_documents_per_pass": 40,
+     "knowledge_source_worker_live_timeout_s": 8.0
+    },
+    "worker": {
+     "concurrent": 8,
+     "concurrent_per_org": 4,
+     "ports": {
+      "worker": 18601,
+      "resource": 18602,
+      "mapped": 18603,
+      "stats": 18604
+     }
+    },
+    "python": "3.12.16"
+   },
+   "setup": {
+    "seconds": 63.486,
+    "sources": 24,
+    "resources": 240,
+    "retries": 0,
+    "ops": {
+     "collection.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 284.767,
+       "p50": 225.93,
+       "p90": 464.452,
+       "p99": 464.452,
+       "max": 464.452
+      }
+     },
+     "grants.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 137.912,
+       "p50": 123.14,
+       "p90": 159.981,
+       "p99": 159.981,
+       "max": 159.981
+      }
+     },
+     "knowledge.source.worker_profiles": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 236.627,
+       "p50": 225.782,
+       "p90": 272.227,
+       "p99": 272.227,
+       "max": 272.227
+      }
+     },
+     "knowledge.source.worker_approve": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 100.58,
+       "p50": 100.833,
+       "p90": 113.457,
+       "p99": 113.457,
+       "max": 113.457
+      }
+     },
+     "knowledge.source.worker_enroll": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 329.51,
+       "p50": 316.74,
+       "p90": 406.176,
+       "p99": 406.176,
+       "max": 406.176
+      }
+     },
+     "knowledge.source.worker_preview": {
+      "statuses": {
+       "ok": 24
+      },
+      "latency_ms": {
+       "count": 24,
+       "mean": 2094.35,
+       "p50": 1962.701,
+       "p90": 2575.284,
+       "p99": 2818.388,
+       "max": 2818.388
+      }
+     },
+     "knowledge.source.worker_register": {
+      "statuses": {
+       "ok": 24
+      },
+      "latency_ms": {
+       "count": 24,
+       "mean": 297.058,
+       "p50": 285.375,
+       "p90": 360.734,
+       "p99": 392.426,
+       "max": 392.426
+      }
+     }
+    }
+   },
+   "run": {
+    "passes_run": 8,
+    "stopped": "",
+    "timed_out_passes": 0,
+    "faults_planned": 6,
+    "faults_on_after_pass": 4
+   },
+   "passes": [
+    {
+     "index": 0,
+     "started_s": 0.0,
+     "seconds": 20.02,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.713,
+      "p50": 0.086,
+      "p90": 3.666,
+      "p99": 4.024,
+      "max": 4.024
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 20,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 244.303,
+       "p50": 242.535,
+       "p90": 262.647,
+       "p99": 295.473,
+       "max": 295.473
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 4,
+      "unserved": 0,
+      "never": 20,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 96.925,
+        "p50": 92.945,
+        "p90": 109.303,
+        "p99": 151.214,
+        "max": 151.214
+       }
+      }
+     }
+    },
+    {
+     "index": 1,
+     "started_s": 60.001,
+     "seconds": 14.827,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.535,
+      "p50": 0.067,
+      "p90": 2.842,
+      "p99": 3.117,
+      "max": 3.117
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 16,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 197.211,
+       "p50": 194.08,
+       "p90": 208.982,
+       "p99": 215.249,
+       "max": 215.249
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 8,
+      "unserved": 0,
+      "never": 16,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 85.788,
+        "p50": 84.953,
+        "p90": 89.033,
+        "p99": 91.702,
+        "max": 91.702
+       }
+      }
+     }
+    },
+    {
+     "index": 2,
+     "started_s": 120.001,
+     "seconds": 17.77,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.639,
+      "p50": 0.095,
+      "p90": 3.468,
+      "p99": 3.725,
+      "max": 3.725
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 12,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 231.716,
+       "p50": 228.947,
+       "p90": 257.365,
+       "p99": 281.5,
+       "max": 281.5
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 12,
+      "unserved": 0,
+      "never": 12,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 94.108,
+        "p50": 91.189,
+        "p90": 96.449,
+        "p99": 147.489,
+        "max": 147.489
+       }
+      }
+     }
+    },
+    {
+     "index": 3,
+     "started_s": 180.001,
+     "seconds": 44.886,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 1.764,
+      "p50": 0.091,
+      "p90": 3.703,
+      "p99": 3.959,
+      "max": 3.959
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 8,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 250.5,
+       "p50": 250.347,
+       "p90": 266.786,
+       "p99": 283.103,
+       "max": 283.103
+      }
+     },
+     "checks": {
+      "attempted": 80,
+      "confirmed": 80,
+      "outcomes": {
+       "confirmed": 80
+      },
+      "latency_ms": {
+       "count": 80,
+       "mean": 313.863,
+       "p50": 305.95,
+       "p90": 339.021,
+       "p99": 406.488,
+       "max": 406.488
+      }
+     },
+     "confirmed": 120,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 16,
+      "unserved": 0,
+      "never": 8,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 80
+       },
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 80,
+        "mean": 95.353,
+        "p50": 92.25,
+        "p90": 100.392,
+        "p99": 161.736,
+        "max": 161.736
+       },
+       "/v1/live": {
+        "count": 40,
+        "mean": 99.803,
+        "p50": 97.04,
+        "p90": 109.703,
+        "p99": 119.267,
+        "max": 119.267
+       }
+      }
+     }
+    },
+    {
+     "index": 4,
+     "started_s": 240.002,
+     "seconds": 18.059,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.655,
+      "p50": 0.026,
+      "p90": 3.526,
+      "p99": 3.792,
+      "max": 3.792
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 4,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 241.929,
+       "p50": 236.399,
+       "p90": 259.114,
+       "p99": 289.177,
+       "max": 289.177
+      }
+     },
+     "checks": {
+      "attempted": 1,
+      "confirmed": 1,
+      "outcomes": {
+       "confirmed": 1
+      },
+      "latency_ms": {
+       "count": 1,
+       "mean": 304.215,
+       "p50": 304.215,
+       "p90": 304.215,
+       "p99": 304.215,
+       "max": 304.215
+      }
+     },
+     "confirmed": 41,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 20,
+      "unserved": 0,
+      "never": 4,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 1
+       },
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 1,
+        "mean": 98.492,
+        "p50": 98.492,
+        "p90": 98.492,
+        "p99": 98.492,
+        "max": 98.492
+       },
+       "/v1/live": {
+        "count": 40,
+        "mean": 97.511,
+        "p50": 94.745,
+        "p90": 102.549,
+        "p99": 151.228,
+        "max": 151.228
+       }
+      }
+     }
+    },
+    {
+     "index": 5,
+     "started_s": 300.002,
+     "seconds": 29.482,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 1.134,
+      "p50": 0.025,
+      "p90": 3.631,
+      "p99": 3.871,
+      "max": 3.871
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 244.906,
+       "p50": 240.082,
+       "p90": 262.521,
+       "p99": 281.743,
+       "max": 281.743
+      }
+     },
+     "checks": {
+      "attempted": 39,
+      "confirmed": 39,
+      "outcomes": {
+       "confirmed": 39
+      },
+      "latency_ms": {
+       "count": 39,
+       "mean": 293.583,
+       "p50": 289.58,
+       "p90": 318.018,
+       "p99": 368.614,
+       "max": 368.614
+      }
+     },
+     "confirmed": 79,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 24,
+      "unserved": 0,
+      "never": 0,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 39
+       },
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 39,
+        "mean": 92.431,
+        "p50": 89.784,
+        "p90": 102.583,
+        "p99": 113.705,
+        "max": 113.705
+       },
+       "/v1/live": {
+        "count": 40,
+        "mean": 98.05,
+        "p50": 95.243,
+        "p90": 104.241,
+        "p99": 122.206,
+        "max": 122.206
+       }
+      }
+     }
+    },
+    {
+     "index": 6,
+     "started_s": 360.001,
+     "seconds": 45.416,
+     "cut": true,
+     "sources_not_reached": 6,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 18,
+     "turn_seconds": {
+      "count": 18,
+      "mean": 2.421,
+      "p50": 3.002,
+      "p90": 3.96,
+      "p99": 4.875,
+      "max": 4.875
+     },
+     "turn_statuses": {
+      "ok": 17,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 1,
+     "copies": {
+      "attempted": 20,
+      "confirmed": 19,
+      "outcomes": {
+       "confirmed": 19,
+       "denied_upstream": 1
+      },
+      "latency_ms": {
+       "count": 19,
+       "mean": 313.928,
+       "p50": 233.47,
+       "p90": 264.71,
+       "p99": 1744.609,
+       "max": 1744.609
+      }
+     },
+     "checks": {
+      "attempted": 112,
+      "confirmed": 110,
+      "outcomes": {
+       "confirmed": 110,
+       "unavailable": 1,
+       "unsupported": 1
+      },
+      "latency_ms": {
+       "count": 110,
+       "mean": 314.898,
+       "p50": 297.022,
+       "p90": 330.201,
+       "p99": 364.512,
+       "max": 1807.604
+      }
+     },
+     "confirmed": 129,
+     "written": 0,
+     "retired": 1,
+     "overloaded": 0,
+     "listing": {
+      "served": 24,
+      "unserved": 0,
+      "never": 0,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 110,
+        "503": 1,
+        "422": 1
+       },
+       "/v1/live": {
+        "403": 1,
+        "200": 19
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 112,
+        "mean": 107.538,
+        "p50": 93.123,
+        "p90": 99.181,
+        "p99": 142.998,
+        "max": 1601.138
+       },
+       "/v1/live": {
+        "count": 20,
+        "mean": 170.824,
+        "p50": 91.876,
+        "p90": 114.354,
+        "p99": 1600.374,
+        "max": 1600.374
+       }
+      }
+     }
+    },
+    {
+     "index": 7,
+     "started_s": 420.002,
+     "seconds": 25.765,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.978,
+      "p50": 0.027,
+      "p90": 2.56,
+      "p99": 9.024,
+      "max": 9.024
+     },
+     "turn_statuses": {
+      "ok": 23,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 228.433,
+       "p50": 226.503,
+       "p90": 248.23,
+       "p99": 268.864,
+       "max": 268.864
+      }
+     },
+     "checks": {
+      "attempted": 22,
+      "confirmed": 19,
+      "outcomes": {
+       "confirmed": 19,
+       "timeout": 1,
+       "unavailable": 1,
+       "unsupported": 1
+      },
+      "latency_ms": {
+       "count": 19,
+       "mean": 309.023,
+       "p50": 300.349,
+       "p90": 342.053,
+       "p99": 342.905,
+       "max": 342.905
+      }
+     },
+     "confirmed": 59,
+     "written": 0,
+     "retired": 1,
+     "overloaded": 0,
+     "listing": {
+      "served": 23,
+      "unserved": 1,
+      "never": 0,
+      "lapses": 1,
+      "lapsed_sources": [
+       "cap00004"
+      ]
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "504": 1,
+        "200": 19,
+        "503": 1,
+        "422": 1
+       },
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 22,
+        "mean": 366.518,
+        "p50": 94.068,
+        "p90": 108.592,
+        "p99": 6004.074,
+        "max": 6004.074
+       },
+       "/v1/live": {
+        "count": 40,
+        "mean": 91.682,
+        "p50": 89.304,
+        "p90": 97.944,
+        "p99": 111.121,
+        "max": 111.121
+       }
+      }
+     }
+    }
+   ],
+   "totals": {
+    "passes": 8,
+    "copy_latency_ms": {
+     "count": 299,
+     "mean": 239.213,
+     "p50": 234.324,
+     "p90": 259.764,
+     "p99": 289.177,
+     "max": 1744.609
+    },
+    "check_latency_ms": {
+     "count": 249,
+     "mean": 310.736,
+     "p50": 302.434,
+     "p90": 332.722,
+     "p99": 368.614,
+     "max": 1807.604
+    },
+    "confirmed": 548,
+    "errors": 2,
+    "written": 240,
+    "retired": 2,
+    "outcomes": {
+     "confirmed": 548,
+     "denied_upstream": 1,
+     "timeout": 1,
+     "unavailable": 2,
+     "unsupported": 2
+    },
+    "overloaded": 0,
+    "worker_429": 0,
+    "worker_latency_ms": {
+     "/v1/check-access": {
+      "count": 254,
+      "mean": 123.776,
+      "p50": 92.953,
+      "p90": 102.583,
+      "p99": 161.736,
+      "max": 6004.074
+     },
+     "/v1/live": {
+      "count": 300,
+      "mean": 99.904,
+      "p50": 93.168,
+      "p90": 104.241,
+      "p99": 147.489,
+      "max": 1600.374
+     }
+    },
+    "pass_bound_marks": 61,
+    "passes_cut": 6,
+    "sources_not_reached": 6,
+    "turn_seconds": {
+     "count": 186,
+     "mean": 1.062,
+     "p50": 0.086,
+     "p90": 3.579,
+     "p99": 4.875,
+     "max": 9.024
+    },
+    "lapses": 1
+   },
+   "harness_errors": []
+  },
+  {
+   "schema": "loom.bench.source_worker_copies.v1",
+   "config": {
+    "base_url": "http://localhost:7777",
+    "harness": "harness.json",
+    "out": "source-worker-copies.json",
+    "sources": 24,
+    "resources": 10,
+    "passes": 8,
+    "pass_interval": 60.0,
+    "refresh_interval": 300,
+    "faults": {
+     "denied": 1,
+     "unsupported": 1,
+     "timeout": 1,
+     "unavailable": 1,
+     "slow": 2
+    }
+   },
+   "environment": {
+    "loom": {
+     "knowledge_source_worker_copies_enabled": true,
+     "knowledge_source_acl_stale_seconds": 240,
+     "knowledge_source_sync_interval_seconds": 60,
+     "knowledge_source_sync_max_pass_seconds": 180,
+     "knowledge_source_mirror_documents_per_pass": 40,
+     "knowledge_source_worker_live_timeout_s": 8.0,
+     "knowledge_source_worker_copy_concurrency": 2
+    },
+    "worker": {
+     "concurrent": 8,
+     "concurrent_per_org": 4,
+     "ports": {
+      "worker": 18601,
+      "resource": 18602,
+      "mapped": 18603,
+      "stats": 18604
+     }
+    },
+    "python": "3.12.16"
+   },
+   "setup": {
+    "seconds": 49.113,
+    "sources": 24,
+    "resources": 240,
+    "retries": 0,
+    "ops": {
+     "collection.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 190.901,
+       "p50": 143.148,
+       "p90": 339.906,
+       "p99": 339.906,
+       "max": 339.906
+      }
+     },
+     "grants.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 93.453,
+       "p50": 84.434,
+       "p90": 127.913,
+       "p99": 127.913,
+       "max": 127.913
+      }
+     },
+     "knowledge.source.worker_profiles": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 139.096,
+       "p50": 124.939,
+       "p90": 156.528,
+       "p99": 156.528,
+       "max": 156.528
+      }
+     },
+     "knowledge.source.worker_approve": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 84.492,
+       "p50": 78.65,
+       "p90": 110.94,
+       "p99": 110.94,
+       "max": 110.94
+      }
+     },
+     "knowledge.source.worker_enroll": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 249.265,
+       "p50": 231.924,
+       "p90": 297.642,
+       "p99": 297.642,
+       "max": 297.642
+      }
+     },
+     "knowledge.source.worker_preview": {
+      "statuses": {
+       "ok": 24
+      },
+      "latency_ms": {
+       "count": 24,
+       "mean": 1622.144,
+       "p50": 1536.564,
+       "p90": 1938.153,
+       "p99": 2214.438,
+       "max": 2214.438
+      }
+     },
+     "knowledge.source.worker_register": {
+      "statuses": {
+       "ok": 24
+      },
+      "latency_ms": {
+       "count": 24,
+       "mean": 241.805,
+       "p50": 228.065,
+       "p90": 314.753,
+       "p99": 375.343,
+       "max": 375.343
+      }
+     }
+    }
+   },
+   "run": {
+    "passes_run": 8,
+    "stopped": "",
+    "timed_out_passes": 0,
+    "faults_planned": 6,
+    "faults_on_after_pass": 4
+   },
+   "passes": [
+    {
+     "index": 0,
+     "started_s": 0.0,
+     "seconds": 10.011,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.322,
+      "p50": 0.063,
+      "p90": 1.49,
+      "p99": 1.65,
+      "max": 1.65
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 20,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 202.921,
+       "p50": 198.294,
+       "p90": 212.675,
+       "p99": 249.91,
+       "max": 249.91
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 4,
+      "unserved": 0,
+      "never": 20,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 100.096,
+        "p50": 97.197,
+        "p90": 103.45,
+        "p99": 152.428,
+        "max": 152.428
+       }
+      }
+     }
+    },
+    {
+     "index": 1,
+     "started_s": 60.0,
+     "seconds": 8.206,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.273,
+      "p50": 0.05,
+      "p90": 1.403,
+      "p99": 1.467,
+      "max": 1.467
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 16,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 191.242,
+       "p50": 188.628,
+       "p90": 202.93,
+       "p99": 210.625,
+       "max": 210.625
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 8,
+      "unserved": 0,
+      "never": 16,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 94.657,
+        "p50": 93.49,
+        "p90": 100.075,
+        "p99": 109.418,
+        "max": 109.418
+       }
+      }
+     }
+    },
+    {
+     "index": 2,
+     "started_s": 120.001,
+     "seconds": 8.22,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.27,
+      "p50": 0.053,
+      "p90": 1.415,
+      "p99": 1.509,
+      "max": 1.509
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 12,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 190.393,
+       "p50": 184.267,
+       "p90": 203.654,
+       "p99": 229.718,
+       "max": 229.718
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 12,
+      "unserved": 0,
+      "never": 12,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 92.643,
+        "p50": 91.217,
+        "p90": 93.481,
+        "p99": 140.2,
+        "max": 140.2
+       }
+      }
+     }
+    },
+    {
+     "index": 3,
+     "started_s": 180.002,
+     "seconds": 18.546,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.702,
+      "p50": 0.049,
+      "p90": 1.512,
+      "p99": 1.54,
+      "max": 1.54
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 8,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 203.053,
+       "p50": 203.691,
+       "p90": 214.199,
+       "p99": 219.339,
+       "max": 219.339
+      }
+     },
+     "checks": {
+      "attempted": 80,
+      "confirmed": 80,
+      "outcomes": {
+       "confirmed": 80
+      },
+      "latency_ms": {
+       "count": 80,
+       "mean": 240.027,
+       "p50": 225.881,
+       "p90": 282.101,
+       "p99": 323.541,
+       "max": 323.541
+      }
+     },
+     "confirmed": 120,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 16,
+      "unserved": 0,
+      "never": 8,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 80
+       },
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 80,
+        "mean": 94.348,
+        "p50": 91.437,
+        "p90": 104.519,
+        "p99": 151.563,
+        "max": 151.563
+       },
+       "/v1/live": {
+        "count": 40,
+        "mean": 96.858,
+        "p50": 97.6,
+        "p90": 104.833,
+        "p99": 107.797,
+        "max": 107.797
+       }
+      }
+     }
+    },
+    {
+     "index": 4,
+     "started_s": 240.001,
+     "seconds": 8.047,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.267,
+      "p50": 0.015,
+      "p90": 1.412,
+      "p99": 1.614,
+      "max": 1.614
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 4,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 198.824,
+       "p50": 194.154,
+       "p90": 215.583,
+       "p99": 251.505,
+       "max": 251.505
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 40,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 20,
+      "unserved": 0,
+      "never": 4,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 40,
+        "mean": 98.823,
+        "p50": 96.379,
+        "p90": 100.936,
+        "p99": 141.981,
+        "max": 141.981
+       }
+      }
+     }
+    },
+    {
+     "index": 5,
+     "started_s": 300.002,
+     "seconds": 13.411,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 0,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.484,
+      "p50": 0.018,
+      "p90": 1.559,
+      "p99": 1.647,
+      "max": 1.647
+     },
+     "turn_statuses": {
+      "ok": 24
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 213.123,
+       "p50": 214.82,
+       "p90": 226.29,
+       "p99": 228.5,
+       "max": 228.5
+      }
+     },
+     "checks": {
+      "attempted": 40,
+      "confirmed": 40,
+      "outcomes": {
+       "confirmed": 40
+      },
+      "latency_ms": {
+       "count": 40,
+       "mean": 229.857,
+       "p50": 226.101,
+       "p90": 249.893,
+       "p99": 266.508,
+       "max": 266.508
+      }
+     },
+     "confirmed": 80,
+     "written": 40,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 24,
+      "unserved": 0,
+      "never": 0,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 40
+       },
+       "/v1/live": {
+        "200": 40
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 40,
+        "mean": 93.433,
+        "p50": 91.541,
+        "p90": 95.964,
+        "p99": 134.21,
+        "max": 134.21
+       },
+       "/v1/live": {
+        "count": 40,
+        "mean": 100.484,
+        "p50": 101.39,
+        "p90": 109.457,
+        "p99": 111.972,
+        "max": 111.972
+       }
+      }
+     }
+    },
+    {
+     "index": 6,
+     "started_s": 360.002,
+     "seconds": 28.239,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 1.102,
+      "p50": 1.238,
+      "p90": 1.801,
+      "p99": 6.164,
+      "max": 6.164
+     },
+     "turn_statuses": {
+      "ok": 23,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 20,
+      "confirmed": 19,
+      "outcomes": {
+       "confirmed": 19,
+       "denied_upstream": 1
+      },
+      "latency_ms": {
+       "count": 19,
+       "mean": 262.695,
+       "p50": 184.416,
+       "p90": 243.742,
+       "p99": 1689.343,
+       "max": 1689.343
+      }
+     },
+     "checks": {
+      "attempted": 132,
+      "confirmed": 129,
+      "outcomes": {
+       "confirmed": 129,
+       "timeout": 1,
+       "unavailable": 1,
+       "unsupported": 1
+      },
+      "latency_ms": {
+       "count": 129,
+       "mean": 255.837,
+       "p50": 243.952,
+       "p90": 273.845,
+       "p99": 371.401,
+       "max": 1732.521
+      }
+     },
+     "confirmed": 148,
+     "written": 0,
+     "retired": 1,
+     "overloaded": 0,
+     "listing": {
+      "served": 24,
+      "unserved": 0,
+      "never": 0,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "200": 129,
+        "503": 1,
+        "422": 1,
+        "504": 1
+       },
+       "/v1/live": {
+        "403": 1,
+        "200": 19
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 132,
+        "mean": 150.709,
+        "p50": 94.476,
+        "p90": 104.63,
+        "p99": 1594.746,
+        "max": 6003.289
+       },
+       "/v1/live": {
+        "count": 20,
+        "mean": 158.083,
+        "p50": 75.514,
+        "p90": 121.009,
+        "p99": 1594.261,
+        "max": 1594.261
+       }
+      }
+     }
+    },
+    {
+     "index": 7,
+     "started_s": 420.002,
+     "seconds": 14.751,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 24,
+     "turn_seconds": {
+      "count": 24,
+      "mean": 0.543,
+      "p50": 0.019,
+      "p90": 1.379,
+      "p99": 6.136,
+      "max": 6.136
+     },
+     "turn_statuses": {
+      "ok": 23,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 4,
+      "confirmed": 4,
+      "outcomes": {
+       "confirmed": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 209.009,
+       "p50": 209.02,
+       "p90": 209.324,
+       "p99": 209.324,
+       "max": 209.324
+      }
+     },
+     "checks": {
+      "attempted": 44,
+      "confirmed": 41,
+      "outcomes": {
+       "confirmed": 41,
+       "timeout": 1,
+       "unavailable": 1,
+       "unsupported": 1
+      },
+      "latency_ms": {
+       "count": 41,
+       "mean": 251.858,
+       "p50": 246.235,
+       "p90": 278.581,
+       "p99": 310.291,
+       "max": 310.291
+      }
+     },
+     "confirmed": 45,
+     "written": 0,
+     "retired": 1,
+     "overloaded": 0,
+     "listing": {
+      "served": 23,
+      "unserved": 1,
+      "never": 0,
+      "lapses": 1,
+      "lapsed_sources": [
+       "cap00004"
+      ]
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "503": 1,
+        "200": 41,
+        "422": 1,
+        "504": 1
+       },
+       "/v1/live": {
+        "200": 4
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 44,
+        "mean": 230.897,
+        "p50": 97.451,
+        "p90": 109.958,
+        "p99": 6003.842,
+        "max": 6003.842
+       },
+       "/v1/live": {
+        "count": 4,
+        "mean": 89.52,
+        "p50": 83.588,
+        "p90": 96.281,
+        "p99": 96.281,
+        "max": 96.281
+       }
+      }
+     }
+    }
+   ],
+   "totals": {
+    "passes": 8,
+    "copy_latency_ms": {
+     "count": 263,
+     "mean": 204.599,
+     "p50": 198.188,
+     "p90": 217.584,
+     "p99": 249.91,
+     "max": 1689.343
+    },
+    "check_latency_ms": {
+     "count": 290,
+     "mean": 247.33,
+     "p50": 236.901,
+     "p90": 273.845,
+     "p99": 337.724,
+     "max": 1732.521
+    },
+    "confirmed": 553,
+    "errors": 2,
+    "written": 240,
+    "retired": 2,
+    "outcomes": {
+     "confirmed": 553,
+     "denied_upstream": 1,
+     "timeout": 2,
+     "unavailable": 2,
+     "unsupported": 2
+    },
+    "overloaded": 0,
+    "worker_429": 0,
+    "worker_latency_ms": {
+     "/v1/check-access": {
+      "count": 296,
+      "mean": 139.656,
+      "p50": 93.151,
+      "p90": 104.56,
+      "p99": 1594.746,
+      "max": 6003.842
+     },
+     "/v1/live": {
+      "count": 264,
+      "mean": 101.751,
+      "p50": 95.96,
+      "p90": 105.471,
+      "p99": 151.642,
+      "max": 1594.261
+     }
+    },
+    "pass_bound_marks": 60,
+    "passes_cut": 5,
+    "sources_not_reached": 0,
+    "turn_seconds": {
+     "count": 192,
+     "mean": 0.495,
+     "p50": 0.052,
+     "p90": 1.49,
+     "p99": 6.136,
+     "max": 6.164
+    },
+    "lapses": 1
+   },
+   "harness_errors": []
+  },
+  {
+   "schema": "loom.bench.source_worker_copies.v1",
+   "config": {
+    "base_url": "http://localhost:7777",
+    "harness": "harness.json",
+    "out": "source-worker-copies.json",
+    "sources": 100,
+    "resources": 20,
+    "passes": 4,
+    "pass_interval": 60.0,
+    "refresh_interval": 300,
+    "faults": {
+     "denied": 1,
+     "unsupported": 1,
+     "timeout": 1,
+     "unavailable": 1,
+     "slow": 2
+    }
+   },
+   "environment": {
+    "loom": {
+     "knowledge_source_worker_copies_enabled": true,
+     "knowledge_source_acl_stale_seconds": 1200,
+     "knowledge_source_sync_interval_seconds": 60,
+     "knowledge_source_sync_max_pass_seconds": 600,
+     "knowledge_source_mirror_documents_per_pass": 400,
+     "knowledge_source_worker_live_timeout_s": 8.0,
+     "knowledge_source_worker_copy_concurrency": 2
+    },
+    "worker": {
+     "concurrent": 8,
+     "concurrent_per_org": 4,
+     "ports": {
+      "worker": 18601,
+      "resource": 18602,
+      "mapped": 18603,
+      "stats": 18604
+     }
+    },
+    "python": "3.12.16"
+   },
+   "setup": {
+    "seconds": 388.061,
+    "sources": 100,
+    "resources": 2000,
+    "retries": 0,
+    "ops": {
+     "collection.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 261.702,
+       "p50": 205.861,
+       "p90": 435.406,
+       "p99": 435.406,
+       "max": 435.406
+      }
+     },
+     "grants.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 154.321,
+       "p50": 130.254,
+       "p90": 219.976,
+       "p99": 219.976,
+       "max": 219.976
+      }
+     },
+     "knowledge.source.worker_profiles": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 195.62,
+       "p50": 191.63,
+       "p90": 226.593,
+       "p99": 226.593,
+       "max": 226.593
+      }
+     },
+     "knowledge.source.worker_approve": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 99.243,
+       "p50": 91.555,
+       "p90": 121.985,
+       "p99": 121.985,
+       "max": 121.985
+      }
+     },
+     "knowledge.source.worker_enroll": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 321.245,
+       "p50": 325.016,
+       "p90": 376.477,
+       "p99": 376.477,
+       "max": 376.477
+      }
+     },
+     "knowledge.source.worker_preview": {
+      "statuses": {
+       "ok": 100
+      },
+      "latency_ms": {
+       "count": 100,
+       "mean": 3558.906,
+       "p50": 3529.949,
+       "p90": 3806.415,
+       "p99": 4432.518,
+       "max": 4565.599
+      }
+     },
+     "knowledge.source.worker_register": {
+      "statuses": {
+       "ok": 100
+      },
+      "latency_ms": {
+       "count": 100,
+       "mean": 263.386,
+       "p50": 259.369,
+       "p90": 301.47,
+       "p99": 410.807,
+       "max": 441.816
+      }
+     }
+    }
+   },
+   "run": {
+    "passes_run": 4,
+    "stopped": "",
+    "timed_out_passes": 0,
+    "faults_planned": 6,
+    "faults_on_after_pass": 3
+   },
+   "passes": [
+    {
+     "index": 0,
+     "started_s": 0.0,
+     "seconds": 103.849,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 100,
+     "turn_seconds": {
+      "count": 100,
+      "mean": 0.934,
+      "p50": 0.089,
+      "p90": 4.264,
+      "p99": 4.603,
+      "max": 4.638
+     },
+     "turn_statuses": {
+      "ok": 100
+     },
+     "pass_bound_marks": 80,
+     "copies": {
+      "attempted": 400,
+      "confirmed": 400,
+      "outcomes": {
+       "confirmed": 400
+      },
+      "latency_ms": {
+       "count": 400,
+       "mean": 288.691,
+       "p50": 285.556,
+       "p90": 317.875,
+       "p99": 375.93,
+       "max": 386.067
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 400,
+     "written": 400,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 20,
+      "unserved": 0,
+      "never": 80,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 400
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 400,
+        "mean": 124.99,
+        "p50": 124.493,
+        "p90": 140.113,
+        "p99": 181.258,
+        "max": 201.529
+       }
+      }
+     }
+    },
+    {
+     "index": 1,
+     "started_s": 103.858,
+     "seconds": 106.802,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 100,
+     "turn_seconds": {
+      "count": 100,
+      "mean": 0.967,
+      "p50": 0.089,
+      "p90": 4.535,
+      "p99": 4.697,
+      "max": 4.802
+     },
+     "turn_statuses": {
+      "ok": 100
+     },
+     "pass_bound_marks": 60,
+     "copies": {
+      "attempted": 400,
+      "confirmed": 400,
+      "outcomes": {
+       "confirmed": 400
+      },
+      "latency_ms": {
+       "count": 400,
+       "mean": 303.215,
+       "p50": 300.716,
+       "p90": 328.439,
+       "p99": 388.418,
+       "max": 402.501
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 400,
+     "written": 400,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 40,
+      "unserved": 0,
+      "never": 60,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 400
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 400,
+        "mean": 129.227,
+        "p50": 128.76,
+        "p90": 144.519,
+        "p99": 195.543,
+        "max": 225.9
+       }
+      }
+     }
+    },
+    {
+     "index": 2,
+     "started_s": 210.666,
+     "seconds": 106.638,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 100,
+     "turn_seconds": {
+      "count": 100,
+      "mean": 0.964,
+      "p50": 0.094,
+      "p90": 4.549,
+      "p99": 4.772,
+      "max": 4.916
+     },
+     "turn_statuses": {
+      "ok": 100
+     },
+     "pass_bound_marks": 40,
+     "copies": {
+      "attempted": 400,
+      "confirmed": 400,
+      "outcomes": {
+       "confirmed": 400
+      },
+      "latency_ms": {
+       "count": 400,
+       "mean": 306.019,
+       "p50": 302.397,
+       "p90": 330.705,
+       "p99": 380.082,
+       "max": 431.342
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 400,
+     "written": 400,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 60,
+      "unserved": 0,
+      "never": 40,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 400
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 400,
+        "mean": 132.642,
+        "p50": 133.371,
+        "p90": 152.278,
+        "p99": 199.491,
+        "max": 214.19
+       }
+      }
+     }
+    },
+    {
+     "index": 3,
+     "started_s": 317.312,
+     "seconds": 111.871,
+     "cut": true,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 100,
+     "turn_seconds": {
+      "count": 100,
+      "mean": 1.015,
+      "p50": 0.032,
+      "p90": 4.892,
+      "p99": 5.156,
+      "max": 5.625
+     },
+     "turn_statuses": {
+      "ok": 100
+     },
+     "pass_bound_marks": 20,
+     "copies": {
+      "attempted": 400,
+      "confirmed": 400,
+      "outcomes": {
+       "confirmed": 400
+      },
+      "latency_ms": {
+       "count": 400,
+       "mean": 330.168,
+       "p50": 324.22,
+       "p90": 368.706,
+       "p99": 423.346,
+       "max": 435.624
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 400,
+     "written": 400,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 80,
+      "unserved": 0,
+      "never": 20,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 400
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 400,
+        "mean": 142.913,
+        "p50": 143.714,
+        "p90": 167.79,
+        "p99": 207.61,
+        "max": 215.639
+       }
+      }
+     }
+    }
+   ],
+   "totals": {
+    "passes": 4,
+    "copy_latency_ms": {
+     "count": 1600,
+     "mean": 307.023,
+     "p50": 303.722,
+     "p90": 340.415,
+     "p99": 407.253,
+     "max": 435.624
+    },
+    "check_latency_ms": {
+     "count": 0,
+     "mean": null,
+     "p50": null,
+     "p90": null,
+     "p99": null,
+     "max": null
+    },
+    "confirmed": 1600,
+    "errors": 0,
+    "written": 1600,
+    "retired": 0,
+    "outcomes": {
+     "confirmed": 1600
+    },
+    "overloaded": 0,
+    "worker_429": 0,
+    "worker_latency_ms": {
+     "/v1/live": {
+      "count": 1600,
+      "mean": 132.443,
+      "p50": 130.21,
+      "p90": 155.383,
+      "p99": 199.168,
+      "max": 225.9
+     }
+    },
+    "pass_bound_marks": 200,
+    "passes_cut": 4,
+    "sources_not_reached": 0,
+    "turn_seconds": {
+     "count": 400,
+     "mean": 0.97,
+     "p50": 0.087,
+     "p90": 4.549,
+     "p99": 4.994,
+     "max": 5.625
+    },
+    "lapses": 0
+   },
+   "harness_errors": []
+  },
+  {
+   "schema": "loom.bench.source_worker_copies.v1",
+   "config": {
+    "base_url": "http://localhost:7777",
+    "harness": "harness.json",
+    "out": "source-worker-copies.json",
+    "sources": 100,
+    "resources": 20,
+    "passes": 5,
+    "pass_interval": 60.0,
+    "refresh_interval": 300,
+    "faults": {
+     "denied": 1,
+     "unsupported": 1,
+     "timeout": 1,
+     "unavailable": 1,
+     "slow": 2
+    }
+   },
+   "environment": {
+    "loom": {
+     "knowledge_source_worker_copies_enabled": true,
+     "knowledge_source_acl_stale_seconds": 600,
+     "knowledge_source_sync_interval_seconds": 60,
+     "knowledge_source_sync_max_pass_seconds": 600,
+     "knowledge_source_mirror_documents_per_pass": 2000,
+     "knowledge_source_worker_live_timeout_s": 8.0,
+     "knowledge_source_worker_copy_concurrency": 2
+    },
+    "worker": {
+     "concurrent": 8,
+     "concurrent_per_org": 4,
+     "ports": {
+      "worker": 18601,
+      "resource": 18602,
+      "mapped": 18603,
+      "stats": 18604
+     }
+    },
+    "python": "3.12.16"
+   },
+   "setup": {
+    "seconds": 308.806,
+    "sources": 100,
+    "resources": 2000,
+    "retries": 0,
+    "ops": {
+     "collection.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 219.976,
+       "p50": 146.602,
+       "p90": 435.231,
+       "p99": 435.231,
+       "max": 435.231
+      }
+     },
+     "grants.create": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 104.648,
+       "p50": 79.588,
+       "p90": 150.325,
+       "p99": 150.325,
+       "max": 150.325
+      }
+     },
+     "knowledge.source.worker_profiles": {
+      "statuses": {
+       "ok": 4
+      },
+      "latency_ms": {
+       "count": 4,
+       "mean": 132.67,
+       "p50": 134.972,
+       "p90": 139.961,
+       "p99": 139.961,
+       "max": 139.961
+      }
+     },
+     "knowledge.source.worker_approve": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 67.449,
+       "p50": 63.383,
+       "p90": 95.355,
+       "p99": 95.355,
+       "max": 95.355
+      }
+     },
+     "knowledge.source.worker_enroll": {
+      "statuses": {
+       "ok": 8
+      },
+      "latency_ms": {
+       "count": 8,
+       "mean": 248.21,
+       "p50": 240.809,
+       "p90": 286.358,
+       "p99": 286.358,
+       "max": 286.358
+      }
+     },
+     "knowledge.source.worker_preview": {
+      "statuses": {
+       "ok": 100
+      },
+      "latency_ms": {
+       "count": 100,
+       "mean": 2830.642,
+       "p50": 2791.703,
+       "p90": 3118.281,
+       "p99": 3522.044,
+       "max": 3539.006
+      }
+     },
+     "knowledge.source.worker_register": {
+      "statuses": {
+       "ok": 100
+      },
+      "latency_ms": {
+       "count": 100,
+       "mean": 213.695,
+       "p50": 209.134,
+       "p90": 248.449,
+       "p99": 293.5,
+       "max": 315.355
+      }
+     }
+    }
+   },
+   "run": {
+    "passes_run": 5,
+    "stopped": "",
+    "timed_out_passes": 0,
+    "faults_planned": 6,
+    "faults_on_after_pass": 1
+   },
+   "passes": [
+    {
+     "index": 0,
+     "started_s": 0.0,
+     "seconds": 150.518,
+     "cut": true,
+     "sources_not_reached": 56,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 44,
+     "turn_seconds": {
+      "count": 44,
+      "mean": 3.325,
+      "p50": 3.269,
+      "p90": 3.603,
+      "p99": 4.122,
+      "max": 4.122
+     },
+     "turn_statuses": {
+      "ok": 44
+     },
+     "pass_bound_marks": 1,
+     "copies": {
+      "attempted": 880,
+      "confirmed": 880,
+      "outcomes": {
+       "confirmed": 880
+      },
+      "latency_ms": {
+       "count": 880,
+       "mean": 219.094,
+       "p50": 216.319,
+       "p90": 241.522,
+       "p99": 272.784,
+       "max": 297.575
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 880,
+     "written": 880,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 43,
+      "unserved": 0,
+      "never": 57,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 880
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 880,
+        "mean": 101.394,
+        "p50": 101.696,
+        "p90": 117.785,
+        "p99": 147.354,
+        "max": 168.691
+       }
+      }
+     }
+    },
+    {
+     "index": 1,
+     "started_s": 150.523,
+     "seconds": 150.55,
+     "cut": true,
+     "sources_not_reached": 57,
+     "timed_out": false,
+     "faults_on": false,
+     "errors": 0,
+     "turns": 43,
+     "turn_seconds": {
+      "count": 43,
+      "mean": 3.407,
+      "p50": 3.457,
+      "p90": 3.642,
+      "p99": 4.053,
+      "max": 4.053
+     },
+     "turn_statuses": {
+      "ok": 43
+     },
+     "pass_bound_marks": 1,
+     "copies": {
+      "attempted": 846,
+      "confirmed": 846,
+      "outcomes": {
+       "confirmed": 846
+      },
+      "latency_ms": {
+       "count": 846,
+       "mean": 227.085,
+       "p50": 225.712,
+       "p90": 246.159,
+       "p99": 280.068,
+       "max": 334.629
+      }
+     },
+     "checks": {
+      "attempted": 0,
+      "confirmed": 0,
+      "outcomes": {},
+      "latency_ms": {
+       "count": 0,
+       "mean": null,
+       "p50": null,
+       "p90": null,
+       "p99": null,
+       "max": null
+      }
+     },
+     "confirmed": 846,
+     "written": 846,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 85,
+      "unserved": 0,
+      "never": 15,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 846
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/live": {
+        "count": 846,
+        "mean": 104.04,
+        "p50": 105.546,
+        "p90": 118.148,
+        "p99": 145.714,
+        "max": 172.277
+       }
+      }
+     }
+    },
+    {
+     "index": 2,
+     "started_s": 301.079,
+     "seconds": 150.109,
+     "cut": true,
+     "sources_not_reached": 49,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 51,
+     "turn_seconds": {
+      "count": 51,
+      "mean": 2.858,
+      "p50": 2.938,
+      "p90": 3.516,
+      "p99": 3.897,
+      "max": 3.897
+     },
+     "turn_statuses": {
+      "ok": 50,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 1,
+     "copies": {
+      "attempted": 500,
+      "confirmed": 499,
+      "outcomes": {
+       "confirmed": 499,
+       "denied_upstream": 1
+      },
+      "latency_ms": {
+       "count": 499,
+       "mean": 232.782,
+       "p50": 226.185,
+       "p90": 258.547,
+       "p99": 293.717,
+       "max": 1714.75
+      }
+     },
+     "checks": {
+      "attempted": 482,
+      "confirmed": 481,
+      "outcomes": {
+       "confirmed": 481,
+       "unavailable": 1
+      },
+      "latency_ms": {
+       "count": 481,
+       "mean": 278.525,
+       "p50": 275.026,
+       "p90": 308.636,
+       "p99": 342.689,
+       "max": 356.979
+      }
+     },
+     "confirmed": 980,
+     "written": 260,
+     "retired": 1,
+     "overloaded": 0,
+     "listing": {
+      "served": 98,
+      "unserved": 0,
+      "never": 2,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 499,
+        "403": 1
+       },
+       "/v1/check-access": {
+        "200": 481,
+        "503": 1
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 482,
+        "mean": 103.094,
+        "p50": 102.556,
+        "p90": 119.554,
+        "p99": 149.707,
+        "max": 162.792
+       },
+       "/v1/live": {
+        "count": 500,
+        "mean": 108.453,
+        "p50": 105.331,
+        "p90": 123.634,
+        "p99": 149.27,
+        "max": 1604.895
+       }
+      }
+     }
+    },
+    {
+     "index": 3,
+     "started_s": 451.199,
+     "seconds": 141.636,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 100,
+     "turn_seconds": {
+      "count": 100,
+      "mean": 1.327,
+      "p50": 0.03,
+      "p90": 3.219,
+      "p99": 4.122,
+      "max": 6.127
+     },
+     "turn_statuses": {
+      "ok": 99,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 378,
+      "confirmed": 377,
+      "outcomes": {
+       "confirmed": 377,
+       "timeout": 1
+      },
+      "latency_ms": {
+       "count": 377,
+       "mean": 233.072,
+       "p50": 226.467,
+       "p90": 270.992,
+       "p99": 333.002,
+       "max": 368.398
+      }
+     },
+     "checks": {
+      "attempted": 502,
+      "confirmed": 500,
+      "outcomes": {
+       "confirmed": 500,
+       "unavailable": 1,
+       "unsupported": 1
+      },
+      "latency_ms": {
+       "count": 500,
+       "mean": 306.888,
+       "p50": 292.451,
+       "p90": 355.623,
+       "p99": 420.516,
+       "max": 1791.711
+      }
+     },
+     "confirmed": 877,
+     "written": 14,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 100,
+      "unserved": 0,
+      "never": 0,
+      "lapses": 0,
+      "lapsed_sources": []
+     },
+     "worker": {
+      "counts": {
+       "/v1/live": {
+        "200": 377,
+        "504": 1
+       },
+       "/v1/check-access": {
+        "200": 500,
+        "422": 1,
+        "503": 1
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 502,
+        "mean": 111.568,
+        "p50": 106.955,
+        "p90": 134.081,
+        "p99": 156.267,
+        "max": 1606.064
+       },
+       "/v1/live": {
+        "count": 378,
+        "mean": 122.073,
+        "p50": 104.718,
+        "p90": 130.256,
+        "p99": 164.073,
+        "max": 6003.203
+       }
+      }
+     }
+    },
+    {
+     "index": 4,
+     "started_s": 592.843,
+     "seconds": 66.67,
+     "cut": false,
+     "sources_not_reached": 0,
+     "timed_out": false,
+     "faults_on": true,
+     "errors": 1,
+     "turns": 100,
+     "turn_seconds": {
+      "count": 100,
+      "mean": 0.583,
+      "p50": 0.02,
+      "p90": 2.451,
+      "p99": 2.705,
+      "max": 6.149
+     },
+     "turn_statuses": {
+      "ok": 99,
+      "unavailable": 1
+     },
+     "pass_bound_marks": 0,
+     "copies": {
+      "attempted": 383,
+      "confirmed": 382,
+      "outcomes": {
+       "confirmed": 382,
+       "timeout": 1
+      },
+      "latency_ms": {
+       "count": 382,
+       "mean": 235.51,
+       "p50": 228.733,
+       "p90": 261.159,
+       "p99": 340.429,
+       "max": 462.018
+      }
+     },
+     "checks": {
+      "attempted": 21,
+      "confirmed": 19,
+      "outcomes": {
+       "confirmed": 19,
+       "unavailable": 1,
+       "unsupported": 1
+      },
+      "latency_ms": {
+       "count": 19,
+       "mean": 281.158,
+       "p50": 277.292,
+       "p90": 322.977,
+       "p99": 328.596,
+       "max": 328.596
+      }
+     },
+     "confirmed": 401,
+     "written": 0,
+     "retired": 0,
+     "overloaded": 0,
+     "listing": {
+      "served": 99,
+      "unserved": 1,
+      "never": 0,
+      "lapses": 1,
+      "lapsed_sources": [
+       "cap00004"
+      ]
+     },
+     "worker": {
+      "counts": {
+       "/v1/check-access": {
+        "422": 1,
+        "503": 1,
+        "200": 19
+       },
+       "/v1/live": {
+        "200": 382,
+        "504": 1
+       }
+      },
+      "status_429": 0,
+      "latency_ms": {
+       "/v1/check-access": {
+        "count": 21,
+        "mean": 93.575,
+        "p50": 94.886,
+        "p90": 103.933,
+        "p99": 113.118,
+        "max": 113.118
+       },
+       "/v1/live": {
+        "count": 383,
+        "mean": 121.617,
+        "p50": 106.419,
+        "p90": 119.439,
+        "p99": 168.448,
+        "max": 6003.859
+       }
+      }
+     }
+    }
+   ],
+   "totals": {
+    "passes": 5,
+    "copy_latency_ms": {
+     "count": 2984,
+     "mean": 227.516,
+     "p50": 223.762,
+     "p90": 252.402,
+     "p99": 297.622,
+     "max": 1714.75
+    },
+    "check_latency_ms": {
+     "count": 1000,
+     "mean": 292.756,
+     "p50": 283.131,
+     "p90": 334.841,
+     "p99": 387.65,
+     "max": 1791.711
+    },
+    "confirmed": 3984,
+    "errors": 3,
+    "written": 2000,
+    "retired": 1,
+    "outcomes": {
+     "confirmed": 3984,
+     "denied_upstream": 1,
+     "timeout": 2,
+     "unavailable": 3,
+     "unsupported": 2
+    },
+    "overloaded": 0,
+    "worker_429": 0,
+    "worker_latency_ms": {
+     "/v1/check-access": {
+      "count": 1005,
+      "mean": 107.128,
+      "p50": 104.442,
+      "p90": 126.982,
+      "p99": 152.494,
+      "max": 1606.064
+     },
+     "/v1/live": {
+      "count": 2987,
+      "mean": 108.535,
+      "p50": 104.433,
+      "p90": 120.683,
+      "p99": 150.387,
+      "max": 6003.859
+     }
+    },
+    "pass_bound_marks": 3,
+    "passes_cut": 3,
+    "sources_not_reached": 162,
+    "turn_seconds": {
+     "count": 338,
+     "mean": 1.863,
+     "p50": 2.474,
+     "p90": 3.502,
+     "p99": 4.122,
+     "max": 6.149
+    },
+    "lapses": 1
+   },
+   "harness_errors": []
+  }
+ ]
+}
