@@ -276,16 +276,25 @@ def test_reject_and_archive_plan_then_decide(
     assert "nothing would change" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        'Costs $5 more: `tag` isn\'t "v2", née v1.',
+        "Names the wrong tag.\n\tThe runbook's last line has the right one.",
+    ],
+    ids=["expansions", "line-feed-and-tab"],
+)
 def test_the_command_a_plan_prints_reads_back_as_the_note_given(
-    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str], note: str
 ) -> None:
     """Fails when a shell reads the printed command as another note than the one given:
-    a `$` or a backtick it expands, or a character printed as an escape it keeps."""
+    a `$` or a backtick it expands, or a line feed or a tab printed as an escape it
+    keeps."""
     _saved(server, folder, "First.", 0)
     capsys.readouterr()
-    note = 'Costs $5 more: `tag` isn\'t "v2", née v1.'
     assert cli.main(["skill", "reject", SKILL, "--revision", "1", "--note", note]) == 0
-    printed = capsys.readouterr().out.splitlines()[-1].strip()
+    # The command is what follows its heading: a line feed in the note is one in it.
+    printed = capsys.readouterr().out.partition("To reject:\n")[2].strip()
     assert printed.startswith("loom skill reject ")
     # The words a POSIX shell makes of the line, in place of running `loom`.
     shell = subprocess.run(

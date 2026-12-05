@@ -1020,6 +1020,7 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
         f"  state now       {plan['state_now']}",
         f"  state after     {plan['state_after'] or 'unchanged: the server would refuse'}",
     ]
+    run = ""
     if not plan["sha256_matches"]:
         lines.append(
             "nothing was decided: the --sha256 given is not this revision's content_sha256. "
@@ -1030,8 +1031,11 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
     elif not plan["changes"]:
         lines.append("nothing was decided, and nothing would change.")
     else:
-        lines += [f"nothing was decided. To {plan['decision']}:", f"  {command}"]
-    return "\n".join(_shown(line) for line in lines)
+        lines.append(f"nothing was decided. To {plan['decision']}:")
+        # A line feed and a tab of the quoted note stay as they are: a shell would send
+        # the escape printed in their place. The command holds the caller's own words.
+        run = "\n  " + _shown(command, keep="\t\n")
+    return "\n".join(_shown(line) for line in lines) + run
 
 
 def render_decided(skill: str, answer: dict[str, Any]) -> str:
@@ -1061,7 +1065,9 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
         command += f" --sha256 {args.sha256}"
     elif args.note:
         sent["note"] = args.note
-        # Quoted for a shell: the printed command sends the note as it was given.
+        # Quoted for a shell: the printed command sends a note of printable characters,
+        # line feeds and tabs as it was given. The plan prints any other character as
+        # its escape, which a shell would send in its place.
         command += f" --note {shlex.quote(args.note)}"
     if args.apply:
         answer, _ = _ask(args, server, DECIDE_OP, sent, namespace)
