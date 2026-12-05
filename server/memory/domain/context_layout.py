@@ -23,6 +23,7 @@ DATA_NOTE = (
 # sections (namespace_health, mentor) are written by the server.
 RECALLED_SECTIONS = frozenset(
     {
+        "other_namespaces",
         "namespace_guide",
         "memory_stack",
         "memories",
@@ -103,7 +104,10 @@ def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:
 # Query-independent sections lead, so the rendered pack starts with the
 # bytes that are the same for every question this identity asks (the
 # provider prompt-cache prefix); the query-shaped sections follow.
+# `other_namespaces` is first: the pack's budget grows by its length
+# (`added_chars`), so the cut falls where it falls without the section.
 _DEFAULT_SECTION_ORDER = [
+    "other_namespaces",
     "working_memory",
     "profile",
     "namespace_health",
@@ -121,8 +125,11 @@ _DEFAULT_SECTION_ORDER = [
 # Per-mode default token budget of each section (chars = tokens * 4).
 # `namespace_health` is a 400-char block and `mentor` a 480-char block; a
 # `section_token_budgets` override raises either like any other.
+# `other_namespaces` has one budget in every mode: it is the most a pack
+# exceeds `token_budget` by (`added_chars`).
 _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
     "startup": {
+        "other_namespaces": 400,
         "working_memory": 500,
         "memory_stack": 900,
         "namespace_health": 100,
@@ -137,6 +144,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "runs": 400,
     },
     "task": {
+        "other_namespaces": 400,
         "working_memory": 500,
         "memory_stack": 700,
         "namespace_health": 100,
@@ -151,6 +159,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "runs": 400,
     },
     "debug": {
+        "other_namespaces": 400,
         "working_memory": 400,
         "memory_stack": 700,
         "namespace_health": 100,
@@ -165,6 +174,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "runs": 400,
     },
     "handoff": {
+        "other_namespaces": 400,
         "working_memory": 600,
         "memory_stack": 900,
         "namespace_health": 100,
@@ -186,6 +196,7 @@ _BLOCK_LABELS = {
     "profile": "core.profile",
     "namespace_health": "core.namespace_health",
     "namespace_guide": "core.namespace_guide",
+    "other_namespaces": "core.other_namespaces",
     "memories": "recall.memories",
     "procedures": "skill.procedures",
     "decisions": "governance.decisions",
@@ -222,19 +233,56 @@ def _tokens_estimate(text: str) -> int:
 def _stable_sections(input: Any) -> set[str]:
     """Sections whose content does not depend on `query` / `situation`.
 
-    working_memory, profile, namespace_health, namespace_guide and mentor never do.
+    other_namespaces, working_memory, profile, namespace_health, namespace_guide and
+    mentor never do.
     memory_stack seeds its knowledge and procedure layers from the situation or
     query, so it is stable only when neither is given. The memories section is
     stable only for the zero-query startup recall (pins + recency); a query makes
     it a search.
     procedures, knowledge and conversations always need a query."""
-    stable = {"working_memory", "profile", "namespace_health", "namespace_guide", "mentor"}
+    stable = {
+        "other_namespaces",
+        "working_memory",
+        "profile",
+        "namespace_health",
+        "namespace_guide",
+        "mentor",
+    }
     seeded = bool((input.situation or input.query or "").strip())
     if not seeded:
         stable.add("memory_stack")
     if not (input.query or "").strip() and input.mode == "startup":
         stable.add("memories")
     return stable
+
+
+# The sections served on top of the caller's `token_budget`: content of other
+# namespaces, which a session is given unasked and which spends none of the home
+# sections' budget.
+ADDED_SECTIONS = frozenset({"other_namespaces"})
+
+
+def added_chars(
+    ordered: list[tuple[str, str]], names: frozenset[str], default_tokens: dict[str, int]
+) -> dict[str, int]:
+    """What each rendered section of `names` adds to the character budget the pack is
+    trimmed to: its body, its two tags and the blank line that separates it from the
+    next part. The body counts up to the section's default budget, so a
+    `section_token_budgets` value above the default is spent from `token_budget`."""
+    return {
+        name: min(len(body), default_tokens[name] * 4) + 2 * len(name) + 9
+        for name, body in ordered
+        if body and name in names
+    }
+
+
+def home_tokens(rendered: str, present: list[tuple[str, str]], added: dict[str, int]) -> int:
+    """The tokens of `rendered` that count against `token_budget`: every character but
+    the ones the `added` sections brought. 0 when no other section rendered, as for an
+    empty pack."""
+    if all(name in added for name, _body in present):
+        return 0
+    return max(1, (len(rendered) - sum(added.values())) // 4)
 
 
 def _render_pack(

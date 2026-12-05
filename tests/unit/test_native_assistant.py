@@ -83,17 +83,114 @@ def test_host_context_precedes_the_first_model_request(
     assert chunks[-1]["usage"]["prompt_tokens"] == 100
 
 
+_SEARCHES = ["memory.search", "knowledge.search"]
+_WORKLIST_THEN_CATALOG = ["namespace.worklist", "insights.catalog"]
+
+
 @pytest.mark.parametrize(
-    ("question", "operation"),
+    ("question", "operations"),
     [
-        ("Where is function `run_agent` implemented?", "code.symbol"),
-        ("How does repository code enforce isolation?", "code.search"),
-        ("How do I use Loom?", "help.search"),
-        ("How many calls ran?", "insights.catalog"),
+        ("Where is function `run_agent` implemented?", ["code.symbol"]),
+        ("How does repository code enforce isolation?", ["code.search"]),
+        ("How do I use Loom?", ["help.search"]),
+        ("How many calls ran?", ["insights.catalog"]),
+        # What waits for a decision is the worklist, read before the count rule.
+        ("What waits for a decision here?", ["namespace.worklist"]),
+        ("Which proposals are pending review?", ["namespace.worklist"]),
+        # A count of what waits reads the worklist first and keeps the catalog: the
+        # worklist counts conflicts and proposals, and other things wait too.
+        ("How many conflicts are waiting?", _WORKLIST_THEN_CATALOG),
+        ("How many memories are still waiting for an embedding?", _WORKLIST_THEN_CATALOG),
+        ("What is the trend of pending proposals this month?", _WORKLIST_THEN_CATALOG),
+        # A decision made, and how to settle a conflict, are not about waiting rows.
+        ("What did we decide about the deploy window?", _SEARCHES),
+        ("How do I resolve a conflict?", ["help.search"]),
     ],
 )
-def test_initial_context_routes_without_a_model(question: str, operation: str) -> None:
-    assert context.initial(question)[0][0] == operation
+def test_initial_context_routes_without_a_model(question: str, operations: list[str]) -> None:
+    assert [op for op, _ in context.initial(question)] == operations
+
+
+@pytest.mark.parametrize(
+    ("question", "offered"),
+    [("How many memories are still waiting for an embedding?", True), ("What waits here?", False)],
+)
+def test_a_count_of_what_waits_keeps_the_sql_tools(question: str, offered: bool) -> None:
+    plan = {op for op, _ in context.initial(question)}
+    names = {
+        t["function"]["name"]
+        for t in tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+    }
+    # `agent._arguments` refuses a call to a tool the plan did not offer.
+    assert ({"loom_insights_catalog", "loom_insights_query"} <= names) is offered
+    assert "loom_namespace_worklist" in names
+
+
+@pytest.mark.parametrize(
+    "plan", [set(_SEARCHES), {"code.symbol"}, {"help.search"}, {"insights.catalog"}, set()]
+)
+def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+    by_name = {t["function"]["name"]: t["function"] for t in offered}
+    # A question the rule missed still has the tool; its limit is the connection's.
+    assert by_name["loom_namespace_worklist"]["parameters"]["properties"] == {}
+
+
+def test_a_full_worklist_answer_fits_the_tool_result_bound() -> None:
+    from server.identity.api.models_worklist import (
+        NamespaceWorklistOutput,
+        WorklistItem,
+        WorklistKind,
+    )
+    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+    from server.operations.toolsets import ASSISTANT_FORCED_ARGS
+
+    limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
+    assert isinstance(limit, int)
+    served = "2026-01-01T00:00:00"
+    output = NamespaceWorklistOutput(
+        org="o" * 64,
+        namespace="n" * 64,
+        computed_at=served,
+        window_days=90,
+        kinds=[
+            WorklistKind(
+                kind=k.kind,
+                total=10**6,
+                truncated=True,
+                reason=k.reason,
+                settle_op=k.settle_op,
+                settle_role=k.settle_role,
+            )
+            for k in KINDS
+        ],
+        items=[
+            WorklistItem(
+                kind=k.kind,
+                memory_key="k" * 200,
+                memory_id="00000000-0000-0000-0000-000000000000",
+                version=10**6,
+                agent="a" * 64,
+                user_id="u" * 64,
+                session_id="s" * 64,
+                source_class="extracted",
+                sensitivity="medium",
+                updated_at=served,
+                served_count=10**6,
+                served_agents=10**6,
+                last_served_at=served,
+                used_count=10**6,
+                harm_count=10**6,
+            )
+            for k in KINDS
+            for _ in range(limit)
+        ],
+        served_recorded=True,
+        served_covers=SERVED_COVERS,
+    )
+    # The measure `Tools._request` refuses a result over. A new kind or item field grows it.
+    size = len(json.dumps(output.model_dump(mode="json"), ensure_ascii=False))
+    assert size <= type(settings).model_fields["assistant_max_tool_result_chars"].default
 
 
 def test_model_followup_is_adaptive_and_bounded(
@@ -1290,3 +1387,130 @@ def test_inventory_cannot_forge_a_memory_citation():
         1,
     )
     assert not evidence.verify("A claim [memory:private@v7].", [receipt])[0].verified
+
+
+def _two_conflicts_wait() -> dict[str, Any]:
+    """A worklist answer as the op serializes it: two conflicts wait and no proposal."""
+    from server.identity.api.models_worklist import NamespaceWorklistOutput
+    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+
+    at = "2024-01-01T00:00:00Z"
+    return NamespaceWorklistOutput.model_validate(
+        {
+            "org": "org",
+            "namespace": "ns",
+            "computed_at": at,
+            "window_days": 30,
+            "kinds": [
+                {
+                    "kind": k.kind,
+                    "total": 2 if k.kind == "conflict" else 0,
+                    "truncated": False,
+                    "reason": k.reason,
+                    "settle_op": k.settle_op,
+                    "settle_role": k.settle_role,
+                }
+                for k in KINDS
+            ],
+            "items": [
+                {
+                    "kind": "conflict",
+                    "memory_key": f"deploy/rule-{n}",
+                    "memory_id": f"00000000-0000-0000-0000-00000000000{n}",
+                    "version": n + 1,
+                    "agent": "writer",
+                    "user_id": "-",
+                    "session_id": "-",
+                    "source_class": "extracted",
+                    "sensitivity": "medium",
+                    "updated_at": at,
+                    "served_count": 3 - n,
+                    "served_agents": 1,
+                    "last_served_at": at,
+                    "used_count": 0,
+                    "harm_count": 0,
+                }
+                for n in range(2)
+            ],
+            "served_recorded": True,
+            "served_covers": SERVED_COVERS,
+        }
+    ).model_dump(mode="json")
+
+
+def test_a_worklist_row_is_not_a_memory_citation():
+    receipt = Receipt("namespace.worklist", {"limit": 5}, _two_conflicts_wait(), "host_context", 1)
+    # The row names a key and a version and carries no value: the answer did not read it.
+    assert not evidence.verify("It waits [memory:deploy/rule-0@v1].", [receipt])[0].verified
+
+
+def test_the_instructions_give_a_worklist_row_no_citation_form():
+    paragraph = next(
+        p for p in service.current_definition().instructions.split("\n\n") if "worklist" in p
+    )
+    # An earlier paragraph asks for `[memory:<key>@v<version>]` wherever a result holds
+    # a key and a version, which a worklist row does; the check refuses that citation.
+    said = " ".join(paragraph.split())
+    assert "A worklist row has no citation form: name it by key and version" in said
+    assert len(paragraph.splitlines()) <= 5
+
+
+@pytest.mark.parametrize("cited", [False, True], ids=("plain words", "memory citations"))
+def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
+    offline, monkeypatch, cited
+):
+    requested = []
+
+    async def request(self, name, arguments):
+        requested.append((name, arguments["limit"]))
+        return _two_conflicts_wait()
+
+    class Replay:
+        async def stream(self, messages, descriptors, maximum, turn):
+            result = json.loads(messages[-1]["content"])
+            conflicts = result["kinds"][0]
+            rows = [
+                f"[memory:{row['memory_key']}@v{row['version']}]"
+                if cited
+                else f"{row['memory_key']} (version {row['version']}, {row['served_count']} reads)"
+                for row in result["items"]
+            ]
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = (
+                f"{conflicts['total']} conflicts wait for an {conflicts['settle_role']}: "
+                + "; ".join(rows)
+                + "."
+            )
+            yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+
+    answer = runtime.Answer()
+
+    async def scenario():
+        received = []
+        refused = pytest.raises(AssistantUpstreamError, match="unverified")
+        with refused if cited else contextlib.nullcontext():
+            async for frame in runtime.stream(
+                runtime.Ticket("org", "ns", "t", 1, "viewer"),
+                [{"role": "user", "content": "What waits for a decision here?"}],
+                answer,
+            ):
+                received.append(frame)
+        return received
+
+    received = asyncio.run(scenario())
+    assert requested == [("loom_namespace_worklist", 5)]
+    assert (b"data: [DONE]\n\n" in received) is not cited
+    checked = [json.loads(f[len(b"data: ") :]) for f in received if b'"loom.citations"' in f]
+    if cited:
+        assert checked == []
+        return
+    rows = "deploy/rule-0 (version 1, 3 reads); deploy/rule-1 (version 2, 2 reads)"
+    assert "".join(answer.text) == f"2 conflicts wait for an admin: {rows}."
+    assert (checked[0]["support"], checked[0]["citations"]) == ("unchecked", [])
+    assert checked[0]["steps"] == [
+        {"op": "namespace.worklist", "text": "Read the worklist", "ok": True}
+    ]

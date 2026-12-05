@@ -3858,6 +3858,13 @@
           "type": "boolean",
           "description": "Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it."
         },
+        "knowledge_source_worker_copy_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this plus room for live reads."
+        },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
           "exclusiveMinimum": 0,
