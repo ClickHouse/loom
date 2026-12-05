@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-_WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/codeql.yml"
+import yaml
+
+_ROOT = Path(__file__).resolve().parents[2]
+_WORKFLOW = _ROOT / ".github/workflows/codeql.yml"
 _BOT = {"login": "github-actions[bot]"}
 
 
@@ -141,6 +146,44 @@ class SDKAnalysisPublisher(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "Duplicate SDK static analysis"):
             self.publish()
         self.assertEqual(sum(method == "POST" for method, _ in self.api.requests), writes)
+
+
+class TrackedSDKSource(unittest.TestCase):
+    @unittest.skipIf(
+        shutil.which("git") is None or not (_ROOT / ".git").exists(),
+        "the step reads `git ls-files`; run from a git checkout",
+    )
+    def test_every_sdk_in_the_matrix_passes_the_step_before_extraction(self) -> None:
+        workflow = _WORKFLOW.read_text()
+        step_name = "      - name: Require nonzero tracked SDK source before extraction\n"
+        block = workflow.split(step_name, 1)[1].split("          PYCODE\n", 1)[0]
+        text = block.split("          python3 - <<'PYCODE'\n", 1)[1]
+        script = "\n".join(line[10:] for line in text.splitlines())
+        rows = yaml.safe_load(workflow)["jobs"]["analyze_sdks"]["strategy"]["matrix"]["include"]
+        self.assertTrue(rows)
+        for row in rows:
+            with self.subTest(row["language"]), tempfile.TemporaryDirectory() as directory:
+                env = {
+                    **os.environ,
+                    "SDK_SOURCE": row["source"],
+                    "SDK_SUFFIX": row["suffix"],
+                    "SDK_ANCHOR": row["anchor"],
+                    "SDK_DATABASE": row["database"],
+                    "RUNNER_TEMP": directory,
+                }
+                # The generated sources grow with every op: a file past the step's
+                # bound fails here, before the analysis job does.
+                step = subprocess.run(
+                    [sys.executable, "-"],
+                    input=script,
+                    text=True,
+                    cwd=_ROOT,
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(step.returncode, 0, step.stderr)
+                self.assertTrue((Path(directory) / "sdk-codeql-source.json").is_file())
 
 
 class ExtractedSDKSource(unittest.TestCase):
