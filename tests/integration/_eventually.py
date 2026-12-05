@@ -24,11 +24,21 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 
-async def overrides_adopted() -> None:
+def _overrides_bound_s() -> float:
     """An admin override binds the worker that took it at once and every other
-    process within one refresh of loom.runtime_overrides; wait out that bound."""
+    process within one refresh of loom.runtime_overrides."""
     refresh = float(os.environ.get("LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS", "10"))
-    await asyncio.sleep(max(1.0, refresh) + 1.0)
+    return max(1.0, refresh) + 1.0
+
+
+async def overrides_adopted() -> None:
+    """Wait out the bound on an admin override (`_overrides_bound_s`)."""
+    await asyncio.sleep(_overrides_bound_s())
+
+
+def overrides_adopted_sync() -> None:
+    """`overrides_adopted`, for a sync test or fixture."""
+    time.sleep(_overrides_bound_s())
 
 
 def policy_change_adopted(changed_at: float) -> None:

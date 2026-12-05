@@ -17,7 +17,7 @@ next in the source's sync state; `remove(delete_documents=true)` records it on t
 inactive registry row it writes.
 
 Every write of a namespace's sources, registry rows and sync state alike (add, a
-worker source's registration, update, rotate, remove, sync_now, and the retirement
+worker source's registration or assignment, update, rotate, remove, sync_now, and the retirement
 when the namespace goes: code.repo.remove, namespace.delete, collection.delete and
 the erasure step `knowledge_sources.retire`), runs under `sources_lease`, which
 serializes them; the probes run outside it.
@@ -83,6 +83,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_access, source_probes, source_publication, source_titles
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.assigned_source import AssignedSourceRefused, decode_assigned_source
 from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
@@ -312,22 +313,26 @@ async def _source_refusal(org: str, namespace: str) -> ValidationError | None:
     # import), imported here since server.identity.app.namespace imports this module.
     from server.identity.app.collections import in_tree
 
-    personal = ValidationError(
-        f"{namespace!r} is a person's own collection or namespace and holds no "
-        "document source; register it on a shared one",
-        code="PERSONAL_NAMESPACE",
-    )
-    if is_own_namespace(namespace):
-        return personal
     row = await store.directory_row(org, namespace)
-    if row.claimed_at_signup:
-        return personal
+    if is_personal_namespace(namespace, claimed_at_signup=row.claimed_at_signup):
+        return ValidationError(
+            f"{namespace!r} is a person's own collection or namespace and holds no "
+            "document source; register it on a shared one",
+            code="PERSONAL_NAMESPACE",
+        )
     gone = is_collection(namespace) and not await in_tree(org, namespace)
     if gone or row.inactive:
         return ValidationError(
             f"{namespace!r} is not an active namespace", code="NAMESPACE_INACTIVE"
         )
     return None
+
+
+def is_personal_namespace(namespace: str, *, claimed_at_signup: bool) -> bool:
+    """Whether `namespace` is a person's own place: a name of that form, or a namespace
+    claimed at signup, whose directory row names the namespace itself as its owner. The
+    caller holds that row, stored or about to be written, and says what it shows."""
+    return is_own_namespace(namespace) or claimed_at_signup
 
 
 async def _require_no_erasure(org: str, namespace: str, *, ch: Any = None) -> None:
@@ -430,22 +435,50 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
 
 
-def _access_rule(src: KnowledgeSource, *, items_shown: bool) -> KnowledgeSourceAccessRule:
+def _access_rule(
+    src: KnowledgeSource, *, items_shown: bool, selection: str = ""
+) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
-    follows from the items, so only a caller shown them (`items_shown`) gets it."""
+    follows from the items, so only a caller shown them (`items_shown`) gets it. An
+    assigned source's follows from its `selection` (`_assignment`): it lists a container
+    (`listed`) or reads the documents it names."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
         mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
     )
-    stated = items_shown and rule.reader_policy != domain.POLICY_NOT_STATED
+    later_matches = None
+    if items_shown and rule.reader_policy != domain.POLICY_NOT_STATED:
+        later_matches = (
+            selection == "listed"
+            if domain.is_assigned(src)
+            else domain.takes_later_matches(src.kind, src.items)
+        )
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
         reason=rule.reason,
         stores_copy=rule.stores_copy,
-        later_matches=domain.takes_later_matches(src.kind, src.items) if stated else None,
+        later_matches=later_matches,
         limits=list(rule.limits),
     )
+
+
+def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], str]:
+    """What list and inspect show every reader of the namespace of a source assigned to
+    a worker subject, which holds no private detail (its items, who syncs it, through
+    which reader, and who manages it), and the source's `selection`. ({}, "") for any
+    other row."""
+    try:
+        config, items = decode_assigned_source(src)
+    except AssignedSourceRefused:
+        return {}, ""
+    shown = {
+        "items": [{"id": item.id} for item in items],
+        "worker_subject": src.worker_subject,
+        "reader": config.reader,
+        "managed_by": src.registrant_subject,
+    }
+    return shown, config.selection
 
 
 class _Caller:
@@ -517,6 +550,7 @@ async def handle_knowledge_source_list(
     caller = _Caller()
     for s in found:
         owned, details = await _source_access(s, caller)
+        assigned, selection = _assignment(s)
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -526,13 +560,15 @@ async def handle_knowledge_source_list(
                 owner_subject=s.owner_subject if details else "",
                 crawl_options=s.crawl_options if details and s.credential_mode == "crawl" else {},
                 owned_by_caller=owned,
-                items=s.items if details else [],
+                **(assigned or {"items": s.items if details else []}),
                 include=_answered_include(s) if details else [],
                 config=(domain.id_list_config(s) or {}) if details else {},
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
                 sync=_sync(s, states.get(s.name)) if details else KnowledgeSourceSync(),
-                access_rule=_access_rule(s, items_shown=details),
+                access_rule=_access_rule(
+                    s, items_shown=details or bool(assigned), selection=selection
+                ),
             )
         )
     return KnowledgeSourceListOutput(
@@ -560,6 +596,7 @@ async def handle_knowledge_source_inspect(
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         owned, details = await _source_access(src, _Caller())
+        assigned, selection = _assignment(src)
         states = await store.read_states(src.org, src.namespace, [src.name]) if details else {}
         output = KnowledgeSourceInspectOutput(
             name=src.name,
@@ -569,13 +606,15 @@ async def handle_knowledge_source_inspect(
             owner_subject=src.owner_subject if details else "",
             crawl_options=src.crawl_options if details and src.credential_mode == "crawl" else {},
             owned_by_caller=owned,
-            items=src.items if details else [],
+            **(assigned or {"items": src.items if details else []}),
             include=_answered_include(src) if details else [],
             config=(domain.id_list_config(src) or {}) if details else {},
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_sync(src, states.get(src.name)) if details else KnowledgeSourceSync(),
-            access_rule=_access_rule(src, items_shown=details),
+            access_rule=_access_rule(
+                src, items_shown=details or bool(assigned), selection=selection
+            ),
         )
         if src.access == domain.MIRRORED_ACCESS and details:
             titles = await source_titles.collect(
