@@ -327,12 +327,18 @@ def is_module_line(line: str) -> bool:
 
 
 _FAILED_DIR = re.compile(r"(.*?): (?:go mod download|scip-go) failed")
+_LINE_ESCAPE = re.compile(r"\\(.)")
+_UNESCAPED = {"n": "\n", "r": "\r", "\\": "\\"}
 
 
 def failed_dir(line: str) -> str:
-    """The module dir of a module line without `skip `: `<dir>: go mod download failed: ...`."""
+    """The module dir of a module line without `skip `: `<dir>: go mod download failed: ...`.
+    The harness writes a backslash, a newline and a carriage return in the dir as `\\\\`,
+    `\\n` and `\\r` (`line_safe`), so the line is one line; they are read back here."""
     found = _FAILED_DIR.match(line)
-    return found.group(1) if found else line
+    if not found:
+        return line
+    return _LINE_ESCAPE.sub(lambda m: _UNESCAPED.get(m.group(1), m.group(0)), found.group(1))
 
 
 def module_failures(text: str) -> list[str]:

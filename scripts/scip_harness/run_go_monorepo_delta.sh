@@ -80,6 +80,15 @@ else
     done | sort -zu)
 fi
 
+# A module's failure line is one line the worker reads the directory back from: a
+# backslash, a newline or a carriage return in the directory is written as `\\`, `\n` or
+# `\r`, so a name that ends in a newline is named whole, not cut where the line breaks.
+line_safe() {
+  local s=${1//\\/\\\\}
+  s=${s//$'\n'/\\n}
+  printf '%s' "${s//$'\r'/\\r}"
+}
+
 run_module() {
   # an xargs child: without these a failed conversion would pass as `tail`'s exit
   set -o pipefail
@@ -117,10 +126,10 @@ run_module() {
   if ((window)) && [[ ! -s "$work/changed.txt" ]]; then
     : >"$work/index.scip" # only deletions: an empty Index, no scip-go run
   elif ! (cd "$CHECKOUT/$dir" && go mod download >"$work/download.log" 2>&1); then
-    echo "skip $dir: go mod download failed: $(tail -1 "$work/download.log")" >&2
+    echo "skip $(line_safe "$dir"): go mod download failed: $(tail -1 "$work/download.log")" >&2
     return 0
   elif ! (cd "$CHECKOUT/$dir" && "$SCIP_GO" --output "$work/index.scip" >"$work/scip-go.log" 2>&1); then
-    echo "skip $dir: scip-go failed: $(tail -1 "$work/scip-go.log")" >&2
+    echo "skip $(line_safe "$dir"): scip-go failed: $(tail -1 "$work/scip-go.log")" >&2
     return 0
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
@@ -130,6 +139,6 @@ run_module() {
   fi
   echo "done $dir"
 }
-export -f run_module git_paths window_files convert_delta
+export -f run_module line_safe git_paths window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}
