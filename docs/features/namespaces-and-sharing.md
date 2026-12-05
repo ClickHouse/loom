@@ -504,15 +504,15 @@ The guide reaches agents without being asked for:
   `{"namespace_guide": 600}` allows 2,400 characters. The `loom_context_pack` tool takes
   the field without listing it. The text is recalled data, escaped and indented under one
   item like any other writer's text.
-- **The MCP primer holds no guide.** The primer a client receives in the `initialize`
-  instructions, and from `loom_activate`, is the Loom rules and the caller's profile. An
-  MCP session reads the guide in a pack or with `namespace.guide_get`.
 - **In the directory,** each `namespace.browse` row of a public namespace carries its
   `guide_revision` and `guide_summary`, and `query` also matches the guide's summary,
   so an agent looking through many public namespaces finds the one whose guide
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+
+The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
+session reads it in a pack or with `namespace.guide_get`.
 
 Reading a guide takes read access to its namespace, since a public row's visibility
 widens no read: `namespace.browse` shows the org each public namespace's summary, and
