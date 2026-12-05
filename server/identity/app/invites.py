@@ -261,9 +261,9 @@ def _mailbox(email: str) -> str:
     """The key of an address's mail limit: its local part without a `+tag` or dots, which
     a provider may ignore, and its domain in IDNA's ASCII form, as the email is sent. Two
     people folded together share a limit, past which the link is still made."""
-    local, _, domain = email.lower().rpartition("@")
+    local, _, host = email.lower().rpartition("@")
     box = local.split("+", 1)[0].replace(".", "")
-    return f"{box}@{idna.encode(domain).decode('ascii')}"
+    return f"{box}@{idna.encode(host).decode('ascii')}"
 
 
 async def _may_mail(org: str, inviter: str, email: str) -> bool:
