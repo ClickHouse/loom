@@ -99,11 +99,12 @@ def intent_of(setup: WorkerSourceSetup) -> SetupIntent:
 
 
 def servable(setup: WorkerSourceSetup) -> bool:
-    """A live registration, or an owner-only snapshot or selected refresh while the
-    deployment keeps worker copies. Team access needs a linked team reader, which no
-    operation makes."""
+    """A live registration, owner-only or, while the deployment serves team reads, shared
+    with the collection; or an owner-only snapshot or selected refresh while it keeps
+    worker copies. A team source keeps no copy: each reader reads live, through their own
+    account."""
     if setup.team_access:
-        return False
+        return setup.mode == "live" and settings.knowledge_source_worker_team_reads_enabled
     return setup.mode == "live" or settings.knowledge_source_worker_copies_enabled
 
 
@@ -197,6 +198,9 @@ async def resolve(
     if row is None or row[0] != digest or not row[1].active:
         raise SetupRefused("denied")
     state = row[1]
+    # Team reads need the provision's team access for the mode as well as the approval's:
+    # each read checks both again (`CurrentRead`, `fence_live_delivery`).
+    team = approval.team_access and routes.permits(worker, org, digest, setup.mode, True)
     account = ApprovedWorkerAccount(
         org,
         ReaderConnection(owner, worker, setup.connection_id, state.generation, digest),
@@ -204,10 +208,10 @@ async def resolve(
         active=True,
         modes=modes,
         verified_resource_space=state.resource_space,
-        # No operation links a team reader, so no registration checks one.
-        exact_reader_checks=False,
+        # Every team read checks its reader's own link, account and realm.
+        exact_reader_checks=team,
     )
-    return SetupAuthority(org, setup.namespace, account, approval.team_access)
+    return SetupAuthority(org, setup.namespace, account, team)
 
 
 async def require_caller(setup: WorkerSourceSetup, auth: AuthInfo, owner: str) -> None:

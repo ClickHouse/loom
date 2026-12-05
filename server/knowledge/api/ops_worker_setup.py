@@ -1,6 +1,7 @@
 """Operations a collection sets up source workers with: an administrator's profile list
-and approval, a member's list of approved profiles and link of their own worker account,
-and a writer's preview and registration of a worker source on that account."""
+and approval, a member's list of approved profiles, link of their own worker account and
+link of that account to a team worker source, the unlink of a reader, and a writer's
+preview and registration of a worker source on that account."""
 
 from server.knowledge.api.models_worker_setup import (
     WorkerAccountsInput,
@@ -9,16 +10,21 @@ from server.knowledge.api.models_worker_setup import (
     WorkerApproveOutput,
     WorkerEnrollInput,
     WorkerEnrollOutput,
+    WorkerLinkInput,
+    WorkerLinkOutput,
     WorkerPreviewInput,
     WorkerPreviewOutput,
     WorkerProfilesInput,
     WorkerProfilesOutput,
     WorkerRegisterInput,
     WorkerRegisterOutput,
+    WorkerUnlinkInput,
+    WorkerUnlinkOutput,
 )
 from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
 from server.knowledge.app.mcp_worker_setup_approve import handle_worker_approve
 from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
+from server.knowledge.app.mcp_worker_setup_link import handle_worker_link, handle_worker_unlink
 from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
 from server.knowledge.app.mcp_worker_setup_profiles import handle_worker_profiles
 from server.knowledge.app.mcp_worker_setup_register import handle_worker_register
@@ -77,6 +83,33 @@ knowledge_source_worker_enroll = Operation(
     maturity="experimental",
 )
 
+# A viewer, as for the live read the link serves: it writes only the caller's own link
+# row. Not idempotent: a link written again over an unlink moves its generation.
+knowledge_source_worker_link = Operation(
+    name="knowledge.source.worker_link",
+    input_model=WorkerLinkInput,
+    output_model=WorkerLinkOutput,
+    handler=handle_worker_link,
+    idempotent=False,
+    required_role=Role.VIEWER,
+    audit=True,
+    maturity="experimental",
+)
+
+# A viewer for their own link, an administrator for another reader's: the handler checks
+# the role the named reader needs. Idempotent: the answer is the same once no link is
+# left, whether or not this call removed it.
+knowledge_source_worker_unlink = Operation(
+    name="knowledge.source.worker_unlink",
+    input_model=WorkerUnlinkInput,
+    output_model=WorkerUnlinkOutput,
+    handler=handle_worker_unlink,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=True,
+    maturity="experimental",
+)
+
 # A writer, as `knowledge.source.add` needs for a source on the caller's own account:
 # the preview is the registration's first half and spends the worker's checks, so the
 # caller who cannot register gets nothing from it. Not idempotent, so no answer is
@@ -114,6 +147,8 @@ OPERATIONS = [
     knowledge_source_worker_approve,
     knowledge_source_worker_accounts,
     knowledge_source_worker_enroll,
+    knowledge_source_worker_link,
+    knowledge_source_worker_unlink,
     knowledge_source_worker_preview,
     knowledge_source_worker_register,
 ]
