@@ -414,13 +414,14 @@ server's own sync is off, but a turn reads the setting to decide when a copy tha
 answering `unsupported` is retired.
 
 The run uploads `source-worker-copies.json` (schema `loom.bench.source_worker_copies.v1`)
-with the server, fixture and ClickHouse logs. The driver writes the file before setup,
-after setup and after every pass, each time replacing it whole, so a run stopped by the
-step's limit keeps what it finished. `setup` counts what the registry holds once seeding
-ends, read as a pass reads it: `registered`, every active registration; `eligible`, those
-the sync copies; `ineligible`, the extra ones, in `ineligible_mode` (`live`); and
-`seeding_seconds`, the time to write and count them. The driver refuses a run whose counts
-are not the planned ones. Each pass carries:
+with the server, fixture and ClickHouse logs. The driver writes the file before setup, after
+setup and after every pass, each time replacing it whole, so a run stopped by the step's
+limit keeps what it finished. `setup` counts what the registry holds once seeding ends, read
+as a pass reads it: `registered`, every active registration; `eligible`, those the sync
+copies; `ineligible`, the extra ones, in `ineligible_mode` (`live`); and `seeding_seconds`,
+the time to write and count them. Its `seconds` covers setup and seeding together, so
+`seeding_seconds` is a part of it. The driver refuses a run whose counts are not the planned
+ones. Each pass carries:
 
 - `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
   its choice of the sources it syncs from them (`select_seconds`, and the `usable` sources
