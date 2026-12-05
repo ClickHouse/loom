@@ -365,6 +365,27 @@ async def test_a_record_s_realm_is_attested_only_as_its_digest(worker: _Worker) 
 
 
 @pytest.mark.asyncio
+async def test_a_rewritten_record_with_another_realm_attests_another_digest(
+    worker: _Worker,
+) -> None:
+    # Loom refuses this enrollment for the same connection ID, since it keeps the
+    # first digest; the operator moves a changed realm to a new connection ID.
+    worker.record["resource_realm"] = "workspace-1"
+    challenge = worker.challenge()
+    response = await _post(worker.app(), worker.grant(challenge))
+    first = _realm_digest("tenant", worker.profile.digest, "workspace-1")
+    _loom_accepts(worker, response, challenge, resource_space=first)
+    worker.version = 3
+    worker.record = worker._record(generation=3)
+    worker.record["resource_realm"] = "workspace-2"
+    challenge = worker.challenge(generation=3)
+    response = await _post(worker.app(), worker.grant(challenge))
+    second = _realm_digest("tenant", worker.profile.digest, "workspace-2")
+    assert second != first
+    _loom_accepts(worker, response, challenge, resource_space=second)
+
+
+@pytest.mark.asyncio
 async def test_a_record_with_an_invalid_realm_gets_no_statement(worker: _Worker) -> None:
     worker.record["resource_realm"] = "two words"
     response = await _post(worker.app(), worker.grant(worker.challenge()))

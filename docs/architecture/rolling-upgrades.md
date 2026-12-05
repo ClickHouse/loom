@@ -1188,8 +1188,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     worker drain. A source worker build older than N's names no reason on its `403`, so
     N never retires a copy on its denial, and an N-1 Loom ignores the reason N's worker
     adds: a refused resource's copy is kept and its source's copies stop being served
-    after the stale window, until a worker that names the reason answers. A copy
-    answering `unsupported` follows the
+    after the stale window, until a worker that names the reason answers. A source
+    worker build that does not know a connection record's `resource_realm` answers
+    `unavailable` for every read and enrollment of a record that carries one, so the
+    operator writes a realm only once every worker replica reads it, and before rolling
+    a worker back moves such connections to new IDs without one. A copy answering
+    `unsupported` follows the
     [lapsing rule](mcp-source-worker-boundary.md#stored-copies-and-refresh) with either
     worker build. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
     checks N's side, and the mixed-version gate does not check this rule.

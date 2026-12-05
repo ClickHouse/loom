@@ -301,7 +301,7 @@ configuration and logs. The record's generation must match Vault's version.
 }
 ```
 
-A record may also set `resource_realm`: an opaque name, 1 to 255 visible ASCII
+A record may also set `resource_realm`: a name, 1 to 255 visible ASCII
 characters, for the upstream tenant or workspace its account reads, such as a
 workspace ID, or one constant for a single-tenant service. Loom lets a team
 reader read a source only through an account whose realm equals the owner's, so
@@ -309,7 +309,17 @@ give two records the same realm only when one resource ID names the same
 upstream object for both accounts. The realm is the operator's claim; the worker
 does not check it upstream. A record without the field declares no realm, and a
 record whose realm has any other length or character answers `unavailable`.
-Changing a realm is a record write, so it takes the next `generation`.
+
+Loom keeps the realm an account was first enrolled with, none included, and
+refuses as `denied` an enrollment of the same connection ID that attests
+another. To add, change or remove a realm, write a record under a new
+`connection_id`, enroll that connection, and revoke the old record.
+
+Upgrade every worker replica before writing a realm into any record: a worker
+build that does not know `resource_realm` answers `unavailable` for every read
+and enrollment of a record that carries it. A rollback to such a build stops
+those connections the same way, so before rolling back, move each of them to a
+new connection ID whose record has no realm, or accept that they stop.
 
 Use the same profile digest in this grant payload. The issuer must derive each
 field from current authority and selection, and use a fresh request UUID.
@@ -362,10 +372,12 @@ the same `aud`, the grant's own `iat` and `exp`, and the grant's `binding`
 unchanged. When the record declares a `resource_realm`, the binding also
 carries `resource_space`: the hex SHA-256 of the UTF-8 text
 `loom-source-worker-realm-v1`, `org`, `profile_digest` and the realm, each
-followed by a NUL byte except the realm. Equal realms thus match only within one
-organization and profile. The statement carries no credential, realm, bearer
-audience, endpoint or document data. Enrollment holds one of four slots of its own, separate from read
-slots, until it replies or the request disconnects.
+followed by a NUL byte except the realm. Equal realms thus match only within
+one organization and profile. The digest keeps the realm itself off the wire,
+but anyone who can read Loom's account rows can confirm a realm they guess. The
+statement carries no credential, realm, bearer audience, endpoint or document
+data. Enrollment holds one of four slots of its own, separate from read slots,
+until it replies or the request disconnects.
 
 ## Responses
 

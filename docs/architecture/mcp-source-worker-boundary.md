@@ -239,8 +239,11 @@ spend that fails leaves it to expire. A newer connection generation replaces old
 authority without erasing a copy or moving it to another account, and a retired
 generation cannot be restored by replaying a statement. Team readers enroll their own
 accounts separately for the selected source. A statement may attest the account's
-resource realm as an opaque digest, which team access requires; the bundled source
-worker attests one for a connection record that declares a realm.
+resource realm as a digest, which team access requires; the bundled source worker
+attests one for a connection record that declares a realm. The digest keeps the realm
+itself off the wire, but anyone who can read the account rows can confirm a guessed
+realm. Loom keeps the digest an account was first enrolled with, so a connection ID
+cannot gain, change or lose a realm.
 
 The experimental
 [`knowledge.source.worker_enroll`](../reference/operations/knowledge.md#knowledgesourceworker_enroll)

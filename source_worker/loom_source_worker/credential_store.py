@@ -20,7 +20,7 @@ from .protocol import ConnectionBinding
 from .read_service import ReadFailure
 
 _RESPONSE_BYTES = 32_768
-# An operator-declared upstream tenant or workspace: 1 to 255 visible ASCII characters.
+# The upstream tenant or workspace an account reads, as the operator names it.
 _Realm = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[!-~]+$")]
 
 
