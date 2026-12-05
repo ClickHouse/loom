@@ -32,6 +32,8 @@ REPOSITORY_ID = 1234
 BASE = "a" * 40
 HEAD = "b" * 40
 WIRE_PATH = "sdk/rust/src/wire_models.rs"
+REGISTRY_PATH = "sdk/rust/tests/registry_contracts.rs"
+REGISTRY_FILE = {"filename": REGISTRY_PATH, "status": "modified", "additions": 5, "deletions": 0}
 WIRE_FILE = {
     "filename": WIRE_PATH,
     "status": "modified",
@@ -153,6 +155,8 @@ def regular_tree(sha):
         "truncated": False,
         "tree": [
             *(tree_entry(path, "040000", "tree") for path in ("sdk", "sdk/rust", "sdk/rust/src")),
+            tree_entry("sdk/rust/tests", "040000", "tree"),
+            tree_entry(REGISTRY_PATH),
             tree_entry(
                 WIRE_PATH,
                 sha=(
@@ -214,6 +218,58 @@ def main_result(opener):
 
 
 class DependencyReviewTests(unittest.TestCase):
+    def test_generated_contract_fixture_and_wire_edit_share_complete_tree_proof(self):
+        for files in ([WIRE_FILE, REGISTRY_FILE], [REGISTRY_FILE, WIRE_FILE], [REGISTRY_FILE]):
+            opener = Opener(
+                missing_head([]),
+                Response({"merge_base_commit": {"sha": BASE}, "files": files}),
+                *proof_responses(BASE),
+                *proof_responses(HEAD),
+            )
+            with self.subTest(files=files):
+                result = POLICY.review(REPOSITORY, BASE, HEAD, "test-token", opener, REPOSITORY_ID)
+                self.assertEqual(result["snapshot_inputs"], "unchanged")
+                self.assertEqual(len(opener.requests), 6)
+
+    def test_generated_contract_fixture_refuses_nonregular_or_missing_endpoints(self):
+        for commit in (BASE, HEAD):
+            for mode, kind in (
+                ("100755", "blob"),
+                ("120000", "blob"),
+                ("160000", "commit"),
+                (None, None),
+            ):
+                tree = regular_tree(commit)
+                entry = next(e for e in tree["tree"] if e["path"] == REGISTRY_PATH)
+                if mode is None:
+                    tree["tree"].remove(entry)
+                else:
+                    entry.update(mode=mode, type=kind)
+                with self.subTest(commit=commit, mode=mode), self.assertRaises(POLICY.ReviewError):
+                    review(
+                        missing_head([]),
+                        wire_comparison(REGISTRY_FILE),
+                        *(proof_responses(BASE) if commit == HEAD else ()),
+                        *proof_responses(commit, tree),
+                    )
+
+    def test_generated_contract_fixture_does_not_admit_other_tests_or_build_inputs(self):
+        for fields in (
+            {"status": "added"},
+            {"status": "removed"},
+            {"status": "renamed", "previous_filename": REGISTRY_PATH},
+            {"previous_filename": REGISTRY_PATH},
+            {"filename": "sdk/rust/tests/other.rs"},
+            {"filename": "sdk/rust/tests/registry_contracts"},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(POLICY.ReviewError):
+                review(
+                    missing_head([]),
+                    wire_comparison({**REGISTRY_FILE, **fields}),
+                    *proof_responses(BASE),
+                    *proof_responses(HEAD),
+                )
+
     def test_missing_snapshot_accepts_actual_wire_content_edit_with_regular_tree_proof(self):
         opener = Opener(
             missing_head([]),

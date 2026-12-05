@@ -47,7 +47,11 @@ jobs:
           MAX_COMPARE_BYTES = 8 * 1024 * 1024
           MAX_TREE_ENTRIES = 30000
           MAX_PROOF_COMMITS = 4
-          WIRE_SOURCE = "sdk/rust/src/wire_models.rs"
+          # Cargo metadata and the converter tests do not read these file contents.
+          GENERATED_SOURCES = {
+              "sdk/rust/src/wire_models.rs",
+              "sdk/rust/tests/registry_contracts.rs",
+          }
           # These instruction links are outside Cargo and the converter's read set.
           INSTRUCTION_LINKS = {
               "loom-address-review", "loom-bench", "loom-change", "loom-debug",
@@ -251,9 +255,10 @@ jobs:
 
 
           def check_source_tree(entries):
-              candidate = entries.get(WIRE_SOURCE)
-              if candidate is None or (candidate["mode"], candidate["type"]) != ("100644", "blob"):
-                  raise ReviewError("Generated source is not an existing regular file")
+              for path in GENERATED_SOURCES:
+                  candidate = entries.get(path)
+                  if candidate is None or (candidate["mode"], candidate["type"]) != ("100644", "blob"):
+                      raise ReviewError("Generated source is not an existing regular file")
               for path, entry in entries.items():
                   if entry["mode"] not in {"120000", "160000"}:
                       continue
@@ -311,7 +316,7 @@ jobs:
                       paths.append(file["previous_filename"])
                   if any(affects_snapshot(path, file) for path in paths):
                       if (
-                          file["filename"] == WIRE_SOURCE and file["status"] == "modified"
+                          file["filename"] in GENERATED_SOURCES and file["status"] == "modified"
                           and "previous_filename" not in file
                       ):
                           for commit in (merge_base, head):
