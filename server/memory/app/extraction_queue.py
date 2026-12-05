@@ -969,11 +969,13 @@ def queued_rule_agent(row: dict[str, Any]) -> str:
 
 async def replay_row(row: dict[str, Any]) -> int:
     """Run one queued request through the inline handler under the enqueuer's
-    principal and read scope; returns memories written."""
+    principal and read scope; returns memories written. Rows it writes under a run
+    that was closed with `demote` or `expire` before the replay began take that mode."""
     from server.identity.domain.read_scope import read_filters_bound
     from server.memory.app.extract.handler import handle_memory_set_from_messages
     from server.memory.domain import provenance as _prov
     from server.memory.domain.trust import subject_of
+    from server.tasks.app import run as run_ledger
 
     # The worker has no auth bound; replay the stored scope and name the enqueuer
     # for every model call.
@@ -988,7 +990,15 @@ async def replay_row(row: dict[str, Any]) -> int:
             user_id=str(row.get("user_id") or ""),
         ),
     ):
-        out = await handle_memory_set_from_messages(
-            rebuild_input(row), rule_agent=queued_rule_agent(row)
-        )
+        request = rebuild_input(row)
+        run = (request.org, request.namespace, request.run_id)
+        # Read before the handler runs: a close that lands while it runs has revised
+        # the rows written before it, and a read after it would revise them again.
+        retain = await run_ledger.closed_retain(*run)
+        out = await handle_memory_set_from_messages(request, rule_agent=queued_rule_agent(row))
+        if retain:
+            # A result with no id inserted no row: it restates one stored before this
+            # replay ran, which an earlier attempt of the same request may have written.
+            late = [r.memory_id for r in out.written if r.memory_id]
+            await run_ledger.retain_late_rows(*run, retain, late)
     return len(out.written)

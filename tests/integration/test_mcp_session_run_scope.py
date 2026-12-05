@@ -510,15 +510,15 @@ async def test_a_run_opened_over_mcp_is_read_by_the_receipts_made_while_it_was_o
         parameters={"org": org, "ns": ns, "run": run_id},
     ).result_rows
     assert (status, used) == ("completed", [KEY])
-    assert json.loads(metadata) == {"session_run": label}
+    # The session run the begin recorded, and the retain mode the close applied.
+    closed = {"session_run": label, "retain": "keep"}
+    assert json.loads(metadata) == closed
     # The ops that serve the row return the stored value.
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         got = await _http(c, token, "run.get", org=org, namespace=ns, run_id=run_id)
         listed = await _http(c, token, "run.list", org=org, namespace=ns, status="completed")
-    assert got["run"]["metadata"] == {"session_run": label}
-    assert [(r["run_id"], r["metadata"]) for r in listed["runs"]] == [
-        (run_id, {"session_run": label})
-    ]
+    assert got["run"]["metadata"] == closed
+    assert [(r["run_id"], r["metadata"]) for r in listed["runs"]] == [(run_id, closed)]
 
     # Every receipt of the session first, so the statement is not run before the reads
     # it must leave out are stored.
@@ -567,7 +567,7 @@ async def test_a_run_opened_over_http_is_read_by_its_own_id(
         " WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String}",
         parameters={"org": org, "ns": ns, "run": run_id},
     ).result_rows
-    assert json.loads(metadata) == {}
+    assert json.loads(metadata) == {"retain": "keep"}  # no session run: the close's mode alone
 
     async def read() -> list[Any]:
         return _read_by_the_pages_statement(ch_client, org, ns, run_id)
