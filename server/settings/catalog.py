@@ -7064,6 +7064,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # or more text compared than one document may hold, up to 2 MiB. Priced at those
     # bounds with bench/knowledge_citations_cost.py.
     "knowledge.citations.check": {"bulk": 750},
+    # "assigned": a source assigned to a worker subject, whose copies the request retires
+    # before it answers: up to 20 s of pages of knowledge.bulk_delete, then the page in
+    # hand and one count. Not measured.
+    "knowledge.source.remove": {"assigned": 25000},
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).

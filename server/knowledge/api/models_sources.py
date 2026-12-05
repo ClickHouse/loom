@@ -636,9 +636,9 @@ class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
     # Live documents still to be retired: a namespace source's with `delete_documents`
-    # (zero without it), and the copies of a source assigned to a worker subject that the
-    # call did not retire itself. Always zero for a mirrored source (a worker source in a
-    # mirror included) because its counts are withheld.
+    # (zero without it), and an assigned source's copies the call did not retire itself;
+    # always zero for a mirrored source because its counts are withheld. That includes a
+    # worker source in a mirror.
     documents_pending: int = 0
 
 

@@ -511,14 +511,17 @@ live. What is removed, and when:
 - With `documents_pending` 0, no search or read returns a copy from the moment the call
   answers. That is the case for a source of up to about 5,000 copies with no sync in
   flight.
-- Otherwise the sync worker retires the rest, and none is returned after at most one
-  sync turn's bound plus one retirement pass: 600 seconds plus 900 seconds at the
-  default settings.
-- The name stays taken until the sync worker clears the removal: no copy is live and
-  the removal is older than one sync turn's bound plus 60 seconds (660 seconds at the
-  default settings). Until then a source of that name answers `SOURCE_RETIRING` (409).
-  After it the name is free, and a source assigned under it is a new source that owns
-  none of the old copies.
+- Otherwise the retirement worker (`knowledge_source_retire`) retires the rest, and none
+  is returned after at most one sync turn's bound plus one retirement pass: 600 seconds
+  plus 900 seconds at the default settings. A retirement worker that found its queue
+  empty sleeps its idle interval before its next pass, so the bound is that interval
+  when it is the longer one: `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS`, 1800
+  seconds at the default settings.
+- The name stays taken until the retirement worker (`knowledge_source_retire`) clears
+  the removal: no copy is live and the removal is older than one sync turn's bound plus
+  60 seconds (660 seconds at the default settings). Until then a source of that name
+  answers `SOURCE_RETIRING` (409). After it the name is free, and a source assigned
+  under it is a new source that owns none of the old copies.
 
 Each page of retired copies writes one `knowledge.delete` audit row with the source's
 id, the count and the reason. When the namespace's sources are retired with the

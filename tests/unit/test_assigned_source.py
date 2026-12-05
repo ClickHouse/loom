@@ -55,6 +55,7 @@ from server.knowledge.domain.mcp_worker_source import (
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -806,6 +807,52 @@ def test_a_removal_beside_a_held_turn_lease_leaves_the_copies_to_the_worker(
     assert _remove().documents_pending == 2
     assert registry.pages == [] and len(registry.documents) == 2
     assert source_id in registry.queue and registry.rows["notes"].active is False
+
+
+@pytest.mark.parametrize("failing", ["lease", "page"])
+def test_a_removal_whose_retirement_fails_answers_what_is_still_live(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    source_id = _assign().source_id
+    registry.put(source_id, "page-1", "page-2")
+
+    @contextlib.asynccontextmanager
+    async def no_lease(name: str, **_: Any) -> AsyncIterator[None]:
+        raise cleanup.leases.LeaseUnavailable("the lease store did not answer")
+        yield
+
+    async def no_page(input: Any) -> None:
+        raise RuntimeError("the statement failed")
+
+    if failing == "lease":
+        monkeypatch.setattr(cleanup.leases, "cluster_lease", no_lease)
+    else:
+        monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", no_page)
+    # The row is inactive and the entry queued before the request retires anything, so
+    # the removal stands: the answer is the count, and the worker retires the rest.
+    assert _remove().documents_pending == 2
+    assert source_id in registry.queue and registry.rows["notes"].active is False
+    # A second call finds no active source, as after any removal.
+    with pytest.raises(LoomServerError) as gone:
+        _remove()
+    assert gone.value.to_detail()["code"] == "SOURCE_NOT_FOUND"
+
+
+def test_a_removal_that_retires_copies_is_priced_as_its_own_shape(registry: _Registry) -> None:
+    op = OPERATIONS_BY_NAME["knowledge.source.remove"]
+    # The request retires for REQUEST_SECONDS before it answers; no other removal does.
+    assert op.shape_budgets_p99_ms["assigned"] >= cleanup.REQUEST_SECONDS * 1000 + op.budget_p99_ms
+    _assign()
+
+    async def served() -> str:
+        note_budget_shape("")
+        with _as(HOST):
+            await source_ops.handle_knowledge_source_remove(
+                KnowledgeSourceRemoveInput(org=ORG, namespace=HOME, name="notes", confirm="notes")
+            )
+        return current_budget_shape()
+
+    assert asyncio.run(served()) == "assigned"
 
 
 @pytest.mark.parametrize(

@@ -153,7 +153,11 @@ takes the source's turn lease and retires the copies in pages of up to 500, the 
 `knowledge.bulk_delete`, for at most 20 seconds. Each page is one commit and one
 `knowledge.delete` audit row that carries the source id, the count and the reason. The
 answer's `documents_pending` is the number of copies still live. A sync turn in flight
-holds the turn lease, so the request retires nothing and the worker finishes.
+holds the turn lease, so the request retires nothing and the worker finishes. A lease or
+a page that fails in the request is logged and the request still answers the count: the
+row is already inactive and the entry queued, so the removal stands and the worker
+finishes. The op's latency budget prices this request as its `assigned` shape, apart
+from every other removal.
 
 The `knowledge_source_retire` worker retires the rest the same way, under the turn lease
 and inside its pass bound. It clears the entry only when a scan of the range finds no
@@ -167,8 +171,11 @@ erasure removes the entry with the namespace's other state.
 
 No search hit and no read of a copy remains when `remove` returns, for a source of up to
 about 5,000 copies with no sync turn in flight. Otherwise none remains within one turn's
-bound plus one retirement pass: 600 s plus 900 s at the defaults. The timings are those
-of the load test's deep leg.
+bound plus one retirement pass: `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` plus
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, 600 s plus 900 s at their defaults. A
+retirement worker that found its queue empty sleeps its idle interval before its next
+pass, so the bound is that interval when it is the longer one:
+`LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS`, 1800 s at its default.
 
 ## Items and links
 

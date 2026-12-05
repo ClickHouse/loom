@@ -22,6 +22,7 @@ from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit.test_knowledge_sources import NS, ORG, _add
 from tests.unit.test_knowledge_sources import fake as fake
 
@@ -45,8 +46,10 @@ def test_mirrored_remove_always_queues_without_counting(
 
     monkeypatch.setattr(sources, "_queue_retirement", enqueue, raising=False)
     monkeypatch.setattr(store, "count_documents", forbidden)
-    out = asyncio.run(
-        sources.handle_knowledge_source_remove(
+
+    async def remove() -> tuple[Any, str]:
+        note_budget_shape("")
+        out = await sources.handle_knowledge_source_remove(
             KnowledgeSourceRemoveInput(
                 org=ORG,
                 namespace=NS,
@@ -55,8 +58,11 @@ def test_mirrored_remove_always_queues_without_counting(
                 delete_documents=delete_documents,
             )
         )
-    )
-    assert out.documents_pending == 0
+        return out, current_budget_shape()
+
+    out, shape = asyncio.run(remove())
+    # The request retires nothing itself, so it is held to the op's base budget.
+    assert out.documents_pending == 0 and shape == ""
     assert queued == [fake.rows[key].source_id]
     assert not fake.rows[key].active and fake.rows[key].pending_delete
     assert fake.rows[key].credential_enc == fake.rows[key].secret_enc == ""

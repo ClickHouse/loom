@@ -90,7 +90,7 @@ def from_row(row: dict[str, Any]) -> Retirement:
         namespace=detail["namespace"],
         name=detail["name"],
         source_id=str(detail["source_id"]),
-        kind="",
+        kind="",  # read once the row is accepted: a refused row need not state it
         home=row["namespace"],
         # An entry the previous build queued states neither.
         reason=str(detail.get("reason") or REMOVED),

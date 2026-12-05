@@ -870,7 +870,7 @@ Retire a registered document source: its registry row goes inactive and its cred
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and the copies of a source assigned to a worker subject that the call did not retire itself. |
+| `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
 
 ## `knowledge.source.rotate`
 

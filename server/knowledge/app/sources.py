@@ -89,6 +89,7 @@ from server.knowledge.domain.source_links import parse_links
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_source_lock
 from server.knowledge.store import sources as store
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 
@@ -1267,6 +1268,7 @@ async def handle_knowledge_source_remove(
         # worker finishes whatever this request's bound leaves.
         from server.knowledge.app.source_retirements import retire_removed
 
+        note_budget_shape("assigned")  # the request retires copies before it answers
         pending = await retire_removed(src)
     return KnowledgeSourceRemoveOutput(name=src.name, documents_pending=pending)
 

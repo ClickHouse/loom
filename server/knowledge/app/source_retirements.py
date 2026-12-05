@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -32,6 +33,8 @@ from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
+
+log = logging.getLogger(__name__)
 
 WORKER = "knowledge_source_retire"
 MAX_PASS_SECONDS = 60.0  # not a setting: cleanup has its own bounded turn
@@ -169,7 +172,8 @@ async def retire_removed(src: KnowledgeSource) -> int:
     """What a removal does for an assigned source once its row is inactive and its entry
     queued: retire its copies for at most REQUEST_SECONDS under its turn lease, as the
     worker does, and answer how many are still live. A held lease (a sync turn, or the
-    worker already retiring) is no error: the worker finishes from the entry."""
+    worker already retiring) is no error, and neither is a lease or a page that fails:
+    the worker finishes from the entry."""
     item = queue.Retirement(
         src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace
     )
@@ -181,6 +185,8 @@ async def retire_removed(src: KnowledgeSource) -> int:
             await retire_copies(item, lambda: time.monotonic() >= deadline)
     except leases.LeaseBusy:
         pass
+    except Exception as e:  # noqa: BLE001 — the removal is committed; the worker retires the rest
+        log.warning("knowledge.source.remove: retiring %s stopped: %s", src.source_id, e)
     with sequential_reads():
         return await store.count_assigned_copies(src.org, src.namespace, src.source_id)
 

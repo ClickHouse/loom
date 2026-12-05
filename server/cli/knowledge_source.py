@@ -109,7 +109,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "remove",
         help="Retire a source: its row goes inactive and its credential is cleared. The "
         "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "the answer's documents_pending counts those still to be retired "
+        "for an assigned source the answer's documents_pending counts those still live "
         "(knowledge.source.remove).",
     )
     _common(p_remove)
