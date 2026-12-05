@@ -324,12 +324,10 @@ async def _append_turn(
             msg_id=msg_id, ts=msg_ts, stored=False, reason="logging_disabled"
         )
 
+    expired = False
     if ts is not None:
         retention_days = await _conversation_retention_days(input.org, input.namespace)
-        if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
-            return ConversationAppendOutput(
-                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
-            )
+        expired = retention_days > 0 and msg_ts < now - timedelta(days=retention_days)
 
     skip_embed = input.role not in ("user", "assistant") or await asyncio.to_thread(
         reads_high, input.content
@@ -365,12 +363,16 @@ async def _append_turn(
                 already = await conversation_repo.message_exists(
                     input.org, input.namespace, input.agent, input.thread_id, msg_id
                 )
-            if not already:
+            if not already and not expired:
                 await _insert_message_row(
                     conversation_repo, msg_row, input, msg_id, once_per_identity=True
                 )
         if already:
             return await _replay_import_turn(conversation_repo, input, msg_id, msg_ts)
+        if expired:
+            return ConversationAppendOutput(
+                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
+            )
     else:
         with traced("ch.query.conversation_message_exists"):
             already = await conversation_repo.message_exists(
@@ -378,6 +380,10 @@ async def _append_turn(
             )
         if already:
             return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+        if expired:
+            return ConversationAppendOutput(
+                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
+            )
 
     if skip_embed:
         if not once_per_identity:

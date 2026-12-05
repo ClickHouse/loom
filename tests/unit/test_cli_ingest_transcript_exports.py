@@ -1073,6 +1073,45 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     assert out_del.stored is False and out_del.reason == "deleted"
     assert "m-del" not in stored_embs
 
+    # Retention still blocks unstored expired turns, but a stored turn whose ts
+    # fell past the retention cutoff still replays to finish a missing embedding
+    # (while tombstoned expired turns still return stored=False, reason="deleted").
+    expired_ts = datetime.now(UTC) - timedelta(days=45)
+    out_new_expired = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-new-exp", "ts": expired_ts})
+    )
+    assert out_new_expired.stored is False and out_new_expired.reason == "deleted"
+    assert "m-new-exp" not in stored_msgs and "m-new-exp" not in stored_embs
+
+    stored_msgs["m-stored-exp"] = {
+        "role": "user",
+        "content": "stored before retention tightened",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": expired_ts.replace(tzinfo=None),
+        "tombstoned": False,
+    }
+    out_stored_exp = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-stored-exp", "ts": expired_ts})
+    )
+    assert out_stored_exp.stored is True and out_stored_exp.reason == "duplicate"
+    assert stored_embs["m-stored-exp"][1].dim == 2
+    assert stored_embs["m-stored-exp"][1].excerpt == "stored before retention tightened"
+
+    stored_msgs["m-tomb-exp"] = {
+        "role": "user",
+        "content": "deleted expired turn",
+        "user_id": "alice",
+        "run_id": "-",
+        "ts": expired_ts.replace(tzinfo=None),
+        "tombstoned": True,
+    }
+    out_tomb_exp = await h.handle_conversation_import(
+        req.model_copy(update={"msg_id": "m-tomb-exp", "ts": expired_ts})
+    )
+    assert out_tomb_exp.stored is False and out_tomb_exp.reason == "deleted"
+    assert "m-tomb-exp" not in stored_embs
+
     # Pre-1900 timestamps are rejected at validation instead of hitting ClickHouse DateTime64 range errors.
     from pydantic import ValidationError
 
