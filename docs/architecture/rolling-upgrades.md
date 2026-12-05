@@ -1194,6 +1194,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     worker build. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
     checks N's side, and the mixed-version gate does not check this rule.
 
+78. **The session run's caller and the run on an op ledger row** (no migration): over
+    MCP, N takes the caller of a session's run from the keys the op's input declares,
+    as the read scope gate does, so a call joins the run exactly when the gate resolves
+    its read scope. N-1 reads every argument. A call N-1 serves that names a `user_id`,
+    `session_id` or `read_scope` on an op with no such field, where that key resolves no
+    scope (a token pinned to a user names another user, a `read_scope` needs a user or
+    session nobody supplies), begins no run and is filed under no run in every ledger
+    N-1 writes, and a write among them carries no `run_id`; N labels or stamps it like
+    the same call without the key. N-1 begins the session's run on a `knowledge.get`
+    that names the session of an `own_session` token, or the user of an `own_user`
+    token with no pin, and files the run's row under that session or user; N begins
+    none there, since the gate binds no scope for that read. Over both transports,
+    N-1's row in `loom.agent_events` names a `run_id` the request names on an op whose
+    input has no such field, where N's names the run bound to the request, as the
+    request's receipts do. Both builds make the same id for a session's run, so a run
+    either build began is joined by the other, and the rows N-1 wrote stay as they are.
+    No gate holds the rollout. `tests/unit/test_mcp_session_runs.py` and
+    `tests/unit/test_ledger_invariants.py` check N's side, and the mixed-version gate
+    does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

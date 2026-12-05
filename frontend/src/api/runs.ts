@@ -156,7 +156,7 @@ export async function getRunReliance(
   return post<RunRelianceResponse>("/v1/run.reliance", { org: id.org, namespace: id.namespace, run_id: runId });
 }
 
-/** A proposal an owner's auto policy accepted or rejected on a grade. */
+/** A proposal an owner's `auto` policy rejected on a grade. No policy accepts one, so `decision` is `reject`. */
 export interface RunGradeProposal {
   memory_key: string;
   decision: "accept" | "reject";

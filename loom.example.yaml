@@ -3797,6 +3797,15 @@ settings:
   # were not about the same thing. [restart]
   # reflection_distill_min_pair_similarity: 0.55
 
+  # Hours the labeller waits on a session whose run is still active, so the label reads
+  # how the run ended; a run active longer is judged as it stands, and 0 never waits.
+  # [restart]
+  # reflection_distill_active_run_wait_hours: 24
+
+  # Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads
+  # at most; a session waiting on its run is read but takes no judged slot. [restart]
+  # reflection_distill_max_pages_per_pass: 5
+
   # --- entity extraction ---
 
   # Async LLM entity tagging of memory rows (fills `entities` for search's entity

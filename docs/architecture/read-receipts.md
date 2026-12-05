@@ -189,12 +189,17 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
   `memory.inspect`, exports, version history, `memory.related`, `memory.recall`,
   `memory.timeline`, `facts.*`, `memory.record.query`, `procedure.list`,
   `knowledge.synthesize`, `knowledge.query`, and code answers that print memories.
+- **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
+  cited document's text and answers a verdict: the answer carries no part of the
+  document.
 - **A document read under a read scope that does not resolve.** `knowledge.search` and
   `knowledge.get` take no `user_id` or `session_id`, so a call cannot complete the scope
   of an `own_session` token, or of an `own_user` token with no `read_user_id`. The read
   is served and its answer gets no receipt: each answer that carries an item logs
   `read receipts of <handler> not recorded`
-  ([checking that receipts are written](#checking-that-receipts-are-written)).
+  ([checking that receipts are written](#checking-that-receipts-are-written)). Over
+  MCP, a `knowledge.get` under such a scope begins and joins no session run, whatever
+  user or session its arguments name, and its op ledger row names no run.
 - **A read made while receipts are not written**: `read_receipts_enabled` is off, a
   live replica is older than the table's migration or the process has no recent read of
   the replica list (see [rolling upgrades](#rolling-upgrades)), the process's queue is
@@ -249,14 +254,15 @@ Over MCP, a read that names no session carries the id of its connection, which g
 one client's reads; the exposure row of the same request has `-`.
 
 The run is the one every ledger files the request under (`ledger_run_for` in
-`server/observability/run_context.py`): the request's own `run_id` when it carries one,
-else the run bound to the request: the `X-Loom-Run-Id` header, or over MCP the session's
-run, which labels every receipted op ([reading the table](#reading-the-table) names the
-calls it does not reach). A receipt, the op ledger row and the exposure row of one
-request therefore name one run, unless the request names a `run_id` its op's input has
-no field for: the op ledger row alone names that run. A read's `run_id` also filters
-the rows it reads, so a read that filters on another run's rows is filed under that
-run.
+`server/observability/run_context.py`): the `run_id` of the op's input when the request
+names one there, else the run bound to the request: the `X-Loom-Run-Id` header, or over
+MCP the session's run, which labels every receipted op
+([reading the table](#reading-the-table) names the calls it does not reach). A receipt,
+the op ledger row and the exposure row of one request therefore name one run. A `run_id`
+named on an op whose input has no such field names no run on any of the three, over
+either transport: the request is filed under the run bound to it. A read's `run_id` also
+filters the rows it reads, so a read that filters on another run's rows is filed under
+that run.
 
 A run opened over MCP with `run.begin` has an id of its own. A read of the session is
 filed under that id only when it names it in `run_id`; its other reads are filed under
@@ -408,39 +414,25 @@ When writing a statement over the table:
   `knowledge.get`, `memory.get_by_id`, `memory.for_file` and `procedure.match`
   (`_LABELLED_READS` in `server/transport/mcp_runs.py`, which also lists
   `knowledge.search`, an op only the assistant toolset serves). The op ledger row of
-  a call names the run its receipts name, and no run where they name `-`. The
-  exception is a `run_id` named on an op whose input has no such field, as on the
-  reads listed by name: the op ledger row reads the call's arguments and names that
-  run, and the receipt reads the op's input and is filed as if the call named none.
-  Four kinds of call are filed otherwise: a read that names a `run_id` its input has
-  a field for, under that run; a call of the assistant toolset, under the answer it
-  serves; a call in a session that has no run, under `-`; and a call whose arguments
-  resolve no read scope, under `-`. A session has no run when its calls send no
-  `Mcp-Session-Id` and when its token has no default namespace (`session_label`); a
-  `run.begin` in such a session records no `session_run`. A call's arguments resolve
-  no read scope when a token pinned to a user names another `user_id`; when they name
-  a `read_scope` that needs a user or session which neither they nor the token
-  supply, or which they give as `*`; or when the token's own scope needs one they do
-  not name, or give as `*` (an `own_session` token with no `session_id`, an `own_user`
-  token with no pin and no `user_id` or with `user_id: "*"`). The session's run takes
-  its caller from the arguments (`Caller.of_call`), and the read scope gate reads the
-  op's input, so the gate does not see a key the input has no field for. In the first
-  two cases an op whose input has the field is refused; one whose input has none
-  resolves the token's own scope, and where the token may call the op under that scope
-  the read is served, and the call neither begins nor joins the session's run. Of the
-  reads named above with no `user_id` field, `knowledge.get`, `memory.get_by_id` and
-  `search.query` serve a token pinned to a user as that user, unless its scope is
-  `own_session`; `memory.for_file` is refused for every token narrowed below the
-  namespace. An op with no `read_scope` field does not see one the arguments name. In
-  the third case, and in the first for an `own_session` token, the gate cannot
-  complete the scope either: it serves `knowledge.get`, which then has no session run
-  and gets no receipt ([what gets none](#what-gets-none)), and refuses the other four
-  reads. For up to a minute after a web process failed to begin the session's run,
-  the session's reads that reach that process are filed under `-` too (`run_id_for`).
-  A `run.begin` in that minute still records the session's run: the id is the same on
-  every process, and the reads after the minute, or on another process, carry it. A
-  run opened with `run.begin` is read through its own id and the session's run its row
-  names, as the statement above does.
+  a call names the run its receipts name, and no run where they name `-`: both read
+  the run from the op's input, so a `run_id` named on an op whose input has no such
+  field, as on the reads listed by name, names no run on either. Three kinds of call
+  are filed otherwise: a read that names a `run_id` its input has a field for, under
+  that run; a call of the assistant toolset, under the answer it serves; and a call
+  in a session that has no run, under `-`. A session has no run when its calls send
+  no `Mcp-Session-Id` and when its token has no default namespace (`session_label`);
+  a `run.begin` in such a session records no `session_run`. In a session that has a
+  run, a call of a labelled op joins it exactly when the read scope gate resolves the
+  call's read scope: the run's caller (`Caller.of_call`) and the gate read the same
+  keys, those the op's input declares, so a `user_id`, `session_id` or `read_scope`
+  named on an op whose input has no such field changes neither. A read the gate
+  serves under a scope it cannot complete joins no run and gets no receipt
+  ([what gets none](#what-gets-none)). For up to a minute after a web process failed
+  to begin the session's run, the session's reads that reach that process are filed
+  under `-` too (`run_id_for`). A `run.begin` in that minute still records the
+  session's run: the id is the same on every process, and the reads after the minute,
+  or on another process, carry it. A run opened with `run.begin` is read through its
+  own id and the session's run its row names, as the statement above does.
 - **The query behind a read** is not in a receipt. The exposure row of the same
   `request_id` in `loom.memory_exposures` carries the query's digest and the keys
   returned.
@@ -699,6 +691,15 @@ drops the server's on a begin sent again, and its truncation marker drops the ke
 gate holds the rollout for this: a run opened through an older replica is read by its
 own id alone.
 
+An older build also takes the caller of the session's run from every argument a call
+names, where this build reads the keys the op's input declares (rule 78). Through an
+older replica, a read that names a `user_id`, `session_id` or `read_scope` its op has no
+field for is filed under `-` when that key resolves no read scope, a `knowledge.get`
+that names the session of an `own_session` token begins a run, and the op ledger row of
+a request that names a `run_id` its op has no field for names that run while its
+receipts name the run bound to the request. No gate holds the rollout for this either,
+and the rows an older build wrote stay as they are.
+
 ## Invariants
 
 - A receipt's revision is one a read of that request held. It is never looked up
@@ -708,7 +709,10 @@ own id alone.
 - A request that runs a mirror leg writes no receipt.
 - Over MCP the session's run labels every receipted op, not every call of one: an op
   whose input takes no `run_id` is in `_LABELLED_READS`, and
-  [reading the table](#reading-the-table) lists the calls that are filed otherwise.
+  [reading the table](#reading-the-table) lists the calls that are filed otherwise. A
+  call has a caller for the session's run exactly when the read scope gate resolves its
+  read scope from the op's input: an argument the input does not declare changes
+  neither.
 - An op that serves a run's receipts by `metadata.session_run` must scope them to what
   its caller may read itself: the value chooses which receipts, never whose. No op serves
   receipts by it.
