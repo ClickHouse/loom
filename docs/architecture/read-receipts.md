@@ -514,8 +514,8 @@ gives the answer's states and limits.
   the caller's to shape and runs under the caller-shaped ceilings
   (`LOOM_CH_CALLER_SHAPED_*`): one that needs more rows, time or memory answers 422. The
   refusal names what narrows the read: one run id for each run, or, for a run that names
-  a session's run, the run's close and a new MCP session. One
-  past the read deadline (`LOOM_CH_TIMEOUT_READ_S`,
+  a session's run, the run's close and a new MCP session. A read past the read deadline
+  (`LOOM_CH_TIMEOUT_READ_S`,
   [statement classes](clickhouse.md#statement-classes-deadlines-and-traffic-classes))
   fails the op.
 
