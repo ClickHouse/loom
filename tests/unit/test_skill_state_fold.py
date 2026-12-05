@@ -54,8 +54,11 @@ def test_a_void_revision_is_never_served_counted_or_answered() -> None:
         _row(3, "save", 2, H2),
         _row(4, "publish", 2, H2),
     ]
-    # The served revision is deleted and no archive row was written: nothing is
-    # served, and the older publish row never becomes the deciding one.
+    # The served revision is deleted and no archive row was written. Nothing is
+    # served while revision 2's publish row is in the table: it decides, and it
+    # names a void revision. Once that row is removed these rows fold as the
+    # draft delete below does and revision 1 is served, so a delete of the
+    # served revision depends on its archive row to keep the skill unserved.
     state = fold([*published, _row(5, "delete", 2, H2)])
     assert state.served is None
     assert (state.latest_revision, state.open_draft) == (1, 0)

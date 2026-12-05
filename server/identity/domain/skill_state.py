@@ -86,7 +86,9 @@ class _Act(NamedTuple):
 def fold(rows: Iterable[Row]) -> SkillState:
     """The state of one skill from the rows of its name."""
     # One order whatever order the rows came in, so two reads of the same rows
-    # agree: by `seq`, and within a `seq` by act, revision and hash.
+    # give the same answers: by `seq`, and within a `seq` by act, revision and
+    # hash. Rows equal in all four keep the order given, so the `row` carried
+    # for such a tie follows the read's order.
     acts = sorted(
         (
             _Act(int(r["seq"]), str(r["act"]), int(r["revision"]), str(r["content_sha256"]), r)
@@ -146,7 +148,8 @@ def _revisions(
     never read as decided under a hash they do not have. The last such row
     gives the state of a revision that is not the served one."""
     # Of two `save` rows that hold one number, the later in the fold's order is
-    # the revision, so every read answers the same one.
+    # the revision, so every read answers the same number, hash and state. Of
+    # two that are also equal in `seq` and hash, `row` is the later one given.
     saves = {a.revision: a for a in acts if a.act == SAVE and not void(a.revision)}
     decided = {(a.revision, a.sha256): a.act for a in acts if a.act in (PUBLISH, REJECT)}
     serving = (served.revision, served.content_sha256) if served else None
