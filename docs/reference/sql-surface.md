@@ -192,10 +192,12 @@ conversation turns stored there, with that namespace's request ledger, except
 [what the views never show](#what-the-views-never-show). A count of sessions across the
 members of
 [a team that shares a namespace](../features/namespaces-and-sharing.md#a-namespace-a-team-shares)
-needs no such grant: under each member's own token,
-[`run.list`](operations/run.md#runlist) (role `viewer`) lists the runs of that member's
-personal namespace, each with its `session_id`, and its first page answers `total`, the
-number of runs its filters match.
+needs no such grant: [`run.list`](operations/run.md#runlist) (role `viewer`) lists the runs
+of the namespace it addresses, each with its `session_id`, and its first page answers
+`total`, the number of runs its filters match. A run is stored in the namespace its
+`run.begin` addressed: the runs of the sessions that address the shared namespace are listed
+there, under any member's token, and those of the sessions that address a member's personal
+namespace are listed there, under that member's own token.
 
 ```bash
 loom sql-access grant --user acme_bi --org acme --namespaces support,research
