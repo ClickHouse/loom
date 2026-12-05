@@ -63,8 +63,8 @@ class CodeReposMixin(CodeRepoBase):
     async def is_registered_repository(self, org: str, ns: str) -> bool:
         """Whether the namespace holds an active registry row that is not a maintainer's
         access row, one point read. An access row refines an operator entry and names no
-        repository of its own: an entry that is gone leaves it out of the snapshot too
-        (`repos._with_registry`)."""
+        repository of its own: once the entry is gone, the configured entries drop it too
+        (`repos._with_registry`), so `code_entry` names none."""
         row: dict[str, Any] | None = await self._ch.query_one(
             "SELECT active, row_kind FROM loom.code_repos FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",

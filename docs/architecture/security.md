@@ -308,10 +308,11 @@ authenticated call, from `gates.authorize` in both transports:
    snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
    read's admin check), it is also a namespace with an active registry row that is not
    a maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
-   one another replica added a moment ago is one. A registry that cannot be read covers nothing there: unless a grant
-   admits the check, it answers 503 to retry (who sees unapproved drafts, say, as well
-   as a write), as a grant map past its stale window does, so a default pick or a
-   listing that asks the gate never passes the namespace over as refused. A directory
+   one another replica added a moment ago is one. A registry that cannot be read covers
+   nothing there: unless a grant admits the check, it answers 503 to retry (who sees
+   unapproved drafts, say, as well as a write), as a grant map past its stale window
+   does, so a default pick or a listing that asks the gate never passes the namespace
+   over as refused. A directory
    row's `kind` makes no repository.
    Where neither the claims nor platform authority cover the namespace, a live grant in
    `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
@@ -464,9 +465,9 @@ authority independent of repository membership. Requiring a separate claim and d
 grant for each repository would make this authority depend on token refreshes and grant
 provisioning. The exception is limited to viewer reads: writes, refreshes, registration
 and grant management keep the claim and grant checks, and a restricted namespace that is
-not a repository keeps the four checks above. Collection
-and mirror boundaries run before repository admission; a repository read does not expose
-its document mirrors or internal data.
+not a repository keeps the four checks above. Collection and mirror boundaries run
+before repository admission; a repository read does not expose its document mirrors or
+internal data.
 
 The member-write fallback checks the ordinary read rules without the platform read
 exception. A live viewer grant alone cannot widen a token's restricted write scope.
