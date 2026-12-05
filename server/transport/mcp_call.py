@@ -184,34 +184,45 @@ async def _tag_session_repository(op: Operation, arguments: dict[str, Any], auth
 SEARCH_OP = "search.query"
 
 
-async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
+async def _address_home(arguments: dict[str, Any], auth: Any) -> None:
     """An unaddressed `all_mine` search addresses the caller's own namespace
     first, even when the token's first claimed namespace is a teammate's (the
     page park, the exposures and the ledger row follow it): the namespace the
     defaults filled in moves to the caller's home among the fan-out set. The
     set is memory-kind only, so a caller whose saved default is a code
-    namespace lands on its first memory namespace. A search in another org has
-    no default there, so it addresses the caller's home among that org's fan-out,
-    else its first, whatever its scope; reaching none there, it is refused as having
-    nothing to search (`loom_search` drops a namespace, so asking for one would loop). A
-    fan-out it cannot read there is ledgered and raised, as there is no default to fall
-    back to: a server fault, or any error that is not Loom's, answers a 503; the caller's
-    own (an org another cell holds, a name past the limit) a tool error, as the gate's.
-    An explicit namespace is never rewritten (the gate refuses it if it must); a
-    blank or "-" one names none, as the gates read it."""
-    addressed = present(arguments.get("namespace"))
-    if arguments.get("namespace_scope") != "all_mine" and addressed:
+    namespace lands on its first memory namespace. An explicit namespace is
+    never rewritten (the gate refuses it if it must)."""
+    if arguments.get("namespace_scope") != "all_mine":
         return
+    from server.auth.fanout import resolve_fanout
+
+    try:
+        fanout = await resolve_fanout(present(arguments.get("org")) or "")
+    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
+        return
+    # The home is chosen from every namespace of the caller, before the cap.
+    accessible = list(fanout.namespaces)
+    if accessible:
+        arguments["namespace"] = home_namespace(
+            accessible, _subject(auth), str(arguments.get("namespace") or "")
+        )
+
+
+async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -> None:
+    """A search naming another org has no default namespace there, so whatever its
+    scope it addresses the caller's home among that org's fan-out, else its first.
+    Reaching none there, it is refused as having nothing to search (`loom_search`
+    drops a namespace, so asking for one would loop). A fan-out it cannot read is
+    ledgered and raised, as there is no default to fall back to: a server fault, or
+    any error that is not Loom's, answers a 503; the caller's own (an org another
+    cell holds, a name past the limit) a tool error, as the gate's."""
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
     try:
         fanout = await resolve_fanout(org)
-    except Exception as e:  # a filled default stays when the fan-out cannot be read
-        if addressed:
-            log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
-            return
-        # Nothing to fall back to: the error is answered as raised, any not Loom's a 503.
+    except Exception as e:  # any error is answered: not Loom's, as a 503
         err = (
             e
             if isinstance(e, LoomServerError)
@@ -223,9 +234,7 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str) -
         if err is e:
             raise
         raise err from e
-    # The home is chosen from every namespace of the caller, before the cap.
-    accessible = list(fanout.namespaces)
-    if not accessible and not addressed:
+    if not fanout.namespaces:
         # The refusal names no other tool: each toolset names the reads that take a
         # namespace its own way, and this function is not passed the toolset.
         err = LoomValidationError(
@@ -235,15 +244,16 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str) -
         )
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
         raise err
-    if accessible:
-        subject = str(getattr(auth, "subject", "") or "") if auth is not None else ""
-        arguments["namespace"] = home_namespace(accessible, subject, addressed or "")
-        if not addressed:
-            # No default filled it: the note says when it is not the caller's own.
-            note_default_namespace(True, arguments["namespace"], auth)
+    arguments["namespace"] = home_namespace(list(fanout.namespaces), _subject(auth), "")
+    # No default filled it: the note says when it is not the caller's own.
+    note_default_namespace(True, arguments["namespace"], auth)
 
 
-def _in_home_org(arguments: dict[str, Any], defaults: dict[str, str] | None, auth: Any) -> bool:
+def _subject(auth: Any) -> str:
+    return str(getattr(auth, "subject", "") or "") if auth is not None else ""
+
+
+def _in_home_org(arguments: dict[str, Any], defaults: dict[str, Any] | None, auth: Any) -> bool:
     """Whether the call acts in the caller's own org: it names none, or the defaults'.
     The default namespace is one of that org's, so a call naming another org gets none.
     A call with no token (a single-user server) is always home: no platform authority
@@ -745,10 +755,10 @@ async def _bind_caller_identity(
         # when the read acts in the caller's org (its code scope or plane may be another's).
         arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    # A search naming another org and no namespace has no default there: its fan-out
-    # in that org addresses it.
-    if op.name == SEARCH_OP and (filled_ns or unaddressed_away):
-        await _address_home(arguments, auth, request_id)
+    if op.name == SEARCH_OP and unaddressed_away:
+        await _address_away(arguments, auth, request_id)  # no default there
+    elif op.name == SEARCH_OP and filled_ns:
+        await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
     # shared across tools). Writes keep the caller's own agent for provenance.

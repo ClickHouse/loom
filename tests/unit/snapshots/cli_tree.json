@@ -10896,7 +10896,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Mint the platform_admin role, which spans every org, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited, and the token covers every namespace unless --namespaces names some.",
+       "help": "Mint the platform_admin role, which spans every org, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited. The token reads, writes and administers every standard namespace of every org whatever --namespaces names: that claim (default '*') adds only what a claim covers, such as its own org's repositories.",
        "metavar": null
       },
       {

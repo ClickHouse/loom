@@ -12,6 +12,7 @@ import uuid
 from contextvars import ContextVar
 from typing import Any
 
+from server.auth.authz import acts_in_other_orgs
 from server.auth.context import readable_named_claims
 from server.core.naming import slugify
 from server.identity.app.caller_home import (
@@ -19,7 +20,6 @@ from server.identity.app.caller_home import (
     default_and_readable,
     home_subject,
 )
-from server.operations.base import Role
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT, _MCP_SESSION_AGENT_CAP
 
@@ -157,8 +157,7 @@ async def _caller_defaults(
         "namespace": namespace,
         "agent": _client_name_to_agent(client_name),
     }
-    if auth is not None and (auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)):
-        # It may act in other orgs (`authz.may_act_in_org`), where no default fills it.
+    if auth is not None and acts_in_other_orgs(auth):  # where no default fills it
         defaults["crosses_orgs"] = True
     if not namespace:
         # What a token with no default names on its calls, and searches.
@@ -168,11 +167,9 @@ async def _caller_defaults(
 
 def other_orgs_note(defaults: dict[str, Any]) -> str:
     """The default namespace's limit, for a caller that may act in other orgs."""
-    return (
-        " A call naming another org gets no default namespace."
-        if defaults.get("crosses_orgs")
-        else ""
-    )
+    if not defaults.get("crosses_orgs"):
+        return ""
+    return f" A call naming an org other than `{defaults['org']}` gets no default namespace."
 
 
 def no_default_namespace_line(defaults: dict[str, Any]) -> str:
@@ -192,9 +189,9 @@ def no_default_namespace_line(defaults: dict[str, Any]) -> str:
 
 async def _caller_default_context(auth: Any, defaults: dict[str, Any] | None = None) -> str:
     """The "Default Loom workspace: ..." block, delivered once via the
-    `initialize` result's `instructions` field. Surfaces only `namespace`
-    and `agent` — `org` is single-tenant per caller and filled from the JWT
-    automatically, so it'd be noise in the LLM's context. ``defaults`` are
+    `initialize` result's `instructions` field. Surfaces `namespace` and
+    `agent`; `org` is filled from the token, so only a caller that may act in
+    other orgs is told its own (`other_orgs_note`). ``defaults`` are
     resolved here when not passed.
     """
     defaults = defaults or await _caller_defaults(auth)

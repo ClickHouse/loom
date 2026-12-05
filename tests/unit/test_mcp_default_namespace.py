@@ -714,5 +714,5 @@ def test_the_primer_names_the_other_org_limit_only_to_a_caller_that_may_act_ther
         mcp_primer._coding_workspace_line(defaults),
         asyncio.run(mcp_identity._caller_default_context(None, defaults)),
     ]
-    note = "A call naming another org gets no default namespace."
+    note = f"A call naming an org other than `{defaults['org']}` gets no default namespace."
     assert [note in line for line in lines] == [crosses] * 4

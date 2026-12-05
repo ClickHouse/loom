@@ -361,6 +361,16 @@ role still admits such a session holding it. Examples:
 The repository read authority above and `repo_admin._is_platform_admin` have no session
 check either.
 
+A first-party session (the dashboard, `loom login`) keeps the reach whichever program
+sends its token, a coding agent included. Loom tells callers apart only by credential,
+and any process a person runs can read the credentials on their machine
+(`~/.loom/credentials`, `~/.loom/config.json`, `~/.loom/token`) and send them over
+HTTP, so a narrower reach on MCP alone would bound nothing. A person who wants an agent
+to act with less gives it a token of its own (`LOOM_API_KEY`, or the plugin's token
+option, which outranks a saved token), bounded by that token's claims and role. A
+third-party client's session token stays with the client the person approved, apart
+from their own credentials, so refusing its reach takes nothing from them.
+
 `code.repo.add` names no namespace, so no grant is read for it (a grant is per
 namespace, and step 8 has none to read) and the token's own role decides. It asks for
 `writer`: the op makes a namespace, its caller's admin grant there and an indexing job

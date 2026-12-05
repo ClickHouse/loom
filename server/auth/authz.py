@@ -84,12 +84,18 @@ def is_own_platform_admin(auth: AuthorizationClaims) -> bool:
     )
 
 
+def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
+    """Whether `auth` may act outside its own org: an org-wide (`*`) token or a platform
+    admin, the cross-org part of `may_act_in_org`."""
+    return auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)
+
+
 def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
     """Whether `auth` may act in `org` at all: a token of that org, an
     org-wide (`*`) token, or a platform admin. The one cross-org rule — the
     transports and every handler's same-org check ask this. Restricted
     non-repository data still requires the namespace's own org."""
-    return auth.org in ("*", org) or auth.has_role(Role.PLATFORM_ADMIN)
+    return auth.org == org or acts_in_other_orgs(auth)
 
 
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
