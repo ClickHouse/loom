@@ -58,6 +58,7 @@ from server.core.datetimes import (
     to_naive_utc_second,
     utc_now,
 )
+from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.domain.memory_types import is_namespace_definition
@@ -117,7 +118,7 @@ async def load_target(
     )
     grants = await ch.query_all(
         "SELECT DISTINCT org, subject FROM loom.namespace_grants FINAL "
-        "WHERE org IN {orgs:Array(String)} AND revoked_at IS NULL AND status = 'active'",
+        "WHERE org IN {orgs:Array(String)} AND " + LIVE_GRANT,
         params=p,
     )
     landings = await ch.query_all(
@@ -128,10 +129,7 @@ async def load_target(
         params=p,
     )
     lowered = sorted({str(r["name"]).lower() for r in landings})
-    # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
-    # revoked outright, in any case, and an address SCIM deactivated or whose account is
-    # revoked. A map names none of them, as it names no deleted account. By org, each live
-    # account handle, grant subject and owner.
+    # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
         if r["active"] and is_account(r):
@@ -140,6 +138,9 @@ async def load_target(
             named[r["org"]].add(str(r["owner_email"]))
     for g in grants:
         named[g["org"]].add(str(g["subject"]))
+    # Who signs no one in on the target, as its sign-in reads it (`revocations`): a subject
+    # revoked outright, in any case, and an address SCIM deactivated or whose account is
+    # revoked. A map names none of them, as it names no deleted account.
     keys = sorted({n.lower() for ns in named.values() for n in ns} | set(lowered))
     barred = {str(r["subject"]) for r in await revocations(ch, keys)}
     gone = frozenset(barred & set(lowered))
@@ -227,29 +228,40 @@ def _revoked(bundle: Bundle) -> set[str]:
     return {str(r["subject"]).lower() for r in bundle.records("revoked")}
 
 
-async def _claim_problems(
+async def _name_problems(
     ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]
 ) -> None:
-    """`check`'s account handles: one that holds access on the target, or that the target
-    revoked outright, is a problem with a `-legacy` handle proposed."""
+    """`check`'s created names the target holds no row of: one in use there, as the apply
+    tests it (`directory().in_use`), or an account handle that holds access there or that
+    the target revoked outright, is a problem with a `-legacy` name proposed."""
     from fastapi import HTTPException
 
+    from server.auth.directory import directory
     from server.auth.self_signup import refuse_empowered
 
     # A name the target holds is this import's own row (else the plan refused it).
-    claims = [
+    fresh = [
         d
         for d in p.namespaces
-        if d.account
+        if d.action == "create"
         and d.target not in targets[d.target_org].namespaces
         and (d.target, source_key(bundle, d.source_org, d.source)) not in targets[d.target_org].done
     ]
     # One the source revoked lands with no way to sign in, whatever the target revoked.
     revoked = _revoked(bundle)
-    lowered = sorted({d.target.lower() for d in claims if d.source.lower() not in revoked})
+    lowered = sorted(
+        {d.target.lower() for d in fresh if d.account and d.source.lower() not in revoked}
+    )
     gone = {str(r["subject"]) for r in await revoked_among(ch, lowered)}
-    for d in claims:
-        if d.source.lower() not in revoked and d.target.lower() in gone:
+    for d in fresh:
+        if await directory().in_use(d.target_org, d.target, ch=ch):
+            why = (
+                "is in use on the target with no namespace row (it holds data, or a "
+                "grant, a source, an erasure or a setting names it)"
+            )
+        elif not d.account:
+            continue
+        elif d.source.lower() not in revoked and d.target.lower() in gone:
             why = "is revoked on the target, in every org: no token for it would sign in"
         else:
             try:
@@ -260,17 +272,21 @@ async def _claim_problems(
                     "already holds access on the target (a grant, a namespace, a token, a task "
                     "or a setting names it)"
                 )
-        p.problems.append(f"{d.source_org}: account {d.source!r}: {d.target!r} {why}")
-        p.proposals.setdefault("subjects", {})[f"{d.source_org}/{d.source}"] = {
-            "claim": f"{d.target}-legacy"
-        }
+        key = f"{d.source_org}/{d.source}"
+        if d.account:
+            p.problems.append(f"{d.source_org}: account {d.source!r}: {d.target!r} {why}")
+            p.proposals.setdefault("subjects", {})[key] = {"claim": f"{d.target}-legacy"}
+        else:
+            p.problems.append(f"{d.source_org}: namespace {d.source!r}: {d.target!r} {why}")
+            p.proposals.setdefault("namespaces", {})[key] = {"rename": f"{d.target}-legacy"}
 
 
 async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> None:
-    """What the plan cannot see without reading the target: an account handle that
-    already holds access there (a setting such as `LOOM_PLATFORM_ADMINS` names it, or it
-    holds a grant, a namespace, a token or a task, as self-signup refuses it) or that the
-    target revoked outright, so no token for it would sign in (`_claim_problems`), a
+    """What the plan cannot see without reading the target: a created name in use there
+    with no namespace row, an account handle that already holds access there (a setting
+    such as `LOOM_PLATFORM_ADMINS` names it, or it holds a grant, a namespace, a token or
+    a task, as self-signup refuses it) or that the target revoked outright, so no token
+    for it would sign in (`_name_problems`), a
     refusal this deployment cannot compile, a created namespace whose refusals would pass
     the regex budget, a memory the target cannot store or a merge would lose the expiry
     action of (`_landing_problem`), a document whose address the Postgres authority
@@ -286,7 +302,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
         scope_program,
     )
 
-    await _claim_problems(ch, bundle, p, targets)
+    await _name_problems(ch, bundle, p, targets)
     regexes = [b for b in bundle.records("blacklist") if b["pattern_type"] == "regex"]
     todo: dict[tuple[str, str], NsDecision] = {}
     for d in p.namespaces:
@@ -725,7 +741,6 @@ async def _grants(run: _Run) -> None:
     is above the row's as read and as this run last wrote it, so a change made since the
     run began does not outrank it, while one made after the read does."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
-    from server.core.grant_sql import LIVE_GRANT
     from server.identity.store import grants as grants_repo
     from server.operations.base import grant_rank
 

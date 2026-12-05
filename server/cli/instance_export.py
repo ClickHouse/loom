@@ -21,6 +21,7 @@ from typing import Any
 
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter
+from server.core.grant_sql import LIVE_GRANT
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
@@ -590,8 +591,7 @@ async def export(
         r
         async for r in stream_rows(
             ch,
-            f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} "
-            "AND revoked_at IS NULL AND status = 'active'",
+            f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
             p,
         )
     ]

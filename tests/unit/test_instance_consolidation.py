@@ -96,6 +96,18 @@ def _finish(w: BundleWriter, meta: dict[str, Any]) -> dict[str, Any]:
     return w.finish({"left_behind": nothing, **meta})
 
 
+def _in_use(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """The target's directory finds `names` in use, and no other name."""
+    from types import SimpleNamespace
+
+    from server.auth import directory
+
+    async def in_use(org: str, namespace: str, **_: Any) -> bool:
+        return namespace in names
+
+    monkeypatch.setattr(directory, "directory", lambda: SimpleNamespace(in_use=in_use))
+
+
 def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     out = tmp_path / "b"
     w = BundleWriter(out)
@@ -850,8 +862,9 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     """A deleted account signs no one in, whatever grants and namespaces it keeps, nor
     does a subject the target revoked outright, an address SCIM deactivated or one whose
     account the target revoked, and a deleted namespace's owner is no one by it: none is
-    a subject of the target org a map may name. A live grant's subject is. Of the
-    accounts earlier imports landed, the revoked ones are read for the plan to check."""
+    a subject of the target org a map may name. A live grant's subject is. Each target
+    org names only its own. Of the accounts earlier imports landed, the revoked ones are
+    read for the plan to check."""
     from server.auth.scim import user_id
     from server.cli import instance_import as imp
     from tests.unit.clickhouse_local import KeptCH
@@ -866,7 +879,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     )
     await ch.execute(
         "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', '2100-01-01'), "
-        "('cy', '2100-01-01')"
+        "('cy', '2100-01-01'), ('wes', '2100-01-01')"
     )
     await ch.execute(f"INSERT INTO loom.scim_users (id, active) VALUES ('{user_id('dan@x')}', 0)")
     landed = [
@@ -886,7 +899,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "('t', 'mallory', 'memory', 1, 'mallory', 'h'), "
         "('t', 'shared', 'memory', 1, 'MALLORY', ''), "
         "('t', 'bob', 'memory', 0, 'bob', 'h'), ('t', 'team', 'memory', 1, 'dave', ''), "
-        "('t', 'old', 'memory', 0, 'carol', ''), ('t', 'proj', 'memory', 1, 'bob', '')"
+        "('t', 'old', 'memory', 0, 'carol', ''), ('t', 'proj', 'memory', 1, 'bob', ''), "
+        "('u', 'zed', 'memory', 1, 'zed', 'h')"
     )
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
@@ -894,7 +908,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "('t', 'team', 'Bob', 'viewer', 'active', 1), "  # the gate folds it onto bob
         "('t', 'team', 'eve@x', 'viewer', 'active', 1), "
         "('t', 'team', 'dan@x', 'viewer', 'active', 1), "  # SCIM deactivated, no account
-        "('t', 'team', 'cy@x', 'viewer', 'active', 1)"  # the contact of a revoked account
+        "('t', 'team', 'cy@x', 'viewer', 'active', 1), "  # the contact of a revoked account
+        "('u', 'docs', 'yan', 'viewer', 'active', 1), ('u', 'docs', 'wes', 'viewer', 'active', 1)"
     )
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
@@ -902,9 +917,10 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
             yield r
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
-    targets, _ = await imp.load_target(ch, ["t"])
+    targets, _ = await imp.load_target(ch, ["t", "u"])
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
-    assert targets["t"].revoked == {"cy"}
+    assert targets["u"].subjects == {"zed", "yan"}
+    assert targets["t"].revoked == targets["u"].revoked == {"cy"}
 
 
 async def test_a_resume_counts_what_the_postgres_authority_holds(
@@ -2201,6 +2217,7 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         problems=[],
         proposals={},
     )
+    _in_use(monkeypatch)
     await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
     assert [x.split(":")[0] for x in p.problems] == [
         "acme/notes memory 'late'",
@@ -2241,6 +2258,7 @@ async def test_the_dry_run_names_a_document_address_postgres_cannot_store(
         problems=[],
         proposals={},
     )
+    _in_use(monkeypatch)
     await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
     assert p.problems == []  # the ClickHouse authority stores it
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -2294,6 +2312,7 @@ async def test_the_dry_run_names_the_refusals_the_target_cannot_take(
         problems=[],
         proposals={},
     )
+    _in_use(monkeypatch)
     await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
     assert [x.split(": ", 1)[0] for x in p.problems] == ["acme/notes", "acme/notes", "acme/team"]
     assert "'(a)\\\\1' does not compile on the target" in p.problems[0], p.problems
@@ -2342,12 +2361,71 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
         proposals={},
     )
     ch: Any = SimpleNamespace(query_all=query_all)
+    _in_use(monkeypatch)
     await imp.check(ch, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
     assert [x.split("'")[1] for x in p.problems] == ["alice", "bob", "dan"], p.problems
     assert "'alice' is revoked on the target, in every org" in p.problems[0]
     assert all("already holds access" in x for x in p.problems[1:])
     assert p.proposals == {
         "subjects": {f"acme/{n}": {"claim": f"{n}-legacy"} for n in "alice bob dan".split()}
+    }
+
+
+async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply refuses a name the target holds data or state of with no namespace row, at
+    every run: the dry run names it, with a name to land under instead. A name with a row is
+    this import's own (the plan refused any other), and a finished landing is not tested
+    again."""
+    from types import SimpleNamespace
+
+    from server.auth import self_signup
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+
+    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        return []
+
+    async def empowered(ch: Any, org: str, name: str) -> None:
+        return None
+
+    monkeypatch.setattr(self_signup, "refuse_empowered", empowered)
+    _in_use(monkeypatch, "notes", "eve", "old", "kept")
+    w = BundleWriter(tmp_path / "b")
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme"},
+        namespaces=[
+            NsDecision("acme", "notes", "acme", "notes", "create"),
+            NsDecision("acme", "team", "acme", "team", "create"),
+            NsDecision("acme", "eve", "acme", "eve", "create", account="claim"),
+            NsDecision("acme", "old", "acme", "old", "create"),
+            NsDecision("acme", "kept", "acme", "kept", "create"),
+        ],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    target = TargetOrg(
+        {"kept": {"kind": "memory", "active": True}},
+        frozenset(),
+        done=frozenset({("old", f"{SOURCE}/acme/old")}),
+    )
+    ch: Any = SimpleNamespace(query_all=query_all)
+    await imp.check(ch, Bundle.open(tmp_path / "b"), p, {"acme": target})
+    why = (
+        "is in use on the target with no namespace row (it holds data, or a grant, a "
+        "source, an erasure or a setting names it)"
+    )
+    assert p.problems == [
+        f"acme: namespace 'notes': 'notes' {why}",
+        f"acme: account 'eve': 'eve' {why}",
+    ]
+    assert p.proposals == {
+        "namespaces": {"acme/notes": {"rename": "notes-legacy"}},
+        "subjects": {"acme/eve": {"claim": "eve-legacy"}},
     }
 
 

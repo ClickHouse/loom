@@ -105,17 +105,18 @@ subjects: # "<org>/<subject>": rule
 - **Created namespaces.** A namespace is created under its own name, or the name the map
   gives it, owned by the source's owner under the mapped subject; where the map drops
   that subject, or there is none, the import owns it, as the dry run says. The plan
-  refuses a name the target already holds (a namespace or a released alias) and a name
-  of the form single sign-on gives a person; the apply also refuses a name that holds
-  data with no namespace row. Two source orgs landing in one target org may not bring
-  the same name. In a target org that serves others, a namespace anyone in the source
-  org could join at once lands with `join_policy: approval`, so a namespace admin
-  approves each member of the target org who asks. Its rows name their verifier and
-  locker, and its policies and guide revisions their writer, under the mapped subject,
-  and no one where the map drops or never planned it. Per-type settings, policies and
-  the guide land with a created namespace only. Its grants land before its memories,
-  so each write of memories reads the namespace's keys again just before it: a key
-  someone writes there while the run goes on stays theirs.
+  refuses a name the target already holds (a namespace or a released alias), a name in
+  use there with no namespace row (it holds data, or a grant, a source, an erasure or a
+  setting names it) and a name of the form single sign-on gives a person. Two source
+  orgs landing in one target org may not bring the same name. In a target org that
+  serves others, a namespace anyone in the source org could join at once lands with
+  `join_policy: approval`, so a namespace admin approves each member of the target org
+  who asks. Its rows name their verifier and locker, and its policies and guide
+  revisions their writer, under the mapped subject, and no one where the map drops or
+  never planned it. Per-type settings, policies and the guide land with a created
+  namespace only. Its grants land before its memories, so each write of memories reads
+  the namespace's keys again just before it: a key someone writes there while the run
+  goes on stays theirs.
 - **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none
