@@ -328,10 +328,11 @@ def legacy_name(name: str, *, account: str = "") -> str:
     if account == "sso":
         added = f"{name}-{h}"
         return added if is_sso_namespace_name(added) else f"{name.rsplit('-', 1)[0]}-{h}"
-    base = re.sub(f"^({re.escape(SSO_NAMESPACE_PREFIX)}|-)+", "", name) if account else name
+    claim = account == "claim"
+    base = re.sub(f"^({re.escape(SSO_NAMESPACE_PREFIX)}|-)+", "", name) if claim else name
     if base == name and len(name) <= NAMESPACE_MAX_LEN - len("-legacy"):
         return f"{name}-legacy"
-    return f"{base[: NAMESPACE_MAX_LEN - len('-legacy') - 9]}-{h}-legacy".lstrip("-")
+    return f"{base[: NAMESPACE_MAX_LEN - len(f'-{h}-legacy')]}-{h}-legacy".lstrip("-")
 
 
 def _name_problem(name: str) -> str | None:
