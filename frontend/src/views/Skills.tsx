@@ -229,21 +229,23 @@ function countText(shown: number, total: number): string {
     : `${total.toLocaleString()} ${noun}`;
 }
 
+/** The rows of one heading. Only a built-in has a page, so only its row is a control: a
+ *  namespace's skill shows its name as text, with nothing to open. */
 function SkillRows({ label, rows, onOpen }: { label: string; rows: SkillRow[]; onOpen: (row: SkillRow) => void }) {
+  const name = "min-w-0 break-all font-mono text-sm text-text";
   return (
     <ul aria-label={label} className="space-y-2">
       {rows.map((row) => (
         <li key={addressOf(row)}>
           <ListRow data-focus-key={`skill:${addressOf(row)}`}>
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <button
-                type="button"
-                data-row-open=""
-                onClick={() => onOpen(row)}
-                className="list-row-open min-w-0 break-all font-mono text-sm text-text"
-              >
-                {row.name}
-              </button>
+              {row.kind === "builtin" ? (
+                <button type="button" data-row-open="" onClick={() => onOpen(row)} className={`list-row-open ${name}`}>
+                  {row.name}
+                </button>
+              ) : (
+                <span className={name}>{row.name}</span>
+              )}
               <span className="text-xs text-text-muted">
                 {row.kind === "builtin" ? "Built into this server" : <span className="font-mono">{row.namespace}</span>}
               </span>
