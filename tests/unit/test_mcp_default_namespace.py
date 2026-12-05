@@ -428,15 +428,21 @@ def test_a_call_naming_another_org_and_no_namespace_fails_validation_naming_it(
     assert [list(e["loc"]) for e in body["errors"]] == [["namespace"]]
 
 
+@pytest.mark.parametrize("org", ["acme", " acme "])
 @pytest.mark.parametrize("who", ["platform_admin", "org_wide_writer"])
 @pytest.mark.parametrize(
     ("fanout", "namespace"), [(("team-a", "HOME"), "HOME"), (("team-a",), "team-a"), ((), None)]
 )
 def test_a_search_naming_another_org_addresses_that_orgs_fanout(
-    monkeypatch: pytest.MonkeyPatch, who: str, fanout: tuple[str, ...], namespace: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    who: str,
+    fanout: tuple[str, ...],
+    namespace: str | None,
 ) -> None:
     """`loom_search` takes no namespace (the screen drops one), so a search naming another
-    org searches the caller's namespaces there, its home first, and none it does not reach."""
+    org searches the caller's namespaces there, its home first, and none it does not reach.
+    A padded org is that org, as the gates read it."""
     from types import SimpleNamespace
 
     import server.auth.fanout as fanout_mod
@@ -464,17 +470,47 @@ def test_a_search_naming_another_org_addresses_that_orgs_fanout(
         notes.append(default_namespace_note())
 
     monkeypatch.setattr(mcp_call, "note_default_namespace", _note)
-    args: dict[str, Any] = {"org": "acme", "namespace": "alice", "query": "q"}
+    args: dict[str, Any] = {"org": org, "namespace": "alice", "query": "q"}
     req = {"params": {"name": "loom_search", "arguments": args}}
     assert asyncio.run(_screen_tool_call(req, auth)) is None
     assert "namespace" not in args
     for scope in ("all_mine", "this"):
         asked.clear()
         bound = _bind(monkeypatch, "search.query", {**args, "namespace_scope": scope}, auth)
-        assert (bound["org"], bound.get("namespace"), asked) == ("acme", namespace, ["acme"])
+        assert (bound["org"].strip(), bound.get("namespace"), asked) == (
+            "acme",
+            namespace,
+            ["acme"],
+        )
         # The result notes a namespace the search landed on that is not the caller's own.
         away = namespace not in (None, home)
         assert notes[-1] == ({"namespace_defaulted": namespace} if away else {})
+
+
+@pytest.mark.parametrize(
+    ("org", "away"), [(None, False), ("o", False), ("acme", True), (" acme ", True)]
+)
+def test_the_screens_refusal_in_another_org_never_advises_omitting_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str | None, away: bool
+) -> None:
+    """Omitting the namespace there would only fail validation (no default fills it), so
+    the screen's refusal names the grant alone; in the caller's org it keeps the advice."""
+    from server.transport import mcp_auth
+
+    async def _refused(auth: Any, org: str, ns: str) -> tuple[bool, bool]:
+        return False, False
+
+    monkeypatch.setattr(mcp_auth, "_may_read", _refused)
+    monkeypatch.setattr(mcp_auth, "_ledger_refusal", lambda *a, **k: None)
+    args: dict[str, Any] = {"namespace": "team", "agent": "a", "memory_key": "k"}
+    if org is not None:
+        args["org"] = org
+    req = {"id": 1, "params": {"name": "loom_memory_get", "arguments": args}}
+    out = asyncio.run(mcp_auth._screen_tool_call(req, _platform_admin()))
+    assert out is not None
+    body = out["result"]["structuredContent"]
+    assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE"
+    assert ("Omit the namespace argument" in body["error"]) is not away
 
 
 def test_a_search_naming_another_org_raises_when_its_fanout_cannot_be_read(

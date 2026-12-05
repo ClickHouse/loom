@@ -451,9 +451,13 @@ async def _screen_tool_call(
     target_org = req_org or auth.org
     if not req_ns:
         return None
+    # No default fills an omitted namespace outside the caller's own org.
+    away = req_org not in (None, caller_org(auth))
 
     try:
-        return await _screen_namespace(req, tool_name, args, auth, target_org, req_ns, consumer)
+        return await _screen_namespace(
+            req, tool_name, args, auth, target_org, req_ns, consumer, away=away
+        )
     except WrongCellError as e:
         # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
         # 409 with no JSON-RPC frame and lose the batch's other answers.
@@ -519,10 +523,12 @@ async def _screen_namespace(
     target_org: str,
     req_ns: str,
     consumer: str,
+    *,
+    away: bool = False,
 ) -> dict[str, Any] | None:
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
-    the refusal, ledgered."""
+    the refusal, ledgered. `away`: the call names another org than the caller's."""
     from server.transport import gates
 
     # A code call that omits `org` acts in the code plane's, as on HTTP: the org its
@@ -553,7 +559,7 @@ async def _screen_namespace(
                 req_ns,
                 assistant=consumer == ASSISTANT_CONSUMER,
                 unverified=given_unverified,
-                away=present(args.get("org")) not in (None, caller_org(auth)),
+                away=away,
             )
             unverified = given_unverified
         # The org the token may act in, as HTTP records the same refusal.

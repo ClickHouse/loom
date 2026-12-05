@@ -36,7 +36,7 @@ from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.identity.app.caller_home import home_namespace
 from server.observability import capture_consent, genai, invocation, otel
-from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
 from server.observability.ledger import required_call_exit, run_id_of
 from server.operations.base import Operation
 from server.operations.toolsets import (
@@ -204,7 +204,7 @@ async def _address_home(arguments: dict[str, Any], auth: Any, request_id: str = 
     from server.auth.fanout import resolve_fanout
 
     try:
-        fanout = await resolve_fanout(str(arguments.get("org") or ""))
+        fanout = await resolve_fanout(present(arguments.get("org")) or "")
     except Exception as e:  # a filled default stays when the fan-out cannot be read
         if addressed:
             log.warning("loom_search namespace resolution failed (non-fatal): %s", log_value(e))
@@ -665,7 +665,6 @@ async def _bind_caller_identity(
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
     # writers of this call.
-    from server.observability.consumer import bind_current_consumer
     from server.observability.traffic_class import bind_claimed_class
 
     bind_current_consumer(arguments, auth)
@@ -693,7 +692,8 @@ async def _bind_caller_identity(
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and acts in the caller's own org.
     in_home_org = _in_home_org(arguments, defaults, auth)
-    if not in_home_org and not present(arguments.get("namespace")):
+    unaddressed_away = not in_home_org and not present(arguments.get("namespace"))
+    if unaddressed_away:
         # No default fills it there: a required namespace fails validation naming it, an
         # optional one runs org-wide.
         arguments.pop("namespace", None)
@@ -734,9 +734,7 @@ async def _bind_caller_identity(
     await _tag_session_repository(op, arguments, auth)
     # A search naming another org and no namespace has no default there: its fan-out
     # in that org addresses it.
-    if op.name == SEARCH_OP and (
-        filled_ns or (not in_home_org and not present(arguments.get("namespace")))
-    ):
+    if op.name == SEARCH_OP and (filled_ns or unaddressed_away):
         await _address_home(arguments, auth, request_id)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is

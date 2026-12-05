@@ -307,7 +307,7 @@ def test_disabled_by_setting(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str, str]] = []
+    calls: list[tuple[str, str, str, bool]] = []
 
     async def _fake(org, ns, *, subject, op_name, ch=None, ownerless=False):
         calls.append((org, ns, subject, ownerless))
