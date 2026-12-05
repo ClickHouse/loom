@@ -294,9 +294,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.suites.results": (
             "the dashboard's proposal review has no suite checks panel yet"
         ),
-        "stewardship.assign": "Experimental stewardship; the dashboard has no stewardship view yet",
-        "stewardship.get": "Experimental stewardship; the dashboard has no stewardship view yet",
-        "stewardship.list": "Experimental stewardship; the dashboard has no stewardship view yet",
     },
     # ---- copy rules
     dict.fromkeys(
