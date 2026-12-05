@@ -91,10 +91,9 @@ import base64
 import contextlib
 import dataclasses
 import functools
-import itertools
 import logging
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -529,9 +528,14 @@ def _in_turn(
 
 
 def _round_robin(lists: Iterable[list[KnowledgeSource]]) -> list[KnowledgeSource]:
-    """The first of each list, then the second of each, and so on."""
-    rows = itertools.zip_longest(*lists)
-    return [src for row in rows for src in row if src is not None]
+    """The first of each list, then the second of each, and so on; a list used up drops
+    out, so the work is one step per source."""
+    queues = [deque(x) for x in lists]
+    out: list[KnowledgeSource] = []
+    while queues:
+        out += [q.popleft() for q in queues]
+        queues = [q for q in queues if q]
+    return out
 
 
 async def _start_mirrored(
