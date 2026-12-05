@@ -521,17 +521,17 @@ async def test_a_drifted_path_git_would_quote_is_named(tmp_path: Path, path: str
 
 
 CPP_PLAIN = "int f()\n{\n    return 1;\n}\n"
-# the PR documents `f` with a block comment and a line comment, changes its body and
-# adds a global: the one line outside `f` that is code
+# the PR documents `f` with line comments, changes its body and adds a global: the one
+# line outside `f` that is code
 CPP_DOCUMENTED = (
-    "/** Returns two.\n  * Always.\n  */\n// see below\nint f()\n{\n    return 2;\n}\n\n"
+    "/// Returns two.\n/// Always.\n//\n// see below\nint f()\n{\n    return 2;\n}\n\n"
     "int counter = 0;\n"
 )
 
 
 async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None:
-    """A whole block comment the PR adds and a line comment change nothing the program
-    does: the one line the diff leaves in no function is the global it adds."""
+    """Line comments the PR adds change nothing the program does: the one line the diff
+    leaves in no function is the global it adds."""
     _, _, _, diff = _commits(tmp_path, "src/f.cpp", CPP_PLAIN, CPP_DOCUMENTED)
     missed, touched = await _open("src/f.cpp", CPP_PLAIN, CPP_DOCUMENTED, diff)
     assert (missed, touched) == ([(10, 10, "added")], ["f"])
@@ -548,8 +548,9 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("\u00a0// note", "src/a.cpp", False),
         ("\u00a0# note", "src/m.py", False),
         ("// a */ b", "src/a.cpp", False),
-        ("/* one */", "src/a.h", True),
-        ("/**/", "src/a.h", True),
+        ("/* one */", "src/a.h", False),
+        ("/**/", "src/a.h", False),
+        ("// see /* there", "src/a.cpp", False),
         ("/* open", "src/a.cpp", False),
         ("*/", "src/a.cpp", False),
         ("/* a */ int x = 1;", "src/a.cpp", False),
@@ -565,6 +566,7 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * sizeof value", "src/a.cpp", False),
         ("    * \\u03C0", "src/a.cpp", False),
         ("    * \\N{GREEK SMALL LETTER PI}", "src/a.cpp", False),
+        ("    * \\u{3C0}", "src/a.cpp", False),
         ("    * rows and flag", "src/a.cpp", False),
         ("  * @return the rows, as read.", "src/a.cpp", True),
         ("    * rhs;", "src/a.cpp", False),
@@ -624,24 +626,6 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     assert unmapped_lines([], changes) == {}
 
 
-def test_a_comment_closer_below_an_open_block_comment_is_a_change() -> None:
-    """Below a line that opens or continues a block comment the hunk leaves as it was, a
-    changed line holding `*/` ends that comment, so the code below it turns on or off: a
-    `/* */` line or a whole block comment there is a change. Below a closed comment it is
-    none."""
-    hunks = (
-        "@@ -1,2 +1,3 @@\n /* disabled:\n+/* note */\n int legacy = 1;\n",
-        "@@ -1,3 +1,2 @@\n /* disabled:\n-/* note */\n int legacy = 1;\n",
-        "@@ -2,2 +2,4 @@\n  * old text\n+/* a\n+ */\n int legacy = 1;\n",
-    )
-    for hunk in hunks:
-        _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{hunk}")
-        assert unmapped_lines([], changes), hunk
-    closed = "@@ -1,2 +1,3 @@\n /* done */\n+/* note */\n int legacy = 1;\n"
-    _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{closed}")
-    assert unmapped_lines([], changes) == {}
-
-
 def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
     """A blank line put below an interpreter line, or taken from above an encoding
     cookie, moves it off the lines Python reads it on; below them a blank line is no
@@ -661,33 +645,24 @@ def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
         assert unmapped_lines([], changes).get("src/m.py") == want
 
 
-def test_a_block_comment_the_diff_removes_whole_is_no_change() -> None:
-    """On the old side too, a block comment the diff removes whole leaves no line, and a
-    lone `*/` it removes is a change: the code below it is no longer commented out."""
-    whole = "@@ -1,5 +1,2 @@\n int a;\n-/** Doc.\n-  * More of it.\n-  */\n int b;\n"
-    closer = "@@ -1,4 +1,3 @@\n /* off\n int a;\n-*/\n int b;\n"
-    for hunk, want in ((whole, {}), (closer, {"src/w.cpp": [(3, 3, "removed")]})):
+def test_a_line_holding_a_comment_delimiter_is_a_change() -> None:
+    """A changed line holding `/*` or `*/` can end a block comment the diff leaves as it
+    was, whose opener the hunk need not show, and so turn the code below it on or off:
+    a `/**/` put in or taken out below such a comment's body is a change, and so is each
+    delimiter line of a doc comment the PR adds. Prose the diff changes inside a block
+    comment it leaves open is no change."""
+    inside = "@@ -2,3 +2,4 @@\n /* disabled\n int b();\n+/**/\n int e();\n"
+    taken_out = "@@ -2,4 +2,3 @@\n int a;\n int b();\n-/**/\n int e();\n"
+    doc = "@@ -1 +1,4 @@\n int a;\n+/** Doc.\n+  * More of it.\n+  */\n"
+    prose = "@@ -1,3 +1,3 @@\n /** Doc.\n-  * More of it.\n+  * Most of it.\n  */\n"
+    cases = (
+        (inside, [(4, 4, "added")]),
+        (taken_out, [(4, 4, "removed")]),
+        (doc, [(2, 2, "added"), (4, 4, "added")]),
+        (prose, None),
+    )
+    for hunk, want in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/src/w.cpp\n+++ b/src/w.cpp\n{hunk}")
-        assert unmapped_lines([], changes) == want
+        assert unmapped_lines([], changes).get("src/w.cpp") == want, hunk
 
 
-@pytest.mark.parametrize(
-    ("lines", "inert"),
-    [
-        # a whole block comment the diff changes on one side
-        ({4: "/** Returns two.", 5: "  * Always.", 6: "  */"}, {4, 5, 6}),
-        ({4: "/*", 5: "int hidden = 0;", 6: "*/"}, {4, 5, 6}),
-        # a delimiter whose other end the diff leaves as it was turns that code on or off
-        ({4: "/*", 6: "*/"}, set()),
-        ({4: "/** Returns two.", 5: "  * Always two."}, {5}),
-        ({5: "  * Always two.", 6: "  */"}, {5}),
-        # a closing line that holds code after its delimiter
-        ({4: "/* a", 5: "b */ int x = 1;"}, set()),
-        # a comment after a line that ends with a backslash ends that macro
-        ({4: "#define LIST(M) \\", 5: "    // note"}, set()),
-    ],
-)
-def test_a_block_comment_is_inert_only_when_the_diff_changes_all_of_it(
-    lines: dict[int, str], inert: set[int]
-) -> None:
-    assert inert_lines(lines, "src/a.cpp") == inert

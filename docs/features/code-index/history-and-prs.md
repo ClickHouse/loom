@@ -352,29 +352,27 @@ deletes.
 
 A changed source line in no function, outside every function or in a class body, is
 `unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and
-carriage returns) or a whole comment in C++. In C++ that is a `//` comment that holds no
-`*/` and does not continue onto the next line (`\` or `??/`), a `/* */` comment alone on
-its line, a line inside a block comment that reads `*` and a doxygen command, or `*` and
-prose (an operator spelled as a word, or an end with `;` or `,`, makes it a continued
-expression), or a block comment whose opening line, body and closing line the diff all
-changes on one side. A Python `#` line counts, since it may sit inside a module's
-string, and so does a blank Python line on the first two lines, where it moves the lines
-Python reads an interpreter line and an encoding cookie on. A blank line or a comment
-below a line that ends with `\` (or `??/`) ends that line's macro or statement, so it is
-a change, and so is a comment that starts a run the hunk shows no line above (a diff
-with no context), or follows only blank lines of such a run, except at the top of the
-file. A changed line holding `*/` in a run whose line above opens or continues a block
-comment ends that comment, so it is a change too. None of the others opens or closes a
-comment that unchanged lines belong to, except inside an unchanged block comment opened
-further up, where a `/*` is what `-Wcomment` warns of. A brace, a namespace line, an
-access specifier and an `#include` are code: each can move unchanged code into another
-scope or change which overload it calls. A comment in another language is a change,
-since the compiler reads some (a Go build constraint, a cgo preamble, a TypeScript
-reference). A prototype or a call in a class body can change what the class holds. A
-registration above a changed signature, or a member below a function's closing line, is
-in no function at the side that holds it. The rule reads the changed lines and the line
-above each run alone, so a blank line inside a multi-line string or a heredoc, or a
-comment-like line inside a C++ raw string, reads as blank or as a comment.
+carriage returns) or a whole comment in C++. In C++ that is a line comment that does not
+continue onto the next line (`\` or `??/`), or a line inside a block comment that reads
+`*` and a doxygen command, or `*` and prose (an operator spelled as a word, or an end
+with `;` or `,`, makes it a continued expression). A line holding `/*` or `*/` is a
+change, a whole `/* */` comment included: inside a block comment the diff leaves as it
+was, a `*/` ends that comment and turns the code below it on or off, and the hunk need
+not show where the comment opened. A Python `#` line is a change, since it may sit
+inside a module's string, and so is a blank Python line on the first two lines, where it
+moves the lines Python reads an interpreter line and an encoding cookie on. A blank line
+or a comment below a line that ends with `\` (or `??/`) ends that line's macro or
+statement, so it is a change, and so is a comment that starts a run the hunk shows no
+line above (a diff with no context), or follows only blank lines of such a run, except
+at the top of the file. A brace, a namespace line, an access specifier and an `#include`
+are code: each can move unchanged code into another scope or change which overload it
+calls. A comment in another language is a change, since the compiler reads some (a Go
+build constraint, a cgo preamble, a TypeScript reference). A prototype or a call in a
+class body can change what the class holds. A registration above a changed signature, or
+a member below a function's closing line, is in no function at the side that holds it.
+The rule reads the changed lines and the line above each run alone, so a blank line
+inside a multi-line string or a heredoc, or a comment-like line inside a C++ raw string,
+reads as blank or as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records
