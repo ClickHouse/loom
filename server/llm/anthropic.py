@@ -198,7 +198,7 @@ def _refusal(model: str, r: httpx.Response, payload: dict[str, Any]) -> str | No
     name = traits.refused_key(body, payload, "output_config") or traits.refused_field(
         body, payload, _OPTIONAL
     )
-    if name is None and _asked_one_hour(payload) and traits.names(body, "cache_control", "ttl"):
+    if name is None and _asked_one_hour(payload) and traits.names(body, "ttl"):
         name = _TTL
     if name is None:
         return None

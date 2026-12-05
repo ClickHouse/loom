@@ -186,11 +186,10 @@ def refused_key(body: Any, payload: dict[str, Any], name: str) -> str | None:
     return None
 
 
-def names(body: Any, *words: str) -> bool:
-    """Whether a 400's `param` or message names one of `words`."""
+def names(body: Any, word: str) -> bool:
+    """Whether a 400's `param` or message names `word`."""
     message, param = _error_text(body)
-    pattern = "|".join(re.escape(word) for word in words)
-    return re.search(rf"\b(?:{pattern})\b", f"{param} {message}") is not None
+    return re.search(rf"\b{re.escape(word)}\b", f"{param} {message}") is not None
 
 
 def names_inside(body: Any, path: str) -> bool:
