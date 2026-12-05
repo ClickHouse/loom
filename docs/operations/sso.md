@@ -161,8 +161,9 @@ their verified ID token's `groups` claim holds the group
 LOOM_OIDC_PLATFORM_ADMIN_GROUP=loom-platform-admin
 ```
 
-Loom matches the name exactly as the provider sends it, so pick a group only
-the provider's administrators can create and fill: on a provider that lets
+A platform admin administers every org, so keep the group to as few people as
+you can. Loom matches the name exactly as the provider sends it, so pick a
+group only the provider's administrators can create and fill: on a provider that lets
 members create groups, any member who creates one of that name signs in as a
 platform admin. The Okta step above and the Keycloak note below name their
 cases.

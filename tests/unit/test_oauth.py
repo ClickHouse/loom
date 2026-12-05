@@ -504,7 +504,7 @@ def test_a_refresh_never_promotes_a_member_the_group_lists(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize(("listed", "status"), [(True, 200), (False, 503)])
-def test_a_listed_platform_admin_refreshes_while_the_providers_keys_are_away(
+def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_admin_retries(
     monkeypatch: pytest.MonkeyPatch, listed: bool, status: int
 ) -> None:
     # LOOM_PLATFORM_ADMINS keeps the role, so the group check, which needs the keys, never

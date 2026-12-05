@@ -189,7 +189,7 @@ async def test_a_refreshed_id_token_is_verified_but_for_the_nonce(
 
 
 @pytest.mark.parametrize("sign_in", [True, False])
-def test_a_sign_in_key_rotated_in_since_the_last_fetch_is_fetched_at_once(
+def test_a_rotated_in_key_is_fetched_at_once_at_sign_in_while_a_bot_trust_keeps_the_cooldown(
     monkeypatch, sign_in: bool
 ) -> None:
     # Sign-in's ID tokens come from Loom's own token request, so no caller picks their key
