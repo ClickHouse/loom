@@ -147,13 +147,24 @@ def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_
 
 def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
     drifted = {**_value(), **cell.as_value({**FIELDS, "oidc_client_id": "drifted"})}
-    found = [_beat("a", mode="partial"), _beat("b", mode="partial", value=drifted)]
-    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
-    assert _reasons(verdict) == [
-        "process a: reports cell state 'partial' after the mode commit: check that its "
-        "LOOM_PG_DSN is this cell's Postgres, then run loom doctor with its settings",
-        "process b: runs neither loom.cell_self's current nor its next configuration",
+    found = [
+        _beat("a", mode="partial"),
+        _beat("b", mode="partial", value=drifted),
+        # Without its `first` row a process reports a null router: booting where it serves.
+        _beat("c", mode="partial", value=_value(router=None)),
+        _beat("d", mode="partial", value=_value(serves=False, router=None)),
     ]
+    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
+    refused = (
+        "reports cell state 'partial' after the mode commit: check that its LOOM_PG_DSN is "
+        "this cell's Postgres, then run loom doctor with its settings"
+    )
+    assert _reasons(verdict) == [
+        f"process a: {refused}",
+        "process b: runs neither loom.cell_self's current nor its next configuration",
+        f"process d: {refused}",
+    ]
+    assert verdict.booting == ["c"]
 
 
 @pytest.mark.parametrize("enforced", [False, True])
