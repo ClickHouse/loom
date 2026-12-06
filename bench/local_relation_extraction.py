@@ -971,22 +971,25 @@ class LoomStatedArm(LoomExtractArm):
 
 
 # A revision's close is a mutation the next read may not see yet: the graph is read at
-# once and again after `--settle-s`. `revise_walk` judges the settled traversal apart:
-# it walks co-occurrence edges, not the relations `facts.list` reads.
-RETIRE_STEPS = ("set", "revise_at_once", "revise", "revise_walk", "delete", "erase")
+# once and again after `--settle-s`. `revise_walk` and `delete_walk` judge the settled
+# traversal apart: it walks co-occurrence edges, not the relations `facts.list` reads.
+RETIRE_STEPS = ("set", "revise_at_once", "revise", "revise_walk", "delete", "delete_walk", "erase")
+
+# The entities of one `facts.traverse` walk: each with the hop that reached it, or the
+# names alone as a run file written without hops holds them.
+Walk = dict[str, int] | list[str]
+GraphRead = tuple[list[dict[str, Any]], Walk]
 
 
 def judge_retire(
-    text: str,
-    written: list[Relation],
-    dropped: list[Relation],
-    reads: dict[str, tuple[list[dict[str, Any]], list[str]]],
+    text: str, written: list[Relation], dropped: list[Relation], reads: dict[str, GraphRead]
 ) -> dict[str, bool]:
     """Whether the graph holds what the source states after each step. `reads` maps a step
     to the `facts.list` rows and the `facts.traverse` entities read after it: after the write
     every relation is there; after the revision the kept ones are and the dropped ones are
     not, and the settled traversal from the seed no longer reaches a dropped relation's
-    tail (`revise_walk`); after the delete and the erasure nothing is."""
+    tail (`revise_walk`); after the delete `facts.list` returns no row (`delete`) and the
+    traversal no entity (`delete_walk`); after the erasure neither returns anything."""
     stated = [e for r in written for e in (r.head, r.tail)]
     kept = [r for r in written if r not in dropped]
 
@@ -998,19 +1001,60 @@ def judge_retire(
         if step.startswith("revise"):
             gone = lost_in_graph(text, dropped, back)
             return not lost_in_graph(text, kept, back) and len(gone) == len(dropped)
+        if step == "delete":
+            return not rows
         return not rows and not nodes
 
     verdict = {step: holds(step) for step in reads}
     if "revise" in reads:
         walked = {e for node in reads["revise"][1] for e in _named(text, stated, node)[:1]}
         verdict["revise_walk"] = not any(r.tail in walked for r in dropped)
+    if "delete" in reads:
+        verdict["delete_walk"] = not reads["delete"][1]
     return verdict
 
 
-def _read_graph(loom: Any, namespace: str, seed: str) -> tuple[list[dict[str, Any]], list[str]]:
+def dropped_endpoint_hop(
+    text: str, written: list[Relation], dropped: list[Relation], nodes: Walk
+) -> int | None:
+    """The hop at which a walk reaches a dropped relation's tail: None when it does not, or
+    when the walk is names alone."""
+    if not isinstance(nodes, dict):
+        return None
+    stated = [e for r in written for e in (r.head, r.tail)]
+    tails = {r.tail for r in dropped}
+    hops = [hop for node, hop in nodes.items() if tails & set(_named(text, stated, node)[:1])]
+    return min(hops, default=None)
+
+
+def retire_entry(note: Note, erasure: Any, reads: dict[str, GraphRead]) -> dict[str, Any]:
+    """One note of the retirement report: the erasure's status, a verdict per step, the hop
+    at which the settled walk after the revision reaches the dropped relation's tail, and
+    the reads they are judged from. The check drops a note's first relation."""
+    written = list(note.relations)
+    dropped = written[:1]
+    verdict = judge_retire(note.text, written, dropped, reads)
+    settled = reads["revise"][1] if "revise" in reads else []
+    return {
+        "note": note.id,
+        "erasure": erasure,
+        **{step: verdict[step] for step in RETIRE_STEPS if step in verdict},
+        "revise_walk_hop": dropped_endpoint_hop(note.text, written, dropped, settled),
+        "reads": {
+            step: {
+                "triples": [[r["subject"], r["relation"], r["object"]] for r in rows],
+                "traverse": nodes,
+            }
+            for step, (rows, nodes) in reads.items()
+        },
+    }
+
+
+def _read_graph(loom: Any, namespace: str, seed: str) -> GraphRead:
     rows = loom._post("facts.list", {"namespace": namespace, "limit": 100})["rows"]
     walk = loom._post("facts.traverse", {"namespace": namespace, "seed_entity": seed})
-    return rows, [str(n["entity"]) for n in walk["nodes"]]
+    # The server reports an entity once, at the first hop that reached it, nearest first.
+    return rows, {str(n["entity"]): int(n["hop"]) for n in walk["nodes"]}
 
 
 def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, Any]]:
@@ -1026,7 +1070,7 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, 
         namespace, key = f"{args.loom_run}-retire-{note.id}", f"note-{note.id}"
         written, dropped = list(note.relations), [note.relations[0]]
         seed = note.text[note.relations[0].head.start : note.relations[0].head.end]
-        reads: dict[str, tuple[list[dict[str, Any]], list[str]]] = {}
+        reads: dict[str, GraphRead] = {}
 
         entities = sorted({note.text[e.start : e.end] for e in note.entities})
         set_body = {"namespace": namespace, "memory_key": key, "value": note.text}
@@ -1061,30 +1105,40 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> list[dict[str, 
             },
         )
         reads["erase"] = _read_graph(loom, namespace, seed)
-        verdict = judge_retire(note.text, written, dropped, reads)
-        results.append(
-            {
-                "note": note.id,
-                "erasure": erased.get("status"),
-                **verdict,
-                "reads": {
-                    step: {"triples": [[r["subject"], r["relation"], r["object"]] for r in rows]}
-                    | {"traverse": nodes}
-                    for step, (rows, nodes) in reads.items()
-                },
-            }
-        )
+        results.append(retire_entry(note, erased.get("status"), reads))
     return results
 
 
 def render_retire(results: list[dict[str, Any]]) -> str:
+    """A verdict per note and step, and how many notes pass each step. An erasure that
+    answered another status than `completed` was still running at the read: its status
+    stands in the `erase` cell and the note leaves that step's count."""
+
+    def judged(r: dict[str, Any], step: str) -> bool:
+        return step != "erase" or r.get("erasure") == "completed"
+
     lines = [
         "| note | " + " | ".join(RETIRE_STEPS) + " |",
         "|" + " --- |" * (len(RETIRE_STEPS) + 1),
     ]
     for r in results:
-        cells = ["pass" if r[step] else "FAIL" for step in RETIRE_STEPS]
+        cells = [
+            ("pass" if r[step] else "FAIL") if judged(r, step) else str(r.get("erasure"))
+            for step in RETIRE_STEPS
+        ]
         lines.append(f"| {r['note']} | " + " | ".join(cells) + " |")
+    totals = []
+    for step in RETIRE_STEPS:
+        counted = [r for r in results if judged(r, step)]
+        totals.append(f"{sum(r[step] for r in counted)}/{len(counted)}")
+    lines.append("| passing | " + " | ".join(totals) + " |")
+    hops = sorted(h for r in results if (h := r.get("revise_walk_hop")) is not None)
+    if hops:
+        by_hop = ", ".join(f"hop {h}: {hops.count(h)}" for h in dict.fromkeys(hops))
+        lines += [
+            "",
+            f"Notes whose settled walk after the revision reaches the dropped endpoint: {by_hop}",
+        ]
     return "\n".join(lines)
 
 

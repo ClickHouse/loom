@@ -431,10 +431,189 @@ def test_each_step_of_a_source_s_life_passes_only_when_the_graph_holds_what_it_s
         "revise": True,
         "revise_walk": True,
         "delete": False,
+        "delete_walk": False,
         "erase": True,
     }
     reads["revise"] = (both[1:], ["ledger-db", "payments team"])
     assert not lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)["revise_walk"]
+
+
+def test_a_delete_is_judged_on_the_listing_and_on_the_walk_apart() -> None:
+    owned, depends = lre.Relation(CART, "owned_by", TEAM), lre.Relation(CART, "depends_on", LEDGER)
+    kept = [_fact("cart-service", "depend_on", "ledger-db")]
+    reads = {"delete": ([], ["ledger-db"]), "erase": ([], ["ledger-db"])}
+    verdict = lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)
+    assert verdict == {"delete": True, "delete_walk": False, "erase": False}
+    reads = {"delete": (kept, []), "erase": ([], [])}
+    verdict = lre.judge_retire(OWNED.text, [owned, depends], [owned], reads)
+    assert verdict == {"delete": False, "delete_walk": True, "erase": True}
+
+
+def test_a_walk_read_with_its_hops_is_judged_as_its_names_are() -> None:
+    owned, depends = lre.Relation(CART, "owned_by", TEAM), lre.Relation(CART, "depends_on", LEDGER)
+    kept = [_fact("cart-service", "depend_on", "ledger-db")]
+    names = {
+        "revise": (kept, ["depend", "ledger-db", "payments team"]),
+        "delete": (kept, ["depend", "ledger-db", "payments team"]),
+    }
+    hops = {
+        step: (rows, {"depend": 1, "ledger-db": 1, "payments team": 2})
+        for step, (rows, _) in names.items()
+    }
+    by_name = lre.judge_retire(OWNED.text, [owned, depends], [owned], names)
+    assert lre.judge_retire(OWNED.text, [owned, depends], [owned], hops) == by_name
+    assert by_name == {"revise": True, "revise_walk": False, "delete": False, "delete_walk": False}
+
+    def hop(nodes: object) -> int | None:
+        return lre.dropped_endpoint_hop(OWNED.text, [owned, depends], [owned], nodes)
+
+    assert hop(hops["revise"][1]) == 2
+    assert hop({"ledger-db": 1}) is None, "the walk does not reach the dropped endpoint"
+    assert hop(names["revise"][1]) is None, "a walk stored as names holds no hop"
+
+
+def test_a_graph_read_keeps_the_hop_of_each_node_of_the_walk() -> None:
+    sent: list[tuple[str, dict[str, object]]] = []
+
+    def post(op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((op, body))
+        if op == "facts.list":
+            return {"rows": [_fact("cart-service", "depend_on", "ledger-db")]}
+        return {
+            "nodes": [
+                {"entity": "ledger-db", "hop": 1, "cumulative_weight": 1.0},
+                {"entity": "payments team", "hop": 2, "cumulative_weight": 0.5},
+            ]
+        }
+
+    rows, nodes = lre._read_graph(types.SimpleNamespace(_post=post), "ns", "cart-service")
+    assert rows == [_fact("cart-service", "depend_on", "ledger-db")]
+    assert nodes == {"ledger-db": 1, "payments team": 2}
+    assert list(nodes) == ["ledger-db", "payments team"], "the walk's order"
+    assert sent[1] == ("facts.traverse", {"namespace": "ns", "seed_entity": "cart-service"})
+
+
+HEALTH = {
+    "status": "ok",
+    "version": "9.8.7",
+    "build_commit": "abc1234",
+    "llm_provider": "fake",
+    "llm_model": "fake-llm",
+    "embedding_model": "fake-ngram-1024",
+    "embedding_dim_configured": 1024,
+    "embedding_dim_probed": 1024,
+    "instance": "bench-host-1:4242",
+    "instance_label": "iso:1:7790",
+}
+_LEMMA = {"owned_by": "own_by", "depends_on": "depend_on"}
+
+
+class _FakeLoom:
+    """A Loom server over a mock transport. A stated relation comes back lemmatised, a
+    revision replaces the relations, a delete keeps them and an erasure empties the
+    namespace. The walk reaches an entity a live relation names at hop 1 and any other
+    stated entity at hop 2. `refuse` maps an op to the 503s it answers first."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, object]]] = []
+        self.refuse: dict[str, int] = {}
+        self._rows: dict[str, list[dict[str, object]]] = {}
+        self._entities: dict[str, list[str]] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        if op == "health":
+            return httpx.Response(200, json=HEALTH)
+        body = json.loads(request.content)
+        self.calls.append((op, body))
+        if self.refuse.get(op):
+            self.refuse[op] -= 1
+            return httpx.Response(503, json={"code": "ADMISSION_CONTENDED"})
+        return httpx.Response(200, json=self._answer(op, body))
+
+    def _answer(self, op: str, body: dict[str, object]) -> dict[str, object]:
+        namespace = str(body.get("namespace") or body.get("memory_id") or body.get("scope_value"))
+        rows = self._rows.setdefault(namespace, [])
+        if op in ("memory.set", "memory.update_by_id"):
+            rows[:] = [_fact(s, _LEMMA[r], o) for s, r, o in body["relations"]]
+            self._entities.setdefault(namespace, list(body.get("entities") or []))
+            return {"memory_id": namespace}
+        if op == "erasure.request":
+            rows.clear()
+            self._entities.pop(namespace, None)
+            return {"status": "completed"}
+        if op == "facts.list":
+            return {"rows": list(rows)}
+        if op == "facts.traverse":
+            linked = {r["object"] for r in rows}
+            reached = [e for e in self._entities.get(namespace, []) if e != body["seed_entity"]]
+            nodes = [{"entity": e, "hop": 1 if e in linked else 2} for e in reached]
+            return {"nodes": sorted(nodes, key=lambda n: n["hop"])}
+        return {}
+
+
+@pytest.fixture
+def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
+    """Every `httpx.Client` the harness opens talks to one fake server, with no waiting."""
+    server, client = _FakeLoom(), httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(server), **kw)
+    )
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    return server
+
+
+def _retire_args(**over: object) -> argparse.Namespace:
+    args = {"loom_url": "http://loom.test", "loom_run": "run", "settle_s": 0.0}
+    return argparse.Namespace(**{**args, **over})
+
+
+def _multi(count: int) -> list[lre.Note]:
+    return [n for n in lre.load_notes(lre.FIXTURE) if n.category == "multi"][:count]
+
+
+def test_the_retirement_check_records_each_step_s_verdict_and_the_walk_s_hops(
+    loom: _FakeLoom,
+) -> None:
+    (note,) = _multi(1)
+    (entry,) = lre.check_retire([note], _retire_args())
+    assert list(entry)[:2] == ["note", "erasure"] and list(entry)[-1] == "reads"
+    verdict = {step: entry[step] for step in lre.RETIRE_STEPS}
+    assert verdict == {
+        "set": True,
+        "revise_at_once": True,
+        "revise": True,
+        "revise_walk": False,
+        "delete": False,
+        "delete_walk": False,
+        "erase": True,
+    }
+    dropped, kept = (
+        note.text[r.tail.start : r.tail.end] for r in (note.relations[0], note.relations[1])
+    )
+    assert entry["reads"]["set"]["traverse"] == {dropped: 1, kept: 1}
+    assert entry["reads"]["revise"]["traverse"] == {kept: 1, dropped: 2}
+    assert entry["revise_walk_hop"] == 2
+    assert entry["reads"]["erase"] == {"triples": [], "traverse": {}}
+
+
+def test_the_retirement_table_prints_every_step_and_how_many_notes_pass_it(
+    loom: _FakeLoom,
+) -> None:
+    results = lre.check_retire(_multi(2), _retire_args())
+    table = lre.render_retire(results).splitlines()
+    assert table[0] == (
+        "| note | set | revise_at_once | revise | revise_walk | delete | delete_walk | erase |"
+    )
+    assert table[2] == "| multi-001 | pass | pass | pass | FAIL | FAIL | FAIL | pass |"
+    assert table[4] == "| passing | 2/2 | 2/2 | 2/2 | 0/2 | 0/2 | 0/2 | 2/2 |"
+    assert table[-1].endswith("hop 2: 2")
+    # An erasure still running at the read is not a failed one: its status stands in the cell
+    # and the note leaves that step's count.
+    results[1] = {**results[1], "erasure": "in_progress", "erase": False}
+    table = lre.render_retire(results).splitlines()
+    assert table[3].endswith("| FAIL | in_progress |")
+    assert table[4].endswith("| 0/2 | 1/1 |")
 
 
 def test_the_chat_arm_sends_a_credential_only_when_one_is_named_for_its_endpoint(
