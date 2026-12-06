@@ -28,9 +28,9 @@ export interface OpenInvite {
   created_by: string;
   created_at: string;
   expires_at: string;
-  // It admits nobody now: its maker holds no admin grant here, their account is disabled, or
-  // their subject or tokens as old as the link are revoked. It holds the name until it is
-  // cancelled or expires.
+  // Its maker does not stand behind it now, so it admits nobody: they hold no admin grant
+  // here, their account is disabled, or their subject or tokens as old as the link are
+  // revoked. It holds the name until it is cancelled or expires.
   stopped: boolean;
 }
 

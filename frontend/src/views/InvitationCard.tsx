@@ -21,8 +21,10 @@ export function InvitationCard() {
   const [link, setLink] = useState(stashed);
   // Each keyed by the link's secret: an answer about one link says nothing of one pasted since.
   const [error, setError] = useState<{ secret: string; text: string } | null>(null);
-  // The server refused the link: RESOURCE_NOT_FOUND when it is used, cancelled or expired,
-  // VALIDATION_FAILED when this account cannot accept it. Only Close is left.
+  // The server refused the link: RESOURCE_NOT_FOUND when it admits nobody now (used,
+  // cancelled, expired, its namespace deleted or its maker no longer behind it),
+  // VALIDATION_FAILED when this account cannot accept it. Only Close is left; a link that
+  // admits again later is opened again.
   const [refusedSecret, setRefusedSecret] = useState<string | null>(null);
   const [busySecret, setBusySecret] = useState<string | null>(null);
   const identity = useStore((s) => s.identity);

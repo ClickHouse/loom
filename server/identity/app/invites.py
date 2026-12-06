@@ -12,9 +12,11 @@ and reaches that person at their first sign-in, with no link to pass on. A handl
 account holds is refused, so a typo is never kept as a grant for whoever signs up
 under it later.
 
-An invitation stands on its maker's admin grant there (a delegated token's creator's), read
-as the gate reads grants when the link is made and again when it is accepted: it never
-outlasts that admin, and an admin only a token's claim makes cannot make one.
+An invitation stands on its maker as a delegated token stands on its creator
+(`_maker_stands`): their admin grant there, read as the gate reads grants, an active
+account and no revocation of their subject or of tokens as old as the link, checked when
+the link is made and again when it is accepted. An admin only a token's claim makes cannot
+make one.
 """
 
 from __future__ import annotations
@@ -87,8 +89,8 @@ _mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
 _GONE = (
-    "this invitation link is used, cancelled or expired, or its maker's admin no longer "
-    "stands behind it: ask for a new one"
+    "this invitation link is used, cancelled or expired, its namespace is deleted, or its "
+    "maker's admin no longer stands behind it: ask for a new one"
 )
 
 

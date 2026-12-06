@@ -587,7 +587,7 @@ async def test_a_namespace_retired_since_the_invitation_admits_nobody(world: Wor
     secret = secret_of((await invite("robin@example.com")).link_path)
     world.active = False
     signed_in("robin")
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError, match="its namespace is deleted"):
         await accept(secret)
     assert world.grants == [] and world.invites[domain.invite_id(secret)].state == "open"
 
