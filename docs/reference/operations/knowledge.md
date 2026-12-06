@@ -1412,6 +1412,7 @@ One revision of a suite with its cases; the current one by default, and with it 
 | `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
 | `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
 | `drafts` | `list[SuiteDraft]` | The suite's pending drafts, oldest first: filed by `add_draft`, not dismissed and in no revision. |
+| `required` | `bool` | Whether accepting a proposal on a key the suite covers needs satisfied checks, as of the revision read. |
 
 ## `knowledge.suites.list`
 
@@ -1443,12 +1444,14 @@ Publish one frozen revision of a namespace's regression suite: the memory keys a
 | `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
 | `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
 | `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
+| `required` | `bool \| None` | `None` | Whether accepting a proposal on a covered key needs satisfied checks for its exact content at this revision; omitted keeps the suite's value, and a new suite is not required. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `written` | `bool` | True when this call wrote a new revision. |
 | `conflict` | `bool` | True when the suite moved past `expected_revision` and this document differs from its current one: nothing was written. |
 | `revision` | `int` | The suite's current revision after the call, which the next publish passes as `expected_revision`. |
+| `required` | `bool` | Whether the suite is required after the call. |
 
 ## `knowledge.suites.results`
 
@@ -1468,6 +1471,7 @@ The state of one content of a memory key under the suite that covers the key, wi
 | `covered` | `bool` | False when no suite of the namespace covers the key; every other field is then empty. |
 | `suite` | `str` | The suite that covers the key, and its current revision. |
 | `revision` | `int` |  |
+| `required` | `bool` | Whether accepting a proposal on this key needs the state `satisfied` for the proposal's content. |
 | `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key has no result set, and `outdated` when its only sets are for other content or an earlier… |
 | `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
 | `failed` | `int` |  |

@@ -78,7 +78,7 @@ logger = logging.getLogger(__name__)
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
-# (rolling-upgrades rule 102).
+# (rolling-upgrades rule 103).
 PAYLOAD_VERSION = 3
 
 SECTION_ORDER: tuple[str, ...] = (

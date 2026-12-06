@@ -397,17 +397,18 @@ blocker removes it. `advice_reasons` is never empty: its entries, each a `code` 
 acceptance, then what informs. A client shows the server's `title`, also for a code it
 does not know.
 
-| Code               | Title                         | When                                                      | Effect           |
-| ------------------ | ----------------------------- | --------------------------------------------------------- | ---------------- |
-| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                       | advises `accept` |
-| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                       | advises `reject` |
-| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                              | blocks `accept`  |
-| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                   | blocks `accept`  |
-| `usage_unread`     | Usage counters unread         | the usage counters could not be read                      | blocks `accept`  |
-| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                   | blocks `accept`  |
-| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                    | none             |
-| `untested`         | No graded run relied on it    | no graded pass or fail                                    | none             |
-| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0 | none             |
+| Code               | Title                         | When                                                           | Effect           |
+| ------------------ | ----------------------------- | -------------------------------------------------------------- | ---------------- |
+| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
+| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
+| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
+| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
+| `usage_unread`     | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
+| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
+| `checks_required`  | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
+| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
+| `untested`         | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
@@ -424,9 +425,20 @@ Each listed proposal whose key a [regression suite](../regression-suites.md) cov
 carries `checks`: the suite, its current revision, the state of the row's stored content
 (`satisfied`, `failed`, `missing` or `outdated`) and the deciding result set's cases by
 outcome, as [`knowledge.suites.results`](../regression-suites.md#read-the-results-of-a-proposal)
-answers them for that key and hash. `checks` is null for a key no suite covers, for a
+answers them for that key and hash. `checks.required` says whether the suite requires
+them. `checks` is null for a key no suite covers, for a
 token narrowed below the namespace, and when the checks could not be read, which the
 answer's `degraded` names as `checks_unread`.
+
+Where the covering suite is
+[required](../regression-suites.md#require-passing-results), an acceptance needs the
+checks `satisfied` for the exact text the proposal stores, at the suite's current
+revision. A key that lacks them answers `checks_required` and stays pending; the other
+keys of the call are decided. The check is the last of an acceptance's refusals, a
+rejection reads no checks, and an acceptance whose checks cannot be read fails with a
+5xx and decides nothing. It holds an acceptance and nothing else: a direct write to the
+key, a definition draft approved in the review queue and a promotion are not checked.
+Neither is a proposal under a key outside the suite's selection.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -629,6 +641,7 @@ a `code` with its `reason` sentence. A client shows a code it does not know by i
 | `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
 | `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
 | `value_refused`    | An earlier deletion refuses the row's text   | `the value is refused by an earlier deletion; delete the proposal`                  |
+| `checks_required`  | A required suite's checks are not satisfied  | `suite <suite> (revision <n>) is required: <what its results say>`                  |
 
 A decision never writes text an earlier deletion refuses: neither an acceptance nor a
 rejection. The key of such a proposal answers `value_refused` and stays pending, the
@@ -656,8 +669,9 @@ text, a rejection sent with the hash of another text, two pending proposals of o
 with one text and with two, a text that gains a zero-width space after the plan, an
 acceptance by the proposer and one by a service account (refused whole with 403
 `AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
-list and from its full read, and a proposal written with no token on a server that
-requires none. Three decisions are corrected with ordinary writes: the writer deletes an
+list and from its full read, a proposal written with no token on a server that
+requires none, and an acceptance of a key a required suite covers with no results for
+its text. Three decisions are corrected with ordinary writes: the writer deletes an
 accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
 rejected key again.
 

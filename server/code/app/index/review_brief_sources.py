@@ -176,7 +176,7 @@ async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[st
     try:
         tracker_status, tracker_row = await tracker_pr_facts(org, ns, int(facts["pr_number"]))
     except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers, unstored
-        logger.info("review_brief: qa facts for PR %s failed: %s", facts.get("pr_number"), e)
+        logger.info("review_brief: tracker facts for PR %s failed: %s", facts.get("pr_number"), e)
         degradations.partial("code.review_brief", "reviewers_unread", e)
         tracker_status, tracker_row = FAILED, {}
     title_from = "tracker" if tracker_row.get("title") else "mirror"

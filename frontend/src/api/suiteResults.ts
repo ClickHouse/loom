@@ -29,6 +29,9 @@ export interface SuiteResults {
   /** The suite that covers the key, and its current revision. */
   suite: string;
   revision: number;
+  /** Whether an accept of the key needs the state `satisfied`; absent from a server a
+   *  release behind. */
+  required?: boolean;
   /** What the newest result set for this content at the current revision says. `missing`
    *  is also the state with no set, and `outdated` the state when the only sets are for
    *  other content or an earlier revision. */

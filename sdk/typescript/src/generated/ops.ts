@@ -5747,6 +5747,7 @@ export interface KnowledgeSuitesGetOutput {
   written_by?: string;
   written_at?: string | null;
   drafts?: SuiteDraft[];
+  required?: boolean;
 }
 
 export interface KnowledgeSuitesListInput {
@@ -5763,6 +5764,7 @@ export interface SuiteHead {
   written_by: string;
   written_at: string; // date-time
   pending_drafts?: number;
+  required?: boolean;
 }
 
 export interface KnowledgeSuitesListOutput {
@@ -5777,12 +5779,14 @@ export interface KnowledgeSuitesPublishInput {
   memory_keys: string[];
   memory_key_prefixes: string[];
   cases: SuiteCase[];
+  required?: boolean | null;
 }
 
 export interface KnowledgeSuitesPublishOutput {
   written: boolean;
   conflict?: boolean;
   revision: number;
+  required?: boolean;
 }
 
 export interface KnowledgeSuitesResultsInput {
@@ -5804,6 +5808,7 @@ export interface KnowledgeSuitesResultsOutput {
   covered: boolean;
   suite?: string;
   revision?: number;
+  required?: boolean;
   state?: "satisfied" | "failed" | "missing" | "outdated" | "";
   passed?: number;
   failed?: number;
@@ -8100,6 +8105,7 @@ export interface ProposalChecks {
   passed: number;
   failed: number;
   unavailable: number;
+  required?: boolean;
 }
 
 export interface ProposalPolicy {

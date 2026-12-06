@@ -43,6 +43,9 @@ export interface SuiteHead {
   written_at: string;
   /** How many drafts of the suite are pending; absent from a server that holds no drafts. */
   pending_drafts?: number;
+  /** Whether an accept of a covered key needs satisfied checks; absent from a server a
+   *  release behind. */
+  required?: boolean;
 }
 
 export interface SuiteList {
@@ -76,6 +79,9 @@ export interface SuiteDetail {
   written_at: string | null;
   /** The suite's pending drafts, oldest first; absent from a server that holds no drafts. */
   drafts?: SuiteDraft[];
+  /** Whether an accept of a covered key needs satisfied checks; absent from a server a
+   *  release behind. */
+  required?: boolean;
 }
 
 /** POST /v1/knowledge.suites.get: a suite's current revision, with its cases. */
@@ -90,6 +96,9 @@ export interface SuitePublished {
   conflict: boolean;
   /** The suite's current revision after the call. */
   revision: number;
+  /** The suite's requirement after the call; absent from a server a release behind, which
+   *  took none. */
+  required?: boolean;
 }
 
 /** What one revision holds: the whole of what a publish sends for a suite. */
@@ -97,6 +106,8 @@ export interface SuiteDocument {
   memory_keys: string[];
   memory_key_prefixes: string[];
   cases: SuiteCase[];
+  /** The requirement, on a publish that changes it: without it the suite keeps its own. */
+  required?: boolean;
 }
 
 /** POST /v1/knowledge.suites.publish: `document` as the suite's next revision. `revision`
@@ -116,6 +127,7 @@ export async function publishSuite(
     memory_keys: document.memory_keys,
     memory_key_prefixes: document.memory_key_prefixes,
     cases: document.cases,
+    ...(document.required === undefined ? {} : { required: document.required }),
   });
 }
 
