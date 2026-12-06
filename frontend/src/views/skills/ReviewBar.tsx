@@ -123,8 +123,6 @@ export function ReviewBar({
     [org, namespace, name, compares],
   );
 
-  if (!hasDecision(detail)) return null;
-
   const stale =
     draft && !waiting ? `Revision ${latest} was saved after this one, so this draft no longer waits for review.` : null;
   const contributed = contributorReason(whoami, detail);

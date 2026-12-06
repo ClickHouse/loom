@@ -586,7 +586,7 @@ function SkillPage({ address }: { address: string }) {
   // review of the revision, and without it the page of what was published.
   const reviewable = team && (detail?.history ?? []).length > 0;
   // Whether the Decision section is drawn: a refusal is shown in it, where the focus goes.
-  const decides = detail !== null && reviewable && hasDecision(detail);
+  const hasSection = detail !== null && reviewable && hasDecision(detail);
   const held = detail ? heldRevisions(detail) : [];
   const latest = held.at(-1) ?? 0;
   // The two revisions Changes compares, when the read answered a second one: for a writer
@@ -686,7 +686,7 @@ function SkillPage({ address }: { address: string }) {
       {/* The server's words for a decision it refused, while no Decision section is drawn to
           show them in: the read after it is in flight, or left no decision. The view is at
           its top then, and the page's heading takes the focus without scrolling. */}
-      {refused !== null && !decides && (
+      {refused !== null && !hasSection && (
         <div className="mb-4">
           <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />
         </div>
@@ -821,7 +821,7 @@ function SkillPage({ address }: { address: string }) {
               </Tabs.Content>
             )}
           </Tabs>
-          {decides && (
+          {hasSection && (
             <ReviewBar
               namespace={namespace}
               detail={detail}
