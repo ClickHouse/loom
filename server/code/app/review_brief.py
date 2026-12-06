@@ -677,6 +677,8 @@ async def _mirror_facts(
     try:
         if merge_sha:  # a named commit is the exact key; a PR number is looked up by subject
             facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+            if facts:
+                facts["named_commit"] = True  # disclosed: not placed on the first-parent chain
         else:
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number

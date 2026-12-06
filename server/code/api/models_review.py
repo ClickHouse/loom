@@ -150,9 +150,9 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
-    # A mirror-built brief's disclosure — source, ledger, merge_commit, files, title (qa
-    # | mirror), qa status, reviewers, author, has_test, is_backport_pr; {} for a
-    # ledger- or ingest-built brief
+    # A mirror-built brief's disclosure — source, ledger, merge_commit (mirror_first_parent
+    # | named_commit), files, title (qa | mirror), qa status, reviewers, author, has_test,
+    # is_backport_pr; {} for a ledger- or ingest-built brief
     provenance: dict[str, Any] = Field(default_factory=dict)
     # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
     # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's

@@ -688,13 +688,17 @@ async def test_a_ledger_backed_brief_is_rebuilt_from_its_ledger_row(
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
 
+    asked: list[dict[str, Any]] = []
+
     async def _ledger(org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        asked.append(kw)
         return {**DEMO_FACTS, "merge_sha": DEMO_SHA.encode("ascii")}
 
     monkeypatch.setattr(repo, "pr_merge_facts", _ledger)
     out, notes = await _read()
     assert out.source == "built" and out.ledger == "present" and out.stored is True
     assert notes == [] and demo["mirror"] == []
+    assert asked[0] == {"pr_number": 42, "merge_sha": DEMO_SHA}  # the row's own key
     assert json.loads(repo.inserted[0][1][0]["payload"])["v"] == rb.PAYLOAD_VERSION
 
 
@@ -960,6 +964,7 @@ async def test_a_read_by_merge_commit_alone_rebuilds_the_row_at_its_merge_commit
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_SHA)
     assert repo.reads[-1] == (0, DEMO_SHA)
     assert demo["mirror"] == [("/nonexistent/greeter.git", DEMO_SHA)]
+    assert out.provenance["merge_commit"] == "named_commit"  # not placed by first parent
 
 
 @pytest.mark.asyncio
