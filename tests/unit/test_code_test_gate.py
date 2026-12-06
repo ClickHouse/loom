@@ -233,8 +233,8 @@ def _gate_row(path: str, why: str, must_run: bool) -> dict[str, Any]:
 
 def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     """A case's script and its expected output are one test, as are the files of one run
-    command, under the stronger row; the list stops at `limit` and counts the test files it
-    leaves out, the gate's cut leads and the rows it did not return among them."""
+    command, under the stronger row; the list stops at `RUN_FIRST` and counts the test
+    files it leaves out, the gate's cut leads and the rows it did not return among them."""
     rows = [
         _gate_row("tests/cases/a.expected", "changed_test", True),
         {**_gate_row("tests/cases/a.sh", "changed_test", True), "run": "sh tests/cases/a.sh"},
@@ -243,12 +243,16 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
         _gate_row("pkg/store/load_test.go", "test_map", False),
         _gate_row("tests/unit/test_b.py", "stem_partner", False),
         _gate_row("tests/unit/test_c.py", "test_map", False),
+        _gate_row("tests/unit/test_d.py", "test_map", False),
+        _gate_row("tests/unit/test_e.py", "test_map", False),
     ]
-    out = tg.run_first(rows, tests_total=7, must_run_total=4, tests_unnamed=3, limit=3)
+    out = tg.run_first(rows, tests_total=9, must_run_total=4, tests_unnamed=3)
     assert [(t["test_path"], t["why"], t["must_run"]) for t in out["tests"]] == [
         ("tests/cases/a.expected", "changed_test", True),
         ("src/x/tests/check_x.cpp", "static_call", True),
         ("pkg/store/store_test.go", "coverage", True),
+        ("tests/unit/test_b.py", "stem_partner", False),
+        ("tests/unit/test_c.py", "test_map", False),
     ]
     # the expected output's test is run by its script's command
     assert out["tests"][0]["test_paths"] == ["tests/cases/a.expected", "tests/cases/a.sh"]
@@ -260,14 +264,15 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     ]
     # a test of one file names no `test_paths`
     assert "test_paths" not in out["tests"][1] and out["tests"][1]["run_unknown"]
-    # 5 of the 7 rows are listed; the 3 cut leads are left out too
+    # 7 of the 9 rows are listed; the 3 cut leads are left out too
     assert out["left_out"] == 5 and out["must_run_left_out"] == 0
-    # with the list shorter than the must-run tests, the rest are counted
-    one = tg.run_first(rows, tests_total=7, must_run_total=4, tests_unnamed=0, limit=1)
-    assert one["left_out"] == 5 and one["must_run_left_out"] == 2
+    # with more must-run tests than the list holds, the rest are counted
+    must = [_gate_row(f"pkg/m{i}/m_test.go", "coverage", True) for i in range(7)]
+    many = tg.run_first(must, tests_total=7, must_run_total=7, tests_unnamed=0)
+    assert many["left_out"] == 2 and many["must_run_left_out"] == 2
     # a gate cut by its own limit: the rows it did not return are left out too
-    cut = tg.run_first(rows[:2], tests_total=7, must_run_total=4, tests_unnamed=3, limit=3)
-    assert len(cut["tests"]) == 1 and cut["left_out"] == 8 and cut["must_run_left_out"] == 2
+    cut = tg.run_first(rows[:2], tests_total=9, must_run_total=4, tests_unnamed=3)
+    assert len(cut["tests"]) == 1 and cut["left_out"] == 10 and cut["must_run_left_out"] == 2
 
 
 def test_run_first_joins_a_command_less_file_to_the_test_of_its_name() -> None:

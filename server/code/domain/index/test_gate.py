@@ -294,9 +294,8 @@ def run_first(
     tests_total: int,
     must_run_total: int,
     tests_unnamed: int,
-    limit: int = RUN_FIRST,
 ) -> dict[str, Any]:
-    """The first `limit` tests of a gate's `tests` rows (`_test_groups`), in the gate's
+    """The first `RUN_FIRST` tests of a gate's `tests` rows (`_test_groups`), in the gate's
     order: every `must_run` row first, the strongest evidence first. A test carries its
     first row's path, `why`, `evidence` and `must_run`, and its run command; a test of
     several files names the first `_PATHS_SHOWN` and counts them all. `left_out` counts the
@@ -304,7 +303,7 @@ def run_first(
     `must_run`; `tests_total`, `must_run_total` and `tests_unnamed` are the gate's counts of
     the rows `tests` was cut from. A row past `tests` and a lead the gate cut are counted
     whatever their run command, and the cut leads are a lower bound."""
-    listed = _test_groups(tests)[:limit]
+    listed = _test_groups(tests)[:RUN_FIRST]
     shown = [r for rows in listed for r in rows]
     return {
         "tests": [

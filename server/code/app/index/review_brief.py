@@ -130,7 +130,7 @@ MAX_HISTORY_SYMBOLS = 6
 MAX_SETTINGS = 8
 MAX_COVERAGE_SETTINGS = 4
 MAX_BLAME_RANGES = 5
-MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's cap
+MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's and CodeTestGateInput.diff's cap
 # The changed files the brief's impact read seeds from.
 # not a setting: CodeImpactInput.files' max_length
 IMPACT_SEED_FILES = 50
