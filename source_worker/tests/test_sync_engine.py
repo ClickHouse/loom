@@ -413,6 +413,7 @@ async def _turn(
 @pytest.fixture(autouse=True)
 def _no_unavailable_line_yet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sync, "_unavailable_logged_at", None)
+    monkeypatch.setattr(sync, "_claim_failed_logged_at", {})
 
 
 def _four() -> _Upstream:
@@ -976,16 +977,50 @@ async def test_a_rate_limit_answer_is_waited_out_once_then_the_turn_ends(code: s
     upstream, server = _four(), _Server()
     server.scripted["put"] = [_refused(code, retry_after_s=2)] * 2
     report = await _turn(server, upstream)
-    # The second answer ends the turn without an error: the next one goes on.
+    # The second answer ends the turn without an error: the next one goes on, after
+    # the wait the answer asked.
     assert server.waits == [2] and server.copies == {}
     assert (report.outcome, report.error, report.listing) == ("done", "", "partial")
     assert server.commits[-1]["done"] and server.commits[-1]["checkpoint"] == ""
+    assert report.retry_after_s == 2
 
-    # A hint too long to wait out ends the turn at once.
-    upstream, server = _four(), _Server()
-    server.scripted["stored"] = [_refused("RATE_LIMITED", retry_after_s=3_600)]
-    report = await _turn(server, upstream)
-    assert server.waits == [] and (report.outcome, report.listing) == ("done", "partial")
+    # A hint too long to wait out ends the turn at once, and an answer that names no
+    # wait asks for the engine's own.
+    for hint, asked in (({"retry_after_s": 3_600}, 3_600), ({}, sync.POLL_INTERVAL_S)):
+        upstream, server = _four(), _Server()
+        server.scripted["stored"] = [_refused(code, **hint)]
+        report = await _turn(server, upstream)
+        assert server.waits == [] and (report.outcome, report.listing) == ("done", "partial")
+        assert report.retry_after_s == asked
+
+    # A turn the server did not pace asks for no wait.
+    assert (await _turn(_Server(), _four())).retry_after_s == 0
+
+
+async def test_a_claim_that_fails_is_logged_once_a_day_by_its_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    upstream, server, clock = _four(), _Server(), _Clock()
+
+    def lines() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+
+    # A worker whose every claim fails is not an idle one: its log says so.
+    server.unreachable = True
+    for at, logged in ((0.0, 1), (60.0, 1), (86_399.0, 1), (86_400.0, 2)):
+        clock.t = at
+        report = await _turn(server, upstream, clock=clock)
+        assert report == TurnReport("none", retry_after_s=sync.POLL_INTERVAL_S)
+        assert lines() == ["source claim failed: code=UNAVAILABLE"] * logged
+
+    # Another code is another line, and the server's own words are in neither.
+    server.unreachable = False
+    for _ in range(2):
+        server.scripted["claim"] = [_refused("AUTH_INVALID", message="token expired at noon")]
+        await _turn(server, upstream, clock=clock)
+    assert lines()[2:] == ["source claim failed: code=AUTH_INVALID"]
+    assert server.sent("stored") == [] and upstream.started == []
 
 
 async def test_the_engine_is_quiet_against_a_server_without_the_ops(

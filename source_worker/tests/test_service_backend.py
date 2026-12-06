@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -136,7 +137,8 @@ def _secret(path: Path, text: str) -> None:
 
 async def test_a_credential_file_is_sent_only_to_its_profiles_origin(tmp_path: Path) -> None:
     """Fails when the credential is not read again for each request, when a redirect
-    or a path that names another host takes a request off the profile's origin, or when
+    or a path that names another host takes a request off the profile's origin, when a
+    path the HTTP client refuses fails as anything but the reader's `protocol`, or when
     a profile without a credential file sends one."""
     requests: list[httpx.Request] = []
 
@@ -162,7 +164,17 @@ async def test_a_credential_file_is_sent_only_to_its_profiles_origin(tmp_path: P
     _secret(credential, "second-credential")
     await held.get("/page", deadline=deadline)
     await bare.get("/page", deadline=deadline)
-    for path in ("//elsewhere.example/page", "https://elsewhere.example/page", "page", "/\\x"):
+    refused = (
+        "//elsewhere.example/page",
+        "https://elsewhere.example/page",
+        "page",
+        "/\\x",
+        # What the HTTP client refuses to parse: a control character, and a path over
+        # its bound on a URL.
+        "/pages/a\nb",
+        "/" + "p" * 70_000,
+    )
+    for path in refused:
         with pytest.raises(ReaderError, match="^protocol$"):
             await held.get(path, deadline=deadline)
     credential.unlink()
@@ -178,3 +190,30 @@ async def test_a_credential_file_is_sent_only_to_its_profiles_origin(tmp_path: P
     ]
     await held.aclose()
     await bare.aclose()
+
+
+async def test_an_upstream_that_answers_slowly_ends_at_the_deadline() -> None:
+    """Fails when a GET goes on past its deadline while the upstream still sends its
+    body, or ends as anything but the reader's `timeout`."""
+
+    async def drip() -> AsyncIterator[bytes]:
+        while True:
+            yield b"a"
+            await asyncio.sleep(0.005)
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=drip())
+
+    slow = _profile(
+        {"reader": "pages", "origin": "https://docs.example"},
+        transport=httpx.MockTransport(upstream),
+    ).upstream
+    assert slow is not None
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    with pytest.raises(ReaderError, match="^timeout$"):
+        await asyncio.wait_for(slow.get("/page", deadline=started + 0.05), 2)
+
+    assert loop.time() - started < 1
+    await slow.aclose()

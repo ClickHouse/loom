@@ -345,11 +345,14 @@ bearer token. A path that names another host is refused before a request, and a
 redirect is answered to the reader as it came and followed by nobody, so the credential
 reaches no address but the profile's own origin.
 
-**Stopping.** The worker runs one turn at a time. `SIGTERM` ends it after the op in
-flight: no further op is sent, the turn's lease ends by its age and the next claim
-resumes from the committed checkpoint. A settings file with an unknown key, a
-`loom_origin` that is not an `https` origin, a file that is no profile, a profile its
-reader does not admit and an unreadable token file stop the process when it starts.
+**Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
+in flight is awaited to its answer and no further op is sent, a wait a rate limit asked
+for ends at once, and a turn that is reading its upstream goes on until its next op,
+within the turn's lease. The turn's lease ends by its age and the next claim resumes
+from the committed checkpoint. A settings file with an unknown key, a `loom_origin`
+that is not an `https` origin, a `profiles_dir` that cannot be listed, a file that is
+no profile, a profile its reader does not admit and an unreadable token file stop the
+process when it starts.
 
 ## Live read statuses
 

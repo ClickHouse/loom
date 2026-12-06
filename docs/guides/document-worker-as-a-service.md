@@ -98,9 +98,9 @@ The settings file, named by `LOOM_SOURCE_SYNC_CONFIG`:
 ```
 
 `loom_ca_file` names PEM roots for a Loom served under a private CA. An unknown key, a
-`loom_origin` that is not `https://host[:port]`, a file that is not a profile, a profile
-its reader does not admit and a token file that cannot be read stop the process when it
-starts, with a message that names no value
+`loom_origin` that is not `https://host[:port]`, a `profiles_dir` that cannot be listed,
+a file that is not a profile, a profile its reader does not admit and a token file that
+cannot be read stop the process when it starts, with a message that names no value
 ([settings](../../source_worker/README.md#running-the-sync-worker)).
 
 Run `loom-source-sync`, or the `source-sync` profile of `source_worker/compose.yaml`,
@@ -121,13 +121,24 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
 ## How the worker runs
 
 - After a turn that ended, the next claim follows at once. When nothing is due the
-  worker waits what the claim answered, `poll_seconds` at most.
+  worker waits what the claim answered, `poll_seconds` at most. A turn that a rate limit
+  of Loom ended is followed by the wait that answer asked, `poll_seconds` at most.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
-- `SIGTERM` stops the process after the request in flight. The turn's lease ends by its
-  age (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 at the default), and the next
-  claim resumes the source from the committed checkpoint. A restart of Loom during a
-  turn ends the same way: the worker stops the turn, waits and claims again.
+- A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
+  of a proxy in front of it is counted `too_large`, and the turn goes on.
+- `SIGTERM` stops the process. A request to Loom in flight is awaited to its answer and
+  none is sent after it; a wait a rate limit asked for ends at once. A turn that is
+  reading its upstream goes on until its next request to Loom, within the turn's lease,
+  and is cut with the process when that outlasts the grace period: a read holds no
+  write. The turn's lease ends by its age
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 600 at the default), and the next
+  claim resumes the source from the committed checkpoint.
+- A call to Loom that fails during a turn, as it does while Loom restarts, ends the
+  turn. When the turn's last commit still lands, as on another replica, the source shows
+  `failed` with the reason `internal` and is retried after its wait. When it does not
+  land, the turn's lease ends by its age. In both cases the next turn resumes from the
+  committed checkpoint.
 - A Loom that does not serve the turn ops is asked again every `poll_seconds`.
 - The log has one line a turn: the source's namespace and name, the outcome and the
   counts. No claim, title or text is logged, and the process has no health endpoint.
@@ -149,7 +160,7 @@ service:
 | `needs_reconnect` |                                                                           | The profile's credential file could not be read, or the upstream refused the credential.              | Replace the credential in the secret store, then run `sync_now`.                            |
 | `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it. | Correct the assignment, or mount the changed profile and assign the source with its digest. |
 | `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                    | Run a worker build that registers the reader, then run `sync_now`.                          |
-| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | The upstream or the reader failed.                                                                    | None: the turn is retried by itself, each wait twice the last up to six hours.              |
+| `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                              | None: the turn is retried by itself, each wait twice the last up to six hours.              |
 | `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                      | Assign the source again.                                                                    |
 
 A source that shows no status and no `sync.last_synced_at` was never claimed. The
@@ -157,6 +168,13 @@ worker is not running, its token does not hold the writer role on the namespace 
 not a service account's own, its subject is not the assignment's `worker_subject`, or
 no file in `profiles_dir` has the assignment's `profile_digest`: `loom-source-sync
 --check` prints the digests the worker holds.
+
+A worker whose claim fails syncs nothing and shows no status either. Its log has the
+line `source claim failed: code=<CODE>`, once a day for each code: `AUTH_INVALID` for a
+token Loom does not accept, such as one that expired, `UNAVAILABLE` when Loom cannot be
+reached or the token file cannot be read, and `UNREADABLE` for an answer that is not
+Loom's, such as a proxy's error page. Any other code is the error code Loom answered
+the claim with.
 
 ## Related
 

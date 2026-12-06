@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -60,7 +61,8 @@ class Upstream:
 
     async def get(self, path: str, *, deadline: float) -> httpx.Response:
         """The answer to a GET of `path`, which starts with one `/`. `deadline` is on
-        the running loop's clock. A failure raises `ReaderError`."""
+        the running loop's clock, and the call ends by it. A failure raises
+        `ReaderError`."""
         if not path.startswith("/") or path.startswith("//") or "\\" in path:
             raise ReaderError("protocol")
         headers = {}
@@ -72,12 +74,18 @@ class Upstream:
         left = deadline - asyncio.get_running_loop().time()
         if left <= 0:
             raise ReaderError("timeout")
-        request = self._client.build_request("GET", path, headers=headers, timeout=left)
+        try:
+            request = self._client.build_request("GET", path, headers=headers, timeout=left)
+        except httpx.InvalidURL:  # a control character, or a path over the client's bound
+            raise ReaderError("protocol") from None
         if str(request.url.copy_with(raw_path=b"/")).removesuffix("/") != self.origin:
             raise ReaderError("protocol")
         try:
-            return await self._client.send(request)
-        except httpx.TimeoutException:
+            # The request's timeout bounds each read; the deadline bounds the call, so an
+            # upstream that sends its answer a few bytes at a time does not hold the turn.
+            async with asyncio.timeout_at(deadline):
+                return await self._client.send(request)
+        except (TimeoutError, httpx.TimeoutException):
             raise ReaderError("timeout") from None
         except httpx.HTTPError:
             raise ReaderError("upstream_unavailable") from None
@@ -140,12 +148,15 @@ def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = No
 
 
 def load_profiles(directory: Path) -> dict[str, Profile]:
-    """The profiles of `directory`, one a `*.json` file, by file name. A file that is
-    no profile raises `ValueError` or `OSError`, and so do more profiles or reader
-    names than a claim carries."""
+    """The profiles of `directory`, one a `*.json` file, by file name. A directory that
+    cannot be listed raises `OSError`, a file that is no profile `ValueError` or
+    `OSError`, and so do more profiles or reader names than a claim carries."""
+    # `os.listdir` raises for a path that is absent, no directory or not readable; a
+    # glob answers nothing for one, which would start a worker that claims nothing.
     profiles = {
-        path.name: parse_profile(read_file(path, _PROFILE_BYTES))
-        for path in sorted(directory.glob("*.json"))
+        name: parse_profile(read_file(directory / name, _PROFILE_BYTES))
+        for name in sorted(os.listdir(directory))
+        if name.endswith(".json")
     }
     digests = {profile.digest for profile in profiles.values()}
     readers = {profile.reader for profile in profiles.values()}

@@ -21,6 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 from pydantic import Field
 
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
@@ -29,8 +30,6 @@ from .loom_client import HttpLoom, LoomOps
 from .service_backend import Profile, ServiceBackend, load_profiles
 from .sync import SyncLimits, run_turn
 from .sync_binding import SyncBackend
-
-log = logging.getLogger(__name__)
 
 # The variable that names the settings file.
 CONFIG_VARIABLE = "LOOM_SOURCE_SYNC_CONFIG"
@@ -62,8 +61,9 @@ class _Stopped(Exception):
 
 
 class _UntilStopped:
-    """`LoomOps` that sends nothing once `stop` is set. An op that was sent is awaited
-    to its answer, so a stop never cuts a write in two."""
+    """`LoomOps` that sends nothing once `stop` is set. A request that was sent is
+    awaited to its answer, so a stop never cuts a write in two; the client's wait for a
+    rate limit ends with the stop (`_sit_out`)."""
 
     def __init__(self, loom: LoomOps, stop: asyncio.Event) -> None:
         self._loom, self._stop = loom, stop
@@ -131,9 +131,10 @@ async def serve(
     wait: Callable[[asyncio.Event, float], Awaitable[None]] | None = None,
 ) -> None:
     """Run turns until `stop` is set, one at a time. After a turn that ended, the next
-    claim follows at once; when nothing is due the loop waits what the claim answered,
-    `poll_seconds` at most; after anything else it waits `poll_seconds`. `jitter`
-    answers a number from 0 to 1, and `wait` waits for `stop` for some seconds."""
+    claim follows at once; when nothing is due, or the server paced the turn, the loop
+    waits what the answer asked, `poll_seconds` at most; after anything else it waits
+    `poll_seconds`. `jitter` answers a number from 0 to 1, and `wait` waits for `stop`
+    for some seconds."""
     wait = wait or _wait
     guarded = _UntilStopped(loom, stop)
     while not stop.is_set():
@@ -151,9 +152,9 @@ async def serve(
                 )
             except _Stopped:
                 return
-            if report.outcome == "done":
+            if report.outcome == "done" and not report.retry_after_s:
                 continue
-            if report.outcome == "none" and report.retry_after_s > 0:
+            if report.outcome in ("none", "done") and report.retry_after_s > 0:
                 pause = min(pause, float(report.retry_after_s))
         await wait(stop, pause * (1 + JITTER * jitter()))
 
@@ -165,17 +166,26 @@ async def _wait(stop: asyncio.Event, seconds: float) -> None:
         pass
 
 
-def stop_on_signals(loop: asyncio.AbstractEventLoop) -> asyncio.Event:
-    """An event that SIGTERM and SIGINT set."""
-    stop = asyncio.Event()
+async def _sit_out(stop: asyncio.Event, seconds: float) -> None:
+    """Wait the seconds an op's answer asked for. A stop ends the wait and the op, which
+    is not sent again."""
+    await _wait(stop, seconds)
+    if stop.is_set():
+        raise _Stopped
+
+
+def stop_on_signals(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """Set `stop` when the process gets SIGTERM or SIGINT."""
     for number in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(number, stop.set)
-    return stop
 
 
-def _loom(settings: _Settings) -> HttpLoom:
-    """The client of the settings' Loom. A token file that cannot be read now, and a CA
-    file that is no PEM bundle, stop the process."""
+def _loom(
+    settings: _Settings, stop: asyncio.Event, transport: httpx.AsyncBaseTransport | None = None
+) -> HttpLoom:
+    """The client of the settings' Loom, whose wait for a rate limit ends when `stop`
+    is set. A token file that cannot be read now, and a CA file that is no PEM bundle,
+    stop the process."""
     token = partial(read_token, Path(settings.loom_token_file))
     try:
         token()
@@ -187,10 +197,20 @@ def _loom(settings: _Settings) -> HttpLoom:
             tls = tls_roots(Path(settings.loom_ca_file))
         except (OSError, ValueError):
             raise StartupError("invalid Loom CA file") from None
-    return HttpLoom(origin=settings.loom_origin, org=settings.org, token=token, tls=tls)
+    return HttpLoom(
+        origin=settings.loom_origin,
+        org=settings.org,
+        token=token,
+        tls=tls,
+        transport=transport,
+        sleep=partial(_sit_out, stop),
+    )
 
 
-async def _run(settings: _Settings, loom: HttpLoom, backend: ServiceBackend) -> None:
+async def _run(
+    settings: _Settings, loom: HttpLoom, backend: ServiceBackend, stop: asyncio.Event
+) -> None:
+    stop_on_signals(asyncio.get_running_loop(), stop)
     try:
         await serve(
             loom,
@@ -199,7 +219,7 @@ async def _run(settings: _Settings, loom: HttpLoom, backend: ServiceBackend) -> 
             digests=backend.digests,
             limits=SyncLimits(documents_per_turn=settings.documents_per_turn),
             poll_seconds=settings.poll_seconds,
-            stop=stop_on_signals(asyncio.get_running_loop()),
+            stop=stop,
         )
     finally:
         await loom.aclose()
@@ -227,7 +247,8 @@ def main() -> None:
             for name, profile in profiles.items():
                 print(f"{profile.digest}  {name}")
             return
-        asyncio.run(_run(settings, _loom(settings), backend))
+        stop = asyncio.Event()
+        asyncio.run(_run(settings, _loom(settings, stop), backend, stop))
     except StartupError as error:
         raise SystemExit(f"loom-source-sync: {error}") from None
     except Exception:  # noqa: BLE001 — a dependency's error can carry a path or a request

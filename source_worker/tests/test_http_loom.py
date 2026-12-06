@@ -3,10 +3,12 @@ becomes for the engine, and where the service account's token goes."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -18,6 +20,9 @@ from loom_source_worker.loom_client import (
     OpsUnavailable,
     RateLimited,
 )
+from loom_source_worker.service_backend import ServiceBackend, parse_profile
+from loom_source_worker.sync import SyncLimits, run_turn
+from turn_fakes import Loom, Pages, over_http, refusal
 
 ORIGIN = "https://loom.example"
 _CLAIM = "/v1/knowledge.source.worker.claim"
@@ -53,10 +58,6 @@ def _loom(server: _Server, token: Callable[[], str], waits: list[float] | None =
     return HttpLoom(
         origin=ORIGIN, org="acme", token=token, transport=httpx.MockTransport(server), sleep=sleep
     )
-
-
-def _refusal(status: int, code: str, **detail: Any) -> httpx.Response:
-    return httpx.Response(status, json={"detail": {"code": code, "message": "no", **detail}})
 
 
 async def test_the_token_is_read_per_call_and_sent_only_to_the_loom_origin(tmp_path: Path) -> None:
@@ -99,8 +100,8 @@ async def test_each_refusal_is_the_engines_error_for_it() -> None:
     that is not the op's reaches the engine as another error, or carries server text."""
     cases: list[tuple[httpx.Response, type[LoomError], str]] = [
         (httpx.Response(404, json={"detail": "Not Found"}), OpsUnavailable, "UNKNOWN_OP"),
-        (_refusal(409, "CLAIM_LOST"), ClaimLost, "CLAIM_LOST"),
-        (_refusal(409, "SOURCE_ADDRESS_TAKEN"), LoomError, "SOURCE_ADDRESS_TAKEN"),
+        (refusal(409, "CLAIM_LOST"), ClaimLost, "CLAIM_LOST"),
+        (refusal(409, "SOURCE_ADDRESS_TAKEN"), LoomError, "SOURCE_ADDRESS_TAKEN"),
         # The transport's own check of a body names no code.
         (
             httpx.Response(422, json={"detail": [{"msg": "too long"}]}),
@@ -120,7 +121,7 @@ async def test_each_refusal_is_the_engines_error_for_it() -> None:
 async def test_a_429_is_waited_out_by_its_hint_once() -> None:
     """Fails when a rate limit is not waited out by the answer's hint or its
     `Retry-After`, is waited out twice, or a wait over the bound is sat out."""
-    limited = _refusal(429, "RATE_LIMITED", retry_after_s=7)
+    limited = refusal(429, "RATE_LIMITED", retry_after_s=7)
     header = httpx.Response(429, headers={"Retry-After": "3"}, text="slow down")
     waits: list[float] = []
     server = _Server(
@@ -135,7 +136,7 @@ async def test_a_429_is_waited_out_by_its_hint_once() -> None:
     twice = _loom(_Server(limited, limited), lambda: "token", waits)
     with pytest.raises(RateLimited):
         await twice.claim(["pages"], ["d" * 64])
-    long = _loom(_Server(_refusal(429, "RATE_LIMITED", retry_after_s=600)), lambda: "token", waits)
+    long = _loom(_Server(refusal(429, "RATE_LIMITED", retry_after_s=600)), lambda: "token", waits)
     with pytest.raises(RateLimited):
         await long.claim(["pages"], ["d" * 64])
     assert waits == [7, 3, 7]
@@ -153,3 +154,45 @@ async def test_a_connection_that_fails_is_unavailable() -> None:
     with pytest.raises(LoomError) as failed:
         await loom.commit({"namespace": "team", "name": "wiki", "claim": "w1.1.x", "seq": 1})
     assert str(failed.value) == "UNAVAILABLE"
+
+
+@pytest.mark.parametrize(
+    "too_large",
+    [
+        refusal(413, "PAYLOAD_TOO_LARGE", limit_bytes=4_000),
+        # A limiter in front of the server answers in its own words.
+        httpx.Response(413, text="<html>Request Entity Too Large</html>"),
+    ],
+)
+async def test_a_document_over_the_servers_request_cap_is_counted_and_the_turn_goes_on(
+    too_large: httpx.Response,
+) -> None:
+    """Fails when a put refused for its size ends the turn with an error, is not
+    counted `too_large` for its one document, or stops the documents after it."""
+    long = "".join(hashlib.sha256(str(n).encode()).hexdigest() for n in range(100))
+    documents = {"a": "text a", "b": long, "c": "text c"}
+    profile = parse_profile(json.dumps({"reader": "pages", "documents": documents}).encode())
+    backend = ServiceBackend([profile], {"pages": Pages})
+    served = Loom(digest=profile.digest)
+
+    def cap(op: str, request: httpx.Request) -> httpx.Response | None:
+        return too_large if len(request.content) > 4_000 else None
+
+    loom = HttpLoom(
+        origin=ORIGIN, org="acme", token=lambda: "token", transport=over_http(served, cap)
+    )
+    report = await run_turn(
+        loom,
+        backend,
+        readers=backend.readers,
+        digests=backend.digests,
+        limits=SyncLimits(),
+        now=asyncio.get_running_loop().time,
+    )
+    await loom.aclose()
+
+    assert [put["document_id"] for put in served.sent("put")] == ["a", "c"]
+    assert (report.counts["listed"], report.counts["uploaded"]) == (3, 2)
+    assert (report.counts["too_large"], report.counts["failed"]) == (1, 0)
+    assert (report.outcome, report.error, report.listing) == ("done", "", "complete")
+    assert served.sent("commit")[-1]["counts"]["too_large"] == 1

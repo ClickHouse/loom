@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import json
+from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
+import httpx
 from loom_source_worker.service_backend import Profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import Listed, Page, SourceReader, SyncDocument
@@ -73,6 +75,33 @@ class Loom:
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("commit", arguments)
         return {"status": "ok", "next_due_s": 900, "source_id": "source-1", "retired": 0}
+
+
+def over_http(
+    loom: Loom, refuse: Callable[[str, httpx.Request], httpx.Response | None] | None = None
+) -> httpx.MockTransport:
+    """`loom` as `POST /v1/{op}` serves it. `refuse` is asked first, with the op's short
+    name and the request: a response it answers is sent in place of the op's."""
+
+    async def serve(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/knowledge.source.worker.")
+        refused = refuse(op, request) if refuse is not None else None
+        if refused is not None:
+            return refused
+        arguments = json.loads(request.content)
+        assert arguments.pop("org") == loom.org
+        if op == "claim":
+            answer = await loom.claim(arguments["readers"], arguments["profile_digests"])
+        else:
+            answer = await getattr(loom, op)(arguments)
+        return httpx.Response(200, json=answer)
+
+    return httpx.MockTransport(serve)
+
+
+def refusal(status: int, code: str, **detail: Any) -> httpx.Response:
+    """A refusal as the server answers one: its code and message under `detail`."""
+    return httpx.Response(status, json={"detail": {"code": code, "message": "no", **detail}})
 
 
 class Pages:

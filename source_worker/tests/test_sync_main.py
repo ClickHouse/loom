@@ -14,14 +14,15 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
-from loom_source_worker.loom_client import OpsUnavailable
+from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
-from turn_fakes import Loom, Pages
+from turn_fakes import Loom, Pages, over_http, refusal
 
 _PAGES = {"reader": "pages", "documents": {"a": "text a", "b": "text b"}}
 
@@ -30,6 +31,7 @@ _PAGES = {"reader": "pages", "documents": {"a": "text a", "b": "text b"}}
 def _process_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """What `main` sets for its process is put back: the umask and the log level."""
     monkeypatch.setattr(sync, "_unavailable_logged_at", None)
+    monkeypatch.setattr(sync, "_claim_failed_logged_at", {})
     package = logging.getLogger("loom_source_worker")
     level, umask = package.level, os.umask(0)
     os.umask(umask)
@@ -117,7 +119,8 @@ def test_a_profile_its_reader_does_not_admit_stops_the_process(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when the process starts, or `--check` prints a digest, with a profile
-    that fails its reader's validation or a file that is no profile."""
+    that fails its reader's validation, a file that is no profile, or a `profiles_dir`
+    that is absent or is no directory."""
     settings = _settings(tmp_path)
     monkeypatch.setitem(service_backend.READERS, "pages", Pages)
     for content in ('{"reader": "pages"}', '{"documents": {}}', "not json"):
@@ -125,6 +128,14 @@ def test_a_profile_its_reader_does_not_admit_stops_the_process(
         for arguments in ((), ("--check",)):
             with pytest.raises(SystemExit) as stopped:
                 _run_main(monkeypatch, tmp_path, settings, *arguments)
+            assert stopped.value.code == "loom-source-sync: invalid reader profile"
+
+    (tmp_path / "a-file").write_text("{}")
+    for directory in (tmp_path / "absent", tmp_path / "a-file"):
+        unlisted = {**settings, "profiles_dir": str(directory)}
+        for arguments in ((), ("--check",)):
+            with pytest.raises(SystemExit) as stopped:
+                _run_main(monkeypatch, tmp_path, unlisted, *arguments)
             assert stopped.value.code == "loom-source-sync: invalid reader profile"
 
 
@@ -162,7 +173,7 @@ class _Waits:
             stop.set()
 
 
-async def _serve(loom: Loom, backend: ServiceBackend, waits: _Waits, **options: Any) -> None:
+async def _serve(loom: LoomOps, backend: ServiceBackend, waits: _Waits, **options: Any) -> None:
     await serve(
         loom,
         backend,
@@ -209,6 +220,72 @@ async def test_the_loop_sleeps_what_the_claim_answered() -> None:
     assert capped.asked == [pytest.approx(66.0)]
 
 
+@pytest.mark.parametrize(
+    ("paced", "waited"),
+    [
+        # A wait too long to sit out, and the model gateway's pacing of a put.
+        ([refusal(429, "RATE_LIMITED", retry_after_s=3_600)], 60.0),
+        ([refusal(503, "MODEL_CALL_DEFERRED", retry_after_s=120)], 60.0),
+        # A wait that was sat out once and asked again.
+        ([refusal(429, "RATE_LIMITED", retry_after_s=20)] * 2, 20.0),
+        # A limiter that names no wait.
+        ([httpx.Response(429, text="slow down")], 60.0),
+    ],
+)
+async def test_a_turn_the_server_paced_is_followed_by_a_wait(
+    paced: list[httpx.Response], waited: float
+) -> None:
+    """Fails when a turn that a rate limit ended is followed by a claim at once, or by
+    a wait that is not what the answer asked, `poll_seconds` at most."""
+    backend = _backend()
+    served = Loom(digest=backend.digests[0], due=2)
+    answers = list(paced)
+
+    def pace(op: str, request: httpx.Request) -> httpx.Response | None:
+        return answers.pop(0) if op == "put" and answers else None
+
+    async def sat_out(seconds: float) -> None:
+        pass
+
+    loom = HttpLoom(
+        origin="https://loom.example",
+        org="acme",
+        token=lambda: "token",
+        transport=over_http(served, pace),
+        sleep=sat_out,
+    )
+    waits = _Waits(stop_after=1)
+
+    await _serve(loom, backend, waits)
+    await loom.aclose()
+
+    # The paced turn ends with its last commit, and no second claim precedes the wait.
+    assert [name for name, _ in served.ops] == ["claim", "stored", "commit"]
+    assert (served.sent("commit")[0]["done"], served.sent("commit")[0]["error"]) == (True, "")
+    assert waits.asked == [waited]
+
+
+@pytest.mark.parametrize(
+    ("op", "failure"),
+    [
+        ("claim", LoomError("UNAVAILABLE")),
+        ("commit", LoomError("UNAVAILABLE")),
+        ("commit", ClaimLost("CLAIM_LOST")),
+    ],
+)
+async def test_a_turn_that_did_not_end_is_followed_by_a_wait(op: str, failure: LoomError) -> None:
+    """Fails when a claim that failed, a turn whose commits failed or a turn whose claim
+    was lost is followed by another claim before `poll_seconds` passed."""
+    backend = _backend()
+    loom = Loom(digest=backend.digests[0], due=2)
+    loom.fails[op] = failure
+    waits = _Waits(stop_after=1)
+
+    await _serve(loom, backend, waits)
+
+    assert waits.asked == [60.0] and len(loom.sent("claim")) == 1
+
+
 async def test_a_server_without_the_ops_is_retried_at_poll_seconds(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -242,7 +319,8 @@ async def test_sigterm_ends_after_the_current_op(caplog: pytest.LogCaptureFixtur
     loom = Loom(digest=backend.digests[0], due=5)
     loom.release = asyncio.Event()
     loop = asyncio.get_running_loop()
-    stop = stop_on_signals(loop)
+    stop = asyncio.Event()
+    stop_on_signals(loop, stop)
     try:
         serving = asyncio.create_task(
             serve(
@@ -269,6 +347,59 @@ async def test_sigterm_ends_after_the_current_op(caplog: pytest.LogCaptureFixtur
     assert [name for name, _ in loom.ops] == ["claim", "stored", "put"]
     # The turn did not end: the next claim resumes it from the server's checkpoint.
     assert not [record for record in caplog.records if "source turn" in record.message]
+
+
+def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
+    """The settings of a worker whose token file holds a token."""
+    settings = parse_settings(json.dumps(_settings(tmp_path)).encode())
+    token = Path(settings.loom_token_file)
+    token.write_text("token")
+    token.chmod(0o400)
+    return settings
+
+
+async def test_sigterm_ends_the_wait_a_rate_limit_asked(tmp_path: Path) -> None:
+    """Fails when SIGTERM leaves the worker waiting out a rate limit, or the op that
+    was refused is sent again after it."""
+    backend = _backend()
+    served = Loom(digest=backend.digests[0], due=5)
+    limited = asyncio.Event()
+    puts: list[httpx.Request] = []
+
+    def limit(op: str, request: httpx.Request) -> httpx.Response | None:
+        if op != "put":
+            return None
+        puts.append(request)
+        limited.set()
+        return refusal(429, "RATE_LIMITED", retry_after_s=30)
+
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    stop_on_signals(loop, stop)
+    # The client as the process builds it: its wait for a rate limit hears the stop.
+    loom = sync_main._loom(_settings_with_token(tmp_path), stop, transport=over_http(served, limit))
+    try:
+        serving = asyncio.create_task(
+            serve(
+                loom,
+                backend,
+                readers=backend.readers,
+                digests=backend.digests,
+                limits=SyncLimits(),
+                poll_seconds=60,
+                stop=stop,
+            )
+        )
+        await limited.wait()
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(serving, 2)
+    finally:
+        for number in (signal.SIGTERM, signal.SIGINT):
+            loop.remove_signal_handler(number)
+        await loom.aclose()
+
+    # The refused put was not sent a second time, and no commit followed the stop.
+    assert len(puts) == 1 and [name for name, _ in served.ops] == ["claim", "stored"]
 
 
 async def test_a_turn_logs_one_line_with_its_source_and_no_text(

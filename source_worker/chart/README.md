@@ -128,8 +128,11 @@ update follows kubelet projection latency. It reads the settings and the
 profiles when it starts: use versioned ConfigMap names and update the
 references to roll a change. The Pod's termination grace period is 150 seconds,
 above the worker's wait for one answer from Loom, so a stop ends after the
-request in flight. `loom-source-sync --check` in the same image prints the
-digest of each mounted profile.
+request to Loom in flight, and a wait for a rate limit ends at once. A turn that
+is reading its upstream goes on until its next request to Loom; one that
+outlasts the grace period is cut with the Pod, and a read holds no write.
+`loom-source-sync --check` in the same image prints the digest of each mounted
+profile.
 
 The [sync fixture](examples/sync-values.yaml) is for lint and render only:
 

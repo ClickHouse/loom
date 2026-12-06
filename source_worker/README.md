@@ -548,19 +548,28 @@ or credential. Two keys are the same for every reader:
   under the rules of the token file. It needs `origin`. The worker reads it
   before each request and sends it only to `origin`, following no redirect.
 
-A file that is not a profile, more than 64 profiles or 16 reader names, and a
-profile its reader does not admit stop the process when it starts. A profile
-whose reader this build has no class for is held: its source's turn ends
-`blocked` with the reason `tool_not_allowed`. The profiles are read when the
-process starts; restart it after changing one.
+A `profiles_dir` that cannot be listed, a file that is not a profile, more than
+64 profiles or 16 reader names, and a profile its reader does not admit stop the
+process when it starts. A profile whose reader this build has no class for is
+held: its source's turn ends `blocked` with the reason `tool_not_allowed`. The
+profiles are read when the process starts; restart it after changing one.
 
 **The loop.** After a turn that ended, the next claim follows at once. When
-nothing is due the worker waits what the claim answered, `poll_seconds` at most
-and up to a tenth longer, so workers started together spread out. A server that
-does not serve the turn ops is asked again every `poll_seconds` and logged about
-once a day. With no profile the worker sends no claim. `SIGTERM` stops the
-process after the request in flight: no further request is sent, the turn's
-lease ends by its age and the next claim resumes from the committed checkpoint.
+nothing is due, or a rate limit of Loom ended the turn, the worker waits what
+that answer asked, `poll_seconds` at most and up to a tenth longer, so workers
+started together spread out. A server that does not serve the turn ops is asked
+again every `poll_seconds` and logged about once a day. A claim that fails is
+sent again after `poll_seconds` at most and logged as
+`source claim failed: code=<CODE>`, once a day for each code. With no profile
+the worker sends no claim. A document whose upload is over the request cap of
+Loom, or of a proxy in front of it, is counted `too_large` and the turn goes on.
+
+**Stopping.** `SIGTERM` stops the process. A request to Loom in flight is
+awaited to its answer and none is sent after it; a wait a rate limit asked for
+ends at once. A turn that is reading its upstream goes on until its next
+request to Loom, within the turn's lease. The turn's lease ends by its age and
+the next claim resumes from the committed checkpoint.
+
 The worker logs one line a turn, with the source's namespace and name, the
 outcome and the counts, and never a claim, a title or a document's text. It
 exposes no health endpoint: a source's status is read in Loom.
