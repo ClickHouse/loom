@@ -102,9 +102,7 @@ def is_test_path(path: str) -> bool:
     tests/, test/ or spec/, or a test-named file. Fixture and data files under tests/
     count too — a changed fixture is still something to re-run against."""
     p = (path or "").strip().lstrip("./")
-    if not p:
-        return False
-    return bool(_TEST_DIR_RE.search(p) or _TEST_FILE_RE.search(p))
+    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(p))
 
 
 def is_test_named(path: str) -> bool:

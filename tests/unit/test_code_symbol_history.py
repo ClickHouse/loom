@@ -216,6 +216,10 @@ def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> Non
     rest = _evidence([r for r in rows if r.pr_number in (60, 20)])
     assert [(e["pr_number"], e.get("fix_by")) for e in rest] == [(20, None), (60, "linked_issue")]
     assert rest[0]["caused_issues"] == [100, 101]
+    # the entries and the counts come from one rule
+    summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=True)
+    assert summary["named_fix_prs"] == 3 and summary["reverts"] == 1
+    assert summary["caused_issues"] == [100, 101, 102]
 
 
 def test_regression_test_files_follow_the_deployments_run_recipes() -> None:
