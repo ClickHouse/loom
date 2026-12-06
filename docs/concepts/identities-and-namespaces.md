@@ -482,10 +482,14 @@ when they are meant to differ. A writer settles a dispute with one of three call
   with `applies_to` added to its value and the claim's `content_sha256` as
   `if_match_sha256`, so a definition edited since the read is refused (409
   `PRECONDITION_FAILED`). `memory.set` writes a whole new version, so read the definition
-  and send the fields it should keep (its type, tags, entities, validity and source) back
-  with the value. This is an edit: a governed definition lapses (`changed`) until an admin
-  promotes the edited text with its hash. The name keeps one shared definition, and
-  promoting a second is refused (409 `DEFINITION_NAME_TAKEN`).
+  and send the fields it should keep back with the value: its type, tags, entities,
+  confidence, sensitivity label, validity, source trace, source resource and character
+  limit, and its `source_class` when that is `derived`, `external` or `imported`. Leave
+  out any other `source_class`, which the server decides, and a `source_trace` that starts
+  with `copy_rule:`: `memory.set` refuses both from a caller (422). This is an edit: a
+  governed definition lapses (`changed`) until an admin promotes the edited text with its
+  hash. The name keeps one shared definition, and promoting a second is refused (409
+  `DEFINITION_NAME_TAKEN`).
 
 - **An edit** of one definition to say what the other says: `memory.set` on its key, or
   `memory.update_by_id`. An edited definition that was governed lapses (`changed`) until
