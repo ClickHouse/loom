@@ -98,7 +98,7 @@ def holds(exception: PairException, claims: Mapping[str, Claim]) -> bool:
     claims that serve the hash it recorded. An empty hash is the hash of no text, so a
     pair recorded without hashes allows nothing."""
     a, b = claims.get(exception.memory_key_a), claims.get(exception.memory_key_b)
-    if a is None or b is None or not exception.content_sha256_a or not exception.content_sha256_b:
+    if a is None or b is None:
         return False
     return (a.content_sha256, b.content_sha256) == (
         exception.content_sha256_a,

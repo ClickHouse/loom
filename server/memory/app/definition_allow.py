@@ -113,7 +113,12 @@ async def _claim(
     makes (None when it makes none). Read from the memory authority with sequential
     consistency: the hash check must not pass on a version an edit already replaced."""
     row = await memory_repo.get_by_id(
-        memory_id, org=input.org, namespace=input.namespace, strong=True, scope=WHOLE_NAMESPACE
+        memory_id,
+        org=input.org,
+        namespace=input.namespace,
+        fresh=True,
+        strong=True,
+        scope=WHOLE_NAMESPACE,
     )
     if row is None:
         return False, None
