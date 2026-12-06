@@ -1095,7 +1095,7 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
                 "session_id": "-",
                 "memory_key": key,
                 "memory_type": kind,
-                "v": uri,
+                "source_uri": uri,
             }
             for agent, key, uri, kind in (
                 ("a", "k-ch", "ch.md", "fact"),

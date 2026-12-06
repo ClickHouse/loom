@@ -862,9 +862,9 @@ async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[
     from server.knowledge.store import pg_documents
 
     held = {
-        str(r["v"])
+        str(r["source_uri"])
         for r in await ch.query_all(
-            "SELECT DISTINCT source_uri AS v FROM loom.documents WHERE org = {org:String} "
+            "SELECT DISTINCT source_uri FROM loom.documents WHERE org = {org:String} "
             "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
             params={"org": org, "ns": namespace, "uris": uris},
         )
