@@ -5,7 +5,6 @@ the chunk body and file row of a definition.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from difflib import get_close_matches
