@@ -632,7 +632,7 @@ describe("SyncNowDialog", () => {
   // Times as the server answers them: ISO, to the second, in UTC. One passed, one a day ahead.
   const PAST = "2026-01-01T00:02:00+00:00";
   const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
-  const NEXT_PASS = "Requested. The sync worker starts it at its next pass.";
+  const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
   it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
     ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
     ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],

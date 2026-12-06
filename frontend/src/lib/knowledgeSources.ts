@@ -175,7 +175,7 @@ export function syncRequestWords(
   if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
   if (assigned) return "Requested. Its worker starts it at its next check.";
   const at = parseChTime(out.starts_after);
-  if (!at) return "Requested. The sync worker starts it at its next pass.";
+  if (!at) return "Requested. It starts at the next scheduled pass.";
   return at.getTime() <= Date.now()
     ? "Sync starts within a minute"
     : `Sync starts at ${listTimeTitle(out.starts_after)}`;

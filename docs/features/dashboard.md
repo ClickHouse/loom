@@ -140,8 +140,8 @@ While sync is on, a source added to the place in view is reported with "The firs
 runs at the next scheduled pass." and, when everyone who can see the place reads its
 copies, a **Sync now** action. **Sync now**, there and in a source's row menu, records a
 request and says when the sync starts: within a minute; at a time, for a source synced a
-moment ago; at the sync worker's next pass, or for an assigned source at its worker's
-next check; or not until sync is on, where it is off on the deployment. See
+moment ago; at the next scheduled pass, or for an assigned source at its worker's next
+check; or not until sync is on, where it is off on the deployment. See
 [syncing a source](knowledge.md#syncing-a-source).
 
 A source's details show a **Permissions** row under Access for a connected source whose

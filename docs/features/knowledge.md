@@ -841,9 +841,9 @@ starts: after 2026-01-01T00:02:00+00:00
 
 The command exits 0 once the request is recorded. A refusal prints one line, as the
 other source commands print theirs, and exits 1. Sync now in the dashboard says the same
-after a request: that the sync starts within a minute, the time it starts at, that the
-sync worker starts it at its next pass (for an assigned source, its worker at its next
-check), or that sync is off on the deployment.
+after a request: that the sync starts within a minute, the time it starts at, that it
+starts at the next scheduled pass (for an assigned source, that its worker starts it at
+its next check), or that sync is off on the deployment.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
