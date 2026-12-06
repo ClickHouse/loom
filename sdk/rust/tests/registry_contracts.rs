@@ -4274,6 +4274,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:access_rule"
     );
     assert_eq!(
+        encoded["permission_evidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:permission_evidence"
+    );
+    assert_eq!(
         encoded["worker_subject"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:worker_subject"

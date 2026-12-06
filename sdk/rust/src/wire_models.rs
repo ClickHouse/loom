@@ -28246,6 +28246,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents: Vec<KnowledgeSourceDocument>,
     #[serde(default = "default_knowledge_source_inspect_output_access_rule")]
     pub access_rule: Option<KnowledgeSourceAccessRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
+    pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_inspect_output_reader")]
@@ -71000,6 +71002,9 @@ fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDoc
 }
 fn default_knowledge_source_inspect_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_permission_evidence() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_worker_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")

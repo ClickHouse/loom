@@ -12980,6 +12980,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]

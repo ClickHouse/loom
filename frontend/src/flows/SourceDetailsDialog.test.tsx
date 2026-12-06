@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { KnowledgeSourceDetail } from "../lib/knowledgeSources";
+import type { AccessRule, KnowledgeSourceDetail } from "../lib/knowledgeSources";
 import * as api from "../api/knowledgeSources";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
@@ -353,5 +353,113 @@ describe("SourceDetailsDialog", () => {
     await screen.findByText("Runbook");
     expect(rowLines("Access")).toEqual(["This server states a rule this dashboard does not know."]);
     expect(rowLines("Copies")).toEqual(["Loom keeps a copy of each document."]);
+  });
+
+  const CHECKED: AccessRule = {
+    reader_policy: "source_permission_checked",
+    reason: "",
+    stores_copy: true,
+    later_matches: true,
+    limits: [],
+  };
+  /** A connected folder-store source as its verified owner reads it, synced once. */
+  const OWNED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    credential_mode: "connected",
+    access: "mirrored",
+    owned_by_caller: true,
+    items: [{ type: "folder", id: "abc" }],
+    sync: { ...DETAIL.sync, status: "ok", error: "", last_synced_at: "2000-01-01 00:00:00" },
+    access_rule: CHECKED,
+  };
+  const NOT_CURRENT =
+    "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. Sync now, on the source's row, starts one.";
+  const UNREAD = "Could not be read. Open the source again in a moment.";
+
+  it("words the Permissions row for each state", async () => {
+    for (const [change, lines] of [
+      [{ permission_evidence: "fresh" }, ["Current."]],
+      [{ permission_evidence: "stale" }, ["Not current", NOT_CURRENT]],
+      [{ permission_evidence: "unknown" }, [UNREAD]],
+      // An owner the server answers no state to, and a server that has no such field.
+      [{ permission_evidence: "" }, ["Not stated for now."]],
+      [{}, ["Not stated for now."]],
+      // A page store's connected source is its owner's alone, and has the state too.
+      [{ permission_evidence: "fresh", access_rule: { ...CHECKED, reader_policy: "owner_only" } }, ["Current."]],
+    ] as const) {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...OWNED, ...change });
+      collection();
+      await screen.findByText("Runbook");
+      expect(rowLines("Permissions")).toEqual(lines);
+      // The row sits under Access, and the field's wire name is never printed.
+      expect(screen.getByText("Access").nextElementSibling?.nextElementSibling?.textContent).toBe("Permissions");
+      expect(document.body.textContent).not.toContain("permission_evidence");
+      cleanup();
+    }
+  });
+
+  it("a source never synced reads as not listed yet", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...OWNED,
+      permission_evidence: "stale",
+      documents: [],
+      sync: { ...OWNED.sync, status: "", last_synced_at: "" },
+    });
+    collection();
+    await screen.findByText("No document yet.");
+    expect(rowLines("Permissions")).toEqual([
+      "Not listed yet. Nobody can read the copies until the first sync completes.",
+    ]);
+    expect(screen.queryByText("Not current")).toBeNull();
+  });
+
+  it("a reader who is not the owner is told the owner sees it", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...OWNED,
+      owned_by_caller: false,
+      created_by: "",
+      items: [],
+      config: {},
+      documents: [],
+      sync: { ...OWNED.sync, status: "", last_synced_at: "" },
+      access_rule: { ...CHECKED, later_matches: null },
+      permission_evidence: "",
+    });
+    collection();
+    await screen.findByText("The documents are not available to you.");
+    expect(rowLines("Permissions")).toEqual(["Shown to the source's owner."]);
+  });
+
+  it("an unknown code never reads as current", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...OWNED, permission_evidence: "a_later_code" });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Permissions")).toEqual([UNREAD]);
+    expect(screen.queryByText("Current.")).toBeNull();
+    expect(document.body.textContent).not.toContain("a_later_code");
+  });
+
+  it("shows no Permissions row for a shared-credential source", async () => {
+    for (const change of [
+      {},
+      // A shared credential whose copies the provider's permissions decide has no owner.
+      { access: "mirrored", access_rule: CHECKED },
+      { access: "mirrored", access_rule: CHECKED, credential_mode: "crawl", items: OWNED.items },
+      // Nobody reads a connected source's copies here, so no listing vouches for anything.
+      { ...OWNED, access_rule: { ...CHECKED, reader_policy: "unavailable", reason: "auth_off" } },
+      { ...OWNED, access_rule: undefined },
+    ]) {
+      // A state the server never answers for these; the row must not show it either way.
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+        ...DETAIL,
+        ...change,
+        permission_evidence: "fresh",
+      });
+      collection();
+      await screen.findByText("Runbook");
+      expect(screen.queryByText("Permissions")).toBeNull();
+      expect(screen.queryByText("Current.")).toBeNull();
+      cleanup();
+    }
   });
 });

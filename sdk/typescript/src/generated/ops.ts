@@ -4846,6 +4846,7 @@ export interface KnowledgeSourceInspectOutput {
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
   access_rule?: KnowledgeSourceAccessRule | null;
+  permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
