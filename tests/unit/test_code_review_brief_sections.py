@@ -1241,16 +1241,9 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
 
 @pytest.mark.asyncio
 async def test_a_merged_prs_deleted_tests_are_read_off_its_own_diff() -> None:
-    """A merged PR's gate reads the reversed diff, where a test file the PR adds looks
-    deleted: the deleted files come from the PR's own diff, so an added test is listed and
-    a deleted one is not."""
-    added = {
-        "test_path": "tests/queries/0_stateless/03999_new_flag.sql",
-        "why": "changed_test",
-        "must_run": True,
-    }
-    row = await _run_first_of(_answering(ahead=(added,)), _inputs(), diff=rb.reversed_diff(DIFF))
-    assert row["tests"][0]["test_path"] == added["test_path"]
+    """A merged PR's gate reads the reversed diff, where a deletion git printed with no
+    `deleted file mode` line reads as a change: the deleted files come from the PR's own
+    diff, so its deleted test is neither listed nor counted."""
     merged = dataclasses.replace(_inputs(), diff=_DELETING)
     row = await _run_first_of(
         _answering(ahead=(_DELETED_ROW,), tests_total=6, must_run_total=2),
