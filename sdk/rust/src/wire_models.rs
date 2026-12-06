@@ -42812,6 +42812,30 @@ pub struct ProposalAdviceReason {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ProposalChecksState {
+    #[serde(rename = "satisfied")]
+    Satisfied,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "outdated")]
+    Outdated,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProposalChecks {
+    pub suite: String,
+    pub revision: Integer,
+    pub state: ProposalChecksState,
+    pub passed: Integer,
+    pub failed: Integer,
+    pub unavailable: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposal {
@@ -42851,6 +42875,8 @@ pub struct MemoryProposal {
     pub advice: MemoryProposalAdvice,
     #[serde(default = "default_memory_proposal_advice_reasons")]
     pub advice_reasons: Vec<ProposalAdviceReason>,
+    #[serde(default = "default_memory_proposal_checks")]
+    pub checks: Option<ProposalChecks>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72922,6 +72948,9 @@ fn default_memory_proposal_advice() -> MemoryProposalAdvice {
 }
 fn default_memory_proposal_advice_reasons() -> Vec<ProposalAdviceReason> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_proposal_checks() -> Option<ProposalChecks> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")

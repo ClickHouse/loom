@@ -82,6 +82,8 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             # No graded run relied on it; the title comes from the server's table of reasons.
             "advice": "",
             "advice_reasons": [{"code": "untested", "title": REASON_TITLES["untested"]}],
+            # No regression suite covers the key.
+            "checks": None,
         }
 
         counted = await post(

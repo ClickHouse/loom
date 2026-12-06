@@ -1334,12 +1334,16 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind a suite's results: the heads with their case ids (every suite,
-    one suite) and the sets of one memory key under its suite."""
+    one suite) and the sets of one memory key under its suite. Then the reads behind a
+    proposal listing's checks: what each suite covers, and the counts of the listed
+    keys' sets."""
     from server.knowledge.store import suite_results, suites
 
     await suites.heads_with_ids(ORG, NS, ch=ch)
     await suites.heads_with_ids(ORG, NS, "billing", ch=ch)
     await suite_results.sets_for(ORG, NS, "billing/refunds", "billing", "a" * 64, 2, ch=ch)
+    await suites.selections(ORG, NS, ch=ch)
+    await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
 
 
 def cases() -> list[Case]:

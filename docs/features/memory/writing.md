@@ -408,6 +408,14 @@ one. The reasons come from the fields the answer serves its caller: a token narr
 the namespace reads no `contradicts_fact` for a conflict outside its read scope.
 `count_only` computes no advice.
 
+Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
+carries `checks`: the suite, its current revision, the state of the row's stored content
+(`satisfied`, `failed`, `missing` or `outdated`) and the deciding result set's cases by
+outcome, as [`knowledge.suites.results`](../regression-suites.md#read-the-results-of-a-proposal)
+answers them for that key and hash. `checks` is null for a key no suite covers, for a
+token narrowed below the namespace, and when the checks could not be read, which the
+answer's `degraded` names as `checks_unread`.
+
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
 Service accounts and anonymous callers cannot approve. Either decision supplies

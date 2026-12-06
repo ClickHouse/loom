@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
@@ -13,6 +14,8 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app import suite_checks
 from server.memory.api.models_proposals import (
     MemoryProposal,
     MemoryProposalDecideInput,
@@ -21,6 +24,7 @@ from server.memory.api.models_proposals import (
     MemoryProposalsInput,
     MemoryProposalsOutput,
     ProposalAdviceReason,
+    ProposalChecks,
 )
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
@@ -80,6 +84,9 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
     # Each proposal beside the version its row was located at.
     out: list[tuple[MemoryProposal, int]] = []
+    # Each row's stored hash by memory id: the checks of a high row are read with the
+    # hash its proposal does not serve.
+    stored: dict[str, str] = {}
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
@@ -88,11 +95,12 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             continue
         used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
+        stored[mid] = hash_text(r.get("content_sha256"))
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
             # A short secret's hash can be guessed, and this read leaves no audit row.
-            content_sha256="" if sensitivity == "high" else hash_text(r.get("content_sha256")),
+            content_sha256="" if sensitivity == "high" else stored[mid],
             agent=str(r.get("agent") or ""),
             actor=str(r.get("actor") or ""),
             memory_type=str(r.get("memory_type") or ""),
@@ -118,9 +126,13 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         [(p.memory_id, version) for p, version in kept if p.sensitivity != "high"],
         scope,
     )
+    # As the text: the checks are read for the rows this answer returns.
+    contents = [(p.memory_key, stored[p.memory_id]) for p, _ in kept]
+    checks = await _checks(ch, input.org, input.namespace, contents, scope)
     page: list[MemoryProposal] = []
     for p, version in kept:
         p.value_preview = previews.get((p.memory_id, version), "")
+        p.checks = checks.get((p.memory_key, stored[p.memory_id]))
         page.append(p)
     if scope.narrowed:
         # A contradicting row outside the scope is not named, not even by its id.
@@ -165,6 +177,25 @@ async def _usage_counts(
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)
         return None
+
+
+async def _checks(
+    ch: Any, org: str, namespace: str, contents: list[tuple[str, str]], scope: ReadFilters
+) -> dict[tuple[str, str], ProposalChecks]:
+    """The suite checks of each (memory key, stored hash) whose key a regression suite
+    covers. None under a scope below the namespace: a result set names no user and no
+    session, so a set for another user's content of the key would show in the caller's
+    state. None when unreadable: the listing never fails on a counter, and a state that
+    was not read is not served."""
+    if scope.narrowed:
+        return {}
+    try:
+        read = await suite_checks.for_keys(org, namespace, contents, ch=ch)
+    except Exception as e:  # noqa: BLE001 — the listing never fails on a counter
+        degradations.partial("memory.proposals", "checks_unread", e)
+        log.warning("memory.proposals: suite checks unreadable for %s: %s", namespace, e)
+        return {}
+    return {content: ProposalChecks(**asdict(c)) for content, c in read.items()}
 
 
 async def handle_memory_proposal_decide(
