@@ -132,7 +132,7 @@ def load_map(text: str) -> MapFile:
             if m is not None
         ]
         if not at and isinstance(position := getattr(e, "position", None), int):
-            at = [f"character {position + 1}"]  # a character YAML reads in no place
+            at = [f"character {position + 1}"]  # one YAML refuses anywhere: no line
         raise MapError(f"the map is not YAML: {', in what starts at '.join(at)}") from None
     return parse_map(raw)
 
@@ -140,13 +140,16 @@ def load_map(text: str) -> MapFile:
 def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     """Every org an import of `source_orgs` under `rules` names: each source org, each org
     an entry of the map may name, and the target orgs they land in. An org's name may hold
-    `/`, so a `<org>/<name>` key names each of its prefixes up to a `/` that is no longer
-    than an org's name: more orgs than the plan reads, which only lets an erasure in one of
-    them end the import. A map naming more than `MAP_ORGS_MAX` is refused."""
+    `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than
+    the plan reads, which only lets an erasure in one of them end the import. A key with a
+    `/` past `ORG_MAX_BYTES` characters, or a map naming more than `MAP_ORGS_MAX` orgs, is
+    refused: the set stays small, and no org a key may name goes unnamed."""
     named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
     for key in (*rules.namespaces, *rules.subjects):
         i = key.find("/")
-        while 0 <= i <= ORG_MAX_BYTES and len(named) <= MAP_ORGS_MAX:
+        while i >= 0 and len(named) <= MAP_ORGS_MAX:
+            if i > ORG_MAX_BYTES:
+                raise MapError(f"a map key names an org longer than {ORG_MAX_BYTES} bytes")
             named.add(key[:i])
             i = key.find("/", i + 1)
     if len(named) > MAP_ORGS_MAX:

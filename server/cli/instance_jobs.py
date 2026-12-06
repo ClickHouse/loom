@@ -217,20 +217,7 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
             f"the upload holds {len(held)} of parts 0 to {row['parts'] - 1}: upload it again"
         )
     bundle, sha256 = await _fetch(row, tmp)
-    # The plan reads the manifest's namespaces, the index its orgs: as every export
-    # writes them, a list of names and the namespaces of those orgs.
-    listed, by_org = bundle.manifest.get("orgs"), bundle.manifest.get("namespaces")
-    if not (
-        isinstance(listed, list)
-        and all(isinstance(o, str) and o for o in listed)
-        and isinstance(by_org, dict)
-        and set(by_org) == set(listed)
-        and all(isinstance(v, list) and all(isinstance(n, str) for n in v) for v in by_org.values())
-    ):
-        raise TransferRefused(
-            "the manifest's orgs and namespaces are not an export's: export it again"
-        )
-    orgs = sorted(set(listed))
+    orgs = sorted(set(bundle.manifest["orgs"]))  # the manifest's shape is checked on open
     await _hold_for_rollout()
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     await refuse_erased({**row, "orgs": orgs})
@@ -244,11 +231,12 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     }
 
 
-def _erased(orgs: list[str], erased: list[str]) -> dict[str, Any]:
+def _erased(erased: list[str]) -> dict[str, Any]:
     """The end of an import an erasure in its orgs reached: unapplied, keeping no map or
-    plan, as the bundle may carry what the erasure deletes."""
+    plan, as the bundle may carry what the erasure deletes. The erasures are named by id:
+    the orgs the import names include prefixes of its map's keys."""
     error = (
-        f"erasures in {', '.join(orgs)} were requested since the import was queued "
+        "erasures in orgs it names were requested since the import was queued "
         f"({', '.join(erased)}): import it again once they complete"
     )
     return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
@@ -267,7 +255,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     named = named_orgs(row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
-        return _erased(named, erased)
+        return _erased(erased)
     source = await store.get(row["bundle_id"])
     if source is None or status_of(source) != "ready":
         state = "gone" if source is None else status_of(source)
@@ -283,7 +271,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         # An erasure asked for while it planned, whose step found the import but cannot
         # stop a run under way: the transfer ends before it applies, keeping no map or plan.
         if erased := await store.erased_since(named, row["created_at"]):
-            return _erased(named, erased)
+            return _erased(erased)
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:

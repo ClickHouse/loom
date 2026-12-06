@@ -275,9 +275,9 @@ class _Org:
     target_org: str
     rules: MapFile
     target: TargetOrg
-    # Lower-cased email → each "<org>/<subject>" it signs in as on the target, in
-    # any org: single sign-on refuses an email whose accounts are in two orgs.
-    signs_in: Mapping[str, list[tuple[str, str]]]  # email → (org, holder)
+    # Lower-cased email → each (org, subject) it signs in as on the target, in any
+    # org: single sign-on refuses an email whose accounts are in two orgs.
+    signs_in: Mapping[str, list[tuple[str, str]]]
     rows: dict[str, Mapping[str, Any]]  # the source org's namespace rows by name
     selected: list[str]
     plan: Plan

@@ -413,7 +413,7 @@ async def test_an_upload_whose_manifest_holds_namespaces_of_another_org_fails(
     await _pass()
     row = ledger.rows[tid]
     assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
-    assert "orgs and namespaces are not an export's" in row["error"]
+    assert "is not shaped as an export writes it" in row["error"]
     twice = await _upload(_tar(tmp_path, ["a", "a"]), 4096)
     await _pass()
     assert (ledger.rows[twice]["status"], ledger.rows[twice]["orgs"]) == ("ready", ["a"])
@@ -674,14 +674,36 @@ async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_o
 
 
 def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
-    """A key's prefixes stop where no org's name reaches, and a map naming more orgs than
-    one import's index takes is refused: the set stays small whatever the keys."""
-    slashes = "a" + "/x" * 5000 + "/bob"  # longer than a YAML key: as `parse_map` takes it
+    """A key may name an org as long as an org's name, and a map naming more orgs than one
+    import's index takes is refused: the set stays small whatever the keys."""
+    slashes = "a" + "/x" * 1024  # longer than a YAML key: as `parse_map` takes it
     named = named_orgs(["a"], parse_map({"subjects": {slashes: "keep"}}))
-    assert max(len(o) for o in named) <= 2048 and len(named) == 1024
+    assert max(len(o) for o in named) == 2047 and len(named) == 1024
+    with pytest.raises(ValidationError, match="names an org longer than 2048 bytes"):
+        named_orgs(["a"], parse_map({"subjects": {slashes + "/x": "keep"}}))
     many = "\n".join(f"  o{i}/bob: keep" for i in range(MAP_ORGS_MAX))
     with pytest.raises(ValidationError, match=f"names more than {MAP_ORGS_MAX} orgs"):
         named_orgs(["a"], load_map(f"subjects:\n{many}"))
+
+
+async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() -> None:
+    """A map may name thousands of orgs: each read binds what one form field carries, and
+    the ids of every part are merged, the first ten kept."""
+
+    class _Ch:
+        def __init__(self) -> None:
+            self.parts: list[list[str]] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            self.parts.append(params["orgs"])
+            return [{"id": f"e{len(self.parts)}-{i}"} for i in range(6)]
+
+    ch = _Ch()
+    orgs = [f"org-{i:05d}-" + "x" * 40 for i in range(3000)]  # about 150 KB
+    ids = await store.erased_since(orgs, naive_utc_now(), ch=ch)  # type: ignore[arg-type]
+    assert len(ch.parts) > 1 and sorted(o for part in ch.parts for o in part) == orgs
+    every = sorted(f"e{n}-{i}" for n in range(1, len(ch.parts) + 1) for i in range(6))
+    assert ids == every[:10]
 
 
 async def test_an_import_waits_out_an_erasure_just_requested_in_an_org_it_names(
