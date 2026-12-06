@@ -1915,6 +1915,7 @@ export interface CodeSymbolHistoryOutput {
   review_comments?: Array<Record<string, unknown>>;
   open_issues_naming?: Array<Record<string, unknown>>;
   summary?: Record<string, unknown>;
+  regression_prs?: Array<Record<string, unknown>>;
   tracker_namespace?: string;
   tracker_unavailable?: boolean;
   trace_run_id?: string;
