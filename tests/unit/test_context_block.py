@@ -22,6 +22,8 @@ class Hit:
     valid_at: str = ""
     temporal_anchor: str = ""
     key_facts: list[str] = field(default_factory=list)
+    created_at: str = ""
+    session_id: str = ""
 
 
 def _fact(i: int, *, score: float, chars: int = 200, source: str = "fact") -> Hit:
@@ -208,6 +210,121 @@ def test_per_key_cap_frees_slots_for_the_next_key() -> None:
     ]
     out = assemble_context_block(obs + dup, top_k=6, per_key_cap=1)
     assert [h.source for h in out] == ["observation"] * 4 + ["fact"]
+
+
+def _key_rows(n: int) -> list[Hit]:
+    """`n` rows of one key, one from each of `n` sessions on `n` consecutive days: the
+    older the row, the better it ranks."""
+    return [
+        Hit(
+            "user_city",
+            f"city on day {d}",
+            rank_score=0.91 - d * 0.01,
+            valid_at=f"2025-03-{d:02d}",
+            session_id=f"s{d}",
+        )
+        for d in range(1, n + 1)
+    ]
+
+
+def test_per_key_cap_keeps_the_newest_row_of_a_key() -> None:
+    # A cap that chooses by rank alone serves days 1, 2 and 3 of a key ten sessions
+    # wrote: a reader told to prefer the later date is never shown the latest one.
+    other = Hit("user_team", "team", rank_score=0.50)
+    out = assemble_context_block([*_key_rows(10), other], top_k=10, per_key_cap=3)
+    assert [h.valid_at for h in out] == ["2025-03-01", "2025-03-02", "2025-03-10", ""]
+
+
+def test_the_newest_row_already_kept_changes_nothing() -> None:
+    rows = _key_rows(10)
+    rows[1].valid_at = "2025-04-01"  # the second-ranked row is the newest
+    out = assemble_context_block(rows, top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s3"]
+    # A key with no more rows than the cap is served whole.
+    out = assemble_context_block(_key_rows(3), top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s3"]
+
+
+def test_a_cap_of_one_keeps_the_top_ranked_row() -> None:
+    # A one-per-key caller reads the key's best match: swapping in the newest row
+    # would hand it the key's worst-ranked one.
+    out = assemble_context_block(_key_rows(10), top_k=10, per_key_cap=1)
+    assert [h.session_id for h in out] == ["s1"]
+
+
+def test_undated_rows_are_capped_by_rank() -> None:
+    rows = _key_rows(10)
+    for h in rows:
+        h.valid_at = ""
+    out = assemble_context_block(rows, top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s3"]
+
+
+def test_the_newest_row_is_read_from_valid_at_then_the_anchor_then_created_at() -> None:
+    # A row dated by the wrong field, or by the epoch a leg emits for a NULL date,
+    # would win or lose the key's slot on a date it does not carry.
+    rows = _key_rows(7)
+    rows[2].valid_at = ""  # undated: never the newest
+    rows[3].valid_at, rows[3].temporal_anchor = "1970-01-01 00:00:00", "2025-03-08"
+    rows[4].valid_at, rows[4].created_at = "", "2025-03-09 10:00:00"
+    rows[5].valid_at, rows[5].created_at = "2025-03-04", "2025-03-20 10:00:00"
+    # The same instant as the fifth row's, written with a `T`: the better-ranked one wins.
+    rows[6].valid_at, rows[6].temporal_anchor = "", "2025-03-09T10:00:00"
+    out = assemble_context_block(rows, top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s5"]
+    # The anchor of a row whose `valid_at` is that epoch is the row's date.
+    rows[3].temporal_anchor = "2025-03-12"
+    out = assemble_context_block(rows, top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s4"]
+
+
+def test_the_block_stays_in_rank_order() -> None:
+    # The newest row takes the seat of the row it replaces: no other row moves, and the
+    # block is not sorted by date (days 5, 2, 10 of one key, in that order).
+    days = [5, 2, 7, 1, 10, 3]
+    rows = [
+        Hit(
+            "user_city", f"city on day {d}", rank_score=0.90 - i * 0.01, valid_at=f"2025-03-{d:02d}"
+        )
+        for i, d in enumerate(days)
+    ]
+    team = Hit("user_team", "team", rank_score=0.885)  # between the key's second and third
+    role = Hit("user_role", "role", rank_score=0.875)  # between its third and fourth
+    out = assemble_context_block([*rows, team, role], top_k=10, per_key_cap=3)
+    assert [(h.memory_key, h.valid_at) for h in out] == [
+        ("user_city", "2025-03-05"),
+        ("user_city", "2025-03-02"),
+        ("user_team", ""),
+        ("user_city", "2025-03-10"),
+        ("user_role", ""),
+    ]
+
+
+def test_the_displaced_row_is_in_the_paging_tail() -> None:
+    # A displaced row that left the pool would be a row no page serves.
+    from server.memory.app.search_pages import split_tail
+
+    pool = [*_key_rows(10), Hit("user_team", "team", rank_score=0.50)]
+    out = assemble_context_block(pool, top_k=10, per_key_cap=3)
+    total, tail = split_tail(pool, out)
+    assert total == 11
+    assert [h.session_id for h in tail] == ["s3", "s4", "s5", "s6", "s7", "s8", "s9"]
+
+
+def test_under_as_of_the_row_valid_then_is_kept() -> None:
+    # An `as_of` read's legs drop every row dated after the instant, so of ten sessions
+    # the block ranks the five dated up to the as-of day and keeps the row of that day.
+    out = assemble_context_block(_key_rows(5), top_k=10, per_key_cap=3)
+    assert [h.valid_at for h in out] == ["2025-03-01", "2025-03-02", "2025-03-05"]
+
+
+def test_a_row_dated_after_the_read_is_the_newest_of_its_key() -> None:
+    # A present-time search serves a row whose `valid_at` is still ahead, so the block
+    # counts it: bounding "newest" at the read's instant would keep day 5 here.
+    rows = _key_rows(5)
+    rows[3].valid_at = "2999-01-01"
+    out = assemble_context_block(rows, top_k=10, per_key_cap=3)
+    assert [h.session_id for h in out] == ["s1", "s2", "s4"]
 
 
 def test_summary_competes_for_top_k_slot() -> None:

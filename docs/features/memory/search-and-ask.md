@@ -278,7 +278,11 @@ this scope has not run yet, so a thin result is not evidence of absence.
 `candidates_total` is the size of the fused pool, counted in rows. One key holds a row
 per writer and session, so a search can serve several rows of one key, each with its own
 `session_id` and text. `LOOM_MEMORY_SEARCH_PER_KEY_CAP` bounds how many, except for
-aggregational and `temporal_diff` queries; 0 means no bound. With `paging=true` (the
+aggregational and `temporal_diff` queries; 0 means no bound. A key with more rows than
+the bound is served as its best-ranked rows, with its newest row (the latest `valid_at`,
+else the event date, else `created_at`) in the place of the lowest-ranked of them when
+rank alone leaves it out; under a bound of 1 the best-ranked row is served. The key's
+other rows are on later pages. With `paging=true` (the
 `loom_search` tool always asks), a larger pool is parked and `next_page` returns a
 handle to pass as `page=`. A page serves its rows in their parked rank order and applies
 the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads

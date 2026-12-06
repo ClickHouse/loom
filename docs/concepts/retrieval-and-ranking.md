@@ -150,7 +150,12 @@ and without a reranker ([results](../benchmarks/results.md#longmemeval-s)).
 
 After ranking, the served window is shaped: `duplicate` and `superseded` rows are hidden
 unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept, and
-`exclude_keys` removes rows the caller already holds. `kinds_first` serves the first
+`exclude_keys` removes rows the caller already holds. The rows kept of a key are its
+best-ranked ones, and with a cap above 1 its newest row is one of them: when rank alone
+leaves the newest out, it takes the place of the key's lowest-ranked kept row, so a key
+whose value changed across sessions is served with its latest value. Newest is the latest
+`valid_at`, else the event date, else `created_at`; a key whose rows carry no date is cut
+by rank alone. `kinds_first` serves the first
 page's rows of the named kinds (their `kind:<name>` tag) ahead of the rest, after every
 step that reads rank order, so the window and the abstain and confidence gates are those
 of the search without it. A row placed by something other than its rank, or by the

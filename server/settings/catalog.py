@@ -4095,6 +4095,7 @@ class MemorySearchSettings(BaseModel):
     memory_search_key_match_mode: Annotated[Literal["always", "gated", "off"], LIVE] = "gated"
     # Rows of one memory_key kept by the final block, key-match and the entity follow (0 = no cap;
     # the first two keep all for aggregational/temporal_diff), and one-per-key callers' over-fetch.
+    # Above 1, the block keeps a key's best-ranked rows with its newest row among them.
     memory_search_per_key_cap: Annotated[int, LIVE] = 3
     # How many of a writer's served rows of one key, those with the newest vectors, a pooled
     # memory.set chunk is matched against, by value, to find the row it was cut from.

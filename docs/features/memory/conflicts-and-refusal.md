@@ -535,12 +535,17 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 
 ## Limits
 
-- **A conflict is a flag, not a refusal.** Both rows are served until resolved. A reader
-  should prefer the later `valid_at`, or ask.
+- **A conflict is a flag, not a refusal.** Both rows are served until resolved, inside the
+  search's bound on the rows of one key (`LOOM_MEMORY_SEARCH_PER_KEY_CAP`): a key with
+  more rows than the bound is served as its best-ranked rows with its newest among them,
+  and its other rows are on later [pages](./search-and-ask.md#paging). A reader should
+  prefer the later `valid_at`, or ask.
 - **Standing compares sources, not truth.** A true correction from a lower-standing
-  source waits for review beside the row it corrects. When two `active` rows state one
-  attribute with two values, `memory.ask` answers from the later-written row whatever
-  their sources; a flagged pair is left as it is.
+  source waits for review beside the row it corrects. When the rows `memory.ask` read
+  hold two `active` fact rows that state one single-valued attribute of one subject in
+  the same words with two short values, it answers from the later-written row whatever
+  their sources. A row the read did not serve takes no part, and a flagged pair is left
+  as it is.
 - **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.
