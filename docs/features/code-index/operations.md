@@ -722,8 +722,8 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
   (`links_to`), with the `hop` of the file's surest test and how many of its definitions the
-  walk reaches (`callers`). The surest test is one that uses a touched definition itself,
-  then one that uses it through a test helper, then the nearest.
+  walk reaches (`callers`). The surest test is one that uses a touched definition itself and
+  is no teardown, then one that uses it through a test helper, then the nearest.
 - `stem_partner`: the file is named after an edited file: the `named_for` file of a
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
@@ -802,10 +802,10 @@ macro that declares a class, its destructor and its test body on one line, as Go
 `TEST` does, has the body's calls given to the destructor. For a test named as a teardown,
 the gate reads where the parser tier holds each of its direct uses of a touched definition
 (a call, a fixture use, a read or a write). The test is a teardown only when a parser-tier
-teardown is the innermost definition holding every such use. A use inside a definition
-that is no teardown (the test body) is that definition's, and the row's `evidence` names
-it; a use no parser-tier row holds keeps the compiler tier's attribution, and the test
-stays a test.
+teardown is the innermost definition holding every such use. A use inside a definition that
+is no teardown (the test body) is that definition's, and the row's `evidence` names it; a
+use no parser-tier row holds keeps the compiler tier's attribution, and the test stays a
+test.
 
 A review brief names the first five `must_run` tests of this list, one per test, in its
 `tests` section's `run_first` row, and counts the `must_run` and the other test files it

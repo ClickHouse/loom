@@ -335,3 +335,21 @@ def test_a_teardown_that_uses_the_change_through_a_helper_ranks_with_the_helper_
         ("tests/test_pool.py", False),
     ]
     assert g.tests[0]["evidence"] == "CacheTest::tearDown reaches the change in 2 hop(s)"
+
+
+async def test_a_teardown_named_node_with_a_use_no_parser_row_holds_stays_a_test(intel) -> None:
+    """A node with one direct use in a parser-tier teardown and one in no parser row keeps
+    the compiler tier's attribution: it is a test under its own name, with no `caller`."""
+    repo = _TeardownRepo()
+    path = "src/tests/gtest_mixed.cpp"
+    repo.callers = {
+        "sA": [
+            _at(_edge("d1", "sA", "Mixed_x_Test::~Mixed_x_Test", path), 4),
+            _at(_edge("d1", "sA", "Mixed_x_Test::~Mixed_x_Test", path), 40),
+        ]
+    }
+    repo.parser = [_parser("p1", "Mixed::~Mixed", path, 2, 6, "function")]
+    out = await _gate(intel, repo, diff=_DIFF, depth=1)
+    [row] = out.tests
+    assert row["must_run"] is True
+    assert row["evidence"] == "Mixed_x_Test::~Mixed_x_Test reaches the change in 1 hop(s)"

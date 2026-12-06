@@ -64,8 +64,8 @@ class Links:
     # fixture, so a reader can tell a test helper from a test (`test_gate.use_nodes`). A
     # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when the
     # parser tier holds its direct uses in a teardown too, names the definition that holds
-    # them in `caller` when that is no teardown, and says neither when no parser row holds a
-    # use (`_teardowns`).
+    # them in `caller` when that is no teardown, and says neither when the uses no teardown
+    # holds fall in no parser row (`_teardowns`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False

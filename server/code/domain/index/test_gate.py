@@ -272,8 +272,8 @@ def _links_to(roots: set[str], names: dict[str, str]) -> list[str]:
     return sorted(names[r] for r in roots if r in names)[:_LINKS_SHOWN]
 
 
-# Tests a brief names to run first (`run_first`), all of them `must_run`.
-# not a setting: a list short enough to run before the rest
+# Tests a brief names to run first (`run_first`), all of them `must_run`; not a setting: a
+# list short enough to run before the rest
 RUN_FIRST = 5
 
 
