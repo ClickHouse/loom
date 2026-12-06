@@ -1150,6 +1150,15 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     # the gate reads the diff it is handed (an open PR's as written) and all its rows
     body = next(b for op, b in calls.calls if op == "code.test_gate")
     assert body["diff"] == diff and body["limit"] == 200
+    opened = _Calls()
+    await review_brief_build.build_brief(
+        dataclasses.replace(_inputs(), open=True, head_sha="a" * 40),
+        call=opened,
+        repo=_Repo(),
+        tracker_rows=_tracker_served,
+        now=_fixed_now,
+    )
+    assert next(b for op, b in opened.calls if op == "code.test_gate")["diff"] == DIFF
     assert "cut" not in out["rows"][0]
     # a changed file the gate did not read (past its file cap and outside the diff, a file
     # the diff deletes there, or past the 200 paths it reads), a diff past its cap and a
