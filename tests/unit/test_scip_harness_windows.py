@@ -389,15 +389,18 @@ def test_a_full_index_whose_reconfigure_fails_fails(tmp_path: Path) -> None:
         None,
         "CMAKE_C_COMPILER:FILEPATH=/bin/sh\nCMAKE_CXX_COMPILER:FILEPATH=/nonexistent/clang++-18\n",
         "CMAKE_C_COMPILER:FILEPATH=/nonexistent/clang-18\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
-        "CMAKE_CACHEFILE_DIR:INTERNAL=/elsewhere/build\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
+        "CMAKE_CACHEFILE_DIR:INTERNAL=/elsewhere/build\n"
         "CMAKE_C_COMPILER:FILEPATH=/bin/sh\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
+        "CMAKE_C_COMPILER:FILEPATH=/bin/sh\nCMAKE_CXX_COMPILER:FILEPATH=/bin/true\n",
+        "CMAKE_C_COMPILER:FILEPATH=/bin/true\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n",
     ],
     ids=[
         "no cache",
         "missing C++ compiler",
         "missing C compiler",
         "made elsewhere",
-        "other compiler",
+        "other C++ compiler",
+        "other C compiler",
     ],
 )
 def test_a_cache_that_cannot_be_reconfigured_is_configured_from_scratch(
@@ -411,10 +414,22 @@ def test_a_cache_that_cannot_be_reconfigured_is_configured_from_scratch(
         (w.repo / "build" / "CMakeCache.txt").unlink()
     else:
         (w.repo / "build" / "CMakeCache.txt").write_text(cache)
-    assert (
-        w.run_unchecked(index_docs=["src/a.cpp", "src/b.cpp"], CC="cc", CXX="c++").returncode == 0
-    )
+    assert w.run_unchecked(index_docs=["src/a.cpp", "src/b.cpp"]).returncode == 0
     assert len(w.cmake_runs) == 1 and "-G Ninja" in w.cmake_runs[0]
+
+
+def test_a_cache_naming_a_link_to_the_picked_compiler_is_reconfigured_on(tmp_path: Path) -> None:
+    """clang++-22 and /usr/lib/llvm-22/bin/clang++ are one compiler: a cache naming a link
+    to the picked compiler keeps it."""
+    w = _CppWindow(tmp_path)
+    link = tmp_path / "sh-link"
+    link.symlink_to("/bin/sh")
+    (w.repo / "build" / "CMakeCache.txt").write_text(
+        f"CMAKE_CACHEFILE_DIR:INTERNAL={w.repo / 'build'}\n"
+        f"CMAKE_C_COMPILER:FILEPATH={link}\nCMAKE_CXX_COMPILER:FILEPATH={link}\n"
+    )
+    assert w.run_unchecked(index_docs=["src/a.cpp", "src/b.cpp"]).returncode == 0
+    assert w.cmake_runs == ["cmake -B build -S ."]
 
 
 def test_the_newest_clang_is_picked_and_an_older_cache_is_configured_again(
