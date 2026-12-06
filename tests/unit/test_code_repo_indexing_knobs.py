@@ -121,6 +121,35 @@ async def test_an_unread_tree_is_none_not_an_empty_one() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_tree_read_while_the_head_moves_is_not_kept_for_the_old_head() -> None:
+    """The next head is published while the read runs, so what it saw is that head's tree.
+    The old head gets no entry from it, and the caller judging on the old head is told the
+    tree is unread."""
+    cfg = _Entry(scip_producer="clang")
+    b, c = "b" * 40, "c" * 40
+
+    class HeadMoves:
+        head, paths, moves = b, {"go.mod"}, True
+
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return {"git_head": {"value": self.head}}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            if self.moves:
+                self.head, self.paths = c, set()  # c removes the go.mod
+            return {p for p in paths if p in self.paths}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    repo = HeadMoves()
+    assert await pi.read_tree(repo, cfg, b) is None
+    repo.head, repo.moves = b, False
+    repo.paths = {"go.mod"}
+    assert await pi.read_tree(repo, cfg, b) == ["go"]
+
+
+@pytest.mark.asyncio
 async def test_a_tree_read_is_kept_but_a_failed_one_is_not() -> None:
     """A tree with no build file is an answer and is kept for its head; a failed read is
     retried, and so is a read at a new head."""
@@ -132,9 +161,11 @@ async def test_a_tree_read_is_kept_but_a_failed_one_is_not() -> None:
     bare = AsyncMock()
     bare.live_paths_present.return_value = set()
     bare.live_paths_named.return_value = []
+    bare.all_state.return_value = {"git_head": {"value": b}}
     assert await pi.read_tree(bare, cfg, b) == []
     assert await pi.read_tree(bare, cfg, b) == []
     assert bare.live_paths_present.await_count == 1
+    bare.all_state.return_value = {"git_head": {"value": c}}
     assert await pi.read_tree(bare, cfg, c) == []
     assert bare.live_paths_present.await_count == 2
 

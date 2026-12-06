@@ -281,6 +281,38 @@ async def test_a_tier_whose_build_file_returns_holds_back_the_watch(
 
 
 @pytest.mark.asyncio
+async def test_a_tree_read_while_the_head_moves_does_not_decide_the_tiers_of_the_old_head(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass judges B, which has a go.mod. C removes it and is published while the tree
+    is read, so the read sees C's tree. B's tiers then stay every tier the entry may run,
+    so Go is still waited on."""
+    from server.code.store import index as code_repo
+
+    _, (_, b, c) = history
+    fake.tree = {"CMakeLists.txt", "go.mod"}
+    fake.state = {"git_head": {"value": b}, "scip_commit": {"value": b}}
+    at_b = dict(fake.state)
+    state_repo = code_repo.CodeRepo
+
+    class HeadMoves(state_repo):  # type: ignore[valid-type, misc]
+        async def live_paths_present(self, org, ns, paths):
+            fake.tree.discard("go.mod")
+            fake.state["git_head"] = {"value": c}
+            return await super().live_paths_present(org, ns, paths)
+
+    monkeypatch.setattr(code_repo, "CodeRepo", HeadMoves)
+    cfg = SimpleNamespace(
+        org=ORG,
+        namespace=NS,
+        scip_producer="clang",
+        scip_extra_producers=(),
+        scip_excluded_producers=(),
+    )
+    assert "go" in await svc.running_tiers(cfg, at_b)
+
+
+@pytest.mark.asyncio
 async def test_a_crash_between_the_event_and_the_watch_update_does_not_duplicate(
     fake: Fake, history: tuple[str, list[str]]
 ) -> None:

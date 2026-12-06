@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from server.code.app.ttl_cache import TtlCache
+from server.code.domain.index.compiler_tiers import state_value
 from server.observability import degradations
 from server.settings import settings
 
@@ -107,17 +108,21 @@ async def tree_producers(repo: object, org: str, ns: str) -> list[str]:
 async def read_tree(repo: object, cfg: RepoConfig, head: str) -> list[str] | None:
     """`tree_producers` of the entry while its indexed head (`git_head`) is `head`, read at
     most once per status TTL and head (the workers read their own), so a tier the next head
-    calls for is waited on from that head's first answer. None when the read fails: a status
-    or coverage answer then waits on every tier the entry may run, so a failed read never
-    makes a commit ready."""
+    calls for is waited on from that head's first answer. None when the read fails or the
+    head moved while it ran, since what it saw may be the next head's tree: a status or
+    coverage answer then waits on every tier the entry may run, so it never makes a commit
+    ready early."""
     key = (cfg.org, cfg.namespace, head)
     if (tree := _trees.get(key)) is not None:
         return tree
     try:
         tree = await tree_producers(repo, cfg.org, cfg.namespace)
+        state = await repo.all_state(cfg.org, cfg.namespace)  # type: ignore[attr-defined]
     except Exception as e:  # noqa: BLE001 — a status or coverage answer must not fail on it
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("compiler inference unavailable for %s: %s", cfg.namespace, e)
+        return None
+    if state_value(state, "git_head") != head:
         return None
     _trees.put(key, tree)
     return tree
