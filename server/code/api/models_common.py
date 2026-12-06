@@ -20,10 +20,9 @@ from pydantic import (
 from server.core.naming import present
 from server.operations.base import MCP_HIDDEN
 
-# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed,
-# bytes per file, bytes of diff.
+# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed, bytes of
+# diff. A file's size is bounded where it is parsed, not here.
 PR_FILES_MAX = 50
-PR_FILE_MAX_CHARS = 1_000_000
 PR_DIFF_MAX_CHARS = 1_500_000
 
 
@@ -101,8 +100,10 @@ class _PrPostImage(BaseModel):
     the service answers, one with no mirror (yet) included. Read for this
     request only: nothing sent here is written to the index or stored."""
 
-    # Repo-relative path -> the file's full text at the PR's head, for the files
-    # the PR adds or modifies (at most 50, 1,000,000 characters each). Needs `pr_number`.
+    # Repo-relative path -> the file's full text at the PR's head, for the files the PR adds
+    # or modifies (at most 50, of any size: one over `code_ingest_max_file_bytes` is not
+    # parsed, as the index parses none, and `overlay_note` counts it). Needs `pr_number`.
+    # The lines such a file adds are not placed (`new_side_unread`).
     pr_files: dict[str, str] = Field(
         default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
     )
@@ -121,11 +122,9 @@ class _PrPostImage(BaseModel):
             return self
         if not int(getattr(self, "pr_number", 0) or 0):
             raise ValueError("pr_files and pr_diff need the pr_number they belong to")
-        for path, text in self.pr_files.items():
+        for path in self.pr_files:
             if not _safe_path(path):
                 raise ValueError(f"pr_files path {path!r} is not a repo-relative path")
-            if len(text) > PR_FILE_MAX_CHARS:
-                raise ValueError(f"pr_files[{path!r}] is over {PR_FILE_MAX_CHARS} characters")
         return self
 
 

@@ -164,6 +164,75 @@ def test_the_post_image_input_is_checked(kw: dict[str, Any]) -> None:
         CodeImpactInput(**kw)
 
 
+# A file the ingest does not parse for its size (`code_ingest_max_file_bytes`), in a
+# language other than the PR's other file.
+BIG = "tools/settings_table.py"
+BIG_TEXT = "def first():\n    return 1\n" + "".join(f"S{i} = {i}\n" for i in range(200))
+BIG_DIFF = f"""\
+diff --git a/{BIG} b/{BIG}
+--- a/{BIG}
++++ b/{BIG}
+@@ -3,0 +4 @@
++S1 = 1
+"""
+OVER_CAP = "1 changed file(s) over code_ingest_max_file_bytes, not parsed"
+
+
+def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The input takes a file of any size; the overlay parses the others, counts it in the
+    note, and leaves it out of `parsed`, so the lines it adds are not placed."""
+    CodeImpactInput(pr_number=7, pr_files={BIG: "x" * 1_000_001})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert ov.ok and ov.parsed == [PATH] and [s.name for s in ov.added] == ["checkPartsLimit"]
+    assert ov.disclosure()["overlay_note"] == OVER_CAP
+    assert not po.note_may_change(ov.note)  # the same file is over the cap again
+    po.reset_cache_for_tests()
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
+
+
+def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import history_bound
+
+    async def tips(*a: Any) -> tuple[str, str, str]:
+        return "a" * 40, "c" * 40, ""
+
+    async def base(*a: Any) -> str:
+        return "b" * 40
+
+    async def diff(*a: Any, **kw: Any) -> str:
+        return DIFF + BIG_DIFF
+
+    async def names(*a: Any) -> list[str]:
+        return [PATH, BIG]
+
+    caps: list[int] = []
+
+    async def show(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        caps.append(max_bytes)
+        if path == BIG:
+            raise gitrepo.BlobTooLarge(path, max_bytes + 1, "d" * 40, max_bytes, b"def")
+        return POST.encode()
+
+    for name, fake in (("merge_base", base), ("run", diff), ("diff_name_only", names)):
+        monkeypatch.setattr(gitrepo, name, fake)
+    monkeypatch.setattr(gitrepo, "show_file", show)
+    monkeypatch.setattr(history_bound, "pull_tips", tips)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 4096)
+    ov = asyncio.run(
+        po.load_pr_overlay(_Repo(), "acme", "code-ch", git_dir="/g", pr_number=7, branch="master")
+    )
+    assert ov.ok and ov.parsed == [PATH] and ov.note == OVER_CAP
+    assert caps == [4096, 4096]
+
+
 # ---- code.review_brief, open PR ------------------------------------------------
 
 
