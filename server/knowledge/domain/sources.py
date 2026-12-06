@@ -762,8 +762,9 @@ def json_object(raw: str) -> dict[str, Any]:
 
 
 # The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`, and
-# a page store's `child_pages`) is the worker's own bookkeeping.
+# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# `request_idle_at`, `push_delivered_at`, and a page store's `child_pages`) is the
+# worker's own bookkeeping.
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -791,18 +792,29 @@ def sync_of(detail: str) -> dict[str, Any]:
     return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
 
 
-def prompt_not_before(detail: dict[str, Any], *, gap_s: float) -> datetime | None:
+def prompt_not_before(detail: dict[str, Any], *, gap_s: float, hold_s: float) -> datetime | None:
     """The earliest time the request worker may start a turn on a source with the sync
     state `detail`: `gap_s` after its last turn finished, so a source gets one turn per
-    gap however often it is asked for. None for a source no turn has finished on, which
-    may start at once."""
+    gap however often it is asked for, and `hold_s` after a turn that served a request
+    found nothing to write (`request_idle_at`), so requests that concern none of the
+    source's documents start one turn per hold. None for a source no turn has finished
+    on, which may start at once."""
+    waits = (("last_synced_at", gap_s), ("request_idle_at", hold_s))
+    times = [
+        at + timedelta(seconds=wait_s)
+        for key, wait_s in waits
+        if (at := _aware(detail.get(key))) is not None
+    ]
+    return max(times, default=None)
+
+
+def _aware(stored: Any) -> datetime | None:
+    """A stored ISO time with its offset, or None when it is not one."""
     try:
-        last = datetime.fromisoformat(str(detail.get("last_synced_at") or ""))
+        at = datetime.fromisoformat(str(stored or ""))
     except ValueError:
         return None
-    if last.tzinfo is None:
-        return None
-    return last + timedelta(seconds=gap_s)
+    return at if at.tzinfo is not None else None
 
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its

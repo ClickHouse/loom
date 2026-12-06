@@ -84,6 +84,12 @@ async function installSkills(
             },
           ]
         : [];
+    // The Review queue's count of the drafts that wait: the namespace's skill, while its
+    // draft is open, and no built-in one.
+    if (body(route).open_draft_only) {
+      const waiting = rows.filter((row) => "open_draft" in row);
+      return json(route, { skills: waiting, total: waiting.length, next_cursor: "", namespaces_skipped: [] });
+    }
     return json(route, { skills: [...rows, builtin], total: rows.length + 1, next_cursor: "", namespaces_skipped: [] });
   });
   await page.route("**/v1/skill.check", (route) =>

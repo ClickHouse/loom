@@ -3,6 +3,10 @@
 // skill: a save of a draft, a delete and a decision.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { WAITING_DRAFTS } from "./skillDrafts";
+
+// The badge's count of the drafts that wait, which the boot chunk holds.
+export { countSkillDrafts } from "./skillDrafts";
 
 // ===== Skills =====
 
@@ -15,8 +19,11 @@ export type SkillState = "published" | "unpublished" | "archived";
 export interface SkillOpenDraft {
   revision: number;
   content_sha256: string;
-  /** Who saved it; empty when sign-in is off. */
+  /** Who saved it, as `human:<subject>` or, for a service account's token,
+   *  `process:<subject>`; empty when sign-in is off. */
   author: string;
+  /** The class the save recorded: `asserted`, or the downgrade its writer declared. */
+  source_class?: string;
   saved_at: string | null;
 }
 
@@ -85,6 +92,19 @@ export async function listSkills(
       query: opts.query ?? "",
       ...(opts.limit ? { limit: opts.limit } : {}),
     },
+    opts.signal,
+  );
+}
+
+/** One page of the skills of `id.namespace` whose draft waits for review: the read
+ *  `countSkillDrafts` counts, with its rows. `cursor` is the previous page's `next_cursor`. */
+export async function listSkillDrafts(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: { cursor?: string } & RequestOpts = {},
+): Promise<SkillListResponse> {
+  return post<SkillListResponse>(
+    "/v1/skill.list",
+    { org: id.org, namespace: id.namespace, ...WAITING_DRAFTS, ...(opts.cursor ? { cursor: opts.cursor } : {}) },
     opts.signal,
   );
 }

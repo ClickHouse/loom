@@ -3873,7 +3873,7 @@
           "default": 900,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sync passes while there are sources."
+          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long."
         },
         "knowledge_source_sync_max_file_bytes": {
           "default": 67108864,
@@ -3891,7 +3891,7 @@
           "default": 120,
           "minimum": 15,
           "type": "integer",
-          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed."
+          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed. A change notification's request also waits out a hold (`knowledge_source_sync_interval_seconds`)."
         },
         "knowledge_source_worker_copies_enabled": {
           "default": false,

@@ -6,7 +6,7 @@ import { Tip } from "../components/ui/Tooltip";
 import { navigationHref, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
-import { sharedBudgetStatus, sharedHasAutoResolved } from "../lib/sharedReads";
+import { sharedBudgetStatus, sharedHasAutoResolved, sharedSkillDraftCount } from "../lib/sharedReads";
 import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { roleOnNamespace } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
@@ -199,13 +199,14 @@ export function adminItems(
     });
   if (!memory) return items;
   const conflicts = badges?.conflicts;
-  // The Review queue counts the review items waiting: open conflicts plus pending proposals.
+  // The Review queue counts the review items waiting: open conflicts, pending proposals and
+  // skill drafts. A count that is not known adds nothing.
   const review: NavItem = {
     id: "admin:review_queue",
     label: "Review queue",
     // Open conflicts warn; otherwise the entry shows the Auto-resolved tab's icon.
     icon: conflicts ? "warning" : "flash",
-    badge: (conflicts ?? 0) + (badges?.proposals ?? 0),
+    badge: (conflicts ?? 0) + (badges?.proposals ?? 0) + (badges?.skillDrafts ?? 0),
   };
   return [review, ...items];
 }
@@ -292,18 +293,31 @@ export function Sidebar() {
     const fetch_ = async () => {
       const tasks: Promise<void>[] = [];
       const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
+      // The first read after a decision counts again, where a minute's poll takes what is held.
+      const fresh = decisionsCounted.current !== decisions;
       if (canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
           // on a large namespace). The same read counts the pending proposals. A decision drops
           // only its own replica's cache, so the first read after one counts fresh.
-          countReview(
-            { org: identity.org, namespace: identity.namespace },
-            { fresh: decisionsCounted.current !== decisions },
-          )
+          countReview({ org: identity.org, namespace: identity.namespace }, { fresh })
             .then((r) => {
               next.conflicts = r.total ?? 0;
               next.proposals = r.proposals;
+            })
+            .catch(() => {
+              /* hide */
+            }),
+        );
+      }
+      // The skill drafts that wait, counted only for a role that decides on them. A read
+      // that fails or answers no count leaves the number unknown, which adds nothing.
+      if (canCall("skill.decide", roleHere, whoami)) {
+        tasks.push(
+          // Shared with the Review queue page, whose first tab asks for the same number.
+          sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace }, fresh)
+            .then((count) => {
+              next.skillDrafts = count;
             })
             .catch(() => {
               /* hide */

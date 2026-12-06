@@ -11,7 +11,10 @@ the pass runs the sync worker's own turn on the source (`source_sync._sync_one` 
 `prompt`), which settles the marker under the namespace's sources lease
 (`source_sync._prompt_start`): a marker with no request, or for a source whose last turn
 did not end ok, starts no turn, so a failing source gets no more provider requests than
-polling gives it.
+polling gives it. A marker waits while the gap since the source's last turn has not
+passed, and for a sync interval after a turn that served a request and found nothing to
+write; a waiting marker is read again after one gap at most, since a person's request
+ends that hold.
 
 All prompt turns together handle `knowledge_source_sync_documents_per_pass` documents
 per sync interval, counted in this process, so the turns of a deployment handle at most
@@ -129,4 +132,6 @@ async def _serve(
         await source_sync._sync_one(src, run, result, prompt=True)
     except source_sync.NoPromptTurn as held:
         if held.wait_s > 0:
-            process.not_before[marker] = time.monotonic() + held.wait_s
+            # At most a gap: a person's request ends a hold, which outlasts the gap.
+            gap_s = float(settings.knowledge_source_sync_request_gap_seconds)
+            process.not_before[marker] = time.monotonic() + min(held.wait_s, gap_s)
