@@ -88,7 +88,7 @@ const SAVED: SkillSaveResponse = {
 
 const TEAM = { org: "dev", namespace: "team" };
 const field = () => screen.getByLabelText("SKILL.md") as HTMLTextAreaElement;
-const saveButton = () => screen.getByRole("button", { name: "Save draft" });
+const saveButton = () => screen.getByRole("button", { name: "Send for review" });
 const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
 const live = () => waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
 
@@ -156,6 +156,39 @@ describe("The skill editor", () => {
       ],
       2,
     ]);
+  });
+
+  // Fails if the editor does not draw the line the check answers under the text with how
+  // much of the description it carries, says nothing of a text that is not listed, or
+  // draws a line for a text without a description.
+  it("shows the line the text would be listed by", async () => {
+    const line = "- team/deploy-notes: How this team deploys.";
+    vi.mocked(checkSkill).mockResolvedValue({ ...ACCEPTED, listing_line: line });
+    const { container, unmount } = render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const section = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(section).getByTestId("skill-listing-line").textContent).toBe(line);
+    expect(within(section).getByText("22 of 22 description characters reach a session's listing")).toBeInTheDocument();
+    // Under the text, above what the check found.
+    expect(field().compareDocumentPosition(section)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await axeViolations(container)).toEqual([]);
+    unmount();
+
+    vi.mocked(checkSkill).mockResolvedValue({ ...ACCEPTED, listing_line: "" });
+    const hidden = render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const quiet = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(quiet).getByText("Not listed: reached by name only")).toBeInTheDocument();
+    hidden.unmount();
+
+    // No description: the check's own list says so, and there is no line to show.
+    for (const answer of [{ ...REFUSED, description: "", listing_line: "" }, ACCEPTED]) {
+      vi.mocked(checkSkill).mockResolvedValue(answer);
+      const none = render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+      await waitFor(() => expect(checkSkill).toHaveBeenCalled());
+      await screen.findAllByText(/Blocks saving|No package rule refuses it/);
+      expect(screen.queryByRole("region", { name: "In the session listing" })).toBeNull();
+      none.unmount();
+      vi.mocked(checkSkill).mockClear();
+    }
   });
 
   // Fails if Save is live while the check refuses, while the check answered for text that
@@ -622,7 +655,7 @@ describe("The skill editor", () => {
     const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
     expect(await within(dialog).findByText("No skill with this name on this server.")).toBeInTheDocument();
     expect(screen.queryByLabelText("SKILL.md")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send for review" })).toBeNull();
     expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
   });
 });

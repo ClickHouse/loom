@@ -457,6 +457,9 @@ export interface MemoryDetail {
   memory_type: string | null;
   confidence: number | null;
   version: number | null;
+  /** `version` as decimal text, exact where the number is rounded: a version is a
+   *  nanosecond timestamp above 2^53. */
+  version_text?: string | null;
   pinned: boolean;
   created_at: string | null;
   updated_at?: string | null;

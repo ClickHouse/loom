@@ -2,9 +2,12 @@
 (schemas/migrations/128_skills.sql).
 
 The rows record acts, never a state: `server.identity.domain.skill_state.fold` reads
-them. No statement here filters, counts or orders by a rule of the fold, and none but
-`body` selects `content` or `files`. `remove_below` is the one statement that removes
-rows: its caller names them, and it is a mutation nobody waits for.
+them. No statement here filters, counts or orders by a rule of the fold:
+`last_acts_but` takes from its caller the acts it answers every row of and the acts
+it leaves out, and answers the rest at each skill's highest `seq`. None but `body`
+selects `content` or `files`.
+`remove_below` is the one statement that removes rows: its caller names them, and it
+is a mutation nobody waits for.
 """
 
 from __future__ import annotations
@@ -23,6 +26,9 @@ _LIST_COLUMNS = (
     "namespace, name, seq, act, revision, content_sha256, description, listed, "
     "actor, source_class, at"
 )
+# What a session's listing folds and prints: the fold's four columns and the two
+# frontmatter values a line is made of.
+_LINE_COLUMNS = "namespace, name, seq, act, revision, content_sha256, description, listed"
 # One skill's rows as a read of it answers them.
 _SKILL_COLUMNS = (
     "seq, act, revision, content_sha256, description, listed, op_names, contributors, "
@@ -54,6 +60,54 @@ async def namespace_acts(
         "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
         "ORDER BY namespace, name, seq",
         params={"org": org, "ns": namespaces},
+    )
+    return rows
+
+
+async def usage_acts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every act on every skill of one namespace as a usage report folds it: what a
+    listing reads, and the operation names each row stored. Without text, by name and
+    `seq`."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_LIST_COLUMNS}, op_names FROM loom.skills "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY name, seq",
+        params={"org": org, "ns": namespace},
+    )
+    return rows
+
+
+async def last_acts_but(
+    org: str,
+    namespaces: list[str],
+    skipped: Sequence[str],
+    *,
+    every: Sequence[str],
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Of the acts on each skill of `namespaces`: every row whose act is one of `every`,
+    and of the rows whose act is none of `skipped`, every row at the skill's highest
+    `seq`. Without text, author or time, by namespace, name and `seq`. The answer holds
+    a row or a few for each skill and one for each row of `every`, however many
+    revisions the skill has. Each namespace is a prefix of the table's key, so the read
+    touches the rows of `namespaces` alone. A row written while the statement runs can
+    leave a skill without the rows of its highest `seq` in this one answer, never with
+    an older row in their place."""
+    if not namespaces:
+        return []
+    ch = ch or _default_client()
+    scope = "org = {org:String} AND namespace IN {ns:Array(String)}"
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_LINE_COLUMNS} FROM loom.skills WHERE {scope} "
+        "AND (act IN {every:Array(String)} OR (act NOT IN {skipped:Array(String)} "
+        "AND (namespace, name, seq) IN ("
+        f"SELECT namespace, name, max(seq) FROM loom.skills WHERE {scope} "
+        "AND act NOT IN {skipped:Array(String)} GROUP BY namespace, name))) "
+        "ORDER BY namespace, name, seq",
+        params={"org": org, "ns": namespaces, "skipped": list(skipped), "every": list(every)},
     )
     return rows
 

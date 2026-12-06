@@ -1377,8 +1377,11 @@ class MemoryClient:
         """Read per-query recall telemetry (loom.search_trace_log) for this
         namespace — query, returned keys+scores, abstain/risk, latency — to
         correlate recalled memories with downstream outcomes over the wire.
-        Requires LOOM_SEARCH_TRACE_LOG_ENABLED on the server. Returns
-        {"rows": [...]}.
+        Rows are recorded only with LOOM_SEARCH_TRACE_LOG_ENABLED on the
+        server. Returns {"rows": [...], "empty_reason": str}: when `rows` is
+        empty, `empty_reason` is "log_off" (the server does not record
+        searches), "own_rows_only" (you are not an admin of the namespace, so
+        only your own searches are listed) or "" (nothing matched).
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,

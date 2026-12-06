@@ -1,6 +1,6 @@
 """A namespace's copy rules: saved criteria for copying memories from another namespace
-of the org. A person saves one; the destination's viewers list them, and its writers
-preview what one would propose."""
+of the org. A person saves one; the destination's viewers list them, its writers preview
+what one would propose, and its owner runs it."""
 
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
@@ -59,10 +59,11 @@ memory_copy_rule_run = Operation(
     output_model=MemoryCopyRuleRunOutput,
     handler=handle_copy_rule_run,
     # Never replayed from an idempotency key: each call answers from what the two
-    # namespaces hold when it runs.
+    # namespaces hold when it runs. A repeat of a run finds its proposals and writes
+    # nothing.
     idempotent=False,
     required_role=Role.WRITER,
-    # The counts, never a memory's key, id or hash.
+    # The counts, and for a run that wrote the key, id and hash of each proposal.
     audit=True,
     audit_subject=run_audit_subject,
 )

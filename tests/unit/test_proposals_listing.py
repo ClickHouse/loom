@@ -158,6 +158,8 @@ _SETUP = (
     ddl("memory"),
     ddl("agent_runs"),
     ddl("memory_usage_totals"),
+    # The namespace holds no regression suite: no proposal lists checks.
+    ddl("knowledge_suites"),
     _MEMORY,
     _RUNS,
     _USAGE,
@@ -168,7 +170,8 @@ _SETUP = (
 _ONE_STATEMENT = """
     SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
-           tags, toString(created_at) AS created, conflict_with
+           tags, toString(created_at) AS created, conflict_with,
+           cross_promoted_from_namespace AS copied_from, source_trace
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -215,6 +218,9 @@ def _answer(
         "conflict_with": [],
         "advice": advice,
         "advice_reasons": _reasons(*reasons),
+        "checks": None,
+        "copied_from": "",
+        "copy_rule": "",
     } | fields
 
 
@@ -360,9 +366,11 @@ def _text_of(mid: str, version: int) -> str:
 
 def _pending(*rows: dict[str, Any]) -> RecordingCH:
     """A client whose locate answers `rows` and whose fetch answers a text for every
-    pair it is asked for, so a pair bound by mistake would be served."""
+    pair it is asked for, so a pair bound by mistake would be served. The namespace
+    holds no regression suite."""
     return (
         RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
         .on("FROM loom.memory FINAL", list(rows))
         .on(
             _PAIRS,

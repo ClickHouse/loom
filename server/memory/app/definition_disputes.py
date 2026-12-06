@@ -3,7 +3,8 @@
 A dispute is derived when it is read (`server.memory.domain.definition_disputes`): no row
 is marked or written. One statement locates the live namespace-wide definitions and their
 names; only the definitions that share a name are read, from the memory authority, and
-every field served about one comes from that head.
+every field served about one comes from that head. A served dispute's state comes from
+checking its claims' declared scopes two at a time, inside the request's work bound.
 """
 
 from __future__ import annotations
@@ -29,8 +30,10 @@ from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.definition_disputes import (
     Claim,
     Dispute,
+    State,
     claim_of,
     dispute_candidates,
+    dispute_state,
     name_groups,
 )
 from server.memory.domain.definitions import definition_names, fold_name
@@ -41,6 +44,9 @@ from server.settings import settings
 
 # Charged per located definition before its names, so a row with none still costs work.
 _ROW_CHARS = 32
+# Charged per pair of claims whose scopes are checked: the whole bound pays for
+# `ON_LOOP_CHARS` checks, the most that run between two turns of the loop.
+_PAIR_CHARS = DEFINITION_WORK_CHARS // ON_LOOP_CHARS
 
 
 async def handle_memory_definitions_disputes(
@@ -109,7 +115,15 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
     claims = await _claims(org, namespace, list(keys), now)
     # A located key whose head is gone or is no claim was not compared.
     moved = len(keys) - len(claims)
-    disputes, late = _served(dispute_candidates(claims, only=only), unread)
+    served, late = _served(dispute_candidates(claims, only=only), unread)
+    disputes = []
+    for read_names, dispute in served:
+        # A dispute's pair checks walk its claims on the loop: a turn before each. A pair
+        # the bound does not pay for is not checked, and its dispute stays suspected.
+        await asyncio.sleep(0)
+        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS)
+        left -= checked * _PAIR_CHARS
+        disputes.append(_wire(read_names, dispute, state))
     return MemoryDefinitionsDisputesOutput(
         disputes=disputes,
         compared=len(held) - moved,
@@ -181,12 +195,15 @@ def _claim(head: MemoryRow, now: Any) -> Claim | None:
     )
 
 
-def _served(disputes: list[Dispute], unread: set[str]) -> tuple[list[DefinitionDispute], set[str]]:
-    """The disputes as served, and the names of those left out. A name whose text was not
-    read stays out of a dispute (its other holders were not fetched), and disputes are
-    kept in order while the text they serve fits the request's bound: a value rewritten
-    larger between the two statements is not served past it."""
-    out: list[DefinitionDispute] = []
+def _served(
+    disputes: list[Dispute], unread: set[str]
+) -> tuple[list[tuple[list[str], Dispute]], set[str]]:
+    """The disputes to serve, each with the names it is served under, and the names of
+    those left out. A name whose text was not read stays out of a dispute (its other
+    holders were not fetched), and disputes are kept in order while the text they serve
+    fits the request's bound: a value rewritten larger between the two statements is not
+    served past it."""
+    out: list[tuple[list[str], Dispute]] = []
     late: set[str] = set()
     left = DEFINITION_WORK_CHARS
     for dispute in disputes:
@@ -198,21 +215,25 @@ def _served(disputes: list[Dispute], unread: set[str]) -> tuple[list[DefinitionD
             late.update(names)
             continue
         left -= cost
-        out.append(
-            DefinitionDispute(
-                names=names,
-                claims=[
-                    DefinitionClaim(
-                        memory_key=c.memory_key,
-                        memory_id=c.memory_id,
-                        version=c.version,
-                        content_sha256=c.content_sha256,
-                        term=c.term,
-                        aliases=list(c.aliases),
-                        body=c.body,
-                    )
-                    for c in dispute.claims
-                ],
-            )
-        )
+        out.append((names, dispute))
     return out, late
+
+
+def _wire(names: list[str], dispute: Dispute, state: State) -> DefinitionDispute:
+    return DefinitionDispute(
+        names=names,
+        claims=[
+            DefinitionClaim(
+                memory_key=c.memory_key,
+                memory_id=c.memory_id,
+                version=c.version,
+                content_sha256=c.content_sha256,
+                term=c.term,
+                aliases=list(c.aliases),
+                body=c.body,
+                applies_to=dict(c.applies_to),
+            )
+            for c in dispute.claims
+        ],
+        state=state,
+    )

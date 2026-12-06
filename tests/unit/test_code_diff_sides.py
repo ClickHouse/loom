@@ -17,6 +17,7 @@ from server.code.app.symbol import impact
 from server.code.app.symbol.diff import (
     _parse_unified_diff_full,
     _touched_rows_for_diff,
+    inert_lines,
     unmapped_lines,
 )
 from server.code.store.index.symbol_rank import _prefer_scip
@@ -517,3 +518,215 @@ async def test_a_drifted_path_git_would_quote_is_named(tmp_path: Path, path: str
 
     git_dir, first, second, _ = _commits(tmp_path, path, "int a;\n", "int b;\n")
     assert await _drift(git_dir, first, second, [path], ("src/",)) == ((path,), "")
+
+
+CPP_PLAIN = "int f()\n{\n    return 1;\n}\n"
+# the PR documents `f` with line comments, changes its body and adds a global: the one
+# line outside `f` that is code
+CPP_DOCUMENTED = (
+    "/// Returns two.\n/// Always.\n//\n// see below\nint f()\n{\n    return 2;\n}\n\n"
+    "int counter = 0;\n"
+)
+
+
+async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None:
+    """Line comments the PR adds change nothing the program does: the one line the diff
+    leaves in no function is the global it adds."""
+    _, _, _, diff = _commits(tmp_path, "src/f.cpp", CPP_PLAIN, CPP_DOCUMENTED)
+    missed, touched = await _open("src/f.cpp", CPP_PLAIN, CPP_DOCUMENTED, diff)
+    assert (missed, touched) == ([(10, 10, "added")], ["f"])
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "inert"),
+    [
+        ("   ", "src/a.go", True),
+        ("// note", "src/a.go", False),
+        ("// note", "src/a.cpp", True),
+        ("// note \\", "src/a.cpp", False),
+        ("// what??/", "src/a.cpp", False),
+        ("\u00a0// note", "src/a.cpp", False),
+        ("\u00a0# note", "src/m.py", False),
+        ("// a */ b", "src/a.cpp", False),
+        ("/* one */", "src/a.h", False),
+        ("/**/", "src/a.h", False),
+        ("// see /* there", "src/a.cpp", False),
+        ("/* open", "src/a.cpp", False),
+        ("*/", "src/a.cpp", False),
+        ("/* a */ int x = 1;", "src/a.cpp", False),
+        ("/* max_size */ 200, /* bytes */", "src/a.cpp", False),
+        ("  *", "src/a.cpp", False),
+        ("  * the step per call", "src/a.cpp", True),
+        ("  * @param step the step", "src/a.cpp", True),
+        ("  * the step per call */", "src/a.cpp", False),
+        ("        * factor", "src/a.cpp", False),
+        ("        * sizeof(UInt64)", "src/a.cpp", False),
+        ("        * a + b", "src/a.cpp", False),
+        ("    * factor, max_rows);", "src/a.cpp", False),
+        ("    * sizeof value", "src/a.cpp", False),
+        ("    * co_await next_value", "src/a.cpp", False),
+        ("    * new row", "src/a.cpp", False),
+        ("    * delete row", "src/a.cpp", False),
+        ("    * NONNULL ptr", "src/a.h", False),
+        ("// note\rint g = 1;", "src/a.cpp", False),
+        ("  * @brief x\r#define FOO 1", "src/a.cpp", False),
+        ("    * const foo", "src/a.h", False),
+        ("    * p alignas", "src/a.h", False),
+        ("    * p asm", "src/a.h", False),
+        ("    * operator int", "src/a.h", False),
+        ("    * not flag", "src/a.cpp", False),
+        ("    * a and-b", "src/a.cpp", False),
+        ("    * a or'c'", "src/a.cpp", False),
+        ("  * a B-tree's root", "src/a.cpp", True),
+        ("    * volatile foo", "src/a.h", False),
+        ("  * @param MAX_ROWS the cap", "src/a.cpp", True),
+        ("  * @brief new row", "src/a.cpp", True),
+        ("  * \\brief the step", "src/a.cpp", True),
+        ("    * buf unused;", "src/a.h", False),
+        ("    * buf unused,", "src/a.h", False),
+        ("    * \\U000003C0", "src/a.cpp", False),
+        ("    * limits. rows", "src/a.cpp", False),
+        ("    * NONNULL g_foo", "src/a.h", False),
+        ("    * MAYBE_UNUSED value", "src/a.h", False),
+        ("    * restrict p", "src/a.h", False),
+        ("    * value MAYBE_UNUSED", "src/a.h", False),
+        ("  * @note a*\\", "src/a.cpp", False),
+        ("  * A row per call", "src/a.cpp", True),
+        ("    * \\u03C0", "src/a.cpp", False),
+        ("    * \\N{GREEK SMALL LETTER PI}", "src/a.cpp", False),
+        ("    * \\u{3C0}", "src/a.cpp", False),
+        ("    * rows and flag", "src/a.cpp", False),
+        ("  * @return the rows, as read.", "src/a.cpp", True),
+        ("    * rhs;", "src/a.cpp", False),
+        ("*this = other;", "src/a.cpp", False),
+        ("}", "src/a.cpp", False),
+        ("}  // namespace DB", "src/a.cpp", False),
+        ("namespace DB", "src/a.cpp", False),
+        ("using namespace std;", "src/a.cpp", False),
+        ("public:", "src/a.h", False),
+        ("#include <vector>", "src/a.h", False),
+        ("#define LIMIT 3", "src/a.h", False),
+        # a Python `#` line may sit inside a module's string
+        ("# a comment", "src/m.py", False),
+        ("RETRIES = 3  # a comment", "src/m.py", False),
+        ("# a comment", "src/run.sh", False),
+        ("", "src/run.sh", True),
+    ],
+)
+def test_a_line_alone_is_inert_only_when_blank_or_an_exempt_cpp_comment(
+    text: str, path: str, inert: bool
+) -> None:
+    none: frozenset[int] = frozenset()
+    assert inert_lines({3: text}, path, continued=none, unseen=none) == ({3} if inert else set())
+
+
+def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
+    """A comment or a blank line put below or taken from below an unchanged `M(a) \\`
+    (or `??/`) moves where the macro ends, in C++ and in Python a statement: the hunk
+    shows that line above the run. With no context the line above is not shown, so a
+    comment starting the run, or below only blank lines of it, may sit below such a line;
+    one at the top of the file has none above it. A blank line there stays exempt."""
+    cpp = "@@ -1,3 +1,4 @@\n #define LIST(M) \\\n     M(a) \\\n+    // note\n     M(b)\n"
+    py = "@@ -3,2 +3,3 @@\n x = a + \\\n+\n     b\n"
+    trigraph = "@@ -1,2 +1,3 @@\n #define LIST(M) ??/\n+// note\n     M(b)\n"
+    spaced = "@@ -1,2 +1,3 @@\n #define LIST(M) \\ \n+// note\n     M(b)\n"
+    removed = "@@ -1,4 +1,3 @@\n #define LIST(M) \\\n     M(a) \\\n-    // note\n     M(b)\n"
+    bare = "@@ -2,0 +3 @@\n+    // note\n"
+    bare_blank = "@@ -2,0 +3,2 @@\n+\n+    // note\n"
+    bare_removed = "@@ -3 +2,0 @@\n-    // note\n"
+    bare_blank_removed = "@@ -2,2 +1,0 @@\n-\n-// c\n"
+    cases = (
+        ("src/l.cpp", cpp, (3, 3, "added")),
+        ("src/l.py", py, (4, 4, "added")),
+        ("src/l.cpp", trigraph, (2, 2, "added")),
+        ("src/l.cpp", spaced, (2, 2, "added")),
+        ("src/l.cpp", removed, (3, 3, "removed")),
+        ("src/l.cpp", bare, (3, 3, "added")),
+        ("src/l.cpp", bare_removed, (3, 3, "removed")),
+        ("src/l.cpp", bare_blank, (4, 4, "added")),
+        ("src/l.cpp", bare_blank_removed, (3, 3, "removed")),
+        ("src/l.cpp", cpp.replace("// note", ""), (3, 3, "added")),
+    )
+    for path, hunk, line in cases:
+        _, _, changes = _parse_unified_diff_full(f"--- a/{path}\n+++ b/{path}\n{hunk}")
+        assert unmapped_lines([], changes)[path] == [line]
+    # a changed `\\` line directly above a changed comment or blank line, on either side
+    for sign, head, side in (("+", "-1 +1,3", "added"), ("-", "-1,3 +1", "removed")):
+        for end, below in (("\\", "// note"), ("\\", ""), ("\\ ", "// note")):
+            hunk = f"@@ {head} @@\n int a;\n{sign}#define LIST(M) {end}\n{sign}{below}\n"
+            _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{hunk}")
+            want = [(2, 2, side), (3, 3, side)]
+            assert unmapped_lines([], changes)["src/l.cpp"] == want, (sign, end, below)
+    # with no `\\` above, a comment is no change
+    shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
+    _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")
+    assert unmapped_lines([], changes) == {}
+    # at the top of the file no line is above the run
+    for top in ("@@ -0,0 +1,2 @@\n+\n+// note\n", "@@ -1 +0,0 @@\n-// note\n"):
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{top}")
+        assert unmapped_lines([], changes) == {}, top
+
+
+def test_a_line_comment_removed_from_a_class_body_is_no_change_and_a_block_one_is() -> None:
+    """A `//` line taken out of a class body changes nothing; a `/* */` one can end a
+    block comment the diff leaves as it was, so it stays a change."""
+    for comment, want in (
+        ("// the step", {}),
+        ("/* the step */", {"src/s.h": [(3, 3, "removed")]}),
+    ):
+        source = f"class S\n{{\n    {comment}\n    int a;\n}};\n"
+        hunk = f"@@ -2,2 +2 @@\n {{\n-    {comment}\n"
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/s.h\n+++ b/src/s.h\n{hunk}")
+        assert unmapped_lines(_rows("src/s.h", source), changes) == want, comment
+
+
+def test_a_blank_shell_line_on_the_first_line_is_a_change() -> None:
+    """A blank line put above an interpreter line, or taken from above it, moves it off or
+    onto the line it is read on."""
+    for hunk, line in (
+        ("@@ -0,0 +1 @@\n+\n", (1, 1, "added")),
+        ("@@ -1 +0,0 @@\n-\n", (1, 1, "removed")),
+    ):
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/run.sh\n+++ b/src/run.sh\n{hunk}")
+        assert unmapped_lines([], changes) == {"src/run.sh": [line]}, hunk
+
+
+def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
+    """A blank line put below an interpreter line, or taken from above an encoding
+    cookie, moves it off the lines Python reads it on; below them a blank line is no
+    change. A `#` line is a change anywhere: it may sit inside a module's string."""
+    blank_below_shebang = "@@ -1 +1,2 @@\n #!/usr/bin/env python3\n+\n"
+    above_cookie = "@@ -1,3 +1,2 @@\n #!/usr/bin/env python3\n-\n # -*- coding: latin-1 -*-\n"
+    below = "@@ -2 +2,2 @@\n # -*- coding: latin-1 -*-\n+\n"
+    in_a_string = '@@ -3,3 +3,3 @@\n PROMPT = """\n-# Role\n+# Task\n """\n'
+    cases = (
+        (blank_below_shebang, [(2, 2, "added")]),
+        ("@@ -0,0 +1 @@\n+\n", [(1, 1, "added")]),
+        (above_cookie, [(2, 2, "removed")]),
+        (below, None),
+        (in_a_string, [(4, 4, "removed"), (4, 4, "added")]),
+    )
+    for hunk, want in cases:
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/m.py\n+++ b/src/m.py\n{hunk}")
+        assert unmapped_lines([], changes).get("src/m.py") == want
+
+
+def test_a_line_holding_a_comment_delimiter_is_a_change() -> None:
+    """A changed line holding `/*` or `*/` can end a block comment the diff leaves as it
+    was, whose opener the hunk need not show, and so turn the code below it on or off:
+    a `/**/` put in or taken out below such a comment's body is a change, and so is each
+    delimiter line of a doc comment the PR adds. Prose the diff changes inside a block
+    comment it leaves open is no change."""
+    inside = "@@ -2,3 +2,4 @@\n /* disabled\n int b();\n+/**/\n int e();\n"
+    taken_out = "@@ -2,4 +2,3 @@\n int a;\n int b();\n-/**/\n int e();\n"
+    doc = "@@ -1 +1,4 @@\n int a;\n+/** Doc.\n+  * More of it.\n+  */\n"
+    prose = "@@ -1,3 +1,3 @@\n /** Doc.\n-  * More of it.\n+  * Most of it.\n  */\n"
+    cases = (
+        (inside, [(4, 4, "added")]),
+        (taken_out, [(4, 4, "removed")]),
+        (doc, [(2, 2, "added"), (4, 4, "added")]),
+        (prose, None),
+    )
+    for hunk, want in cases:
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/w.cpp\n+++ b/src/w.cpp\n{hunk}")
+        assert unmapped_lines([], changes).get("src/w.cpp") == want, hunk

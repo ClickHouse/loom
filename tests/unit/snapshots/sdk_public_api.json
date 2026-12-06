@@ -976,6 +976,26 @@
               "body",
               "options"
             ],
+            "reports_evidence": [
+              "body",
+              "options"
+            ],
+            "reports_get": [
+              "body",
+              "options"
+            ],
+            "reports_list": [
+              "body",
+              "options"
+            ],
+            "reports_submit": [
+              "body",
+              "options"
+            ],
+            "reports_update": [
+              "body",
+              "options"
+            ],
             "restore": [
               "body",
               "options"
@@ -1085,6 +1105,14 @@
               "options"
             ],
             "source_worker_unlink": [
+              "body",
+              "options"
+            ],
+            "suites_add_draft": [
+              "body",
+              "options"
+            ],
+            "suites_dismiss_drafts": [
               "body",
               "options"
             ],
@@ -1887,6 +1915,10 @@
             "save": [
               "body",
               "options"
+            ],
+            "usage": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1902,6 +1934,10 @@
               "options"
             ],
             "list": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ]
@@ -2990,7 +3026,8 @@
           "decision",
           "destination",
           "reason",
-          "approver"
+          "approver",
+          "approved_sha256"
         ]
       }
     },

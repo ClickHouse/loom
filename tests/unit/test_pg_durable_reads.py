@@ -61,6 +61,10 @@ _STORES = {
 # ClickHouse only durably. A new caller is classified here before it ships.
 _CALLERS = {
     "server/health.py": "counts for the health report; sends nothing",
+    "server/cli/instance_export.py": "a bundle to the operator; sends nothing, and an "
+    "import's writes from it commit",
+    "server/cli/instance_import.py": "what a resumed import must not write again; the "
+    "writes it decides commit",
     "server/knowledge/workers/pg_delivery.py": "counts the backlog for a gauge; sends nothing",
     "server/memory/workers/pg_delivery.py": "counts the backlogs for gauges; sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
@@ -79,7 +83,8 @@ _CALLERS = {
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
     "the worker's sends are its durable claims; a read receipt of `knowledge.get` sends "
     "the served revision and version, never content, and may name a revision a failover "
-    "loses",
+    "loses; a document review's row names the head's version and hash, never content, "
+    "and may name a revision a failover loses",
     "server/memory/app/blacklist_guard.py": "captures a value guard; each resulting write "
     "commits with its policy generations rechecked",
     "server/memory/app/blacklist_sweep.py": "tombstones through its own commit",
@@ -103,6 +108,8 @@ _CALLERS = {
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
+    "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
+    "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",

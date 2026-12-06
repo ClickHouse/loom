@@ -2369,6 +2369,91 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeGapsDraftOutput>, crate::CallFailure> {
         self.call("knowledge.gaps.draft", &request, options)
     }
+    /// Call `knowledge.reports.submit`.
+    pub fn knowledge_reports_submit(
+        &self,
+        request: crate::KnowledgeReportsSubmitInput,
+    ) -> Result<crate::KnowledgeReportsSubmitOutput, crate::Error> {
+        self.knowledge_reports_submit_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.submit` with per-request options and metadata.
+    pub fn knowledge_reports_submit_with_options(
+        &self,
+        request: crate::KnowledgeReportsSubmitInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsSubmitOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.submit", &request, options)
+    }
+    /// Call `knowledge.reports.get`.
+    pub fn knowledge_reports_get(
+        &self,
+        request: crate::KnowledgeReportsGetInput,
+    ) -> Result<crate::KnowledgeReportsGetOutput, crate::Error> {
+        self.knowledge_reports_get_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.get` with per-request options and metadata.
+    pub fn knowledge_reports_get_with_options(
+        &self,
+        request: crate::KnowledgeReportsGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsGetOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.get", &request, options)
+    }
+    /// Call `knowledge.reports.list`.
+    pub fn knowledge_reports_list(
+        &self,
+        request: crate::KnowledgeReportsListInput,
+    ) -> Result<crate::KnowledgeReportsListOutput, crate::Error> {
+        self.knowledge_reports_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.list` with per-request options and metadata.
+    pub fn knowledge_reports_list_with_options(
+        &self,
+        request: crate::KnowledgeReportsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsListOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.list", &request, options)
+    }
+    /// Call `knowledge.reports.update`.
+    pub fn knowledge_reports_update(
+        &self,
+        request: crate::KnowledgeReportsUpdateInput,
+    ) -> Result<crate::KnowledgeReportsUpdateOutput, crate::Error> {
+        self.knowledge_reports_update_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.update` with per-request options and metadata.
+    pub fn knowledge_reports_update_with_options(
+        &self,
+        request: crate::KnowledgeReportsUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsUpdateOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.update", &request, options)
+    }
+    /// Call `knowledge.reports.evidence`.
+    pub fn knowledge_reports_evidence(
+        &self,
+        request: crate::KnowledgeReportsEvidenceInput,
+    ) -> Result<crate::KnowledgeReportsEvidenceOutput, crate::Error> {
+        self.knowledge_reports_evidence_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.reports.evidence` with per-request options and metadata.
+    pub fn knowledge_reports_evidence_with_options(
+        &self,
+        request: crate::KnowledgeReportsEvidenceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeReportsEvidenceOutput>, crate::CallFailure> {
+        self.call("knowledge.reports.evidence", &request, options)
+    }
     /// Call `knowledge.citations.check`.
     pub fn knowledge_citations_check(
         &self,
@@ -6978,6 +7063,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::SkillDecideOutput>, crate::CallFailure> {
         self.call("skill.decide", &request, options)
     }
+    /// Call `skill.usage`.
+    pub fn skill_usage(
+        &self,
+        request: crate::SkillUsageInput,
+    ) -> Result<crate::SkillUsageOutput, crate::Error> {
+        self.skill_usage_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `skill.usage` with per-request options and metadata.
+    pub fn skill_usage_with_options(
+        &self,
+        request: crate::SkillUsageInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SkillUsageOutput>, crate::CallFailure> {
+        self.call("skill.usage", &request, options)
+    }
     /// Call `stewardship.assign`.
     pub fn stewardship_assign(
         &self,
@@ -6994,6 +7096,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::StewardshipAssignOutput>, crate::CallFailure> {
         self.call("stewardship.assign", &request, options)
+    }
+    /// Call `stewardship.review`.
+    pub fn stewardship_review(
+        &self,
+        request: crate::StewardshipReviewInput,
+    ) -> Result<crate::StewardshipReviewOutput, crate::Error> {
+        self.stewardship_review_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `stewardship.review` with per-request options and metadata.
+    pub fn stewardship_review_with_options(
+        &self,
+        request: crate::StewardshipReviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::StewardshipReviewOutput>, crate::CallFailure> {
+        self.call("stewardship.review", &request, options)
     }
     /// Call `stewardship.list`.
     pub fn stewardship_list(
@@ -7079,6 +7198,41 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSuitesListOutput>, crate::CallFailure> {
         self.call("knowledge.suites.list", &request, options)
+    }
+    /// Call `knowledge.suites.add_draft`.
+    pub fn knowledge_suites_add_draft(
+        &self,
+        request: crate::KnowledgeSuitesAddDraftInput,
+    ) -> Result<crate::KnowledgeSuitesAddDraftOutput, crate::Error> {
+        self.knowledge_suites_add_draft_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.add_draft` with per-request options and metadata.
+    pub fn knowledge_suites_add_draft_with_options(
+        &self,
+        request: crate::KnowledgeSuitesAddDraftInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesAddDraftOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.add_draft", &request, options)
+    }
+    /// Call `knowledge.suites.dismiss_drafts`.
+    pub fn knowledge_suites_dismiss_drafts(
+        &self,
+        request: crate::KnowledgeSuitesDismissDraftsInput,
+    ) -> Result<crate::KnowledgeSuitesDismissDraftsOutput, crate::Error> {
+        self.knowledge_suites_dismiss_drafts_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.dismiss_drafts` with per-request options and metadata.
+    pub fn knowledge_suites_dismiss_drafts_with_options(
+        &self,
+        request: crate::KnowledgeSuitesDismissDraftsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesDismissDraftsOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.suites.dismiss_drafts", &request, options)
     }
     /// Call `knowledge.suites.submit_results`.
     pub fn knowledge_suites_submit_results(

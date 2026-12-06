@@ -109,6 +109,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "help.search",
             "knowledge.outline",
             "knowledge.query",
+            # an agent files a draft case; the suite's page lists it under Draft cases
+            "knowledge.suites.add_draft",
             "knowledge.synthesize",
             "memory.aggregate",
             "memory.ask",
@@ -235,10 +237,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
-        "namespace.worklist": (
-            "the Review queue lists the same conflicts and proposals with conflicts.list and "
-            "memory.proposals, and the memory drawer shows a stale verification"
-        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
@@ -257,6 +255,22 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "insights.query": (
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
+        ),
+        "knowledge.reports.evidence": (
+            "the reporter, an agent or client, adds evidence to its own report when a "
+            "maintainer asks for it"
+        ),
+        "knowledge.reports.get": (
+            "maintainers read a report through the API and SDKs; no dashboard page calls it "
+            "until the report queue page"
+        ),
+        "knowledge.reports.list": (
+            "maintainers read the queue through the API and SDKs; no dashboard page calls it "
+            "until the report queue page"
+        ),
+        "knowledge.reports.update": (
+            "maintainers act on a report through the API and SDKs; no dashboard page calls it "
+            "until the report queue page"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
@@ -304,18 +318,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-        "skill.decide": "Experimental skills library; the dashboard has no skill review view yet",
-    },
-    # ---- copy rules
-    dict.fromkeys(
-        ("memory.copy_rule.set", "memory.copy_rule.list", "memory.copy_rule.delete"),
-        "copy rules are kept through the API, an SDK or the CLI; the dashboard has no "
-        "page for them",
-    ),
-    {
-        "memory.copy_rule.run": (
-            "called through the API, an SDK or the CLI; the dashboard has no control for it"
         ),
     },
 )

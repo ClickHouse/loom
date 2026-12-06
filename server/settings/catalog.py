@@ -2667,7 +2667,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_push_cleanup_timeout_s: float = Field(default=5.0, gt=0)
     # Seconds a renewal pass may run; reserve one provider attempt and two cleanup windows.
     knowledge_source_push_max_pass_seconds: float = Field(default=120.0, gt=0)
-    # Seconds between sync passes while there are sources.
+    # Seconds between sync passes while there are sources. Also the hold: a turn a sync
+    # request started that wrote and retired nothing keeps a change notification from
+    # starting the source's next turn for this long.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
@@ -2682,7 +2684,8 @@ class KnowledgeSettings(BaseModel):
     # together.
     knowledge_source_sync_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Seconds after a source's turn finished before a sync request may start its next
-    # one; a request made sooner starts when they have passed.
+    # one; a request made sooner starts when they have passed. A change notification's
+    # request also waits out a hold (`knowledge_source_sync_interval_seconds`).
     knowledge_source_sync_request_gap_seconds: Annotated[int, LIVE] = Field(default=120, ge=15)
     # Documents one pass fetches, writes and retires for the mirrored sources, apart from
     # the namespace sources' per-pass bound, so a mirror's size never takes their share.
@@ -2691,6 +2694,12 @@ class KnowledgeSettings(BaseModel):
     # the content-sync budget. Cleanup continues while syncing is switched off. Also the
     # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
+    # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
+    # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
+    knowledge_source_worker_copy_max_age_seconds: Annotated[int, LIVE] = Field(
+        default=604800, ge=3600
+    )
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
     # and retires. At most 200,000: each read of the stored copies grows with its square.
@@ -6708,6 +6717,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query_history.list": 250,
     "knowledge.query_history.remove": 1000,
     "knowledge.gaps.list": 300,
+    # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
+    # reads it with FINAL and inserts synchronously; submit and get add the target's read
+    # (a memory point lookup or the document's get), list a FINAL read and its documents'.
+    "knowledge.reports.submit": 400,
+    "knowledge.reports.get": 100,
+    "knowledge.reports.list": 200,
+    "knowledge.reports.update": 300,
+    "knowledge.reports.evidence": 300,
     # A publish takes the claim on the namespace's suites, reads every suite's current
     # selection and this suite's cases, and inserts one row; a read is one aggregate over
     # the namespace's rows, and a get also checks its cases' origin runs in one read.
@@ -6719,6 +6736,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one memory key.
     "knowledge.suites.submit_results": 800,
     "knowledge.suites.results": 400,
+    # A draft reads what the namespace's suites cover and one suite's pending count and
+    # inserts one row; a dismissal reads which of the named ids are pending and inserts
+    # one row for each.
+    "knowledge.suites.add_draft": 400,
+    "knowledge.suites.dismiss_drafts": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
@@ -6818,13 +6840,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # rows on the full sort-key prefix.
     "memory.copy_rule.delete": 400,
     "memory.copy_rule.list": 300,
-    # Three reads: the rule, the source rows its conditions select and the destination's
-    # rows at their keys. Each memory read covers its namespace's whole (org, namespace)
-    # range, less what a sort-key column or a skip index leaves out: the sort and filter
-    # columns of every row there, whole rows for the 1001 returned while ClickHouse's
-    # lazy materialization applies (whole rows for the range without it), and two rows
-    # a key from the destination.
-    "memory.copy_rule.run": 2000,
+    # Four reads: the rule, the source rows its conditions select, the destination's
+    # rows at their keys and the copies the rule's runs proposed. Each memory read covers
+    # its namespace's whole (org, namespace) range, less what a sort-key column or a skip
+    # index leaves out: the sort and filter columns of every row there, whole rows for
+    # the 1001 returned while ClickHouse's lazy materialization applies (whole rows for
+    # the range without it), and two rows a key from the destination. A run that writes
+    # adds a claim on the rule and four statements a proposal (the source, the head, the
+    # fenced insert and the audit row), for at most 25 proposals.
+    "memory.copy_rule.run": 8000,
     "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,
@@ -7078,6 +7102,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The package check (at most 400,000 bytes of text, off the event loop), the claim
     # on the namespace's skills, two reads and one waited insert.
     "skill.save": 600,
+    # One read of the namespace's skill rows without text, one of its retention, and one
+    # grouped read of the request ledger's `skill.get` rows of the window, by the ledger's
+    # key prefix: it reads the namespace's ledger rows of the window, 3,000,000 of them in
+    # about 125 ms on a local ClickHouse.
+    "skill.usage": 1000,
     # The fleet read, the target's rows, then for an item put under stewardship the
     # namespace's state and one head, the steward's grant, one insert and the read back:
     # about ten statements.
@@ -7089,6 +7118,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and one grant read. At 500 items (`MAX_ITEMS`) of 1 KiB the four statements took
     # about 100 ms in ClickHouse; a value may be 16 KiB.
     "stewardship.list": 1500,
+    # The fleet read, the target's rows, one head (two FINAL reads), one strong read of
+    # the memory, the verify handler's read and insert for a confirm or a revoke, one
+    # insert and the read back: about a dozen statements, as an assign.
+    "stewardship.review": 1000,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,

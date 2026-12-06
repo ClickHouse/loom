@@ -1,6 +1,7 @@
 // The editor of a skill's SKILL.md. It works like an agent's save: it names the revision it
 // opened, and when someone saved in between, their text is shown beside the person's to
-// merge before saving again on top of it. A save stores a draft: nothing is published.
+// merge before saving again on top of it. A save stores a draft that waits for review:
+// nothing is published.
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -23,9 +24,10 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { useIdentity } from "../../lib/state";
+import { useIdentity, useStore } from "../../lib/state";
 import { accepts, CheckLists, MAX_FILE_CHARS } from "./CheckFolder";
-import { lowerFirst, revisionLine } from "./revision";
+import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { CheckedListing } from "./SessionListing";
 
 /** How long after the last keystroke the text is checked. */
 const CHECK_DEBOUNCE_MS = 400;
@@ -88,6 +90,7 @@ export function SkillEditor({
   onClose: (saved: boolean) => void;
 }) {
   const { org } = useIdentity();
+  const whoami = useStore((s) => s.whoami);
   const [base, setBase] = useState<Base | null>(name === null ? NEW : null);
   const [text, setText] = useState(name === null ? STARTER : "");
   // The text the editor opened with: anything else is unsent work.
@@ -306,6 +309,7 @@ export function SkillEditor({
                 }
               />
             )}
+            {report !== null && <CheckedListing report={report} />}
             {report !== null && <CheckLists report={report} refused="Blocks saving" />}
             {current === null && <Loading label="Checking the text" layout="inline" />}
             {(refusals.length > 0 || saveError !== null) && (
@@ -319,6 +323,7 @@ export function SkillEditor({
                 }
               />
             )}
+            <p className="m-0 text-xs text-text-muted wrap-anywhere">{reviewLine(whoami, namespace)}</p>
           </div>
           <ModalFooter>
             <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void close()}>
@@ -326,7 +331,7 @@ export function SkillEditor({
             </Button>
             <Unavailable reason={saveReason}>
               <BusyButton type="primary" htmlType="submit" busy={busy}>
-                Save draft
+                Send for review
               </BusyButton>
             </Unavailable>
           </ModalFooter>

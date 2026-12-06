@@ -1,6 +1,6 @@
-// The regression suites client: a namespace's suites, one suite with its cases, and the
-// publish that creates, changes or retires one. Imported by path, so it loads with the
-// page and not at boot.
+// The regression suites client: a namespace's suites, one suite with its cases and its
+// pending drafts, the publish that creates, changes or retires one, and the dismissal of
+// drafts. Imported by path, so it loads with the page and not at boot.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -41,6 +41,11 @@ export interface SuiteHead {
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string;
+  /** How many drafts of the suite are pending; absent from a server that holds no drafts. */
+  pending_drafts?: number;
+  /** Whether an accept of a covered key needs satisfied checks; absent from a server a
+   *  release behind. */
+  required?: boolean;
 }
 
 export interface SuiteList {
@@ -50,6 +55,16 @@ export interface SuiteList {
 /** POST /v1/knowledge.suites.list: the current revision of every suite of the namespace. */
 export async function listSuites(id: Scope, opts: RequestOpts = {}): Promise<SuiteList> {
   return post<SuiteList>("/v1/knowledge.suites.list", { org: id.org, namespace: id.namespace }, opts.signal);
+}
+
+/** A case an agent filed for the suite that no revision holds yet. */
+export interface SuiteDraft {
+  /** The id the server issued; the case keeps it when it is added to the suite. */
+  case_id: string;
+  /** The draft as a case under that id, with the origin runs the server served this caller. */
+  case: SuiteCase;
+  drafted_by: string;
+  drafted_at: string;
 }
 
 export interface SuiteDetail {
@@ -62,6 +77,11 @@ export interface SuiteDetail {
   cases: SuiteCase[];
   written_by: string;
   written_at: string | null;
+  /** The suite's pending drafts, oldest first; absent from a server that holds no drafts. */
+  drafts?: SuiteDraft[];
+  /** Whether an accept of a covered key needs satisfied checks; absent from a server a
+   *  release behind. */
+  required?: boolean;
 }
 
 /** POST /v1/knowledge.suites.get: a suite's current revision, with its cases. */
@@ -76,6 +96,9 @@ export interface SuitePublished {
   conflict: boolean;
   /** The suite's current revision after the call. */
   revision: number;
+  /** The suite's requirement after the call; absent from a server a release behind, which
+   *  took none. */
+  required?: boolean;
 }
 
 /** What one revision holds: the whole of what a publish sends for a suite. */
@@ -83,6 +106,8 @@ export interface SuiteDocument {
   memory_keys: string[];
   memory_key_prefixes: string[];
   cases: SuiteCase[];
+  /** The requirement, on a publish that changes it: without it the suite keeps its own. */
+  required?: boolean;
 }
 
 /** POST /v1/knowledge.suites.publish: `document` as the suite's next revision. `revision`
@@ -102,6 +127,7 @@ export async function publishSuite(
     memory_keys: document.memory_keys,
     memory_key_prefixes: document.memory_key_prefixes,
     cases: document.cases,
+    ...(document.required === undefined ? {} : { required: document.required }),
   });
 }
 
@@ -114,4 +140,20 @@ export async function retireSuite(
   cases: SuiteCase[],
 ): Promise<SuitePublished> {
   return publishSuite(id, suite, revision, { memory_keys: [], memory_key_prefixes: [], cases });
+}
+
+export interface DraftsDismissed {
+  /** How many of the named drafts were pending and are now dismissed. */
+  dismissed: number;
+}
+
+/** POST /v1/knowledge.suites.dismiss_drafts: dismiss the suite's pending drafts `caseIds`
+ *  names. A dismissed draft cannot be restored; an id that is no pending draft is skipped. */
+export async function dismissDrafts(id: Scope, suite: string, caseIds: string[]): Promise<DraftsDismissed> {
+  return post<DraftsDismissed>("/v1/knowledge.suites.dismiss_drafts", {
+    org: id.org,
+    namespace: id.namespace,
+    suite,
+    case_ids: caseIds,
+  });
 }

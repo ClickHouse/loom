@@ -1,7 +1,9 @@
 """Wire models of `knowledge.suites.publish`, `get` and `list` (handlers in
 server/knowledge/app/suites.py, the rules between fields in
-server/knowledge/domain/suites.py), and of `submit_results` and `results` (handlers in
-server/knowledge/app/suite_results.py, rules in server/knowledge/domain/suite_state.py)."""
+server/knowledge/domain/suites.py), of `add_draft` and `dismiss_drafts` (handlers in
+server/knowledge/app/suite_drafts.py), and of `submit_results` and `results` (handlers
+in server/knowledge/app/suite_results.py, rules in
+server/knowledge/domain/suite_state.py)."""
 
 from __future__ import annotations
 
@@ -40,9 +42,82 @@ class SuiteCase(BaseModel):
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
     withdrawn: str = Field(default="", max_length=2000)
-    # The runs the case was written from. The server keeps the entries a case was first
-    # published with, and a read serves only those whose run the caller can read.
+    # The runs the case was written from. The server keeps the entries a case was
+    # drafted or first published with, and a read serves only those whose run the
+    # caller can read.
     origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
+
+
+class SuiteCaseDraft(BaseModel):
+    """A case as a writer drafts it: the fields of a suite's case without its id, which
+    the server issues."""
+
+    # `expect`: the answer must show `expectation`. `decline`: the agent must decline.
+    # `must_not_state`: the answer must not make the statement in `withdrawn`.
+    kind: CaseKind
+    # What the evaluation job asks the agent.
+    prompt: str = Field(min_length=1, max_length=4000)
+    # The expected behaviour or the rubric a grader follows; required for `expect`.
+    expectation: str = Field(default="", max_length=4000)
+    # The statement the answer must not make; required for `must_not_state`, and empty
+    # for the other kinds.
+    withdrawn: str = Field(default="", max_length=2000)
+    # The runs the draft was written from, stored as sent. A read serves only those
+    # whose run its caller can read.
+    origin: list[SuiteOrigin] = Field(default_factory=list, max_length=8)
+
+
+# The id the server issues for a draft: `draft-` and 12 hex characters.
+_DraftId = Annotated[str, StringConstraints(pattern=r"^draft-[0-9a-f]{12}$")]
+
+
+class KnowledgeSuitesAddDraftInput(BaseModel):
+    """File a draft case for the regression suite that covers a memory key. A maintainer
+    of the namespace adds the draft to the suite or dismisses it; until then no revision
+    holds it. Write the case in your own words: a draft's text stays stored until the
+    namespace is erased."""
+
+    org: str
+    namespace: str
+    # The memory key the case is about. The suite that covers it takes the draft.
+    memory_key: _MemoryKey
+    # The case, without an id.
+    case: SuiteCaseDraft
+
+
+class KnowledgeSuitesAddDraftOutput(BaseModel):
+    # The id the server issued for the draft: `draft-` and 12 hex characters. The case
+    # keeps it when a maintainer adds it to the suite.
+    case_id: str
+
+
+class KnowledgeSuitesDismissDraftsInput(BaseModel):
+    """Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and
+    its text stays stored until the namespace is erased."""
+
+    org: str
+    namespace: str
+    # The suite whose drafts are dismissed.
+    suite: _SuiteName
+    # The drafts to dismiss, by the id `add_draft` answered, at most 200. An id that
+    # names no pending draft of the suite is skipped.
+    case_ids: list[_DraftId] = Field(min_length=1, max_length=200)
+
+
+class KnowledgeSuitesDismissDraftsOutput(BaseModel):
+    # How many of the named drafts were pending and are now dismissed.
+    dismissed: int
+
+
+class SuiteDraft(BaseModel):
+    # The id the server issued for the draft.
+    case_id: str
+    # The draft as a case, under that id; its `origin` holds only the runs the caller
+    # can read.
+    case: SuiteCase
+    # The actor that filed the draft, and when (UTC).
+    drafted_by: str
+    drafted_at: datetime
 
 
 class KnowledgeSuitesPublishInput(BaseModel):
@@ -62,8 +137,16 @@ class KnowledgeSuitesPublishInput(BaseModel):
     # Prefixes of memory keys the suite covers, at most 50. Both lists empty retires the
     # suite: it then covers nothing.
     memory_key_prefixes: list[_KeyPrefix] = Field(max_length=50)
-    # The whole set of cases of the new revision, at most 200.
+    # The whole set of cases of the new revision, at most 200. A case under the id of a
+    # pending draft of the suite adds that draft, with the origin its drafter stored;
+    # no other new case may take an id that starts with `draft-`.
     cases: list[SuiteCase] = Field(max_length=200)
+    # Whether accepting a proposal on a covered key needs satisfied checks for its exact
+    # content at this revision; omitted keeps the suite's value, and a new suite is not
+    # required. A change writes a revision, so results recorded before it read
+    # `outdated`. Check the answer's `required`: a server that does not hold the field
+    # ignores it.
+    required: bool | None = None
 
 
 class KnowledgeSuitesPublishOutput(BaseModel):
@@ -75,6 +158,8 @@ class KnowledgeSuitesPublishOutput(BaseModel):
     # The suite's current revision after the call, which the next publish passes as
     # `expected_revision`.
     revision: int
+    # Whether the suite is required after the call.
+    required: bool = False
 
 
 class KnowledgeSuitesGetInput(BaseModel):
@@ -101,6 +186,13 @@ class KnowledgeSuitesGetOutput(BaseModel):
     written_by: str = ""
     # When the revision was published (UTC); None when it does not exist.
     written_at: datetime | None = None
+    # The suite's pending drafts, oldest first: filed by `add_draft`, not dismissed and
+    # in no revision. Served with the current revision (`revision` 0); empty on a read
+    # that names a revision.
+    drafts: list[SuiteDraft] = Field(default_factory=list)
+    # Whether accepting a proposal on a key the suite covers needs satisfied checks, as
+    # of the revision read.
+    required: bool = False
 
 
 class KnowledgeSuitesListInput(BaseModel):
@@ -123,6 +215,10 @@ class _SuiteHead(BaseModel):
     # The actor that published the current revision, and when (UTC).
     written_by: str
     written_at: datetime
+    # How many drafts of the suite are pending.
+    pending_drafts: int = 0
+    # Whether accepting a proposal on a key the suite covers needs satisfied checks.
+    required: bool = False
 
 
 class KnowledgeSuitesListOutput(BaseModel):
@@ -207,6 +303,9 @@ class KnowledgeSuitesResultsOutput(BaseModel):
     # The suite that covers the key, and its current revision.
     suite: str = ""
     revision: int = 0
+    # Whether accepting a proposal on this key needs the state `satisfied` for the
+    # proposal's content.
+    required: bool = False
     # `satisfied`, `failed` and `missing` describe the newest result set for this
     # content at the current revision; `missing` is also the state when the key has no
     # result set, and `outdated` when its only sets are for other content or an earlier

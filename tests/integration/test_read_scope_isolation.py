@@ -42,6 +42,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
@@ -63,7 +64,8 @@ _UNBUILDABLE = {
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
 # folder's files, a worker source's resources, an assigned source's selection word and
-# its host ids, a copy rule's conditions, a worker upload's text hash and type).
+# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
+# text hash and type, a report's evidence references).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -77,8 +79,18 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
     # and the gate refuses a result set before any rule on it.
     "content_sha256": {str: "a" * 64},
+    # stewardship.review: the hash of the content that was read, in the same shape. The
+    # gate refuses the review before the hash is compared with any memory.
+    "if_match_sha256": {str: "a" * 64},
     "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
     "config": {dict: {"model": "canary"}},
+    # knowledge.reports.evidence takes references; knowledge.source.worker_register takes
+    # its preview's evidence, one string.
+    "evidence": {list: ["run:canary"], str: "canary"},
+    # knowledge.suites.add_draft and dismiss_drafts: a case its model accepts, and an id
+    # of the shape the server issues, so the answer is the gate's.
+    "case": {SuiteCaseDraft: {"kind": "decline", "prompt": "canary"}},
+    "case_ids": {list: ["draft-0123456789ab"]},
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},

@@ -20,6 +20,8 @@ export interface SuiteChanges {
   cases: CaseChange[];
   keys: NameChanges;
   prefixes: NameChanges;
+  /** The requirement to publish, when it differs from the suite's. */
+  required?: boolean;
 }
 
 export const NO_CHANGES: SuiteChanges = {
@@ -29,7 +31,25 @@ export const NO_CHANGES: SuiteChanges = {
 };
 
 export const changeCount = (c: SuiteChanges): number =>
-  c.cases.length + c.keys.added.length + c.keys.removed.length + c.prefixes.added.length + c.prefixes.removed.length;
+  c.cases.length +
+  c.keys.added.length +
+  c.keys.removed.length +
+  c.prefixes.added.length +
+  c.prefixes.removed.length +
+  (c.required === undefined ? 0 : 1);
+
+/** The requirement as one of the changes, or nothing when `held`, the suite's own, is it. */
+const requirement = (required: boolean | undefined, held: boolean | undefined) =>
+  required === undefined || required === (held ?? false) ? {} : { required };
+
+/** The changes with the requirement set to `required`: no change when `base`, the
+ *  revision the page read, holds it. */
+export const setRequired = (base: SuiteDocument, c: SuiteChanges, required: boolean): SuiteChanges => ({
+  cases: c.cases,
+  keys: c.keys,
+  prefixes: c.prefixes,
+  ...requirement(required, base.required),
+});
 
 const byId = (a: SuiteCase, b: SuiteCase) => (a.case_id < b.case_id ? -1 : a.case_id > b.case_id ? 1 : 0);
 const cased = (doc: SuiteDocument) => new Map(doc.cases.map((c) => [c.case_id, c]));
@@ -58,6 +78,7 @@ export function applyChanges(head: SuiteDocument, changes: SuiteChanges): SuiteD
     memory_keys: applyNames(head.memory_keys, changes.keys),
     memory_key_prefixes: applyNames(head.memory_key_prefixes, changes.prefixes),
     cases: [...cases.values()].sort(byId),
+    ...requirement(changes.required, head.required),
   };
 }
 
@@ -104,6 +125,7 @@ export function rebase(head: SuiteDocument, changes: SuiteChanges): SuiteChanges
     cases,
     keys: rebaseNames(head.memory_keys, changes.keys),
     prefixes: rebaseNames(head.memory_key_prefixes, changes.prefixes),
+    ...requirement(changes.required, head.required),
   };
 }
 

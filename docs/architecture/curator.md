@@ -1,6 +1,6 @@
 # Curator status
 
-`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace, [the scheduled pass](#the-scheduled-pass), which counts the same findings on a schedule and records that it looked, [the model step](#the-model-step) of a pass in `assist` mode, which asks a model whether each pending proposal fits the namespace's guide, and [the state](#whether-the-pass-runs) every answer carries: whether that pass runs in the namespace and how the newest one ended.
+`curator.status` reports what in one namespace needs a person: the proposal queue in counts, the accepted facts with a harm report or a failed graded run, the served facts whose linked code or source document changed, the startup budget the guide and the pinned facts spend, and the facts to pin or unpin. This page describes what the operation reads, the bound on each read and the codes it answers with, [the namespace's mode](#the-namespaces-mode), which records whether a scheduled pass may read a namespace, [the scheduled pass](#the-scheduled-pass), which counts the same findings on a schedule and records that it looked, [the model step](#the-model-step) of a pass in `assist` mode, which asks a model whether each pending proposal fits the namespace's guide, and [the state](#whether-the-pass-runs) every answer carries: whether that pass runs in the namespace, how the newest one ended and [what the curator needs](#what-the-curator-needs) there.
 
 The answer is computed on every call from rows Loom already holds. The operation stores nothing, calls no model and changes no fact: each finding names the write that applies it, for a person to run under their own name.
 
@@ -18,11 +18,11 @@ The operation needs the admin role on the namespace it addresses. A caller below
 
 ## Input
 
-| Field        | Meaning                                                                                                                                                                                                                                   |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sections`   | Which of `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin` and `opinions` to compute. Empty, the default, computes all of them. A section that was not asked for is `null` and makes no read. Another name is a validation error. |
-| `limit`      | The most findings one section lists, 1 to 50, default 20.                                                                                                                                                                                 |
-| `memory_ids` | At most 100 proposal ids. The `opinions` section then returns the opinion of each of them that has one, whatever `limit` is. Empty, the default, returns the opinions of the `limit` newest proposals.                                    |
+| Field        | Meaning                                                                                                                                                                                                                                             |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sections`   | Which of `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions` and `budget` to compute. Empty, the default, computes all of them. A section that was not asked for is `null` and makes no read. Another name is a validation error. |
+| `limit`      | The most findings one section lists, 1 to 50, default 20.                                                                                                                                                                                           |
+| `memory_ids` | At most 100 proposal ids. The `opinions` section then returns the opinion of each of them that has one, whatever `limit` is. Empty, the default, returns the opinions of the `limit` newest proposals.                                              |
 
 A server on a build without a section refuses its name. A client that wants every section sends the empty list, which every build accepts, and reads a section missing from the answer as not computed.
 
@@ -45,7 +45,7 @@ Every statement names one `(org, namespace)`. A fact's `value` is read to hash i
 
 ### `opinions`
 
-What the model answered about the pending proposals of a namespace in `assist` mode, from the rows [the model step](#the-model-step) stored. The section holds `items`, the newest proposal first, and `unavailable`.
+What the model answered about the pending proposals of a namespace in `assist` mode, from the rows [the model step](#the-model-step) stored. The section holds `items`, the newest proposal first, and `unavailable`. Of proposals created in the same second, the one written last comes first.
 
 | Field                     | Meaning                                                                                                                                                                                                                                                                |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -63,6 +63,28 @@ The section reads three things: the ids, keys and content hashes of the pending 
 - The section is empty when the namespace's mode is not `assist`, when it has no guide and when no pending proposal may be sent to a model.
 - With more such proposals than the scan cap the section answers `unavailable: "too_large"`: a cut list would read as the whole one.
 - A stored opinion of another shape, or with a code outside the two sets, reads as not there.
+
+The **Proposals** tab of the **Review queue** reads the section for a caller with the admin role: one call beside the list's, with `sections: ["opinions"]` and the `memory_ids` of the rows it lists.
+
+- A row with an opinion ends its **Fact** cell with one line: "Model opinion:" and the verdict's title, then "Given under an earlier guide." when `earlier_guide` is set.
+- The review shows the verdict's and the reason's titles as the fact **Model opinion**, after **Advice**, and says there once that an opinion is not evidence.
+- The line is apart from the advice. The advice's badge and reasons are what `memory.proposals` sent, and an opinion changes none of them.
+- Below the admin role the tab makes no call and shows no line. A call that fails leaves the rows as they are.
+- A proposal opened from an address, and not among the rows listed, shows no opinion.
+
+### `budget`
+
+What the model step may spend in the namespace and what it spent, over the last 24 hours.
+
+| Field                   | Meaning                                                                                                                                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cap_usd`               | The namespace's daily cost cap, 0 when it has none.                                                                                                                                                      |
+| `spent_24h_usd`         | What every operation spent in the namespace.                                                                                                                                                             |
+| `curator_cap_usd`       | The curator's share of the cap: `LOOM_CURATOR_CAP_SHARE` times `cap_usd`. 0 for a namespace without a cap, where the curator's calls are not capped.                                                     |
+| `curator_spent_24h_usd` | What the model step's calls spent: the cost recorded under the operation `worker.curator`.                                                                                                               |
+| `unavailable`           | `unreadable` when the cap or the spend could not be read: the four amounts are then 0, not computed, and the answer says so in `degraded` (`curator.status: budget_unread`). "" when they were computed. |
+
+The section makes the read the model step makes before each call: one of the namespace's cap and one of its spend. The amounts are the ones the `under_cap` entry of [`setup`](#what-the-curator-needs) is decided on. The spend is read for a namespace without a cap too.
 
 A client shows a code it does not know by its title. No field holds the proposal's value or a word the model wrote.
 
@@ -174,6 +196,8 @@ A key can be held by more than one agent, user or session, and the drawer reads 
 
 The **Scheduled pass** card says [whether the pass runs](#whether-the-pass-runs): a badge and one sentence for the `state`, with the time `next_due_at` names where a pass is due, then the newest pass, when it started and how it ended in words for its `outcome`. A due time that is not ahead reads **now**: the first pass of a `waiting` namespace is due at the time of the call, and only `overdue` says how long ago a pass was due. One link, **Pass history**, opens the Runs page on the curator's runs (`/runs?agent=loom-curator`), where the newest pass is the first row. A `state` or an `outcome` the tab has no words for draws no sentence of another state's: the card keeps the last pass and the link, and shows the outcome's code.
 
+Under the state the card lists each entry of [`setup`](#what-the-curator-needs) that is not met and that the namespace's mode needs, with what it is needed for (a pass, model opinions or a draftable question) and who can change it. For a newest pass that ran in `assist` mode it adds one line: how the model step ended, in words for its `model` code, the calls it made and what they cost, then what the curator spent in 24 hours against its share of the cap, from the [`budget`](#budget) section.
+
 - A list that holds 20 findings says "The first 20 are listed." under it. The answer carries no total, so the tab cannot say how many more the section has.
 - A section with `unavailable` shows the reason in words: `too_large` reads "Too many rows to list here" and `no_usage_labels` reads "No usage labels in this namespace yet". For `primer` the guide's meter stays and "Too many pinned facts to measure" takes the place of the pinned facts' meter, which lists no row.
 - A section with no finding says "Nothing to do".
@@ -184,23 +208,24 @@ The **Scheduled pass** card says [whether the pass runs](#whether-the-pass-runs)
 
 ## Bounds
 
-| Read                          | Bound                                                                                                                                      |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.                                          |
-| Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                                                                   |
-| Statuses of the harmed ids    | The ids the harm-report read returned.                                                                                                     |
-| Stale links, tagged rows      | `limit` rows each.                                                                                                                         |
-| Pinned rows                   | 2,000, read once for the `primer` and the `unpin` sections. The statement asks for one row more.                                           |
-| Lengths of the pinned values  | The pinned rows that read returned, each by its id and version; none when it returned more than 2,000.                                     |
-| The guide                     | Its current revision, one row.                                                                                                             |
-| Ids served on 3 days or more  | 2,000, from the rows of the last 7 days. The statement asks for one row more.                                                              |
-| Which of them are not pinned  | The ids the served-days read returned.                                                                                                     |
-| Whether usage is labelled     | One row of `loom.memory_usage_totals`, which holds one row a memory.                                                                       |
-| `used` labels of the pins     | The pinned ids, and the events of the last 30 days: a range of the table's sort key for each id.                                           |
-| Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`.                                       |
-| Proposals with an opinion     | `LOOM_MEMORY_PROPOSALS_SCAN_CAP` ids, keys and hashes, no value. The statement asks for one row more.                                      |
-| Stored opinions               | The namespace's last 100 pass rows, each under 6,000 characters of metadata: about 600 KB at the largest, read on an administrator's call. |
-| The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                            |
+| Read                          | Bound                                                                                                                                                                                           |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.                                                                                               |
+| Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                                                                                                                        |
+| Statuses of the harmed ids    | The ids the harm-report read returned.                                                                                                                                                          |
+| Stale links, tagged rows      | `limit` rows each.                                                                                                                                                                              |
+| Pinned rows                   | 2,000, read once for the `primer` and the `unpin` sections. The statement asks for one row more.                                                                                                |
+| Lengths of the pinned values  | The pinned rows that read returned, each by its id and version; none when it returned more than 2,000.                                                                                          |
+| The guide                     | Its current revision, one row.                                                                                                                                                                  |
+| Ids served on 3 days or more  | 2,000, from the rows of the last 7 days. The statement asks for one row more.                                                                                                                   |
+| Which of them are not pinned  | The ids the served-days read returned.                                                                                                                                                          |
+| Whether usage is labelled     | One row of `loom.memory_usage_totals`, which holds one row a memory.                                                                                                                            |
+| `used` labels of the pins     | The pinned ids, and the events of the last 30 days: a range of the table's sort key for each id.                                                                                                |
+| Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`.                                                                                            |
+| Proposals with an opinion     | `LOOM_MEMORY_PROPOSALS_SCAN_CAP` ids, keys and hashes, no value. The statement asks for one row more.                                                                                           |
+| Stored opinions               | The namespace's last 100 pass rows, each under 6,000 characters of metadata: about 600 KB at the largest, read on an administrator's call.                                                      |
+| The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend. |
+| The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                 |
 
 A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer.
 
@@ -238,14 +263,24 @@ In `assist` mode the curator sends content of this namespace to the deployment's
 - the namespace's guide;
 - the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters.
 
-The mode is the namespace's side of the choice. A pass also needs the deployment's own switch, `LOOM_CURATOR_ENABLED`, which only the operator sets and which is off by default. With both, [the scheduled pass](#the-scheduled-pass) reads the namespace.
+A pass in this mode also sends the deployment's embedder the text of each repeated question it searches the namespace's shared documents with ([the question walk](#the-question-walk)). The gap build sent the embedder the same text when it grouped the question.
 
-| Surface      | How                                                                                                                                                                                            |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP, MCP    | `namespace.register` with `curator_mode`. A call that omits the field keeps the stored mode.                                                                                                   |
-| SDKs         | Read the row with `namespace.get`, then call `namespace.register` with its `owner_email`, its `tags` and the new mode.                                                                         |
-| Command line | `loom curator mode --namespace <namespace> off\|findings\|assist` prints that row and sends it with `--apply`.                                                                                 |
-| Dashboard    | **Settings** on the namespace, **Curator**: **Off** or **Findings only, no model**. No other save in the dialog sends a mode. The dialog sets no `assist`, and shows a stored one by its name. |
+The mode is the namespace's side of the choice. A pass also needs the deployment's own switch, `LOOM_CURATOR_ENABLED`, which only the operator sets and which is off by default. With both, [the scheduled pass](#the-scheduled-pass) reads the namespace. [What the curator needs](#what-the-curator-needs) lists every prerequisite and who changes it.
+
+| Surface      | How                                                                                                                                                                                                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP, MCP    | `namespace.register` with `curator_mode`. A call that omits the field keeps the stored mode.                                                                                                                                                                                                      |
+| SDKs         | Read the row with `namespace.get`, then call `namespace.register` with its `owner_email`, its `tags` and the new mode.                                                                                                                                                                            |
+| Command line | `loom curator mode --namespace <namespace> off\|findings\|assist` prints that row and sends it with `--apply`.                                                                                                                                                                                    |
+| Dashboard    | **Settings** on the namespace, **Curator**: **Off**, **Findings only, no model** or **Findings and model opinions, uses a model**. A pick of the first two is saved at once. A pick of the third opens a note, and **Save** on the note sends the mode. No other save in the dialog sends a mode. |
+
+The note of the third option says, before anything is saved:
+
+- what is sent: the sentence and the list above, and that the model's answer accepts and rejects nothing;
+- the amount the curator's share of the namespace's daily cost cap allows in 24 hours, or that the namespace has no cap;
+- each [prerequisite](#what-the-curator-needs) that is not met, except the mode itself, with what it is needed for and who can change it.
+
+The amount and the entries come from one `curator.status` call with `sections: ["budget"]`. **Save** waits for its answer and is allowed with entries unmet: the mode is the admin's part, and the rest may be another person's. When the call fails the note says the needs could not be read, and **Save** still sends the mode. A stored `assist` keeps the note, with nothing to save. A caller below the admin role sees what is sent, and the dialog makes no call for them.
 
 `namespace.register` takes the mode under the rule it applies to every setting: the caller is an admin of the namespace, and a restricted namespace needs a direct grant as well. It refuses:
 
@@ -261,7 +296,7 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 ## The scheduled pass
 
-The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions.
+The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code.
 
 The worker is off until the operator sets `LOOM_CURATOR_ENABLED`. A stored mode this build does not know, which a later build wrote, runs the same pass as `findings`.
 
@@ -287,17 +322,18 @@ For each due namespace the tick:
 5. Writes the pass row as `active`.
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
 7. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
-8. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count, no opinion and no `unanswered` entry.
-9. Writes the row again as `completed` or `failed`, with the outcome.
+8. In `assist` mode, and when the model step left the outcome `ok`, runs [the question walk](#the-question-walk).
+9. Reads the erasure ledger. An erasure of the namespace that was open during the pass, or a ledger that cannot be read, closes the pass with no count, no opinion, no `unanswered` entry and no question.
+10. Writes the row again as `completed` or `failed`, with the outcome.
 
-| `outcome`      | `status`    | When                                                                                                                                                        |
-| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`           | `completed` | Every section was counted. A namespace with nothing to find has every count at 0.                                                                           |
-| `time_bound`   | `completed` | The pass reached 120 s. The row holds the sections counted until then.                                                                                      |
-| `mode_changed` | `completed` | The mode was set to `off` during the pass, which is read before each step, or was no longer `assist` before a model call. Later steps and calls do not run. |
-| `erasure`      | `completed` | An erasure reached the namespace during the pass. The row holds no count.                                                                                   |
-| `error`        | `failed`    | A read failed. The row holds no count, and the worker notes a failed leg.                                                                                   |
-| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it.                                                                                                  |
+| `outcome`      | `status`    | When                                                                                                                                                                                             |
+| -------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ok`           | `completed` | Every section was counted. A namespace with nothing to find has every count at 0.                                                                                                                |
+| `time_bound`   | `completed` | The pass reached 120 s. The row holds the sections counted and the questions decided until then.                                                                                                 |
+| `mode_changed` | `completed` | The mode was set to `off` during the pass, which is read before each step, or was no longer `assist` before a model call or a question of the walk. Later steps, calls and questions do not run. |
+| `erasure`      | `completed` | An erasure reached the namespace during the pass. The row holds no count.                                                                                                                        |
+| `error`        | `failed`    | A read failed. The row holds no count, and the worker notes a failed leg.                                                                                                                        |
+| `abandoned`    | `failed`    | The pass never closed its row, and a later tick closed it.                                                                                                                                       |
 
 A pass that ends `error` is the namespace's pass of that cadence: the next one runs a cadence later.
 
@@ -337,6 +373,43 @@ The model answers one JSON object, `{"verdict": ..., "reason": ...}`, with a `ve
 
 Three calls in a row that raised or ran out of time end the model work as `unavailable`. An answer outside the sets comes from a provider that is up, so it starts that count again and the step goes on to the next proposal.
 
+### The question walk
+
+After the model step, a pass in `assist` mode takes the 20 most asked gaps of the namespace's latest [gap build](knowledge-gaps.md#grouping) and decides, for each, whether a shared document could answer it: a document written for no one user (`user_id` is `-`). It decides by code alone: it asks no chat model and writes no fact. A question gets one code, that of the first step that ends it:
+
+| Step | Code                      | When                                                                                                                                                                                                                                              |
+| ---- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | `gap_ineligible`          | The gap may no longer be drafted from: the asker floor changed, the gap left the latest build, or fewer than `LOOM_KNOWLEDGE_GAPS_MIN_ASKERS` people still asked any of its questions. A rule that cannot be read ends the question the same way. |
+| 1    | `erasure`                 | An erasure that may have deleted a question was open when the gaps were built or has finished since. A ledger that cannot be read counts as one.                                                                                                  |
+| 2    | `definition_draft_exists` | A [definition draft](definition-drafts.md) claims the gap.                                                                                                                                                                                        |
+| 3    | `already_drafted`         | A candidate of source kind `curator_draft` claims the gap, in any status, or the namespace holds a fact under [the gap's draft key](#the-draft-key), deleted or not.                                                                              |
+| 3    | `drafted_other_wording`   | A candidate of that kind claims another wording the gap groups.                                                                                                                                                                                   |
+| 4    | `no_evidence`             | No passage of the namespace's shared documents answers the question.                                                                                                                                                                              |
+| 4    | `sensitive_passage`       | Every passage that answers it reads as `high` ([sensitivity](security.md#sensitivity)).                                                                                                                                                           |
+|      | `draftable`               | No step ended it.                                                                                                                                                                                                                                 |
+
+Step 1 is the check `knowledge.gaps.draft` makes, through the one function both call ([knowledge gaps](knowledge-gaps.md#the-list-and-the-dashboard)).
+
+Step 4 searches the namespace's documents with the question: the vector, BM25 and exact-key legs, fused, over the chunks of shared documents. It takes the 4 passages that rank first and keeps those that answer the question, by the rule that keeps a search from being recorded as a miss: a passage as close as a hit that answers a query, or an exact-key match. A document written for one user is never read. A namespace with no shared document gets no search, and each question that reaches the step is `no_evidence`.
+
+No step runs, and every question is counted under the reason, in a namespace where one of these holds, the first that does:
+
+| Code              | When                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `gaps_off`        | `LOOM_KNOWLEDGE_GAPS_ENABLED` is off.                                                  |
+| `capture_off`     | The namespace's capture level is `off`, or cannot be read.                             |
+| `mirrored_source` | An active document source of the namespace is mirrored, or its sources cannot be read. |
+
+The search embeds the question: the walk sends the question's text to the deployment's embedder, as the gap build did when it grouped the question, and sends a chat model nothing. The embedding is a call made for the org, recorded as the namespace's spend under the operation `worker.curator`. A walk that has a gap to decide, in a namespace where none of the three reasons above holds, therefore reads the org's model switch and the curator's share of the namespace's daily cost cap once, before its first question. While the calls are off, the share is spent or either cannot be read, it decides no question and the row holds no `questions`. The embedder refuses a call for an org whose calls were switched off after that read, which fails the walk.
+
+A namespace with no gap build, or with a build that holds no gap, counts 0 for `draftable`, and one of the three reasons above counts every question, whatever the switch and the share are. A pass in `findings` mode never walks.
+
+The walk reads the mode and the pass's 120 s before each question. A mode that is no longer `assist` ends the pass as `mode_changed` and the time as `time_bound`, and the row keeps the questions decided until then. A walk that fails is a failed leg of the worker: the pass keeps its counts and opinions, and its row holds no `questions`.
+
+#### The draft key
+
+The draft key of a gap is `curator/gap/<k>`, where `k` is the first 12 hex digits of a hash of the gap's id, keyed with the deployment's root secret under a label of its own. A gap's id is derived from its question, and a key must not reveal the question. The walk reads the key under the curator's namespace-wide identity `(org, namespace, loom-curator, -, -)`, the one [a promotion writes](#the-fact), as of every write that landed.
+
 ### The pass row
 
 A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
@@ -354,18 +427,21 @@ A pass is a row of `loom.agent_runs`, whose key is `(org, namespace, run_id)`:
 
 A pass in `assist` mode adds what [the model step](#the-model-step) did:
 
-| Key              | Value                                                                                                                                                                                                            |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompt_version` | The version of the prompt the step asks with (`PROMPT_VERSION` in `server/memory/domain/curator_prompts.py`).                                                                                                    |
-| `model`          | How the model work ended: a code of the model step's table.                                                                                                                                                      |
-| `llm_calls`      | The calls the step made, failed ones included.                                                                                                                                                                   |
-| `spend_usd`      | What they cost.                                                                                                                                                                                                  |
-| `opinions`       | One entry an answer, at most 20: `memory_id`, `hash_prefix`, `verdict`, `reason` and `guide_revision`.                                                                                                           |
-| `unanswered`     | One entry a proposal the step took up and stored no opinion on: `memory_id`, `hash_prefix` and `guide_revision`. Its call failed, its answer was outside the sets, or its text reads as `high` and was not sent. |
+| Key              | Value                                                                                                                                                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt_version` | The version of the prompt the step asks with (`PROMPT_VERSION` in `server/memory/domain/curator_prompts.py`).                                                                                                                                                 |
+| `model`          | How the model work ended: a code of the model step's table.                                                                                                                                                                                                   |
+| `llm_calls`      | The calls the step made, failed ones included.                                                                                                                                                                                                                |
+| `spend_usd`      | What they cost.                                                                                                                                                                                                                                               |
+| `opinions`       | One entry an answer, at most 20: `memory_id`, `hash_prefix`, `verdict`, `reason` and `guide_revision`.                                                                                                                                                        |
+| `questions`      | What [the question walk](#the-question-walk) decided: `counts`, a number for each code that holds a question and for `draftable` always, and `by_hash`, each question's code under 12 hex digits of a hash of its gap's id. Absent when the walk did not run. |
+| `unanswered`     | One entry a proposal the step took up and stored no opinion on: `memory_id`, `hash_prefix` and `guide_revision`. Its call failed, its answer was outside the sets, or its text reads as `high` and was not sent.                                              |
 
 An opinion holds no key, no value and no word the model wrote: the two codes come from closed sets. An `unanswered` entry holds the same id, hash prefix and revision and no reason. `hash_prefix` is the first 16 hex digits of a hash of the proposal's content hash, keyed with the deployment's root secret. Every viewer of the namespace can read the row, and the row outlives the proposal. A reader without the key cannot test a guessed value against the prefix, as they could against a prefix of the plain content hash. A deployment that rotates the root secret asks about each pending proposal once more.
 
-A proposal a pass took up is in `opinions` or in `unanswered`, 20 in all at the most, and an opinion is the longer entry. The largest row, with 20 opinions, stays under the 6,000 characters.
+A proposal a pass took up is in `opinions` or in `unanswered`, 20 in all at the most, and an opinion is the longer entry. The largest row, with 20 opinions and 20 questions, stays under the 6,000 characters.
+
+`questions` holds no question, no gap id, no draft key and no passage. The hash that names a question is keyed with the deployment's root secret under a label of its own, apart from the draft key's: a gap's id is derived from its question, so a reader of the row could test a guessed question against a plain id, and cannot against the hash.
 
 Every read of pass rows is one statement (`pass_rows` in `server/tasks/store/runs.py`): the rows of the namespace whose `run_id` lies between `cur-<lower bound>` and the end of the `cur-` prefix, at a `version` of 4 × 10^18 or more, newest first. A request path writes the nanosecond clock as its version, which is below that floor. A row a caller opened under a pass-shaped id on a build that did not reserve the shape is therefore never read as a pass, however far ahead its id is dated.
 
@@ -381,17 +457,18 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 
 ### Bounds of the pass
 
-| Bound                         | Value                                                                                                                   |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Namespaces a tick selects     | 5,000. A deployment with more notes a failed leg on every tick, and the namespaces past the bound get no pass.          |
-| Pass rows the dueness reads   | Two cadences back, 200 namespaces a statement, 4 rows a namespace. A read that fills is repeated a namespace at a time. |
-| Time a pass has               | 120 s, checked before each step.                                                                                        |
-| Time a tick starts passes for | 720 s. The supervisor cuts a tick at 900 s, which leaves the last pass its 120 s.                                       |
-| Passes at once                | One a namespace, by the lease, and one after another inside a tick.                                                     |
-| Model calls a pass            | 20, one at a time, none started after 60 s of the pass. Three in a row that raised or ran out of time end them.         |
-| One model call                | 60 output tokens, a proposal text of 2,000 characters, and 15 s for the client's retries and fallback model together.   |
-| Model spend in a namespace    | `LOOM_CURATOR_CAP_SHARE` of its daily cost cap, read before every call: at most one call past the share.                |
-| Opinions the step compares    | The namespace's last 100 pass rows, and `LOOM_MEMORY_PROPOSALS_SCAN_CAP` pending proposals without their value.         |
+| Bound                         | Value                                                                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Namespaces a tick selects     | 5,000. A deployment with more notes a failed leg on every tick, and the namespaces past the bound get no pass.                                                                                                                       |
+| Pass rows the dueness reads   | Two cadences back, 200 namespaces a statement, 4 rows a namespace. A read that fills is repeated a namespace at a time.                                                                                                              |
+| Time a pass has               | 120 s, checked before each step.                                                                                                                                                                                                     |
+| Time a tick starts passes for | 720 s. The supervisor cuts a tick at 900 s, which leaves the last pass its 120 s.                                                                                                                                                    |
+| Passes at once                | One a namespace, by the lease, and one after another inside a tick.                                                                                                                                                                  |
+| Model calls a pass            | 20, one at a time, none started after 60 s of the pass. Three in a row that raised or ran out of time end them.                                                                                                                      |
+| One model call                | 60 output tokens, a proposal text of 2,000 characters, and 15 s for the client's retries and fallback model together.                                                                                                                |
+| Questions a pass decides      | 20, the most asked first, with 4 passages a question; none is started after the pass's 120 s.                                                                                                                                        |
+| Model spend in a namespace    | `LOOM_CURATOR_CAP_SHARE` of its daily cost cap, read before every call of the model step: at most one call past the share. The walk reads it once, before its first question: at most the embeddings of 20 questions past the share. |
+| Opinions the step compares    | The namespace's last 100 pass rows, and `LOOM_MEMORY_PROPOSALS_SCAN_CAP` pending proposals without their value.                                                                                                                      |
 
 ### Limits of the pass
 
@@ -405,10 +482,12 @@ A pass the supervisor stops, or one that loses its lease, writes nothing more. I
 - A proposal past the newest `LOOM_MEMORY_PROPOSALS_SCAN_CAP` pending ones gets no opinion until the queue shortens.
 - A proposal whose call fails or answers outside the sets is not asked about again in the pass. Later passes ask again, after the proposals no pass took up. One that never gets an answer therefore costs a call in every pass that has a place left for it.
 - The model reads the first 2,000 characters of a proposal, and the guide whole.
+- A question's code is that of one pass: the next pass decides it again, and nothing is stored for a question but its code.
+- The walk reads the latest gap build, which the gap worker makes once a day. A question first asked after that build is not decided until the next.
 
 ## Whether the pass runs
 
-Every answer of `curator.status` holds four fields besides its sections, whatever `sections` asks for: `mode`, `state`, `next_due_at` and `last_pass`. They say whether the scheduled pass runs in the namespace, when the next pass is due and how the newest one ended. They are computed on the call and stored nowhere.
+Every answer of `curator.status` holds five fields besides its sections, whatever `sections` asks for: `mode`, `state`, `next_due_at`, `last_pass` and [`setup`](#what-the-curator-needs). They say whether the scheduled pass runs in the namespace, when the next pass is due, how the newest one ended and what the curator needs there. They are computed on the call and stored nowhere.
 
 `mode` is the word the namespace's registry row holds, as a pass reads it: `off` for a namespace that set none, is not active or is not of kind `memory`.
 
@@ -434,22 +513,140 @@ Every answer of `curator.status` holds four fields besides its sections, whateve
 
 `last_pass` is the namespace's newest pass, whatever the mode is now, or `null` for a namespace with none:
 
-| Field                                           | From                                                                                                                                                       |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_id`, `started_at`, `status`, `duration_ms` | The pass row's own columns, as `run.list` serves them. `duration_ms` is the time from the pass's start to the write that closed its row, 0 while it runs.  |
-| `outcome`, `mode`, `counts`                     | The row's `metadata`: how the pass ended, the mode it ran in and what it counted by section.                                                               |
-| `model`, `llm_calls`, `spend_usd`               | The row's `metadata`: how [the model step](#the-model-step) ended, the calls it made and what they cost. `not_called`, 0 and 0 for a pass in another mode. |
+| Field                                           | From                                                                                                                                                                                                                                      |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_id`, `started_at`, `status`, `duration_ms` | The pass row's own columns, as `run.list` serves them. `duration_ms` is the time from the pass's start to the write that closed its row, 0 while it runs.                                                                                 |
+| `outcome`, `mode`, `counts`                     | The row's `metadata`: how the pass ended, the mode it ran in and what it counted by section.                                                                                                                                              |
+| `model`, `llm_calls`, `spend_usd`               | The row's `metadata`: how [the model step](#the-model-step) ended, the calls it made and what they cost. `not_called`, 0 and 0 for a pass in another mode.                                                                                |
+| `questions`                                     | The row's `metadata`: one entry for each code of [the question walk](#the-question-walk) that holds a question, and for `draftable` always, with `code`, `title` and `count`, `draftable` first. Empty for a pass whose walk did not run. |
 
 A row whose metadata is not a JSON object answers with the row's columns, an empty `outcome` and `mode` and no count, and so does a value of another type for its field. Neither fails the call.
 
-The state costs two reads, and a third for a namespace whose mode is on while the switch is set: the registry row, the namespace's newest pass row, and the schema versions of the live replicas. The pass row is read through [the statement every read of a pass uses](#the-pass-row), so a caller's row under a pass-shaped id is never the last pass.
+The state costs two reads, the registry row and the namespace's newest pass row, beside the reads of [`setup`](#what-the-curator-needs), whose `deployment_on` and `fleet_ready` entries decide `deployment_off`. The pass row is read through [the statement every read of a pass uses](#the-pass-row), so a caller's row under a pass-shaped id is never the last pass.
 
-| Surface      | What it shows                                                                                                                                                                                                                |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command line | `loom curator status` prints the state line first, then the last pass, the model line of a pass in `assist` mode, then the findings and one line an opinion: the verdict's title, the reason's title and the proposal's key. |
-| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings ([the dashboard tab](#the-dashboard-tab)).                                                                                                            |
+| Surface      | What it shows                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command line | `loom curator status` prints the state line first, then one line for each unmet entry of `setup` the namespace's mode needs, then the last pass, the model line and the questions line of a pass in `assist` mode and the budget line of a namespace in `assist` mode, then the findings and one line an opinion: the verdict's title, the reason's title and the proposal's key. |
+| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings, with the unmet entries under the state ([the dashboard tab](#the-dashboard-tab)).                                                                                                                                                                                                                         |
 
-A server on a build without these fields sends none of them. The command line and the tab then show the findings alone.
+A server on a build without these fields sends none of them. The command line and the tab then show the findings alone, and an answer without `setup` or `budget` lists no entry and no amount.
+
+## What the curator needs
+
+`setup` lists every prerequisite of the curator in the namespace, each once, with whether it is met now. It is computed on every call, in every mode, so an admin reads why no pass ran or no opinion was given, and what is still missing before a mode is set.
+
+| Field        | Meaning                                                                                                                                                   |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code`       | The prerequisite, from the table below.                                                                                                                   |
+| `title`      | What it is, in words.                                                                                                                                     |
+| `needed_for` | `pass` for one the scheduled pass needs, `opinions` for one the model step needs besides, `drafts` for one a question needs to be counted as `draftable`. |
+| `met`        | Whether it holds now. One that cannot be read is not met.                                                                                                 |
+| `changed_by` | Who can change it: `operator`, `org_admin` or `namespace_admin`.                                                                                          |
+
+| `code`               | Needed for | Who changes it    | Met when                                                                                                                 |
+| -------------------- | ---------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `deployment_on`      | `pass`     | `operator`        | `LOOM_CURATOR_ENABLED` is set.                                                                                           |
+| `fleet_ready`        | `pass`     | `operator`        | Every live replica has the migration that adds the mode.                                                                 |
+| `mode`               | `pass`     | `namespace_admin` | The namespace's mode is not `off`.                                                                                       |
+| `restricted_serve`   | `pass`     | `operator`        | The namespace is not restricted, or `LOOM_RESTRICTED_SERVE` is set.                                                      |
+| `provider`           | `opinions` | `operator`        | The deployment has a model provider.                                                                                     |
+| `model_on`           | `opinions` | `org_admin`       | The org's model calls are switched on.                                                                                   |
+| `under_cap`          | `opinions` | `namespace_admin` | The curator's share of the namespace's daily cost cap is unspent, and so is the cap. A namespace without a cap meets it. |
+| `guide`              | `opinions` | `namespace_admin` | The namespace has a guide.                                                                                               |
+| `gaps_on`            | `drafts`   | `operator`        | `LOOM_KNOWLEDGE_GAPS_ENABLED` is set.                                                                                    |
+| `capture_on`         | `drafts`   | `namespace_admin` | The namespace's capture level is not `off`.                                                                              |
+| `shared_documents`   | `drafts`   | `namespace_admin` | The namespace holds a current document written for no one user (`user_id` is `-`).                                       |
+| `no_mirrored_source` | `drafts`   | `namespace_admin` | No active document source of the namespace is mirrored.                                                                  |
+
+Each entry is the answer of one function of `server/memory/app/curator_gates.py`, and the worker's tick, the pass, the model step and the question walk call the same function before they act. The list is therefore what the worker reads, not a second account of it. The `deployment_on` entry is whether the worker supervisor starts the worker: whether its row of the worker registry is enabled, which the deployment's switch decides.
+
+- A guide that cannot be read leaves its entry unmet and fails nothing else when no section asked for reads the guide as well: the other entries, the state and the sections still answer, and the answer names the entry in `degraded` (`curator.status: prerequisite_unread`, with its code). `primer` reads the guide, and so do `proposals` and `opinions` in a namespace in `assist` mode with a pending proposal a model may be sent: a call that asks for one of them fails. A registry row that cannot be read fails the call, because the state reads it too. Any other read that fails leaves its entry unmet and names nothing in `degraded`.
+- An entry is about now. How a pass that ran earlier ended is in `last_pass`, whose `model` holds `no_provider`, `off` or `over_cap` for a model step one of these stopped, and `not_called` for a namespace without a guide.
+- The model step has two conditions that are not entries: a mode of `assist`, which the `mode` field says, and a namespace whose name is not reserved, which no setting changes.
+- [The question walk](#the-question-walk) needs `model_on` and `under_cap` besides its `drafts` entries, because its search embeds the question. An entry needed for `drafts` stops no pass and no opinion.
+- The command line and the **Curator** tab list an unmet entry only where the stored mode needs it: none while the mode is `off`, the `pass` entries in any other mode, and the `opinions` and `drafts` entries in `assist`. The settings dialog, where an admin is choosing `assist`, lists every unmet entry but `mode`.
+
+## Drafted answers
+
+A draft is an answer the curator wrote to a question several people asked, from one shared document. Until a person accepts it, it is text nobody has reviewed, so only the namespace's administrators read it. It is stored as a candidate of the [learnings review queue](../features/memory/procedures-and-learnings.md#learnings-review-queue) with `source_kind` `curator_draft`, and never as a memory row: no memory read, search or count holds it, and `memory.proposals` does not list it, because the proposal policy, the advice and the suite checks judge proposals and a draft is judged on the document it cites. This section describes the candidate, its review and the fact it becomes. No pass writes a draft.
+
+### The candidate
+
+| Column               | Holds                                                                                                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_key`         | The key the fact is written under, `curator/gap/<k>`.                                                                                                                                                                                 |
+| `proposed_value`     | The drafted answer.                                                                                                                                                                                                                   |
+| `source_resource_id` | The gap the draft answers.                                                                                                                                                                                                            |
+| `evidence`           | A pointer as JSON, never a quote or a passage: the `kind`, `key`, `version` and `sha256` of the shared document the draft cites, the keys to `recheck`, the `run_id` of the pass that drafted it, and the draft it is a `redraft_of`. |
+
+`learnings.list` lists a draft only to a caller with the admin role on the namespace. For every other caller the row is absent from the list and from the counts of `learnings.quality`, and `memory.lineage` names no such candidate. The filter is part of each statement, so it applies before a limit or a count. An administrator's entry carries `content_sha256`, the server's hash of the drafted answer, and `evidence`, the pointer. An administrator whose grant is revoked stops reading drafts when the replica's grant cache refreshes, as for every read that needs the admin role.
+
+### The review
+
+`learnings.review` decides a draft. The operation needs the admin role, and a draft answers 404 `RESOURCE_NOT_FOUND` to a caller the namespace does not admit as an administrator, as a candidate that does not exist does.
+
+| Decision  | Who                                                                          | What it needs                                                                                                                                                                                             |
+| --------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `promote` | A person who administers the namespace, signed in under their own name.      | `approved_sha256` equal to the `content_sha256` the list served. An empty or different hash answers 409 `PRECONDITION_FAILED`, which does not return the stored hash. `destination` is `memory` or unset. |
+| `reject`  | Any caller with the admin role on the namespace, a service account included. | Nothing: `approved_sha256` is ignored.                                                                                                                                                                    |
+
+- A service account that promotes is refused with 403 `AUTH_INSUFFICIENT`.
+- One review of a draft runs at a time: a second answers 503 `OVERLOADED` while the first holds the draft's claim.
+- A draft is decided once. A decided draft answers its status to a repeat of the same decision and 409 `PRECONDITION_FAILED` to the other one. Its `promoted` or `rejected` row is what records that the question was drafted, and a later draft of the same question is a new candidate that names it in `redraft_of`.
+- Each of these refusals is raised before the write: it stores no memory row and no decision row.
+
+### The fact
+
+A promotion writes the draft through `memory.set` as the curator's namespace-wide row and then records the decision:
+
+| Field                   | Value                                                                                  |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| Identity                | `(org, namespace, loom-curator, -, -)` under the draft's `memory_key`, type `semantic` |
+| `actor`                 | The reviewer, from the review's token: accepting the draft is the reviewer's write.    |
+| `source_class`          | `derived`                                                                              |
+| `source_trace`          | `curator:<candidate_id>`                                                               |
+| `source_resource_id`    | The `key` of the cited document.                                                       |
+| `grounding`, `evidence` | `verbatim` and the draft's pointer. No `memory.set` body sets either column.           |
+| Precondition            | `if_match_sha256: absent`: the write lands only where no live row holds the key.       |
+
+A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, so neither column proves that a review accepted a row.
+
+A refusal of the write leaves the draft pending and records no decision:
+
+| The write is refused by                                                                                                                                 | The review answers                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| A row now under the key                                                                                                                                 | 409 `PRECONDITION_FAILED`                          |
+| A row under the key that is locked `read_only` and holds another text                                                                                   | 423 `LOCKED`                                       |
+| A blacklisted value                                                                                                                                     | 422 `BLACKLISTED`                                  |
+| A conflict with a pinned fact                                                                                                                           | 409 `PINNED_CONFLICT`                              |
+| A text that is, or contains, a value deleted from a namespace-wide row (`user_id` `-`) of the namespace, or a value an erasure of the namespace removed | 422 `VALIDATION_FAILED` with `reason: "forgotten"` |
+| A text that a row of the namespace already states                                                                                                       | 409 `PRECONDITION_FAILED`                          |
+
+Deleting an accepted fact makes its text a deleted value ([refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist)), so a later draft that restates it is refused: reject that draft.
+
+`memory.set` merges a text that a row already states into that row and stores nothing under the draft's key. The review's answer names that row's key when the reviewer may read it. The merge itself is recorded: it adds one `conflict.merge` count to `loom.memory_drops`, and under the `auto_reinforce` [conflict policy](../features/memory/conflicts-and-refusal.md#namespace-conflict-policy), the default, it records one `evidence` usage event on that row when the reviewer may read it. A repeat of the promotion records both again.
+
+None of these refusals keeps the lease that serializes the private candidate writes of the org, so the next review, redaction or erasure proceeds at once. A review that stopped after the write and before the decision row completes on a repeat: a live row of the curator that carries the draft's trace and content hash is taken as written, and the repeat records the decision without a second write. Rejecting a draft writes no memory.
+
+### Redaction and erasure
+
+Redacting a version of the fact a draft became blanks that draft's candidate: its `proposed_value`, `rationale`, `decision_reason` and `evidence` in every version. The candidate is the one the row's `source_trace` names, read by id, whatever key the fact holds by then. A blanked draft answers `learnings.review` as a missing candidate does. A namespace erasure deletes every row of the namespace in `loom.learnings_queue`, drafts of every status included, in its `learnings_queue.delete` step. A candidate row of a private kind is written under the lease that step takes, so a write and the deletion never overlap.
+
+### Rolling back
+
+A build without drafts lists a `curator_draft` candidate, with its text, to every viewer of the namespace. So `learnings.review` of a draft answers 503 `OVERLOADED` until every live replica has the migration that adds `evidence` ([rolling upgrades](rolling-upgrades.md), rule 104), and a rollback below this build is not supported while a `curator_draft` row of any status exists. Rejecting the drafts does not make a rollback safe: a rejection keeps the draft's text on its status row. Before a rollback:
+
+1. Set `curator_mode` to `off` in every namespace, and let the reviews in flight end.
+2. Delete the drafts, and check that none is left:
+
+   ```sql
+   ALTER TABLE loom.learnings_queue DELETE WHERE source_kind = 'curator_draft' SETTINGS mutations_sync = 2;
+   SELECT count() FROM loom.learnings_queue WHERE source_kind = 'curator_draft';
+   ```
+
+3. Roll back.
+
+A fact a draft became is an ordinary memory row. It stays, and the older build serves it as it serves any fact.
 
 ## Source entry points
 
@@ -462,8 +659,11 @@ A server on a build without these fields sends none of them. The command line an
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
+- `server/memory/app/curator_gates.py` (`GATES`, `setup`), `server/memory/domain/curator.py` (`SETUP`, `curator_cap`): the read of each prerequisite, the entries and the curator's share of the cap.
+- `server/observability/budget.py` (`budget_snapshot`, `namespace_over_cap`): the cap and the spend the `budget` section and the `under_cap` entry read.
 - `sdk/python/loom/cli_curator.py`: the commands.
 - `frontend/src/views/admin/Curator.tsx`, `frontend/src/api/curator.ts`: the dashboard tab and its client. `frontend/src/views/Runs.tsx`: the Runs page the tab's **Pass history** opens.
+- `frontend/src/components/CuratorSetup.tsx`: the unmet entries and the allowance, as the tab and the settings dialog word them. `frontend/src/flows/NamespaceCuratorControl.tsx`: the mode control of the settings dialog and its note. `frontend/src/views/admin/Proposals.tsx` (`ProposalOpinion`, `ProposalFacts`): the opinion on a proposal's row and in its review.
 - `server/identity/app/namespace.py` (`registry_row`, `refuse_curator_mode`): the mode on the registry row and its refusals.
 - `server/knowledge/app/sources.py` (`is_personal_namespace`): the rule for a person's own namespace.
 - `server/memory/domain/curator.py` (`Mode`, `stored_mode`, `CURATOR_MODE_MIGRATION`): the modes, the read of a stored one, and the number of the migration that adds the column.
@@ -476,8 +676,15 @@ A server on a build without these fields sends none of them. The command line an
 - `server/memory/domain/curator.py` (`PASS_STEPS`, the `OUTCOME_` codes, `PASS_SECONDS`, `PASS_ABANDONED_SECONDS`, `TICK_START_SECONDS`): the steps, the outcomes and the bounds.
 - `server/identity/app/restricted_access.py` (`note_worker_access`): the audit row of a pass over a restricted namespace.
 - `server/memory/app/curator_opinions.py` (`run_step`, `current_opinions`, `hash_prefix`): the model step, the opinions `curator.status` serves and the keyed prefix.
+- `server/memory/app/curator_questions.py` (`walk`, `draft_key`, `question_hash`): the question walk, the draft key and the hash a pass row names a question with.
+- `server/knowledge/app/gap_drafts.py` (`eligibility`, `most_asked`): the check a gap draft and the walk share, and the gaps a walk decides.
+- `server/knowledge/app/knowledge_search.py` (`shared_passages`), `server/knowledge/app/search.py` (`shared_only`): the search of the namespace's shared documents.
+- `server/memory/domain/curator.py` (the `QUESTION_` codes, `QUESTION_TITLES`, `QUESTIONS_A_PASS`, `PASSAGES_A_QUESTION`, `DRAFT_KEY_PREFIX`): the codes of the walk with their titles, its bounds, and the key prefix of a drafted answer.
 - `server/memory/domain/curator_prompts.py` (`PROMPT_VERSION`, `OPINION_SYSTEM`, `opinion_user`, `parse_opinion`): the prompt, the two sets of codes with their titles, and the parse of an answer.
 - `server/memory/store/curator.py` (`opinion_rows`, `opinion_texts`): the proposals a model may be sent, and their cut text.
+- `server/memory/domain/definitions.py` (`CURATOR_DRAFT_KIND`, `PRIVATE_CANDIDATE_KINDS`, `CURATOR_DRAFT_MIGRATION`): the kind of a draft, the candidates only an administrator reads, and the number of the migration that adds `evidence`.
+- `server/memory/app/curator_draft_review.py` (`require_acceptance`, `fact`, `written`): who may accept a draft, the fact an acceptance writes, and the repeat that finds it written. `server/memory/app/learnings.py` (`handle_learnings_review`): the review.
+- `server/memory/app/definition_review.py` (`redact_candidates`): the candidate a redaction blanks.
 - `server/memory/domain/curator.py` (the `MODEL_` codes, `OPINIONS_A_PASS`, `OPINION_START_SECONDS`, `OPINION_LOOKBACK_ROWS`, `OPINION_TEXT_MAX`, `OPINION_CALL_SECONDS`, `OPINION_FAILURES_STOP`): the gates' codes and the bounds of the model step.
 
 ## Invariants
@@ -488,11 +695,17 @@ A server on a build without these fields sends none of them. The command line an
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.
 - A pin candidate is a served fact: a proposal that was not accepted is never one.
-- A scheduled pass performs no belief-revision verb: it writes its own run row, an audit row for a restricted namespace, the cost events of its model calls, and nothing else.
-- A model is sent only the guide and pending proposals of the shared scope that are not `high`, each inside a fence, and only while the org's model switch is on, the namespace's mode is `assist` and the curator's share of the cap is unspent. Each of the three is read before every call, and one that cannot be read sends nothing.
+- A scheduled pass performs no belief-revision verb: it writes its own run row, an audit row for a restricted namespace, the cost events of its model calls and of the walk's searches, and nothing else.
+- A chat model is sent only the guide and pending proposals of the shared scope that are not `high`, each inside a fence, and only while the org's model switch is on, the namespace's mode is `assist` and the curator's share of the cap is unspent. Each of the three is read before every call, and one that cannot be read sends nothing.
+- A pass sends the embedder only the text of each repeated question its walk searches with, which the gap build sent it before. The walk reads the org's model switch and the curator's share of the cap once, before its first question, and the mode before each question: one that cannot be read sends nothing.
 - An opinion is a verdict and a reason from closed sets. It changes no advice, no count and no decision, and no code reads it but `curator.status`.
 - An opinion is served only on the content the model read, and a stored opinion holds no value and no plain content hash.
-- An opinion is shown to administrators because its source, `curator.status`, is an ADMIN op; the Runs page shows a pass row's metadata, opinions included, to every reader of the namespace's runs.
+- An opinion is readable by whoever can read the proposal: the pass row that stores it is a run every viewer of the namespace may read, and the Runs page shows its metadata. The **Proposals** tab shows it to administrators because `curator.status` is an ADMIN op.
+- A draft is read by the namespace's administrators only, in every status, and answers as a missing candidate to everyone else.
+- A draft becomes a fact only when a person who administers the namespace accepts the hash of the text they were served. The fact's `actor` is that reviewer, and its `source_class` is `derived`. The curator performs no belief-revision verb: the promotion is the reviewer's Expand.
+- A draft's `evidence` holds a pointer and no text of the document it cites.
+- A prerequisite is read by one function, which the worker, the model step, the question walk and `curator.status` all call, and one that cannot be read is not met.
+- The question walk searches only documents written for no one user, and what it stores of a question is a code under a keyed hash: no question, no gap id, no draft key and no passage.
 - A pass reads one namespace, and its row carries the identity `(org, namespace, loom-curator, -, -)`.
 - A pass does not run when the fleet is not at the mode's migration, the classification cannot be read or the lease is held, and it keeps no count when the erasure ledger cannot be read.
 - What is due and who runs it live in ClickHouse: the run ledger and the lease.

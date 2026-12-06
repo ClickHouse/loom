@@ -22,7 +22,9 @@ from server.memory.domain.trust import hash_is_set
 Exclusion = Literal[
     "pending_review", "not_served", "sensitive", "redacted", "type_not_copied", "is_a_copy"
 ]
-Status = Literal["would_apply", "noop", "refused", "already_copied"]
+# `applied` and `failed` are a real run's: the proposal it wrote, and a write that
+# failed and the next run tries again.
+Status = Literal["would_apply", "noop", "refused", "already_copied", "applied", "failed"]
 
 # The identity a copy is written under: the namespace's own row, of no agent, user or
 # session.
@@ -31,7 +33,7 @@ _COPY_IDENTITY = ("-", "-", "-")
 
 class Outcome(NamedTuple):
     status: Status
-    # Why a `noop` or `refused` memory is not written; blank otherwise.
+    # Why a `noop`, `refused` or `failed` memory is not written; blank otherwise.
     reason: str
     # The id of this source's copy in the destination, a deleted one included; blank
     # when the destination holds none.
@@ -82,17 +84,18 @@ def destination_outcome(source: Any, rows_at_key: Sequence[Mapping[str, Any]]) -
     copy = next((r for r in rows_at_key if _is_copy_of(source, r)), None)
     target = str(copy["memory_id"]) if copy is not None else ""
     if copy is not None:
+        hashed = hash_is_set(source.content_sha256)
         # An unset hash on either side is not known to be the same text.
-        same = (
-            hash_is_set(source.content_sha256)
-            and str(copy["content_sha256"]) == source.content_sha256
-        )
+        same = hashed and str(copy["content_sha256"]) == source.content_sha256
+        # A source with no hash is not known to hold another text either: its removed,
+        # rejected or undecided copy is not written again on every run.
+        unedited = same or not hashed
         if copy["tombstoned_at"] is not None:
-            held: tuple[Status, str] | None = ("refused", "removed") if same else None
+            held: tuple[Status, str] | None = ("refused", "removed") if unedited else None
         elif copy["status"] == "rejected":
-            held = ("refused", "rejected") if same else None
+            held = ("refused", "rejected") if unedited else None
         elif copy["status"] == "proposed":
-            held = ("noop", "pending") if same else None
+            held = ("noop", "pending") if unedited else None
         else:
             held = ("already_copied", "") if same else ("noop", "diverged")
         if held is not None:

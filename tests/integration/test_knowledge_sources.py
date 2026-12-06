@@ -139,6 +139,21 @@ def test_a_listed_source_states_who_reads_its_copies(
     assert seen.json()["access_rule"] == entry["access_rule"]
 
 
+def test_a_shared_source_answers_no_evidence_state(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": NAME}
+    )
+    assert seen.status_code == 200, seen.text
+    answer = seen.json()
+    assert answer["credential_mode"] == "shared"
+    # The field is on the wire, and a shared-credential source has no owner to answer a
+    # listing state to.
+    assert answer["permission_evidence"] == ""
+
+
 def _as_user(url: str, org: str, user: str, op: str, body: dict[str, Any]) -> httpx.Response:
     headers = {"Authorization": f"Bearer {end_user_issuer.mint(org, user)}"}
     return httpx.post(f"{url}/v1/{op}", json={"org": org, **body}, headers=headers, timeout=30.0)
@@ -208,6 +223,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "status": "",
         "reason": "",
         "verified_at": "",
+        "copies_expired_at": "",
         "next_due_at": "",
         "documents_seen": 0,
         "changed": 0,

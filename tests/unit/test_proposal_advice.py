@@ -31,6 +31,7 @@ _ORDER = [
     "harm_reported",
     "usage_unread",
     "sensitive",
+    "checks_required",
     "policy_unmet",
     "untested",
     "stale",
@@ -53,6 +54,7 @@ _BLOCKERS = {
     "harm_reported": {"harm_count": 1},
     "usage_unread": {"usage_read": False, "used_count": 0},
     "sensitive": {"sensitivity": "high"},
+    "checks_required": {"checks_held": True},
 }
 
 
@@ -242,6 +244,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
             .on("FROM loom.memory_usage_totals", _usage)
             .on("{pairs:Array(Tuple(UUID, UInt64))}", [])
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
+            # No regression suite covers a key.
+            .on("FROM loom.knowledge_suites ", [])
             .on("FROM loom.memory FINAL", rows)
         )
         monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)

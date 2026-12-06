@@ -3275,7 +3275,9 @@ settings:
   # windows. [restart]
   # knowledge_source_push_max_pass_seconds: 120.0
 
-  # Seconds between sync passes while there are sources. [restart]
+  # Seconds between sync passes while there are sources. Also the hold: a turn a sync
+  # request started that wrote and retired nothing keeps a change notification from
+  # starting the source's next turn for this long. [restart]
   # knowledge_source_sync_interval_seconds: 900
 
   # Seconds between passes that found no source to sync; one idle sleep plus one pass
@@ -3294,7 +3296,8 @@ settings:
   # knowledge_source_sync_documents_per_pass: 40
 
   # Seconds after a source's turn finished before a sync request may start its next one;
-  # a request made sooner starts when they have passed. [live]
+  # a request made sooner starts when they have passed. A change notification's request
+  # also waits out a hold (`knowledge_source_sync_interval_seconds`). [live]
   # knowledge_source_sync_request_gap_seconds: 120
 
   # Documents one pass fetches, writes and retires for the mirrored sources, apart from
@@ -3306,6 +3309,12 @@ settings:
   # content-sync budget. Cleanup continues while syncing is switched off. Also the
   # documents one commit of a worker's turn may report as removed, 500 at most. [live]
   # knowledge_source_retire_documents_per_pass: 40
+
+  # Seconds a source assigned to a worker subject keeps its copies after its last turn
+  # with no error (`sync.verified_at`). Keep it above
+  # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
+  # Lowering it retires the copies of sources not verified within it. [live]
+  # knowledge_source_worker_copy_max_age_seconds: 604800
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates

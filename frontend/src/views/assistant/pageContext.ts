@@ -10,6 +10,7 @@ import { useStore, type View } from "../../lib/state";
 export const PAGE_NAMES: Record<View, string> = {
   memories: "Memories",
   recall: "Recall",
+  "copy-rules": "Copy rules",
   profile: "Profile",
   knowledge: "Library",
   skills: "Skills",

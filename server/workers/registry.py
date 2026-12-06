@@ -516,7 +516,10 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.knowledge.workers.source_retirements",
         None,
         "knowledge_source_sync_interval_seconds",
+        # a pass that found no queued entry, with the copy age scan back at its start
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # one page of the assigned sources and their states for a quarter of it, then
+        # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
