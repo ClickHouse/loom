@@ -2446,6 +2446,6 @@ def test_a_location_that_now_holds_another_definition_answers_no_callers(monkeyp
     entries, _ = _run_leads(monkeypatch, moved, rows=rows)
     assert moved.queries["code.callers"].name == "src/a.cpp:3"
     assert entries[0]["callers"] == {"unread": "unresolved"}
-    same = _Ops(**{"code.callers": lambda q: CodeCallersOutput(edges=[], seed_symbols=["A::f"])})
-    entries, _ = _run_leads(monkeypatch, same, rows=rows)
-    assert entries[0]["callers"] != {"unread": "unresolved"}
+    answer = CodeCallersOutput(edges=[], seed_symbols=["A::f"])
+    entries, _ = _run_leads(monkeypatch, _Ops(**{"code.callers": lambda q: answer}), rows=rows)
+    assert entries[0]["callers"] == lead.callers_entry(answer)

@@ -557,9 +557,10 @@ async def _leg(
     # callers, untested), so its answer is not shown.
     if claim.refused:
         return {"unread": "busy"}
-    if d.get("location") and set(getattr(out, "seed_symbols", [])) - {d["symbol"]}:
-        # the file was re-read between the two reads: its location holds another
-        # definition now, whose answer is not this one's
+    if name == "callers" and d.get("location") and set(out.seed_symbols) - {d["symbol"]}:
+        # the file was re-read between the two reads and its location holds a definition
+        # of another name now, whose callers are not this one's (one of the same name, an
+        # overload, shares its compiler ids)
         return {"unread": "unresolved"}
     view = None
     if pin is not None and pin.past:
