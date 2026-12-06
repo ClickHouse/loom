@@ -1,14 +1,15 @@
 """The curator's scheduled pass: once a cadence, in each namespace whose mode is not
 `off`, count what `curator.status` reports and record the pass as one run ledger row;
 in `assist` mode, also ask a model whether each pending proposal fits the namespace's
-guide, then decide which of the questions people keep asking a shared document could
-answer.
+guide, decide which of the questions people keep asking a shared document could
+answer, and draft an answer to those as candidates for an administrator's review.
 
 The row says when the pass ran, how it ended and what it counted. A pass changes no
 fact. In `assist` mode its row also holds the model's answers (`curator_opinions`) and
-a count of the repeated questions by what was found of each (`curator_questions`); in
-any other mode it calls no model. A tick does nothing until every live replica has the
-migration that adds the mode. It then takes the namespaces whose newest pass started
+a count of the repeated questions by what was found of each (`curator_questions`,
+`curator_drafts`); in any other mode it calls no model. A tick does nothing until every
+live replica has the migration that adds the mode. It then takes the namespaces whose
+newest pass started
 more than the cadence ago, and those set to `assist` whose newest pass ran in another
 mode, the longest without one first, and runs one pass after another, each under its
 namespace's lease. What is due is read from the ledger and the registry, so a restarted
@@ -26,8 +27,8 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
 from server.knowledge.app import gaps
+from server.memory.app import curator_drafts, curator_opinions, curator_questions, curator_status
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions, curator_questions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.settings import settings
@@ -213,7 +214,8 @@ async def _pass(due: _Due) -> bool:
 async def _recorded_pass(org: str, namespace: str, mode: str, started_s: int) -> None:
     """Open the pass row, count the sections and close the row with how the pass ended.
     An `assist` pass that counted every section then runs the model step and, when that
-    left the mode as it was, the question walk; its row says what each did. A pass
+    left the mode as it was, the question walk and the draft step; its row says what
+    each did. A pass
     stopped by the supervisor or by a lost lease writes nothing more: its row stays
     `active` and a later tick closes it as abandoned."""
     began = time.monotonic()
@@ -233,6 +235,10 @@ async def _recorded_pass(org: str, namespace: str, mode: str, started_s: int) ->
         if work is not None and outcome == codes.OUTCOME_OK:
             walked = await _walk(org, namespace, began)
             outcome = (walked.ended if walked else "") or outcome
+        if work is not None and walked is not None and outcome == codes.OUTCOME_OK:
+            await _draft(org, namespace, began, started_s, walked, work)
+            if work.mode_changed:
+                outcome = codes.OUTCOME_MODE_CHANGED
         # An erasure that reaches the namespace may have deleted what was counted, a
         # proposal the model step names, or a question the walk decided.
         if await gaps.erasure_since(org, namespace, started_s, set()):
@@ -259,6 +265,24 @@ async def _walk(org: str, namespace: str, began: float) -> curator_questions.Wal
         log.warning("curator: question walk failed in %s/%s: %s", org, namespace, type(e).__name__)
         pass_context.note_failure(e, "questions")
         return None
+
+
+async def _draft(
+    org: str,
+    namespace: str,
+    began: float,
+    started_s: int,
+    walked: curator_questions.Walk,
+    work: curator_opinions.ModelWork,
+) -> None:
+    """The draft step of an `assist` pass whose walk decided every question. A step
+    that raises is noted, and the pass keeps its counts, its opinions and what the step
+    had left on `walked` until then."""
+    try:
+        await curator_drafts.run_step(org, namespace, began, started_s, walked, work)
+    except Exception as e:  # noqa: BLE001 — a failed draft step must not lose the pass's row
+        log.warning("curator: draft step failed in %s/%s: %s", org, namespace, type(e).__name__)
+        pass_context.note_failure(e, "drafts")
 
 
 async def _count(
