@@ -3,6 +3,8 @@ diff's old side and read as `names`; past eight, the rest are listed, not read."
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from server.code.app.symbol.diff import changed_line_names
@@ -132,8 +134,6 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     language it recorded for a file it holds, else by the path and the ingest's denylist.
     A templated manifest, a YAML only its text marks as one, reads by its recorded
     language."""
-    import asyncio
-
     from server.code.app.index.ingest_parse import detect_lang, is_lane
     from server.code.app.symbol import symbol as h
     from server.settings import settings
@@ -165,8 +165,6 @@ def test_files_without_definitions_name_no_line(monkeypatch) -> None:
 
 
 def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) -> None:
-    import asyncio
-
     from server.code.app.symbol import symbol as h
     from server.code.domain.index import repos
     from tests.unit.code_fixtures import repo_config
