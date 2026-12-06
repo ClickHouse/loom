@@ -392,13 +392,8 @@ def format_bytes(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} MiB"
 
 
-def _session_sort_key(sess: SessionInfo) -> tuple[str, float]:
-    if sess.last_ts:
-        return (sess.last_ts, 0.0)
-    try:
-        return ("", sess.path.stat().st_mtime)
-    except OSError:
-        return ("", 0.0)
+def _session_sort_key(sess: SessionInfo) -> datetime:
+    return _parse_ts(sess.last_ts or sess.first_ts, sess.path)
 
 
 def find_project_sessions(

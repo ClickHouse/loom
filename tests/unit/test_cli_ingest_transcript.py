@@ -997,3 +997,97 @@ def test_claude_jsonl_falls_back_to_logical_parent_when_physical_parent_missing(
     sess = parse_claude_jsonl(src)
     assert sess is not None
     assert [t.content for t in sess.turns] == ["recovered", "after"]
+
+
+def test_project_import_newest_sorts_chronologically_and_applies_after_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+    from datetime import UTC, datetime, timedelta, timezone
+
+    srv = _ImportServer(recording=True, retention_days=7)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    now = datetime.now(UTC)
+    proj = tmp_path / ".claude" / "projects" / "chron"
+
+    # Session 1: no timestamp on records, but recent mtime (1 hour ago) — must rank newest.
+    f_no_ts = proj / "no-ts.jsonl"
+    _write_jsonl(
+        f_no_ts,
+        [
+            {
+                "type": "user",
+                "sessionId": "s-no-ts",
+                "cwd": "/work/chron",
+                "message": {"role": "user", "content": "newest by mtime"},
+            }
+        ],
+    )
+    mtime_recent = (now - timedelta(hours=1)).timestamp()
+    os.utime(f_no_ts, (mtime_recent, mtime_recent))
+
+    # Session 2: positive UTC offset whose wall-clock string looks later than UTC,
+    # yet represents an older instant (3 days ago vs 2 days ago).
+    t_3d_utc = now - timedelta(days=3)
+    t_3d_offset = t_3d_utc.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat()
+    _write_jsonl(
+        proj / "offset.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-offset",
+                "cwd": "/work/chron",
+                "timestamp": t_3d_offset,
+                "message": {"role": "user", "content": "older offset"},
+            }
+        ],
+    )
+
+    t_2d = (now - timedelta(days=2)).isoformat()
+    _write_jsonl(
+        proj / "recent.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-recent",
+                "cwd": "/work/chron",
+                "timestamp": t_2d,
+                "message": {"role": "user", "content": "second newest"},
+            }
+        ],
+    )
+
+    # Session 4: outside 7-day retention.
+    t_old = (now - timedelta(days=20)).isoformat()
+    _write_jsonl(
+        proj / "expired.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-expired",
+                "cwd": "/work/chron",
+                "timestamp": t_old,
+                "message": {"role": "user", "content": "expired"},
+            }
+        ],
+    )
+
+    ns = argparse.Namespace(
+        discover=False,
+        project=["chron"],
+        newest=2,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    imported = sorted(row["content"] for row in srv.rows.values())
+    assert imported == ["newest by mtime", "second newest"]

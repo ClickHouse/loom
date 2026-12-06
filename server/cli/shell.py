@@ -202,12 +202,12 @@ def _cmd_ingest_project_sessions(
         return 3
 
     newest = int(getattr(args, "newest", 0) or 0)
-    if newest > 0:
-        sessions = sessions[:newest]
 
     if args.dry_run:
         retention_days = int(getattr(args, "retention_days", 0) or 0)
         sessions, skipped_old = filter_by_retention(sessions, retention_days)
+        if newest > 0:
+            sessions = sessions[:newest]
         total_turns = sum(len(s.turns) for s in sessions)
         print(
             f"would import {len(sessions)} session(s) ({total_turns} turns, "
@@ -254,6 +254,8 @@ def _cmd_ingest_project_sessions(
     else:
         retention_days = cli_retention or ns_retention
     kept, skipped_old = filter_by_retention(sessions, retention_days)
+    if newest > 0:
+        kept = kept[:newest]
 
     print(f"importing {len(kept)} session(s) into {namespace} ({skipped_old} past retention)")
     if not kept:
