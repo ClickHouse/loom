@@ -253,8 +253,8 @@ async def _teardowns(
     macro that declares a class, its destructor and its test body on one line has the body's
     calls given to the destructor. The parser tier knows where each body ends: a node says
     `teardown` only when a parser-tier teardown (`_tears_down`) holds every one of its uses,
-    the innermost test or teardown that holds a use deciding (`_holder`: a function nested
-    in a body is that body's). A use the parser tier holds in a definition that is no
+    the innermost test or teardown that holds a use deciding (`_owner_for_test`: a function
+    nested in a body is that body's). A use the parser tier holds in a definition that is no
     teardown is that definition's, which the node names in `caller`; a use no parser row
     read holds (a file the parser tier lacks, a read the store cut, a file past the first
     200) keeps the compiler tier's attribution, and the node stays a test."""
@@ -269,7 +269,7 @@ async def _teardowns(
         by_path.setdefault(str(row["path"]), []).append(row)
     for sid, at in lines.items():
         node = impacted[sid]
-        held = [_holder(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
+        held = [_owner_for_test(by_path.get(str(node["path"]), []), line) for line in sorted(at)]
         if all(h is not None and _tears_down(h) for h in held):
             node["teardown"] = True
             continue
@@ -284,7 +284,7 @@ def _tears_down(row: dict[str, Any]) -> bool:
     return str(row.get("kind")) != "test" and is_teardown(str(row["qualified_name"]))
 
 
-def _holder(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
+def _owner_for_test(rows: list[dict[str, Any]], line: int) -> dict[str, Any] | None:
     """The row of `rows` that holds `line` for a test: the innermost test or teardown that
     holds it (a nested function inside a test body or a teardown is that one's), else the
     innermost row that does; None when none does."""

@@ -31,16 +31,17 @@ builder) is support, and a file whose only use of the change is a helper is a le
 (`use_nodes`). No path tells a helper from a test, so a helper whose callers the walk does
 not read (at its last hop, or past a hop's row limit) reads as a test, and a test another
 test calls as a helper. A teardown (`is_teardown`: a destructor, an xUnit teardown hook)
-runs under every test of its class, so its use of the change points at no one test to run
-first. A row that is neither a lead nor a stem partner, or that is the named file, says
-`must_run`: those rows come first and are the tests to run first. At most `SHORT_LIST` leads
-are named, the strongest first, beside every row of another kind, and `tests_unnamed` counts
-the rest. Test-map rows are ranked by what ties the test to the edited file (`_map_class`):
-a co-change, then a name, then a coverage run alone, so a suite every function's file maps
-to falls behind the tests that name the file. The cut never falls between neighbours the
-order cannot tell apart: seven files that each call one definition of the file name none. A
-chain links a test to a touched definition, so chains of one strength are cut by path: a
-change a chain links a test to always names one.
+runs after every test of its class to clean up: its use of the change is cleanup no test
+checks (a setup's use builds what the tests check) and points at no one test to run first. A
+row that is neither a lead nor a stem partner, or that is the named file, says `must_run`:
+those rows come first and are the tests to run first. At most `SHORT_LIST` leads are named,
+the strongest first, beside every row of another kind, and `tests_unnamed` counts the rest.
+Test-map rows are ranked by what ties the test to the edited file (`_map_class`): a
+co-change, then a name, then a coverage run alone, so a suite every function's file maps to
+falls behind the tests that name the file. The cut never falls between neighbours the order
+cannot tell apart: seven files that each call one definition of the file name none. A chain
+links a test to a touched definition, so chains of one strength are cut by path: a change a
+chain links a test to always names one.
 
 A static graph cannot prove that no test runs a definition: tests reach code through
 fixtures, string dispatch and public entry points the graph holds no edge for. So only a
@@ -124,8 +125,8 @@ _TEARDOWN_RE = re.compile(
 
 
 def is_teardown(qualified_name: str) -> bool:
-    """Whether a definition tears an object or a test down, by the rule of its language: a C++
-    destructor or a C# finalizer (`~Name`), Python's `__del__`, and a test framework's
+    """Whether a definition tears an object or a test down, by the rule of its language: a
+    C++ destructor or a C# finalizer (`~Name`), Python's `__del__`, and a test framework's
     teardown hook in any language, by its whole name and case aside: `teardown` or
     `tear_down`, prefixed `async` or `oneTime` or not, and suffixed `Class`, `Module`,
     `Test`, `TestSuite`, `TestCase`, `Suite`, `SubTest` or `AfterClass` or not (`tearDown`,
@@ -386,11 +387,11 @@ def link_state(run: dict[str, Any] | None, linked: bool) -> str:
 def static_test_files(
     impacted: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], set[str]]:
-    """(per test file a call chain reaches the change from: its surest test node, whether that
-    node uses the change itself (`must`: `direct`, at one hop, and no teardown) and whether
-    it uses it only through a helper (`helped`, `use_nodes`), the touched symbol ids its
-    tests link to and how many of its definitions the walk reaches; the touched symbol ids
-    any test links to)."""
+    """(per test file a call chain reaches the change from: its surest test node, whether
+    that node uses the change itself (`must`: `direct`, at one hop, and no teardown) and
+    whether it uses it only through a helper (`helped`, `use_nodes`), the touched symbol ids
+    its tests link to and how many of its definitions the walk reaches; the touched symbol
+    ids any test links to)."""
     files: dict[str, dict[str, Any]] = {}
     linked: set[str] = set()
     uses = use_nodes(impacted)
@@ -402,8 +403,8 @@ def static_test_files(
         return s in uses and not v.get("direct")
 
     # A test that uses the change itself first, then one that uses it through a helper
-    # (`use_nodes`), then the nearest hop; within that the walk's own order stands (the surest
-    # edge first), so the test a file's row names is the one the index is surest of.
+    # (`use_nodes`), then the nearest hop; within that the walk's own order stands (the
+    # surest edge first), so the test a file's row names is the one the index is surest of.
     nodes = sorted(
         ((s, v) for s, v in impacted.items() if is_test_path(str(v.get("path") or ""))),
         key=lambda kv: (
