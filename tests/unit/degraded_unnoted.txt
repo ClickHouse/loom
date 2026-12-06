@@ -124,7 +124,6 @@ server/knowledge/app/connected_restore.py::offline_refusal::1                   
 server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
-server/knowledge/app/gaps.py::_person::1                                               telemetry  # the background gap-miss insert's asker fold; no answer reads it
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal

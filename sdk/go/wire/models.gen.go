@@ -5857,6 +5857,159 @@ type KnowledgeReadsOutput struct {
 	Reads       *[]map[string]json.RawMessage `json:"reads,omitempty"`
 }
 
+// KnowledgeReport is a model used by Loom operations.
+type KnowledgeReport struct {
+	ReportID          string  `json:"report_id"`
+	Version           int64   `json:"version"`
+	Kind              string  `json:"kind"`
+	State             string  `json:"state"`
+	TargetKind        *string `json:"target_kind,omitempty"`
+	TargetKey         *string `json:"target_key,omitempty"`
+	TargetVersion     *uint64 `json:"target_version,omitempty"`
+	TargetVersionText *string `json:"target_version_text,omitempty"`
+	Reporter          string  `json:"reporter"`
+	Assignee          *string `json:"assignee,omitempty"`
+	CreatedAt         string  `json:"created_at"`
+	UpdatedAt         string  `json:"updated_at"`
+}
+
+// KnowledgeReportDetail is a model used by Loom operations.
+type KnowledgeReportDetail struct {
+	ReportID            string    `json:"report_id"`
+	Version             int64     `json:"version"`
+	Kind                string    `json:"kind"`
+	State               string    `json:"state"`
+	TargetKind          *string   `json:"target_kind,omitempty"`
+	TargetKey           *string   `json:"target_key,omitempty"`
+	TargetVersion       *uint64   `json:"target_version,omitempty"`
+	TargetVersionText   *string   `json:"target_version_text,omitempty"`
+	Reporter            string    `json:"reporter"`
+	Assignee            *string   `json:"assignee,omitempty"`
+	CreatedAt           string    `json:"created_at"`
+	UpdatedAt           string    `json:"updated_at"`
+	TargetChanged       *bool     `json:"target_changed,omitempty"`
+	Problem             string    `json:"problem"`
+	SuggestedCorrection *string   `json:"suggested_correction,omitempty"`
+	RunID               *string   `json:"run_id,omitempty"`
+	Evidence            *[]string `json:"evidence,omitempty"`
+	Related             *[]string `json:"related,omitempty"`
+	Reason              *string   `json:"reason,omitempty"`
+	ResolutionRevision  *string   `json:"resolution_revision,omitempty"`
+	TargetReadable      *bool     `json:"target_readable,omitempty"`
+}
+
+// KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
+type KnowledgeReportsEvidenceInput struct {
+	Org       string   `json:"org"`
+	Namespace string   `json:"namespace"`
+	ReportID  string   `json:"report_id"`
+	Evidence  []string `json:"evidence"`
+}
+
+// KnowledgeReportsEvidenceOutput is the response from knowledge.reports.evidence.
+type KnowledgeReportsEvidenceOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	ReportID    string             `json:"report_id"`
+	State       string             `json:"state"`
+	Version     int64              `json:"version"`
+}
+
+// KnowledgeReportsGetInput is the request to knowledge.reports.get.
+type KnowledgeReportsGetInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	ReportID  string `json:"report_id"`
+}
+
+// KnowledgeReportsGetOutput is the response from knowledge.reports.get.
+type KnowledgeReportsGetOutput struct {
+	IgnoredArgs *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                           `json:"mirrored,omitempty"`
+	Degraded    *[]string                       `json:"degraded,omitempty"`
+	Found       bool                            `json:"found"`
+	Report      Optional[KnowledgeReportDetail] `json:"report,omitempty"`
+}
+
+// KnowledgeReportsListInput is the request to knowledge.reports.list.
+type KnowledgeReportsListInput struct {
+	Org        string    `json:"org"`
+	Namespace  string    `json:"namespace"`
+	States     *[]string `json:"states,omitempty"`
+	Kinds      *[]string `json:"kinds,omitempty"`
+	TargetKind *string   `json:"target_kind,omitempty"`
+	TargetKey  *string   `json:"target_key,omitempty"`
+	Assignee   *string   `json:"assignee,omitempty"`
+	Reporter   *string   `json:"reporter,omitempty"`
+	Limit      *int64    `json:"limit,omitempty"`
+}
+
+// KnowledgeReportsListOutput is the response from knowledge.reports.list.
+type KnowledgeReportsListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Reports     *[]KnowledgeReport `json:"reports,omitempty"`
+}
+
+// KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.
+type KnowledgeReportsSubmitInput struct {
+	Org                 string    `json:"org"`
+	Namespace           string    `json:"namespace"`
+	Agent               *string   `json:"agent,omitempty"`
+	UserID              *string   `json:"user_id,omitempty"`
+	SessionID           *string   `json:"session_id,omitempty"`
+	RunID               *string   `json:"run_id,omitempty"`
+	Kind                string    `json:"kind"`
+	TargetKind          *string   `json:"target_kind,omitempty"`
+	TargetKey           *string   `json:"target_key,omitempty"`
+	TargetVersion       *uint64   `json:"target_version,omitempty"`
+	TargetSHA256        *string   `json:"target_sha256,omitempty"`
+	TargetDocID         *string   `json:"target_doc_id,omitempty"`
+	Problem             string    `json:"problem"`
+	SuggestedCorrection *string   `json:"suggested_correction,omitempty"`
+	Evidence            *[]string `json:"evidence,omitempty"`
+	Related             *[]string `json:"related,omitempty"`
+}
+
+// KnowledgeReportsSubmitOutput is the response from knowledge.reports.submit.
+type KnowledgeReportsSubmitOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	ReportID    string             `json:"report_id"`
+	State       string             `json:"state"`
+	Version     int64              `json:"version"`
+}
+
+// KnowledgeReportsUpdateInput is the request to knowledge.reports.update.
+type KnowledgeReportsUpdateInput struct {
+	Org                string           `json:"org"`
+	Namespace          string           `json:"namespace"`
+	ReportID           string           `json:"report_id"`
+	Action             Optional[string] `json:"action,omitempty"`
+	Reason             *string          `json:"reason,omitempty"`
+	ResolutionRevision *string          `json:"resolution_revision,omitempty"`
+	Related            *[]string        `json:"related,omitempty"`
+	ExpectedVersion    Optional[int64]  `json:"expected_version,omitempty"`
+}
+
+// KnowledgeReportsUpdateOutput is the response from knowledge.reports.update.
+type KnowledgeReportsUpdateOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	ReportID    string             `json:"report_id"`
+	State       string             `json:"state"`
+	Version     int64              `json:"version"`
+}
+
 // KnowledgeRestoreInput is the request to knowledge.restore.
 type KnowledgeRestoreInput struct {
 	Org        string          `json:"org"`

@@ -35,6 +35,7 @@ from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_gaps as knowledge_gaps
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
+from server.knowledge.api import ops_reports as knowledge_reports
 from server.knowledge.api import ops_source_live as knowledge_source_live
 from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_source_worker as knowledge_source_worker
@@ -82,6 +83,7 @@ _OPERATION_MODULES = (
     connections,
     knowledge_source_push,
     knowledge_gaps,
+    knowledge_reports,
     knowledge_citations,
     query_history,
     help_docs,

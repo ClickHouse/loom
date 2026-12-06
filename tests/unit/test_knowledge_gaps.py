@@ -190,7 +190,7 @@ async def test_a_service_accounts_token_without_the_claim_counts_as_its_creator(
         }
         return ties.get(subject, subject.lower())
 
-    monkeypatch.setattr("server.auth.service_accounts.sa_creator", creator)
+    monkeypatch.setattr("server.auth.service_accounts.read_sa_creator", creator)
     monkeypatch.setattr("server.auth.aliases.login_handle", canonical)
     for asker in (
         "sa:bot",
