@@ -2009,13 +2009,13 @@ def _unified_diff(path: str, before: str, after: str) -> str:
 async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_verdict(
     code_env, monkeypatch, tmp_path, tested, changes_outside
 ) -> None:
-    """The brief lists the functions the PR changed at the merge commit, not the ones its
-    base's line numbers land on there, and places a line the reversed diff adds on the
-    functions of the merge's parent in the mirror. The include and the member the PR adds
-    are lines in no function that change the program, so with them the brief cannot
-    settle; the comments it moves are no change. On a base that already holds them, its verdict
-    is the claims': `covered_no_gaps` with the PR's test, which names the function's SQL
-    name, and `gaps` without it."""
+    """The brief lists the functions the PR changed at the merge commit, not the ones
+    its base's line numbers land on there, and places a line the reversed diff adds on
+    the functions of the merge's parent in the mirror. The include and the member the PR
+    adds are lines in no function that change the program, so with them the brief cannot
+    settle; the comments it moves are no change. On a base that already holds them, its
+    verdict is the claims': `covered_no_gaps` with the PR's test, which names the
+    function's SQL name, and `gaps` without it."""
     import subprocess
 
     from server.code.api.models_review import CodeReviewBriefInput

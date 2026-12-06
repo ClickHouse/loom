@@ -578,6 +578,7 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * volatile foo", "src/a.h", False),
         ("  * @param MAX_ROWS the cap", "src/a.cpp", True),
         ("  * @brief new row", "src/a.cpp", True),
+        ("  * \\brief the step", "src/a.cpp", True),
         ("    * buf unused;", "src/a.h", False),
         ("    * buf unused,", "src/a.h", False),
         ("    * \\U000003C0", "src/a.cpp", False),
