@@ -264,6 +264,20 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     # with the list shorter than the must-run tests, the rest are counted
     one = tg.run_first(rows, tests_total=7, must_run_total=4, tests_unnamed=0, limit=1)
     assert one["left_out"] == 5 and one["must_run_left_out"] == 2
+    # a gate cut by its own limit: the rows it did not return are left out too
+    cut = tg.run_first(rows[:2], tests_total=7, must_run_total=4, tests_unnamed=3, limit=3)
+    assert len(cut["tests"]) == 1 and cut["left_out"] == 8 and cut["must_run_left_out"] == 2
+    # a row joins the test of its run command before a test of its name
+    order = [
+        _gate_row("tests/cases/a.expected", "changed_test", True),
+        {**_gate_row("tests/cases/b.sh", "coverage", True), "run": "run-cases tests/cases"},
+        {**_gate_row("tests/cases/a.sh", "static_call", True), "run": "run-cases tests/cases"},
+    ]
+    grouped = tg.run_first(order, tests_total=3, must_run_total=3, tests_unnamed=0)["tests"]
+    assert [t.get("test_paths", [t["test_path"]]) for t in grouped] == [
+        ["tests/cases/a.expected"],
+        ["tests/cases/b.sh", "tests/cases/a.sh"],
+    ]
     # two tests of one name with different commands stay two
     pair = [
         _gate_row("web/a.test.ts", "coverage", True),

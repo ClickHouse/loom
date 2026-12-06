@@ -828,7 +828,11 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
         "must_run_left_out": 0,
     }
     gate_body = next(b for op, b in calls.calls if op == "code.test_gate")
-    assert gate_body["diff"] == _inputs().diff and "src/Core/Settings.cpp" in gate_body["files"]
+    # read from the merge commit, which the index holds, as impact reads it
+    assert (
+        gate_body["diff"] == rb.reversed_diff(DIFF)
+        and "src/Core/Settings.cpp" in gate_body["files"]
+    )
     kinds = [(r["kind"], r.get("subject")) for r in secs["tests"]["rows"][1:]]
     assert ("symbol", "DB::MergeTreeData::loadDataParts") in kinds and (
         "setting",
@@ -1080,6 +1084,20 @@ async def test_the_test_home_and_the_tests_to_run_first_decide_no_verdict(
         assert rb.brief_verdict(secs) == ("covered_no_gaps", [])
         assert rb.failed_reads(secs) == failed
         assert not any(r["kind"] == kind for r in secs["tests"]["rows"])
+
+
+@pytest.mark.asyncio
+async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() -> None:
+    """A PR with no claim and no home still names its tests to run first; the row says
+    nothing of what a claim read, so the section stays `lower_bound` with no verdict."""
+    calls = _Calls()
+    inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
+    out = await review_brief_build._tests_section(
+        calls, inp, [], [], [], paths=["tests/unit/test_x.py"], diff=""
+    )
+    assert [r["kind"] for r in out["rows"]] == ["run_first"]
+    assert out["epistemic"] == "lower_bound" and out["verdict"] == "no_subjects"
+    assert next(b for op, b in calls.calls if op == "code.test_gate")["diff"] == ""
 
 
 @pytest.mark.asyncio

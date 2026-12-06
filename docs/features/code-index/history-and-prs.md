@@ -416,10 +416,10 @@ run command are one test, and a file with no run command joins the test of its d
 name up to the first dot (a case's expected output beside its script); files with different
 run commands are never one test. A test of several files lists them in `test_paths`. Each
 test carries its run command and the gate's `why`, `evidence` and `must_run` for its first
-file. `left_out` counts the test files the gate holds under none of the five, the leads it
-cut included, and `must_run_left_out` how many of them say `must_run`; `code.test_gate`
-lists them all. The row is advice no verdict rests on: a read of the gate that raised keeps
-the brief unstored, and a gate that lists no test leaves the row out.
+file. `left_out` counts at least the test files the gate holds under none of the five, the
+leads it cut included, and `must_run_left_out` how many of them say `must_run`;
+`code.test_gate` lists them all. The row is advice no verdict rests on: a read of the gate
+that raised keeps the brief unstored, and a gate that holds no test leaves the row out.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier

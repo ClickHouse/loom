@@ -150,7 +150,7 @@ async def build_brief(
     ranges = deleted_ranges(facts, src_only=is_graphed_path)
 
     tests_t = _tests_section(
-        call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems, paths=paths
+        call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems, paths=paths, diff=diff
     )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
@@ -734,6 +734,7 @@ async def _tests_section(
     stems: list[str],
     *,
     paths: list[str],
+    diff: str,
 ) -> dict[str, Any]:
     base = {"org": inp.org, "namespace": inp.ns}
     subjects = [("symbol", n) for n in names] + [
@@ -759,7 +760,7 @@ async def _tests_section(
             )
         )
     (results, (first, advice_failed)) = await asyncio.gather(
-        asyncio.gather(*tasks, return_exceptions=True), _run_first_row(call, inp, paths)
+        asyncio.gather(*tasks, return_exceptions=True), _run_first_row(call, inp, paths, diff)
     )
     # The tests to run first are advice no verdict rests on, first so a token budget trims
     # them last
@@ -812,8 +813,11 @@ async def _tests_section(
                     "next_free_stateless_number": int(res.get("next_free_stateless_number") or 0),
                 }
             )
+    # the advice rows say nothing of what the claims read: a section of the home alone is
+    # exact, one of the tests to run first alone is not
     claims = [r for r in rows if r.get("kind") in ("symbol", "setting")]
-    if rows and all(r.get("epistemic") == "exact" for r in claims):
+    others = [r for r in rows if r.get("kind") != "run_first"]
+    if others and all(r.get("epistemic") == "exact" for r in claims):
         epistemic = "exact"
     out = section(
         SERVED,
@@ -828,13 +832,14 @@ async def _tests_section(
 
 
 async def _run_first_row(
-    call: CallOp, inp: BriefInputs, paths: list[str]
+    call: CallOp, inp: BriefInputs, paths: list[str], diff: str
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """(the `run_first` row of the tests section, the read of it that raised): the first
-    tests code.test_gate lists for the PR's diff (`run_first`), None when it lists none. The
-    diff is read as written: a merged PR's new side is the merge, which the index holds. A
-    read that raised only keeps the brief unstored, and a refused one leaves the row out."""
-    if not (paths or inp.diff):
+    tests code.test_gate lists for the PR's diff (`run_first`), None when it holds none. The
+    gate reads a diff's old side as the revision the index holds, so `diff` is the one
+    code.impact reads: a merged PR's reversed, an open PR's as written. A read that raised
+    only keeps the brief unstored, and a refused one leaves the row out."""
+    if not (paths or diff):
         return None, []
     try:
         gate = await call(
@@ -843,7 +848,7 @@ async def _run_first_row(
                 "org": inp.org,
                 "namespace": inp.ns,
                 "files": paths[:IMPACT_SEED_FILES],  # code.test_gate's cap too
-                "diff": inp.diff[:MAX_DIFF_CHARS],
+                "diff": diff[:MAX_DIFF_CHARS],
             },
         )
     except Exception as e:  # noqa: BLE001 — the tests to run first are advice
