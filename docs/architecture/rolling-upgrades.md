@@ -1710,6 +1710,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
+104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
+     migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
+     `curator_draft` from everyone but the namespace's administrators in
+     `learnings.list`, `learnings.quality` and `memory.lineage`, and stores in
+     `evidence` a pointer to the document the draft cites. N-1 knows no such kind: it
+     lists the candidate, with its text, to every viewer of the namespace, counts it,
+     decides it on `learnings.review` as an ordinary candidate, with no person and no
+     hash, and writes a status row without `evidence`, which leaves the column's
+     default. So while any live replica, in every deployment sharing the database, has
+     a schema version below 139, or no heartbeat has been read, `learnings.review` of a
+     draft answers 503 `OVERLOADED` with `retry_after_s: 30`, and nothing writes the
+     kind. The gate protects the roll forward only. A rollback below N is not supported
+     while a `curator_draft` row of any status exists, and rejecting the drafts does not
+     make it safe, because a rejection keeps the draft's text on its status row. The way
+     back is `curator_mode` `off` in every namespace, then the statement that deletes
+     the rows, then the downgrade
+     ([drafted answers](curator.md#rolling-back)). A fact a draft became is an ordinary
+     memory row, which N-1 serves as any other.
+     `tests/unit/test_curator_draft_candidate.py` checks the gate and that its constant
+     names the migration file; the mixed-version gate does not check this rule.
+
 106. **Memory links written during a recheck**: Migration
      `141_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
      of 0, and no setting is added. A build that takes the repository's recheck lease

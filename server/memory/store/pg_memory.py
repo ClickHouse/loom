@@ -1901,7 +1901,8 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
         f"SELECT org, memory_id::text AS memory_id, namespace, {_meta('agent')} AS agent, "
         f"user_id, {_meta('session_id')} AS session_id, {_meta('memory_key')} AS memory_key, "
         f"version, content_sha256, {_meta('redacted_at')} AS redacted_at, "
-        "row->>'expires_at' AS expires_at, row->'tags' AS tags "
+        "row->>'expires_at' AS expires_at, row->'tags' AS tags, "
+        "row->>'source_trace' AS source_trace "
         "FROM loom.memory_revisions WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,

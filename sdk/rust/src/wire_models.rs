@@ -32904,6 +32904,10 @@ pub struct LearningEntry {
     pub source_kind: String,
     #[serde(default = "default_learning_entry_source_resource_id")]
     pub source_resource_id: String,
+    #[serde(default = "default_learning_entry_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_learning_entry_evidence")]
+    pub evidence: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_learning_entry_agent")]
     pub agent: String,
     pub status: LearningEntryStatus,
@@ -33179,6 +33183,12 @@ pub struct LearningsReviewInput {
         deserialize_with = "present_value"
     )]
     pub approver: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<String>,
 }
 impl LearningsReviewInput {
     pub fn new(candidate_id: impl Into<String>, decision: LearningsReviewInputDecision) -> Self {
@@ -33190,6 +33200,7 @@ impl LearningsReviewInput {
             reason: None,
             destination: None,
             approver: None,
+            approved_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33214,6 +33225,10 @@ impl LearningsReviewInput {
     }
     pub fn approver(mut self, approver: impl Into<String>) -> Self {
         self.approver = Some(approver.into());
+        self
+    }
+    pub fn approved_sha256(mut self, approved_sha256: impl Into<String>) -> Self {
+        self.approved_sha256 = Some(approved_sha256.into());
         self
     }
     pub async fn send(
@@ -72579,6 +72594,12 @@ fn default_learning_entry_source_kind() -> String {
 }
 fn default_learning_entry_source_resource_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learning_entry_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learning_entry_evidence() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_learning_entry_agent() -> String {
     serde_json::from_str("\"\"").expect("schema default")
