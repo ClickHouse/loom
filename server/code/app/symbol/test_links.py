@@ -62,10 +62,10 @@ class Links:
     # of the function a touched nested function is defined in is not one: it need not run
     # the nested one. `callees` lists the other reached nodes a node calls or takes as a
     # fixture, so a reader can tell a test helper from a test (`test_gate.use_nodes`). A
-    # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when the
-    # parser tier holds its direct uses in a teardown too, names the definition that holds
-    # them in `caller` when that is no teardown, and says neither when the uses no teardown
-    # holds fall in no parser row (`_teardowns`).
+    # test node named as a teardown (`test_gate.is_teardown`) says `teardown` when a
+    # parser-tier teardown holds every one of its direct uses, else names in `caller` the
+    # first definition that holds one and is no teardown, and says neither when the uses no
+    # teardown holds fall in no parser row (`_teardowns`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -261,7 +261,7 @@ async def _teardowns(
         return
     paths = sorted({str(impacted[sid]["path"]) for sid in lines})
     rows = await repo.functions_for_paths(
-        org, ns, paths, kinds=(*FUNCTION_KINDS, "test"), source_only=True
+        org, ns, paths, kinds=(*FUNCTION_KINDS, "test"), source_only=True, per_statement=len(paths)
     )
     by_path: dict[str, list[dict[str, Any]]] = {}
     for row in rows:

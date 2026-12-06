@@ -28,6 +28,12 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
         ("teardown_module", True),
         ("Handle::__del__", True),
         ("CacheTest::tearDownAfterClass", True),
+        ("tests.test_db.tearDownModule", True),
+        ("Fixture::TearDownTestCase", True),
+        ("teardown_function", True),
+        ("TestCache::teardown_class", True),
+        ("Spec::teardown", True),
+        ("Spec::tear_down", True),
         ("oneTimeTearDown", True),
         ("teardown_file", True),
         ("Repo::~Repo", True),
@@ -168,37 +174,34 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
 
 
 async def test_a_python_teardown_method_ties_no_test_in_any_layout(intel) -> None:
-    """A `lib/` module with its tests under `t/`: a unittest `tearDown` that calls the
-    changed method is a lead beside the test that calls it, and a walk that reaches no
-    teardown reads no parser rows."""
+    """A `lib/` module with its tests under `t/`: a file whose test calls the changed method
+    says `must_run` under that test's name though its unittest `tearDown` calls it too, a
+    file whose only use is the `tearDown` is a lead, and a walk that reaches no teardown
+    reads no parser rows."""
     repo = _TeardownRepo()
     repo.symbols = [_sym("sA", "lib.cache::Cache::close", "lib/cache.py", 10, 20)]
     repo.callers = {
         "sA": [
             {
-                **_at(
-                    _edge("td", "sA", "tests.test_cache::CacheTest::tearDown", "t/test_cache.py"), 8
-                ),
+                **_at(_edge("td", "sA", "t.test_cache::CacheTest::tearDown", "t/test_cache.py"), 8),
                 "tier": "treesitter",
             },
             {
                 **_at(
-                    _edge("tc", "sA", "tests.test_cache::CacheTest::test_close", "t/test_cache.py"),
+                    _edge("tc", "sA", "t.test_cache::CacheTest::test_close", "t/test_cache.py"),
                     12,
                 ),
                 "tier": "treesitter",
             },
             {
-                **_at(_edge("tw", "sA", "tests.test_warm::test_warm_close", "t/test_warm.py"), 4),
+                **_at(_edge("tw", "sA", "t.test_warm::test_warm_close", "t/test_warm.py"), 4),
                 "tier": "treesitter",
             },
         ]
     }
     repo.parser = [
-        _parser("td", "tests.test_cache::CacheTest::tearDown", "t/test_cache.py", 7, 9, "function"),
-        _parser(
-            "tc", "tests.test_cache::CacheTest::test_close", "t/test_cache.py", 11, 14, "function"
-        ),
+        _parser("td", "t.test_cache::CacheTest::tearDown", "t/test_cache.py", 7, 9, "function"),
+        _parser("tc", "t.test_cache::CacheTest::test_close", "t/test_cache.py", 11, 14, "function"),
     ]
     diff = """diff --git a/lib/cache.py b/lib/cache.py
 --- a/lib/cache.py
@@ -210,9 +213,7 @@ async def test_a_python_teardown_method_ties_no_test_in_any_layout(intel) -> Non
     rows = {t["test_path"]: t for t in out.tests}
     # the file's row names its test that calls the change, not its teardown
     assert rows["t/test_cache.py"]["must_run"] is True
-    assert rows["t/test_cache.py"]["evidence"].startswith(
-        "tests.test_cache::CacheTest::test_close "
-    )
+    assert rows["t/test_cache.py"]["evidence"].startswith("t.test_cache::CacheTest::test_close ")
     assert rows["t/test_warm.py"]["must_run"] is True
     assert repo.parser_reads == [["t/test_cache.py"]]
     only_teardown = _TeardownRepo()

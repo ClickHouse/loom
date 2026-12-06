@@ -125,9 +125,11 @@ _TEARDOWN_RE = re.compile(
 def is_teardown(qualified_name: str) -> bool:
     """Whether a definition tears an object or a test down, by the rule of its language: a
     C++ destructor or a C# finalizer (`~Name`), Python's `__del__`, and a test framework's
-    teardown hook (`tearDown`, `asyncTearDown`, `TearDown`, `TearDownTestSuite`,
-    `tearDownClass`, `tearDownAfterClass`, `teardown_method`, and shell's `oneTimeTearDown`
-    and `teardown_file`), by its whole name."""
+    teardown hook in any language, by its whole name and case aside: `teardown` or
+    `tear_down`, prefixed `async` or `oneTime` or not, and suffixed `Class`, `Module`,
+    `TestSuite`, `TestCase` or `AfterClass` or not (`tearDown`, `TearDownTestSuite`,
+    `oneTimeTearDown`), or `teardown_` and `method`, `function`, `class`, `module` or `file`
+    (pytest's and bats' hooks)."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
     return bool(_TEARDOWN_RE.fullmatch(name))
 
@@ -272,8 +274,8 @@ def _links_to(roots: set[str], names: dict[str, str]) -> list[str]:
     return sorted(names[r] for r in roots if r in names)[:_LINKS_SHOWN]
 
 
-# Tests a brief names to run first (`run_first`), all of them `must_run`; not a setting: a
-# list short enough to run before the rest
+# Tests a brief names to run first (`run_first`), all of them `must_run`.
+# not a setting: a list short enough to run before the rest
 RUN_FIRST = 5
 
 
