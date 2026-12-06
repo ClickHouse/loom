@@ -1311,11 +1311,13 @@ const ENDED = /^!{3,} .*(?:stopping after \d+ failures|Interrupted: ).* !{3,}$/;
 // a separator itself, and a run of blank lines is then read once. Nor is a
 // line's end read between `cd` and its folder: a `cd` with no folder goes to
 // the home folder, and is a move with no directory. A `cd` straight before a
-// separator or a line's end is that move where it starts a command: the word
-// at the end of an argument is none (`ls /media/cd; pytest <file>`). Before a
+// separator or a line's end is that move where it is a word of its own, after
+// a keyword or a word the shell runs it under too (`then cd`, `builtin cd`),
+// and an argument that is the word alone is read as one (`echo cd`). The end
+// of a longer argument is none (`ls /media/cd; pytest <file>`). Before a
 // space or a tab it counts as a move wherever it stands.
 const CD = /(?:^|[;&|(\n])[ \t]*cd[ \t]+([^\s;&|)]+)/g;
-const MOVE = /\bcd[ \t]|\b(?:pushd|popd)\s|(?:^|[;&|(\n])[ \t]*cd(?=[\s;&|)])/g;
+const MOVE = /\bcd[ \t]|\b(?:pushd|popd)\s|(?<![^\s;&|(])cd(?=[\s;&|)])/g;
 const unquoted = (word) => word.replace(/^["']|["']$/g, "");
 // pytest flags known to take no value. The word after any other flag written
 // without `=` may be its value (`--cov src`, `--rootdir sub`), not a path
@@ -1385,7 +1387,7 @@ const startsNoRun = (head, tail) => {
   // that command runs beside it: what it prints and writes may come after
   // the run's. A `(` opens a group, which is not read.
   const start = head.length - head.split(/[;&|(\n]/).pop().length;
-  if (!/[;\n]/.test(head[start - 1] || "")) return false;
+  if (!/[;\n]/.test(head[start - 1])) return false;
   // The shell reads that `;`: no backslash stands before it, and no `#` that
   // starts a word stands before the run on its line, where the run is a
   // comment's text (`git diff --stat # then; pytest <file>`). The line is
