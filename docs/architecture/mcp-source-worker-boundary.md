@@ -528,11 +528,20 @@ account, no revocation since the registration, and a writer grant in the collect
 Each worker request resolves that authority again as a live read does (`CurrentRead`
 with the `stored` purpose), with the owner as requester: before a copy request and after
 its reply, and for an access check also just before it is sent. A resource with no copy,
-a selected-refresh one whose interval has passed, or one whose copy's sync state does not
-record that it carries `source_document_id` and `source_link`, is read through the
-worker's live path; a reply with the stored digest writes nothing unless those keys are
-missing, so a copy written without them, a snapshot's included, gains them on one
-further read. A process runs up to
+a selected-refresh one whose interval has passed, or one whose stored row's metadata has
+no `source_document_id` (the turn's read of its copies returns that with each row), is
+read through the worker's live path; a reply with the stored digest writes nothing
+unless the row lacks that key. A copy written without the keys, a snapshot's included,
+gains them on one further read: that read is a copy request, so it spends the pass's
+document bound, and the rewrite chunks and embeds the copy again (`knowledge.upsert`
+embeds every write, unchanged text included). A source with more such copies than the
+bound takes several passes, its turns marking `pass bound reached` (the dashboard's
+Incomplete) meanwhile. A copy whose rewrite the store refuses keeps its older text, and
+its entry records `refused_at`: it is read again at its refresh interval from then,
+never on every turn, and a snapshot's is not read again for the keys alone. The entry's
+`copied_at` is when the stored text last matched the worker's, which an access check
+never moves; a search hit serves it as the copy's `synced_from.synced_at`. A process
+runs up to
 `knowledge_source_worker_turn_concurrency` worker sources' turns at once (default 1, one
 after another), and a turn sends up to `knowledge_source_worker_copy_concurrency` copies
 and checks at once (default 1, one at a time), in one channel share per worker of the two

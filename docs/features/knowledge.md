@@ -1191,12 +1191,14 @@ also carries `synced_from`; every other hit carries `null`:
 | `uploaded_by` | The worker subject that uploaded the copy.                                                                                             |
 
 For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
-a turn last confirmed the owner's access to that resource, and `uploaded_by` is `""`: the
-owner's worker account reads the copy, and no worker subject uploads it.
+a turn last read that resource's text and the copy matched it (an access check reads no
+text, so it does not move it), and `uploaded_by` is `""`: the owner's worker account
+reads the copy, and no worker subject uploads it.
 
-The copy is a snapshot: `synced_at` is the last time the source's connection was
-verified, so every copy of the source is at most that old, and `ingested_at` is when
-this copy was written. To read the document as it is now, open `link` or pass
+The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source
+it is the last time the source's connection was verified, so every copy of the source is
+at most that old; for an MCP worker copy it is that copy's own last read. `ingested_at`
+is when this copy was written. To read the document as it is now, open `link` or pass
 `document_id` to the host's own read tool. A removed source's copies keep the time of
 its last verified turn until they are retired. Only a document the sync wrote gets the
 object: a member's own document that carries the same metadata keys has `null`, and no

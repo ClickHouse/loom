@@ -3,10 +3,11 @@ namespace's mirror by the sync worker.
 
 Each turn reads the copy's state under the mirror: per selected resource, when its copy was
 last written and when the owner's access to it was last confirmed. A resource with no copy,
-a `selected_refresh` one whose interval has passed, or one whose copy was written without
-the metadata a search hit names it by (`_DESCRIBED`), is read through the worker as the
-owner and written with an access list naming the owner alone; an unchanged digest writes
-nothing unless that metadata is missing. Every other copy older than half of
+a `selected_refresh` one whose interval has passed, or one whose stored row lacks the
+`source_document_id` a search hit names it by, is read through the worker as the owner and
+written with an access list naming the owner alone; an unchanged digest writes nothing
+unless the row lacks that key. `copied_at` is when the stored text last matched the
+worker's, which a search hit serves as the copy's `synced_at`. Every other copy older than half of
 `knowledge_source_acl_stale_seconds` has its access checked (a digest, no content).
 Resources without a copy go first, then the stored copies by oldest confirmation, up to
 `knowledge_source_worker_copy_concurrency` requests in flight at once. Only copies spend the
@@ -86,14 +87,14 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
-# The mirror sync state keys: per resource digest, the copy's digest and times (or, with no
-# copy, when to try again); and the confirmation time the last recorded listing carries.
-_COPIES = WORKER_COPIES
+# The mirror sync state keys (beside `WORKER_COPIES`: per resource digest, the copy's
+# digest and times or, with no copy, when to try again): the confirmation time the last
+# recorded listing carries.
 _LISTED = "worker_listed_at"
-# Set on a resource's entry once its copy's metadata carries the `source_*` keys a search
-# hit's `synced_from` reads. A copy stored without them is read and written once more,
-# whatever its mode and digest, so a snapshot's copy gains them too.
-_DESCRIBED = "described"
+# On a resource's entry: when the store last refused the worker's text for its stored
+# copy. The older copy stays; it is read again at its refresh interval from then, not on
+# every turn, and a snapshot's is not read again for its metadata alone.
+_REFUSED_AT = "refused_at"
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -198,17 +199,19 @@ class _Copy:
     uri: str
     stored: bool
     entry: dict[str, Any]
+    # Whether the stored row's metadata names the host's document (`source_document_id`).
+    named: bool = False
 
     def copy_due(self, interval: int | None, now: datetime) -> bool:
         if not self.stored:
             retry = _at(self.entry.get("retry_at"))
             return retry is None or now >= retry
-        if not self.entry.get(_DESCRIBED):
+        refused = _at(self.entry.get(_REFUSED_AT))
+        if not self.named and refused is None:
             return True
-        copied = _at(self.entry.get("copied_at"))
-        return interval is not None and (
-            copied is None or now - copied >= timedelta(seconds=interval)
-        )
+        # The text was last read when it was last copied, or refused since.
+        read = max((t for t in (refused, _at(self.entry.get("copied_at"))) if t), default=None)
+        return interval is not None and (read is None or now - read >= timedelta(seconds=interval))
 
     def check_due(self, now: datetime) -> bool:
         return not self.confirmed_within(_stale() / 2, now)
@@ -311,14 +314,11 @@ class _Turn:
             self.run.left += 1
             raise
 
-    async def _write(self, copy: _Copy, reading: WorkerReading) -> None:
+    async def _write(self, copy: _Copy, reading: WorkerReading) -> bool:
+        """Write `reading` as the copy; whether the stored text is now the worker's."""
         src, document = self.src, reading.document
-        if (
-            copy.stored
-            and copy.entry.get("sha") == reading.content_sha256
-            and copy.entry.get(_DESCRIBED)
-        ):
-            return  # the stored text is the worker's: nothing to write or embed again
+        if copy.stored and copy.named and copy.entry.get("sha") == reading.content_sha256:
+            return True  # the stored text is the worker's: nothing to write or embed again
         await require_current(src)
         item = {
             "id": resource_digest(copy.item.id),
@@ -345,21 +345,21 @@ class _Turn:
                 permissions=access_list.AccessList(owner=src.owner_subject),
             )
         except ValidationError as e:
-            # The store refuses this text: an older copy stays, its access confirmed, and
-            # is not read again for its metadata alone.
+            # The store refuses this text: an older copy stays, its access confirmed.
             self.result.unconverted_for(f"write_refused:{e.to_detail().get('code') or 'invalid'}")
             if copy.stored:
-                copy.entry[_DESCRIBED] = True
-            return
+                copy.entry[_REFUSED_AT] = datetime.now(UTC).isoformat()
+            return False
         if not written:
             self.result.skipped += 1
-            return
+            return False
         self.result.changed += 1
         if not copy.stored:
             copy.entry.clear()
-        copy.stored = True
+        copy.stored = copy.named = True
         copy.entry["sha"] = reading.content_sha256
-        copy.entry[_DESCRIBED] = True
+        copy.entry.pop(_REFUSED_AT, None)
+        return True
 
     def _retry_later(self, copy: _Copy, asked: datetime, *, resource_word: bool) -> None:
         """A resource without a copy waits before it is read again, so the next turn reaches
@@ -385,10 +385,9 @@ class _Turn:
             await self._refused(copy, refusal, asked)
             return
         if isinstance(answer, WorkerReading):
-            await self._write(copy, answer)
-            if copy.stored:
+            if await self._write(copy, answer):
                 copy.entry["copied_at"] = asked.isoformat()
-            else:
+            elif not copy.stored:
                 self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
@@ -497,7 +496,7 @@ async def _known_copies(
             entry = dict(raw)
         else:
             entry = {"retry_at": raw["retry_at"]} if "retry_at" in raw else {}
-        copies.append(_Copy(item, uri, uri in stored, entry))
+        copies.append(_Copy(item, uri, uri in stored, entry, stored.get(uri, False)))
     return copies
 
 
@@ -520,7 +519,7 @@ async def _sync_copies(
     src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass, result: sync.TurnResult
 ) -> None:
     config, selected = decode_worker_source(src)
-    recorded = detail.get(_COPIES)
+    recorded = detail.get(WORKER_COPIES)
     copies = await _known_copies(src, selected, recorded if isinstance(recorded, dict) else {})
     listed = str(detail.get(_LISTED) or "")
     result.kind_state[_LISTED] = listed
@@ -582,7 +581,9 @@ async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: InFli
 
 
 def _keep(result: sync.TurnResult, copies: list[_Copy]) -> None:
-    result.kind_state[_COPIES] = {resource_digest(c.item.id): c.entry for c in copies if c.entry}
+    result.kind_state[WORKER_COPIES] = {
+        resource_digest(c.item.id): c.entry for c in copies if c.entry
+    }
 
 
 async def _vouch(

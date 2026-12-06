@@ -162,13 +162,14 @@ def worker_copied(source: KnowledgeSource) -> bool:
     return config.mode != "live" and not config.paused and config.reader_policy == "owner_only"
 
 
-def copy_verified_at(detail: dict[str, Any], digest: str) -> str:
-    """When the owner's access to the copy of the resource `digest` was last confirmed,
-    from its source's mirror sync state `detail`; "" when the state records none."""
+def copied_at(detail: dict[str, Any], digest: str) -> str:
+    """When the stored copy of the resource `digest` last matched the worker's text, from
+    its source's mirror sync state `detail`; "" when the state records none. An access
+    check confirms the owner's access without reading the text, so it never moves this."""
     copies = detail.get(WORKER_COPIES)
     entry = copies.get(digest) if isinstance(copies, dict) else None
-    verified = entry.get("verified_at") if isinstance(entry, dict) else None
-    return verified if isinstance(verified, str) else ""
+    copied = entry.get("copied_at") if isinstance(entry, dict) else None
+    return copied if isinstance(copied, str) else ""
 
 
 def encode_worker_source(

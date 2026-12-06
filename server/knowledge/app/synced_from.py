@@ -7,7 +7,7 @@ document, after the search's read gate admitted the hit: the documents of the im
 hits at a copy's address, then the sync state of the sources they name, one read per
 namespace. An assigned source's copy is at an address `is_copy_address` accepts in the
 hit's namespace and its state is under the source's name there; an MCP worker source's
-copy is in the namespace's mirror at an address `is_resource_uri` accepts and its state
+copy is in the namespace's mirror at an address `resource_address` parses and its state
 is under the mirror and the source's id. A page with no such hit reads nothing: an
 imported document at any other address, one a source's own sync wrote or one a writer
 declared, is no worker's copy.
@@ -16,14 +16,15 @@ declared, is no worker's copy.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from server.knowledge.api.models_knowledge import _SearchHit, _SyncedFrom
 from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import is_copy_address
-from server.knowledge.domain.mcp_identity import is_resource_uri, resource_address
-from server.knowledge.domain.mcp_worker_source import copy_verified_at
+from server.knowledge.domain.mcp_identity import resource_address
+from server.knowledge.domain.mcp_worker_source import copied_at
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
@@ -35,34 +36,42 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _stored_at(hit: _SearchHit) -> tuple[str, str] | None:
-    """Where the document of a hit that may be a worker's copy is stored: a mirrored
-    hit's mirror row when its address is an MCP worker copy's, an assigned source's copy
-    at the hit's own namespace and address, else None."""
+@dataclass(frozen=True)
+class _Copy:
+    """Where a hit's document that may be a worker's copy is stored, and for an MCP
+    worker source's copy the source id and resource digest its address names."""
+
+    hit: _SearchHit
+    namespace: str
+    uri: str
+    resource: tuple[str, str] | None = None
+
+    def state_name(self, meta: dict[str, Any]) -> str:
+        """The name the copy's sync state is kept under in `namespace`: an MCP worker
+        source's id in its mirror, an assigned source's name in its namespace."""
+        return self.resource[0] if self.resource else _text(meta.get("source_name"))
+
+    def synced_at(self, detail: dict[str, Any] | None) -> str:
+        """When the copy was last checked, from its source's sync state `detail`: for an
+        MCP worker copy when its text last matched the worker's, for an assigned
+        source's copy the source's last verified turn."""
+        if detail is None:
+            return ""
+        if self.resource:
+            return copied_at(detail, self.resource[1])
+        return schedule.turn_state(detail).verified_at
+
+
+def _copy_of(hit: _SearchHit) -> _Copy | None:
+    """A mirrored hit's mirror row when its address is an MCP worker copy's, an assigned
+    source's copy at the hit's own namespace and address, else None."""
     if hit.source_class != "imported":
         return None
     if hit._stored_at is not None:
-        return hit._stored_at if is_resource_uri(hit._stored_at[1]) else None
-    return (hit.namespace, hit.source_uri) if is_copy_address(hit.source_uri) else None
-
-
-def _state_name(uri: str, meta: dict[str, Any]) -> str:
-    """The name the copy's sync state is kept under in the copy's namespace: an MCP
-    worker source's id in its mirror, an assigned source's name in its namespace."""
-    if (address := resource_address(uri)) is not None:
-        return address[0]
-    return _text(meta.get("source_name"))
-
-
-def _synced_at(uri: str, detail: dict[str, Any] | None) -> str:
-    """When the copy at `uri` was last checked, from its source's sync state `detail`:
-    for an MCP worker copy the owner's last confirmed access to that resource, for an
-    assigned source's copy the source's last verified turn."""
-    if detail is None:
-        return ""
-    if (address := resource_address(uri)) is not None:
-        return copy_verified_at(detail, address[1])
-    return schedule.turn_state(detail).verified_at
+        namespace, uri = hit._stored_at
+        resource = resource_address(uri)
+        return _Copy(hit, namespace, uri, resource) if resource else None
+    return _Copy(hit, hit.namespace, hit.source_uri) if is_copy_address(hit.source_uri) else None
 
 
 async def _states(org: str, names: dict[str, set[str]]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -86,31 +95,32 @@ async def fill(org: str, hits: list[_SearchHit]) -> None:
     or an MCP worker source copied: a live document the sync wrote whose metadata names
     the host's document id. The stored link is served only when it passes the upload's
     own link rule."""
-    imported = [(h, at) for h in hits if (at := _stored_at(h)) is not None]
-    if not imported:
+    found = [c for h in hits if (c := _copy_of(h)) is not None]
+    if not found:
         return
-    copies = {
-        (row["namespace"], row["source_uri"]): (row["title"], json_object(row["metadata"]))
-        for row in await store.uploaded_copies(org, [at for _h, at in imported])
+    rows = await store.uploaded_copies(org, [(c.namespace, c.uri) for c in found])
+    metadata = {
+        (r["namespace"], r["source_uri"]): (r["title"], json_object(r["metadata"])) for r in rows
     }
-    copies = {at: copy for at, copy in copies.items() if _text(copy[1].get("source_document_id"))}
-    if not copies:
+    named = [
+        (c, *row)
+        for c in found
+        if (row := metadata.get((c.namespace, c.uri))) and _text(row[1].get("source_document_id"))
+    ]
+    if not named:
         return
     names: dict[str, set[str]] = {}
-    for (namespace, uri), (_title, meta) in copies.items():
-        if name := _state_name(uri, meta):
-            names.setdefault(namespace, set()).add(name)
+    for c, _title, meta in named:
+        if name := c.state_name(meta):
+            names.setdefault(c.namespace, set()).add(name)
     states = await _states(org, names)
-    for hit, (namespace, uri) in imported:
-        if (copy := copies.get((namespace, uri))) is None:
-            continue
-        title, meta = copy
-        hit.synced_from = _SyncedFrom(
+    for c, title, meta in named:
+        c.hit.synced_from = _SyncedFrom(
             name=_text(meta.get("source_name")),
             title=title,
             link=display_link(_text(meta.get("source_link"))) or "",
             document_id=_text(meta.get("source_document_id")),
-            synced_at=_synced_at(uri, states.get((namespace, _state_name(uri, meta)))),
+            synced_at=c.synced_at(states.get((c.namespace, c.state_name(meta)))),
             uploaded_by=_text(meta.get("source_worker_subject")),
         )
 

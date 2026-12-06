@@ -80,8 +80,3 @@ def resource_address(source_uri: str) -> tuple[str, str] | None:
     except ValueError:
         return None
     return source_id, digest
-
-
-def is_resource_uri(source_uri: str) -> bool:
-    """Whether `source_uri` has the form of an MCP worker source's copy address."""
-    return resource_address(source_uri) is not None

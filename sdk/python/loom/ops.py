@@ -12791,7 +12791,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class SyncedFrom(TypedDict, total=False):
-    "Where the copy a hit reads came from: a document a source's worker uploaded."
+    "Where the copy a hit reads came from: a worker's upload or an MCP worker copy."
 
     name: NotRequired[str]
     title: NotRequired[str]
