@@ -183,6 +183,11 @@ def test_calls_absence_with_treesitter_only_subject_is_floored(
     assert out.verdict == "not_established" and out.reason == "no_edge_subject_not_compiler_indexed"
     assert "not compiler-indexed" in out.explanation
 
+    # a parser row of an overload walks its file's compiler ids: absence is evidence
+    repo.symbols["DB::C::h"]["overload_ids"] = ["sC2"]
+    out = asyncio.run(go())
+    assert out.verdict == "refuted" and out.reason == "no_edge_no_mention"
+
 
 def test_unused_refuted_by_recorded_caller() -> None:
     out = _run("unused", "DB::A::f")
