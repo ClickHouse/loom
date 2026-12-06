@@ -203,14 +203,14 @@ class CodeTestGateOutput(BaseModel):
     # linked to more of the touched definitions, then the one with more `callers` or
     # callees, then the surer test-map class, then the higher `confidence`. Each row says
     # `must_run`: true for a test tied to the change itself (a `changed_test` or `coverage`
-    # row, a `static_call` row whose test file uses a touched definition itself: calls it or
-    # the class of a touched constructor, reads or writes it, or takes it as a fixture, or
-    # calls a test helper that uses it, itself or through another helper (a file whose only
-    # use is a helper is a lead); the file named after an edited module, where the
-    # repository keeps its tests), which come first and are never cut as leads; false for a
-    # `static_call` row whose test reaches the change only through another definition, not a
-    # test helper (a longer chain, a call of an enclosing function, which need not run the
-    # nested one, an override or a subclass, as a test double is), for the other
+    # row, a `static_call` row whose test file uses a touched definition itself, at one hop:
+    # calls it or the class of a touched constructor, reads or writes it, or takes it as a
+    # fixture; the file named after an edited module, where the repository keeps its
+    # tests), which come first and are never cut as leads; false for a `static_call` row
+    # whose test reaches the change only through another definition (a test helper, a
+    # longer chain, a call of an enclosing function, which need not run the nested one, an
+    # override or a subclass, as a test double is) or a teardown (a destructor, `__del__`,
+    # an xUnit teardown hook), for the other
     # `stem_partner` rows, and for `test_map` and `file_neighbor` rows: those may not run
     # the changed code. With `at_commit` older than the head, a row the index derives whose
     # file differs between that commit and the head carries `changed_since_at: true`; a
