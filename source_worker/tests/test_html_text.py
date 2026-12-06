@@ -98,6 +98,20 @@ def test_headings_lists_code_and_tables_survive() -> None:
     assert fenced == "````\n```\nnested\n```\n````"
 
 
+def test_lists_inside_lists_keep_the_text_near_the_pages_size() -> None:
+    """Fails when the indent of a list item deepens with every list around it, so the
+    text of a page of lists inside lists grows with the square of the page's size."""
+    nested = "<ul><li>x" * 20_000
+
+    lines = to_markdown(nested).text.split("\n")
+
+    assert len(lines) == 20_000
+    assert sum(map(len, lines)) <= 3 * len(nested)
+    # The indent stops at its bound: an item below it reads as one at the bound.
+    assert lines[:3] == ["- x", "  - x", "    - x"]
+    assert lines[8] == lines[9] == lines[-1] == "  " * 8 + "- x"
+
+
 def test_a_page_without_main_falls_back_to_body() -> None:
     """Fails when a page with no `<main>` loses its text, when `<article>` is not
     preferred to the body around it, or when text outside `<main>` is kept beside it."""

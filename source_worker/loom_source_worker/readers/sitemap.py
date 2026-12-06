@@ -12,7 +12,8 @@ rules below hold for every request and no profile key, setting or variable relax
   refused, so the bound counts the bytes that are parsed.
 - A sitemap with a document type declaration or an entity declaration is refused
   before anything is expanded, and a sitemap index is followed one level.
-- A page `robots.txt` disallows for the reader's agent is neither listed nor fetched.
+- A page `robots.txt` disallows for the reader's agent is neither listed nor fetched,
+  and a sitemap file it disallows is not requested.
 
 The reader sends no credential and no cookie, reads only `text/html` pages the sitemap
 names, and reports a removal only on the origin's own not-found answer.
@@ -130,7 +131,8 @@ class _Rule:
 
 def robots_rules(text: str) -> list[_Rule]:
     """The rules `robots.txt` holds for this reader: those of the groups that name its
-    agent, and those of the `*` groups when none does."""
+    agent, and those of the `*` groups when none does. A group that names the agent
+    and sets no rule leaves every path to the reader."""
     groups: dict[str, list[_Rule]] = {}
     agents: list[str] = []
     ruled = False
@@ -144,6 +146,7 @@ def robots_rules(text: str) -> list[_Rule]:
                 # A rule line ended the group before this one.
                 agents, ruled = [], False
             agents.append(value.lower())
+            groups.setdefault(value.lower(), [])
         elif key in ("allow", "disallow"):
             ruled = True
             if value:
@@ -467,7 +470,8 @@ class SitemapReader:
             answer.refuse()
             rules: list[_Rule] = []
             if answer.status == 200:
-                rules = robots_rules(answer.body.decode("utf-8", "replace"))
+                # `utf-8-sig` drops a byte order mark, which would hide the first line.
+                rules = robots_rules(answer.body.decode("utf-8-sig", "replace"))
             if (
                 answer.cut
                 or len(rules) > MAX_ROBOTS_RULES
@@ -491,6 +495,10 @@ class SitemapReader:
         )
 
     async def _file(self, path: str, deadline: float, *, probe: bool = False) -> _Sitemap:
+        """The sitemap file at `path`, which the origin's rules must leave to this
+        reader as they must a page."""
+        if not robots_allows(await self._robots(deadline), path):
+            raise ReaderError("protocol")
         sitemap = _Sitemap(probe=probe)
         answer = await self._origin.get(
             path, limit=MAX_SITEMAP_BYTES, deadline=deadline, feed=sitemap.feed
@@ -502,15 +510,20 @@ class SitemapReader:
     async def _files(self, deadline: float) -> tuple[list[str | _Sitemap], bool]:
         """The sitemap's files in order, each by its path or as already read, and
         whether they are all of them: the file itself, or the files its index names.
-        A file the index names on another origin is not read."""
+        A file the index names on another origin, or one the origin's rules disallow,
+        is not read."""
         root = await self._file(self._config.sitemap_path, deadline)
         if not root.kind:
             raise ReaderError("upstream_unavailable")
         self._readable = True
         if root.kind == "urlset":
             return [root], True
+        rules = await self._robots(deadline)
         paths = [self._origin.path_of(loc) for loc, _ in root.entries]
-        return [path for path in paths if path is not None], root.whole and None not in paths
+        read: list[str | _Sitemap] = [
+            path for path in paths if path is not None and robots_allows(rules, path)
+        ]
+        return read, root.whole and len(read) == len(paths)
 
     def _items(
         self, entries: list[tuple[str, str]], rules: list[_Rule], seen: set[str]
@@ -572,7 +585,11 @@ class SitemapReader:
         answer = await self._origin.get(
             document_id, limit=limit, deadline=deadline, media_type="text/html"
         )
-        answer.refuse()
+        # A 500 is the page's own failure: the origin answered, and the pages after
+        # this one may be read. Any other answer that asks for a wait or reports an
+        # outage ends the turn.
+        if answer.status != 500:
+            answer.refuse()
         return answer
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
@@ -649,7 +666,15 @@ class SitemapSite:
             raise ValueError("a sitemap profile's paths start with one slash")
         self._origin = upstream.origin
         self._transport, self._resolve, self._sleep = transport, resolve, sleep
+        # Whether the transport is this class's to build and to close.
+        self._owns_transport = transport is None
         self._files_per_call = files_per_call
+
+    async def aclose(self) -> None:
+        """Close the transport this class built. One it was given stays open."""
+        if self._owns_transport and self._transport is not None:
+            transport, self._transport = self._transport, None
+            await transport.aclose()
 
     def reader(self, binding: SyncBinding) -> SourceReader:
         if self._transport is None:

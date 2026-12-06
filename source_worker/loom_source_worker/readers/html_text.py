@@ -38,6 +38,9 @@ _BLOCKS = frozenset(
     }
 )
 _BACKTICKS = re.compile(r"`+")
+# The deepest indent of a list item, in lists around it. An item below it reads as one
+# at this depth, so the text grows with the page and not with the square of its depth.
+_MAX_INDENT = 8
 
 
 class Converted(NamedTuple):
@@ -128,7 +131,7 @@ class _Converter(HTMLParser):
     def _item(self) -> None:
         """Start a list item: a dash, or its number in an ordered list."""
         self._flush()
-        indent = "  " * max(0, len(self._lists) - 1)
+        indent = "  " * min(max(0, len(self._lists) - 1), _MAX_INDENT)
         if self._lists and self._lists[-1] >= 0:
             self._lists[-1] += 1
             self._prefix = f"{indent}{self._lists[-1]}. "

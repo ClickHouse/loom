@@ -112,7 +112,8 @@ class Profile:
 
 
 class ProfileReader(Protocol):
-    """One profile's reader, built when the process starts."""
+    """One profile's reader, built when the process starts. One that holds a connection
+    of its own has an `aclose`, which the backend awaits when it closes."""
 
     def reader(self, binding: SyncBinding) -> SourceReader:
         """The reader of one claimed source, or `ReaderError` with the code its turn
@@ -199,6 +200,10 @@ class ServiceBackend:
         return sorted(self._profiles)
 
     async def aclose(self) -> None:
+        for built in self._built.values():
+            close = getattr(built, "aclose", None)
+            if close is not None:
+                await close()
         for profile in self._profiles.values():
             if profile.upstream is not None:
                 await profile.upstream.aclose()

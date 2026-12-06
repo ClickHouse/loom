@@ -4,6 +4,7 @@ and its removal check, alone and through the sync engine. No test sends a reques
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import ipaddress
 import json
@@ -479,10 +480,19 @@ async def test_robots_disallow_is_honoured(monkeypatch: pytest.MonkeyPatch) -> N
         assert request.headers["user-agent"] == AGENT
         assert not {"authorization", "cookie"} & set(request.headers)
 
+    # A byte order mark before the first line, here the one that opens the `*` group,
+    # is no part of that line's key.
+    site.files["/robots.txt"] = b"\xef\xbb\xbf" + _ROBOTS.split(b"\n", 1)[1]
+    assert len(_ids(await _pages(site.reader()))) == 3
+
     # A group that names the reader's agent is the one it follows.
     own = f"\nUser-agent: {AGENT.upper()}\nUser-agent: third-agent\nDisallow: /guide/page-1\n"
     site.files["/robots.txt"] = _ROBOTS + own.encode()
     assert _ids(await _pages(site.reader())) == [path for path in _LISTED if "page-1" not in path]
+    # It is followed when it sets no rule too: the reader is allowed, the rest are not.
+    only = f"User-agent: {AGENT}\nDisallow:\n\nUser-agent: *\nDisallow: /\n"
+    site.files["/robots.txt"] = only.encode()
+    assert _ids(await _pages(site.reader())) == list(_LISTED)
 
     rules = robots_rules("User-agent: *\nDisallow: /a\nAllow: /a/b\nDisallow: /a/b/c$\nDisallow:\n")
     paths = ("/x", "/a", "/ab", "/a/b", "/a/b/c", "/a/b/c/d", "/%61/z")
@@ -514,6 +524,36 @@ async def test_robots_disallow_is_honoured(monkeypatch: pytest.MonkeyPatch) -> N
         open_site = Site({"/sitemap.xml": urlset(*_LISTED)})
         open_site.answers["/robots.txt"] = [httpx.Response(status)]
         assert len(_ids(await _pages(open_site.reader()))) == len(_LISTED)
+
+
+async def test_a_sitemap_file_robots_disallows_is_not_requested() -> None:
+    """Fails when a sitemap file `robots.txt` disallows for the reader's agent is
+    requested, when a disallowed sitemap does not end the turn, when a copy is retired
+    on it, or when a listing that left a disallowed file of an index unread is complete."""
+    closed = _guide(3)
+    closed.files["/robots.txt"] = b"User-agent: *\nDisallow: /\n"
+    reader = closed.reader()
+    with pytest.raises(ReaderError, match="^protocol$"):
+        await _pages(reader)
+    assert await reader.removed("/guide/page-9", deadline=_soon()) == "unknown"
+    assert closed.paths() == ["/robots.txt"]
+
+    loom = _Held()
+    loom.copies["/guide/old"] = "2025-12-01"
+    report = await _turn(loom, closed)
+    assert (report.error, report.retired, loom.retired) == ("protocol", 0, [])
+
+    partly = _guide(3)
+    partly.files |= {
+        "/robots.txt": b"User-agent: *\nDisallow: /sitemaps/hidden\n",
+        "/sitemap.xml": index("/sitemaps/pages.xml", "/sitemaps/hidden.xml"),
+        "/sitemaps/pages.xml": urlset("/guide/page-1", "/guide/page-2"),
+        "/sitemaps/hidden.xml": urlset("/guide/page-3"),
+    }
+    pages = await _pages(partly.reader())
+    assert _ids(pages) == ["/guide/page-1", "/guide/page-2"]
+    assert partly.paths() == ["/robots.txt", "/sitemap.xml", "/sitemaps/pages.xml"]
+    assert not any(listed.complete or listed.gone for listed in pages)
 
 
 async def test_a_page_is_read_up_to_its_bound_and_cut() -> None:
@@ -592,14 +632,15 @@ async def test_requests_go_one_at_a_time_with_the_delay_between() -> None:
         (httpx.Response(429), "rate_limited"),
         (httpx.Response(503, headers={"retry-after": "120"}), "rate_limited"),
         (httpx.Response(503), "upstream_unavailable"),
-        (httpx.Response(500), "upstream_unavailable"),
+        (httpx.Response(502), "upstream_unavailable"),
+        (httpx.Response(504), "upstream_unavailable"),
     ],
 )
 async def test_a_wait_or_an_outage_at_the_origin_ends_the_turn(
     answer: httpx.Response, code: str
 ) -> None:
-    """Fails when a 429, a 5xx or a failed connection is counted against one page,
-    read as a missing sitemap file, or ends the turn on another code."""
+    """Fails when a 429, a 502, 503 or 504 or a failed connection is counted against
+    one page, read as a missing sitemap file, or ends the turn on another code."""
     site = _guide(2)
     reader = site.reader()
     await _pages(reader)
@@ -616,6 +657,47 @@ async def test_a_wait_or_an_outage_at_the_origin_ends_the_turn(
     site.down = False
     with pytest.raises(ReaderError, match="^timeout$"):
         await reader.fetch("/guide/page-1", deadline=asyncio.get_running_loop().time() - 1)
+
+
+async def test_a_page_that_answers_500_is_counted_and_the_turn_goes_on() -> None:
+    """Fails when a page that answers 500 on every turn ends the turn, keeps a page the
+    sitemap names after it from being imported or updated, or loses its copy; or when a
+    sitemap file that answers 500 is read as one failed page."""
+    site = _guide(4)
+    reader = site.reader()
+    await _pages(reader)
+    for path in ("/guide/page-2", "/guide/page-2", "/sitemap.xml"):
+        site.answers.setdefault(path, []).append(httpx.Response(500))
+    with pytest.raises(ReaderError, match="^protocol$"):
+        await reader.fetch("/guide/page-2", deadline=_soon())
+    assert await reader.removed("/guide/page-2", deadline=_soon()) == "unknown"
+    with pytest.raises(ReaderError, match="^upstream_unavailable$"):
+        await _pages(reader)
+
+    # Through the engine: the first import passes the page on each turn.
+    loom = _Held()
+    for _ in range(2):
+        site.answers["/guide/page-2"] = [httpx.Response(500)]
+        report = await _turn(loom, site)
+        assert (report.error, report.listing, report.counts["failed"]) == ("", "complete", 1)
+        assert sorted(loom.copies) == ["/guide/page-1", "/guide/page-3", "/guide/page-4"]
+    await _turn(loom, site)
+    assert len(loom.copies) == 4
+
+    # A page that has a copy keeps it, and the pages after it are updated.
+    site.files["/sitemap.xml"] = urlset(*((f"/guide/page-{n}", "2026-03-01") for n in range(1, 5)))
+    for _ in range(2):
+        # The fetch and the removal check that follows it.
+        site.answers["/guide/page-2"] = [httpx.Response(500), httpx.Response(500)]
+        report = await _turn(loom, site)
+        assert (report.error, report.listing, report.retired) == ("", "complete", 0)
+        assert (report.counts["failed"], loom.retired) == (1, [])
+    assert loom.copies == {
+        "/guide/page-1": "2026-03-01",
+        "/guide/page-2": "2026-01-05",
+        "/guide/page-3": "2026-03-01",
+        "/guide/page-4": "2026-03-01",
+    }
 
 
 def test_a_profile_cannot_relax_a_network_rule() -> None:
@@ -705,6 +787,51 @@ def test_check_prints_a_sitemap_profiles_digest_and_opens_nothing(
     finally:
         os.umask(umask)
         package.setLevel(level)
+
+
+class _Opened(httpx.AsyncBaseTransport):
+    """A transport that counts how often it was closed."""
+
+    def __init__(self, **options: Any) -> None:
+        self.options, self.closed = options, 0
+
+    async def aclose(self) -> None:
+        self.closed += 1
+
+
+async def test_the_backend_closes_the_transport_a_sitemap_profile_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the transport a sitemap profile built for its turns stays open after
+    the backend closed, when a profile builds one a turn, or when a transport the
+    reader class was given is closed."""
+    built: list[_Opened] = []
+
+    def build(**options: Any) -> _Opened:
+        built.append(_Opened(**options))
+        return built[-1]
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", build)
+    held = profile()
+    binding = dataclasses.replace(BINDING, profile_digest=held.digest)
+    backend = ServiceBackend([held])
+    # A backend that ran no turn built nothing, and closes nothing.
+    await backend.aclose()
+    assert built == []
+
+    backend = ServiceBackend([held])
+    await backend.bind(binding)
+    await backend.bind(binding)
+    assert [opened.options for opened in built] == [{"retries": 0, "trust_env": False}]
+    await backend.aclose()
+    await backend.aclose()
+    assert built[0].closed == 1
+
+    given = _Opened()
+    backend = ServiceBackend([held], {"sitemap": partial(SitemapSite, transport=given)})
+    await backend.bind(binding)
+    await backend.aclose()
+    assert given.closed == 0
 
 
 async def test_an_origin_outage_resumes_from_the_checkpoint() -> None:

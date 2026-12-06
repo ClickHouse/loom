@@ -251,7 +251,10 @@ An item is a `<loc>` on the profile's origin that the profile's prefixes and
 `<lastmod>`, and its modified time that `<lastmod>` with an offset. Every call lists the
 whole sitemap, so `full` changes nothing, and a source of this reader is assigned with
 `changed_since` left false. One call reads 50 sitemap files at most and leaves `more`
-true on its last page when files are left.
+true on its last page when files are left, so an index of more files is never
+`complete`. A sitemap file is a path `robots.txt` must leave to the reader, as a page
+is: a disallowed sitemap path raises `protocol` before a request, and a disallowed
+file of an index is left unread, as one on another origin is.
 
 The checkpoint is three numbers: the sitemap file, the entry in it and the pages listed
 so far. A call that goes on from one reads no file before it, counts `max_pages` from
@@ -263,21 +266,26 @@ answered 200, parsed to its end, stayed under the reader's bounds and named a pa
 file was left unread, and the listing named fewer than `max_pages` pages. A `gone` list
 is always empty.
 
-**Fetch.** One GET of the page. A status other than 200, a redirect included, and a
-body that is not `text/html` refuse with `protocol`; a body over `max_page_bytes`
-refuses with `too_large`. `to_markdown` gives the title and the text. The revision is
-the listed `<lastmod>`, and the SHA-256 of the text when the listing gave none.
+**Fetch.** One GET of the page. A status other than 200, a redirect and a 500
+included, a body that is not `text/html` and a declared character set other than
+UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
+`max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
+A list item is indented by the lists around it, eight levels at most, so the text
+stays within a small multiple of the page's size. The revision is the listed
+`<lastmod>`, and the SHA-256 of the text when the listing gave none.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
 after it. A reader that listed nothing, any other status and every failure answer
 `unknown`, and a 200 answers `present`.
 
-**Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx,
-a connection that fails, a name that resolves to no public address and a sitemap path
-that serves no sitemap raise `upstream_unavailable`. A sitemap with a document type
-declaration or an entity declaration, and a `robots.txt` that redirects or is over its
-bound, raise `protocol`.
+**Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
+but a page's 500, a connection that fails, a name that resolves to no public address
+and a sitemap path that serves no sitemap raise `upstream_unavailable`. A page's 500
+is that page's failure: `fetch` raises `protocol`, which the engine counts against the
+page, so a page that fails on every turn does not hold the pages after it. A sitemap
+with a document type declaration or an entity declaration, and a `robots.txt` that
+redirects or is over its bound, raise `protocol`.
 
 **Construction.** `SitemapSite(profile)` is what the worker calls, and it is called
 with nothing else: requests go through a transport that reads no proxy setting, the
@@ -286,6 +294,9 @@ the name is public, and the delay is the event loop's sleep. The keyword argumen
 `transport`, `resolve`, `sleep` and `files_per_call` replace those for a test. No
 profile key, setting or environment variable reaches them, and the reader checks the
 resolved address itself, so a resolver that answers a private address is refused too.
+The class builds its transport on the first turn, and `SitemapSite.aclose`, which the
+service backend awaits when it closes, closes that transport; one passed in stays
+open.
 
 ## The engine's turn
 

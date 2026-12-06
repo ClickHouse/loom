@@ -242,8 +242,10 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,
   ended before its last tag, was cut at a bound or names no page is not read whole, and
-  neither is a listing that reached `max_pages` or took more than one turn. A fetch that
-  failed retires nothing.
+  neither is a listing that reached `max_pages` or took more than one turn. A turn
+  reads 50 files of a sitemap index at most, so an index of more files is never read
+  whole: a page it no longer names keeps its copy, and a copy is retired only when a
+  page the index still names answers 404 or 410. A fetch that failed retires nothing.
 
 The first import uploads `documents_per_turn` pages a turn and goes on from the
 checkpoint, which holds a position in the sitemap and no address or text.
@@ -271,17 +273,20 @@ does not hold.
   less than 200.
 - **Bounded reads.** A page is read up to `max_page_bytes`, `robots.txt` up to 500 KiB,
   and a sitemap file up to 50 MiB and 50,000 entries. The reader stops at the bound: a
-  longer page is not copied, and a longer sitemap file is not read whole. A compressed
-  answer is refused, so each bound counts the bytes that are parsed.
+  longer page is not copied, and a longer sitemap file is not read whole. A turn reads
+  50 files of a sitemap index at most, and the next turn goes on from the checkpoint.
+  A compressed answer is refused, so each bound counts the bytes that are parsed.
 - **No declarations in XML.** A sitemap with a document type declaration or an entity
   declaration ends the turn at the declaration, before the parser reads what it
   declares.
 - **`robots.txt` is honoured.** The reader follows the group that names
-  `loom-source-worker`, or the `*` group when none does. The longest matching `Allow`
-  or `Disallow` decides, with `*` and a closing `$` read as wildcards. A page the rules
-  disallow is neither listed nor fetched. A `robots.txt` that answers a 4xx status
-  other than 429 sets no rule; one that fails, redirects or is over its bound ends the
-  turn.
+  `loom-source-worker`, even one that sets no rule, or the `*` group when none does.
+  The longest matching `Allow` or `Disallow` decides, with `*` and a closing `$` read
+  as wildcards. A page the rules disallow is neither listed nor fetched, and a sitemap
+  file they disallow is not requested: a disallowed `sitemap_path` ends the turn, and
+  a disallowed file of a sitemap index is left unread. A `robots.txt` that answers a
+  4xx status other than 429 sets no rule; one that fails, redirects or is over its
+  bound ends the turn.
 - **No identity.** A request carries `User-Agent: loom-source-worker`, and no
   credential and no cookie.
 
@@ -291,23 +296,26 @@ does not hold.
 - A page behind a sign-in. The reader sends no credential and follows no redirect to a
   sign-in page.
 - A PDF, or any other answer that is not `text/html`.
+- A page that declares a character set other than UTF-8, US-ASCII, ISO-8859-1 or
+  Windows-1252. A page that declares none is read as UTF-8.
 - A compressed sitemap file such as `sitemap.xml.gz`, a sitemap file on another origin,
-  and a sitemap index below the first. A listing that leaves a file unread retires
-  nothing.
+  a sitemap file `robots.txt` disallows, and a sitemap index below the first. A listing
+  that leaves a file unread retires nothing.
 
 ### What ends a turn and what is counted
 
-| At the origin                               | Result                                                          |
-| ------------------------------------------- | --------------------------------------------------------------- |
-| 429, or 503 with `Retry-After`              | The turn ends `failed` with `rate_limited`.                     |
-| Another 5xx, or a connection that fails     | The turn ends `failed` with `upstream_unavailable`.             |
-| No sitemap at `sitemap_path`                | Every turn ends `failed` with `upstream_unavailable`.           |
-| A page that redirects or is not `text/html` | The page is counted in `sync.unconverted` and the turn goes on. |
-| A page over `max_page_bytes`                | The page is counted in `sync.unconverted_reasons.too_large`.    |
-| A file of a sitemap index that is not found | The other files are listed, and the listing retires nothing.    |
+| At the origin                                                                    | Result                                                          |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                   | The turn ends `failed` with `rate_limited`.                     |
+| 500 from `robots.txt` or a sitemap file, another 5xx, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.             |
+| No sitemap at `sitemap_path`                                                     | Every turn ends `failed` with `upstream_unavailable`.           |
+| A `sitemap_path` that `robots.txt` disallows                                     | Every turn ends `failed` with `protocol`.                       |
+| A page that answers 500, redirects or is not `text/html`                         | The page is counted in `sync.unconverted` and the turn goes on. |
+| A page over `max_page_bytes`                                                     | The page is counted in `sync.unconverted_reasons.too_large`.    |
+| A file of a sitemap index that is not found                                      | The other files are listed, and the listing retires nothing.    |
 
-A turn that failed is retried from the committed checkpoint, each wait twice the last,
-and retires no copy.
+A turn that failed retires no copy. It is retried from the committed checkpoint, after
+six hours at the default full-listing interval.
 
 ## Related
 
