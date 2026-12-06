@@ -414,9 +414,9 @@ them runs in the agent host. In the example a script plays every part.
   failed run's id.
 - **The report stage needs every replica on the reports migration.** While a live
   replica runs a schema below the migration that adds the reports table,
-  `knowledge.reports.submit` and `knowledge.reports.update` answer 503. The run then
-  ends `failed` at the `report` stage, after `setup` registered both namespaces, whose
-  names are spent. Run the example once the rolling upgrade is done
+  `knowledge.reports.submit` and `knowledge.reports.update` answer 503. A run that
+  reaches the `report` stage then ends `failed` there, after `setup` registered both
+  namespaces, whose names are spent. Run the example once the rolling upgrade is done
   ([rolling upgrades](../architecture/knowledge-reports.md#rolling-upgrades)).
 - **The copy's version is read by a search.** `memory.promote` and `memory.lineage`
   answer no version of the shared copy, and `memory.get` serves the source row. The
