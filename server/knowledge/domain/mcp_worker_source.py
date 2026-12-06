@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
@@ -21,6 +21,9 @@ from server.settings import settings
 
 WORKER_SOURCE_VERSION = 1
 WORKER_REGISTRATION = "worker_registration"
+# The key of a copied worker source's mirror sync state that holds, per resource digest,
+# its copy's digest and times (`source_sync_worker`).
+WORKER_COPIES = "worker_copies"
 _MAX_CONFIG_BYTES = 16_384  # not a setting: bounds a stored worker source registration
 _MAX_SELECTION_BYTES = 131_072  # not a setting: bounds a stored worker source selection
 _Generation = Annotated[int, Field(ge=1, le=2**63 - 1)]
@@ -157,6 +160,16 @@ def worker_copied(source: KnowledgeSource) -> bool:
     except WorkerSourceRefused:
         return False
     return config.mode != "live" and not config.paused and config.reader_policy == "owner_only"
+
+
+def copied_at(detail: dict[str, Any], digest: str) -> str:
+    """When the stored copy of the resource `digest` last matched the worker's text, from
+    its source's mirror sync state `detail`; "" when the state records none. An access
+    check confirms the owner's access without reading the text, so it never moves this."""
+    copies = detail.get(WORKER_COPIES)
+    entry = copies.get(digest) if isinstance(copies, dict) else None
+    copied = entry.get("copied_at") if isinstance(entry, dict) else None
+    return copied if isinstance(copied, str) else ""
 
 
 def encode_worker_source(

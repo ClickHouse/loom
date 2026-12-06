@@ -400,7 +400,7 @@ requirement stated while such a build serves would hold on some replicas only.
 until every live replica runs the migration that adds the column; a publish without the
 field, or with `false`, is held only by the suites gate. After a rollback the older
 build accepts unchecked, and the stored requirement applies again once the newer build
-serves ([rule 99](rolling-upgrades.md#the-rules)).
+serves ([rule 100](rolling-upgrades.md#the-rules)).
 
 ## Limits
 

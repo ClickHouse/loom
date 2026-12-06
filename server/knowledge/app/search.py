@@ -90,6 +90,9 @@ class ChunkHit:
     keys_matched: tuple[str, ...] = ()
     # The chunk's section is labelled noise (`section_value`).
     noise: bool = False
+    # A mirrored chunk's stored document, `(mirror, source_uri)`, kept when the hit is
+    # renamed to its original namespace and address; None for any other chunk.
+    stored_at: tuple[str, str] | None = None
 
     @property
     def section(self) -> str:

@@ -56,8 +56,9 @@ function shortName(uri: string): string {
   );
 }
 
-/** Where an imported copy is from and how old it may be: its source, and when that
- *  source was last checked (never later than now, whatever the two clocks say). */
+/** Where an imported copy is from and how old its text is at most: its source, and
+ *  `synced_at` (an assigned source's last verified turn, an MCP worker copy's last read
+ *  that matched its text), never later than now, whatever the two clocks say. */
 function fromText(synced: SyncedFrom): string {
   const at = parseChTime(synced.synced_at);
   const checked = at ? relativeTime(new Date(Math.min(at.getTime(), Date.now())).toISOString()) : "";

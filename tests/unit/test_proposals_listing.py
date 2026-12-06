@@ -170,7 +170,8 @@ _SETUP = (
 _ONE_STATEMENT = """
     SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
-           tags, toString(created_at) AS created, conflict_with
+           tags, toString(created_at) AS created, conflict_with,
+           cross_promoted_from_namespace AS copied_from, source_trace
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -218,6 +219,8 @@ def _answer(
         "advice": advice,
         "advice_reasons": _reasons(*reasons),
         "checks": None,
+        "copied_from": "",
+        "copy_rule": "",
     } | fields
 
 

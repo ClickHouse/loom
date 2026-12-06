@@ -441,7 +441,7 @@ cases, when the rollback is to a build without `knowledge.suites.submit_results`
 without `knowledge.suites.add_draft` (rule 86). A build that does not check a required
 suite accepts proposals on its keys unchecked; nothing is turned off before the
 rollback, and the stored requirement applies again once the newer build serves
-(rule 99). A namespace erasure
+(rule 100). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,

@@ -8707,6 +8707,8 @@ type MemoryProposal struct {
 	Advice        *string                  `json:"advice,omitempty"`
 	AdviceReasons *[]ProposalAdviceReason  `json:"advice_reasons,omitempty"`
 	Checks        Optional[ProposalChecks] `json:"checks,omitempty"`
+	CopiedFrom    *string                  `json:"copied_from,omitempty"`
+	CopyRule      *string                  `json:"copy_rule,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -11950,6 +11952,7 @@ type PushStatusOutput struct {
 	VerificationToken    *string            `json:"verification_token,omitempty"`
 	Channels             *int64             `json:"channels,omitempty"`
 	ExpiresAt            *float64           `json:"expires_at,omitempty"`
+	LastDeliveryAt       *string            `json:"last_delivery_at,omitempty"`
 }
 
 // QueryAggregate is a model used by Loom operations.
