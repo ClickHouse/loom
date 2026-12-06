@@ -165,7 +165,9 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         b.original(digest)
     with gzip.open(out / "memories.jsonl.gz", "wb") as fh:
         fh.write(b'{"memory_id":"m2"}\n')
-    with pytest.raises(BundleError, match="differs from the manifest"):
+    with pytest.raises(
+        BundleError, match="^the bundle's memories.jsonl.gz differs from the manifest$"
+    ):
         Bundle.open(out)
     # A bundle missing a section is refused, never read as empty: no export finishes one,
     # and a manifest that lacks one is no export's.
@@ -177,7 +179,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     manifest = json.loads((out / "manifest.json").read_text())
     del manifest["sections"]["revoked"]
     (out / "manifest.json").write_text(json.dumps(manifest))
-    with pytest.raises(BundleError, match="lacks sections an export writes: revoked$"):
+    with pytest.raises(BundleError, match="^the bundle lacks sections an export writes: revoked$"):
         Bundle.open(out)
     # One a reader would fail on part way (no source, a section without its rows, nothing
     # left behind counted) is refused when it opens: an uploaded bundle's manifest is
@@ -190,12 +192,14 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         {**shaped, "left_behind": {**shaped["left_behind"], "rows": [{"kind": "memories"}]}},
     ):
         (out / "manifest.json").write_text(json.dumps(broken))
-        with pytest.raises(BundleError, match="manifest.json is not shaped as an export writes"):
+        with pytest.raises(
+            BundleError, match="^the bundle's manifest.json is not shaped as an export writes it"
+        ):
             Bundle.open(out)
     for other, says in (
-        ({"version": 2}, "the bundle is version 2; this build reads 1"),
-        ({"version": 2, "source": None}, "the bundle is version 2"),
-        ({"format": "x"}, "is not a loom-instance-bundle"),
+        ({"version": 2}, "^the bundle is version 2; this build reads 1$"),
+        ({"version": 2, "source": None}, "^the bundle is version 2;"),
+        ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
         (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
         with pytest.raises(BundleError, match=says):
@@ -203,8 +207,22 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     (out / "manifest.json").write_text(json.dumps([shaped]))
     with pytest.raises(BundleError, match="is not a loom-instance-bundle"):
         Bundle.open(out)
+    # Bytes that are not UTF-8, or past the parser's limits, are not JSON either.
+    latin1 = json.dumps({**shaped, "orgs": ["caf\xe9"]}, ensure_ascii=False).encode("latin-1")
+    for raw in (latin1, b"1" * 5000, b"[" * 100_000):
+        (out / "manifest.json").write_bytes(raw)
+        with pytest.raises(BundleError, match="^the bundle's manifest.json is not JSON: "):
+            Bundle.open(out)
+    # A section names the one file an export writes for it, the one `unpack` takes.
+    revoked = {"file": "revoked.jsonl.gz", "rows": 0, "bytes": 0, "sha256": ""}
+    for name in ("bots\x00.jsonl.gz", "x" * 300 + ".jsonl.gz", "memories.jsonl.gz"):
+        bots = {**shaped["sections"]["bots"], "file": name}
+        sections = {**shaped["sections"], "bots": bots, "revoked": revoked}
+        (out / "manifest.json").write_text(json.dumps({**shaped, "sections": sections}))
+        with pytest.raises(BundleError, match="^section 'bots' names a file an export does"):
+            Bundle.open(out)
     (out / "manifest.json").unlink()
-    with pytest.raises(BundleError, match="did not finish"):
+    with pytest.raises(BundleError, match="^the bundle has no manifest.json: the export did not"):
         Bundle.open(out)
     # A failed export leaves nothing it wrote: a part bundle holds password hashes.
     failed = tmp_path / "failed"
@@ -479,7 +497,7 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
     ):
         with pytest.raises(BundleError, match="is not a file of a bundle"):
             unpack(tarred(bad), tmp_path / f"bad{n}")
-    with pytest.raises(BundleError, match="appears twice"):
+    with pytest.raises(BundleError, match="^manifest.json appears twice in the tar$"):
         unpack(tarred(file("manifest.json"), file("./manifest.json")), tmp_path / "twice")
     with pytest.raises(BundleError, match="not a readable tar"):
         unpack(io.BytesIO(b"not a tar"), tmp_path / "junk")
@@ -2076,6 +2094,17 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
+        instance._cmd_import(args)
+
+
+def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -> None:
+    import argparse
+
+    from server.cli import instance
+
+    args = argparse.Namespace(bundle=tmp_path, map=None, dry_run=True, expect_plan="")
+    said = f"^{re.escape(str(tmp_path))}: the bundle has no manifest.json: "
+    with pytest.raises(SystemExit, match=said):
         instance._cmd_import(args)
 
 

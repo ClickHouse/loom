@@ -1793,10 +1793,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      written before and after them; the mixed-version gate does not check this rule.
 
 107. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
-     `instance_transfer_orgs`, migration `141_instance_transfers.sql`): N-1's erasure
+     `instance_transfer_orgs`, migration `143_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
      subjects. So while any live replica, in every deployment sharing the database, has
-     a schema version below 141, or no heartbeat has been read, `instance.export`,
+     a schema version below 143, or no heartbeat has been read, `instance.export`,
      `instance.import` and an upload's first part answer 503, as knowledge reports do
      under rule 101, and N's worker runs no transfer: it waits, with no run counted, and
      one under way, or cut off, goes back to the queue, up to its last check of the

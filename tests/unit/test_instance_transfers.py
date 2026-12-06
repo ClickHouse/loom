@@ -8,6 +8,7 @@ import base64
 import hashlib
 import io
 import json
+import tarfile
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -415,10 +416,25 @@ async def test_an_upload_whose_manifest_holds_namespaces_of_another_org_fails(
     await _pass()
     row = ledger.rows[tid]
     assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
-    assert "is not shaped as an export writes it" in row["error"]
+    # The refusal names the bundle's file, never the worker's temporary directory.
+    assert row["error"].startswith("the bundle's manifest.json is not shaped as an export")
     twice = await _upload(_tar(tmp_path, ["a", "a"]), 4096)
     await _pass()
     assert (ledger.rows[twice]["status"], ledger.rows[twice]["orgs"]) == ("ready", ["a"])
+
+
+async def test_an_upload_refused_for_a_long_member_name_keeps_its_first_2000_characters(
+    ledger: _Store,
+) -> None:
+    member = tarfile.TarInfo("x" * 3000)
+    member.size = 1
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        tar.addfile(member, io.BytesIO(b"x"))
+    tid = await _upload(out.getvalue(), 4096)
+    await _pass()
+    row = ledger.rows[tid]
+    assert row["status"] == "failed" and row["error"] == f"'{'x' * 3000}'"[:2000]
 
 
 async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _Store) -> None:
@@ -673,6 +689,9 @@ async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_o
     # A character YAML reads nowhere has no line: its place in the text instead.
     with pytest.raises(ValidationError, match="not YAML: character 7"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: \x07"))
+    # One nested deeper than the parser reads is refused, not a server error.
+    with pytest.raises(ValidationError, match="not YAML: it nests deeper than the parser"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="[" * 100_000))
 
 
 def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:

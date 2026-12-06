@@ -134,6 +134,8 @@ def load_map(text: str) -> MapFile:
         if not at and isinstance(position := getattr(e, "position", None), int):
             at = [f"character {position + 1}"]  # one YAML refuses anywhere: no line
         raise MapError(f"the map is not YAML: {', in what starts at '.join(at)}") from None
+    except RecursionError:
+        raise MapError("the map is not YAML: it nests deeper than the parser reads") from None
     return parse_map(raw)
 
 

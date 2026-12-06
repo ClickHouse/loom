@@ -295,7 +295,7 @@ class Bundle:
             raise BundleError(
                 f"the bundle has no {MANIFEST}: the export did not finish, or this is not a bundle"
             ) from None
-        except json.JSONDecodeError as e:
+        except (ValueError, RecursionError) as e:  # not UTF-8, or past the parser's limits
             raise BundleError(f"the bundle's {MANIFEST} is not JSON: {e}") from None
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise BundleError(f"the bundle is not a {FORMAT}")
@@ -310,10 +310,11 @@ class Bundle:
             )
         if missing := sorted(SECTIONS - set(manifest["sections"])):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
-        for name, s in manifest["sections"].items():
+        for name in sorted(SECTIONS):  # a section of another name is never read
+            s = manifest["sections"][name]
             file = Path(s["file"])
-            if file.name != s["file"] or file.suffixes[-2:] != [".jsonl", ".gz"]:
-                raise BundleError(f"section {name!r} names a file outside the bundle")
+            if s["file"] != f"{name}.jsonl.gz":
+                raise BundleError(f"section {name!r} names a file an export does not write")
             try:
                 sha, size = _sha256_file(path / file)
             except FileNotFoundError:
