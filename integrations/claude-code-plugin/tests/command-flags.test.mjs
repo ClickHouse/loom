@@ -79,6 +79,9 @@ test("a run is a simple command that starts a program by its bare name, or a mod
     run("mytool", ["x"]),
     run("mytool", ["y"]),
   ]);
+  // A word is an assignment only where its name and `=` stand outside quotes: the shell runs these words.
+  assert.deepEqual(runs("A=1 B='c d' mytool x"), [run("mytool", ["x"])]);
+  for (const word of ["'PYTHONPATH=.'", '"A"=1', 'A"=1"']) assert.deepEqual(runs(`${word} mytool --pretty x`), []);
   // A list goes on after a `&&` or a `||` at a line's end.
   assert.deepEqual(runs("mytool a &&\n  mytool b ||\nmytool c"), [
     run("mytool", ["a"]),
@@ -189,6 +192,9 @@ test("the body of a here-document is not read", () => {
     "mytool x;# see <<EOF\nmytool --pretty y\nEOF",
     "mytool x &# see <<EOF\nmytool --pretty y\nEOF",
     "cat <<A; mytool x # see <<B\nbody\nA\nmytool --pretty y\nB",
+    // A body starts after the first line end outside quotes: not at the next line where a quote is open.
+    'cat <<EOF "a\nEOF\nb"\nmytool --pretty x\nEOF',
+    'cat <<EOF; echo "a\nb"; cd sub\nbody\nEOF\nmytool a # say "hi\nmytool --pretty x',
   ]) {
     assert.deepEqual(runs(call), [], call);
   }

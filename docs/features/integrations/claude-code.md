@@ -2081,8 +2081,9 @@ here-documents:
   list in the background runs in a shell of its own, and its `cd` with it. The `&` of a
   redirect between descriptors (`2>&1`) is passed over;
 - a here-document whose word is not a plain word, alone or in one pair of quotes,
-  whose body has no end line, or whose `<<` stands inside quotes or after a `#` that
-  starts a word on its line: there it opens no body.
+  whose body has no end line, whose `<<` stands inside quotes or after a `#` that
+  starts a word on its line (there it opens no body), or whose `<<` stands on a line
+  that ends inside quotes.
 
 In a call that is read:
 

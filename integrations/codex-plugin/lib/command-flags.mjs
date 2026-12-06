@@ -27,8 +27,9 @@
 // inside them or at a line's end, a quote left open, a parenthesis or a brace
 // outside quotes, a `|` at a line's end, a simple command that starts with a
 // shell keyword (behind a lone `&` too), or a here-document whose word is not
-// a plain one, whose body has no end line or whose opener stands after a `#`
-// that starts a word on its line or inside quotes. A here-document's body
+// a plain one, whose body has no end line, whose opener stands after a `#`
+// that starts a word on its line or inside quotes, or whose opener's line
+// ends inside quotes. A here-document's body
 // and a comment are left out before the other shapes are looked for, but for
 // the backslash at a line's end.
 //
@@ -241,8 +242,9 @@ const bare = (word) => !word.startsWith("-") && !word.includes(".") && !word.inc
 /** `text` without the lines of its here-document bodies, up to the line that
  *  is the body's word (after its leading tabs for `<<-`); null where a word
  *  is not a plain one, alone or in one pair of quotes, a body has no such
- *  line, or the opener stands inside quotes or after a `#` that starts a
- *  word on its line: a `<<` in a string or a comment opens no body. */
+ *  line, the opener stands inside quotes or after a `#` that starts a word
+ *  on its line (a `<<` in a string or a comment opens no body), or its line
+ *  ends inside quotes. */
 function withoutBodies(text) {
   const lines = text.split("\n");
   const kept = [];
@@ -260,18 +262,20 @@ function withoutBodies(text) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     kept.push(line);
-    let at = 0;
+    let at = -1;
     for (const found of line.matchAll(OPENER)) {
       const raw = found[2];
       const quoted = raw.length > 2 && raw[0] === raw.at(-1) && (raw[0] === "'" || raw[0] === '"');
       const word = quoted ? raw.slice(1, -1) : raw;
-      if (comment(line.slice(at, found.index)) || quote || !BODY_WORD.test(word)) return null;
+      if (comment(line.slice(Math.max(0, at), found.index)) || quote || !BODY_WORD.test(word)) return null;
       at = found.index;
       do i += 1;
       while (i < lines.length && (found[1] ? lines[i].replace(/^\t+/, "") : lines[i]) !== word);
       if (i === lines.length) return null;
     }
-    comment(line.slice(at));
+    comment(line.slice(Math.max(0, at)));
+    // A body starts after the first line end outside quotes, not at the next line.
+    if (at >= 0 && quote) return null;
   }
   return kept.join("\n");
 }
@@ -295,16 +299,23 @@ function withoutComments(text) {
   return out;
 }
 
+/** The words of `part`, one stage of a simple command, from its program on:
+ *  after its variable assignments, which are ones only outside quotes. */
+function commandWords(part) {
+  const pieces = splitOutsideQuotes(part, [" ", "\t"]).filter(Boolean);
+  const from = pieces.findIndex((piece) => !ASSIGNMENT.test(piece));
+  return shellWords(part).slice(Math.max(0, from));
+}
+
 /** The simple commands of `text`, a shell call without its here-document
- *  bodies and comments: the words of each one's first stage, whether it is
+ *  bodies and comments: the words of each one's first stage from its program
+ *  on, whether it is
  *  `read`, and the folder the `cd` that starts the call changed to (`cwd`);
  *  null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
   if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;
-  const firsts = splitOutsideQuotes(text, [...LIST_SEPARATORS, "&"]).map((seg) =>
-    shellWords(seg).find((word) => !ASSIGNMENT.test(word)),
-  );
+  const firsts = splitOutsideQuotes(text, [...LIST_SEPARATORS, "&"]).map((seg) => commandWords(seg)[0]);
   if (firsts.some((word) => KEYWORDS.has(word))) return null;
   // Only the `cd` that starts the call is one that ran before every run.
   const lead = LEAD.exec(text);
@@ -317,7 +328,7 @@ function simpleCommands(text) {
   if (parts.some(moves) || (cwd && open.replaceAll("&&", "").includes("&"))) return null;
   return parts.map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
-    return { words: shellWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd };
+    return { words: commandWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd };
   });
 }
 
@@ -345,13 +356,7 @@ export function runs(command) {
   const commands = text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
   const found = [];
   for (const { words, read, cwd } of commands || []) {
-    const all = words.slice(
-      Math.max(
-        0,
-        words.findIndex((word) => !ASSIGNMENT.test(word)),
-      ),
-    );
-    const run = read ? runOf(all) : null;
+    const run = read ? runOf(words) : null;
     if (run) found.push(cwd ? { ...run, dir: path.posix.normalize(cwd) } : run);
   }
   return found;

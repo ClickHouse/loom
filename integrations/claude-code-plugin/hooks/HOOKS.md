@@ -1773,7 +1773,7 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     it. Nor is one with a here-document whose
     word is not a plain word, alone or in one pair of quotes, whose body
     has no end line, or whose `<<` stands inside quotes or after a `#` that
-    starts a word on its line. But for the backslash at a line's end, these
+    starts a word on its line, or on a line that ends inside quotes. But for the backslash at a line's end, these
     shapes are looked for outside the call's comments and the bodies of its
     here-documents.
   - **A run.** The lines of a here-document's body and comments are left
