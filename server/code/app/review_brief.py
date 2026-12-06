@@ -395,7 +395,7 @@ def _stale_served(
 ) -> tuple[dict[str, Any], Source]:
     """The stored brief, served with why it was not rebuilt and the notes of the build that
     tried, each listed as it was."""
-    degradations.restore(list(notes or []))
+    degradations.restore(notes or [])
     degradations.partial("code.review_brief", "stale_brief_served", cause)
     return stale, "precomputed"
 

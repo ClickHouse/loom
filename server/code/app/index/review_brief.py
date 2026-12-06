@@ -76,8 +76,8 @@ logger = logging.getLogger(__name__)
 # The version of the rules a brief is built and answered by. Bump it in the change that
 # alters what a build stores (a section, a row field, a cap, a cause) or what
 # `brief_verdict` answers over a stored brief: a read of a brief stored at a lower version
-# builds it again (`server.code.app.review_brief._rebuild`). The build before answers a
-# brief of this version by its own rules, so a new cause ships its reading there first
+# builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
+# a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 101).
 PAYLOAD_VERSION = 3
 

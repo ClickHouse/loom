@@ -865,21 +865,19 @@ async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_sta
 
 
 @pytest.mark.asyncio
-async def test_a_read_by_merge_commit_alone_rebuilds_under_the_stored_rows_key(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_a_read_by_merge_commit_alone_rebuilds_by_the_stored_rows_pr_number(
+    demo: dict[str, Any],
 ) -> None:
+    """A read that names only the merge commit rebuilds by the stored row's PR number
+    (the mirror is asked for PR 42) and stores the brief under the row's key."""
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
-
-    async def _by_sha(git_dir: str, sha: str, **kw: Any) -> dict[str, Any] | None:
-        return dict(DEMO_FACTS) if sha == DEMO_SHA else None
-
-    monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _by_sha)
     out = await h.handle_code_review_brief(CodeReviewBriefInput(merge_sha=DEMO_SHA, tier="full"))
     assert out.source == "built_from_mirror" and out.stored is True and out.pr_number == 42
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_SHA)
     assert repo.reads[-1] == (0, DEMO_SHA)
+    assert demo["mirror"] == [("/nonexistent/greeter.git", "trunk", 42)]
 
 
 @pytest.mark.asyncio
