@@ -1767,7 +1767,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      of a pair without hashes, and the mixed-version gate does not check this rule.
 
 106. **Memory links written during a recheck**: Migration
-     `141_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
+     `143_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
      of 0, and no setting is added. A build that takes the repository's recheck lease
      inserts its links covered. The previous build omits the column, so its links are
      not covered, and it inserts without the lease, so a link can arrive after a pass
