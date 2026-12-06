@@ -733,6 +733,53 @@ def test_names_and_flags_the_map_refuses() -> None:
             parse_map(entry)
 
 
+async def test_a_resumed_run_leaves_a_guide_the_target_holds() -> None:
+    """A guide's highest revision is the guide: where the namespace holds any revision,
+    say one its owner saved after an earlier run wrote the row, the run writes none, so
+    that one stays current. Per-type settings and policies skip only the keys it holds."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+
+    held: dict[str, list[str]] = {}
+    inserted: dict[str, list[Any]] = {}
+
+    async def query_all(sql: str, params: dict[str, Any]) -> Any:
+        return [{"k": k} for k in held[sql.split("FROM loom.", 1)[1].split()[0]]]
+
+    async def insert(table: str, rows: list[Any], **_: Any) -> None:
+        inserted[table.removeprefix("loom.")] = rows
+
+    src = {"org": "s", "namespace": "n"}
+    records = {
+        "namespace_types": [{**src, "memory_type": "fact"}],
+        "namespace_policies": [{**src, "policy_id": p, "created_by": ""} for p in ("p1", "p2")],
+        "namespace_guides": [{**src, "revision": r, "updated_by": ""} for r in (1, 2, 3)],
+    }
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all, insert=insert),
+        bundle=SimpleNamespace(records=lambda t: iter(records[t])),
+        types={t: dict.fromkeys(rows[0], "String") for t, rows in records.items()},
+        subject=lambda org, s: s,
+        count=lambda *_: None,
+    )
+    d = NsDecision("s", "n", "t", "team", "create")
+    held.update(namespace_types=[], namespace_policies=["p1"], namespace_guides=["1"])
+    await imp._carry(run, d)
+    assert {
+        t: [r.get("policy_id", r.get("memory_type")) for r in v] for t, v in inserted.items()
+    } == {
+        "namespace_types": ["fact"],
+        "namespace_policies": ["p2"],
+    }
+    inserted.clear()
+    held.update(namespace_types=["fact"], namespace_policies=["p1", "p2"], namespace_guides=[])
+    await imp._carry(run, d)
+    assert {t: [r["revision"] for r in v] for t, v in inserted.items()} == {
+        "namespace_guides": [1, 2, 3]
+    }
+
+
 async def test_a_run_reads_a_tables_column_types_once() -> None:
     """The typed insert reads a table's columns once a run, and gives each row the columns
     the table has, a DateTime read back from its ISO text."""
@@ -774,13 +821,13 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
     assert legacy_name(sso_name, account="sso") != sso_name
     # JIT keeps any letter in a handle; the proposal is one a namespace name takes.
     jit = "u-émile-1a2b3c4d"
-    other = legacy_name(jit, account="sso")
-    assert is_sso_namespace_name(other) and validate_namespace_name(other) == other
+    jit_claim = legacy_name(jit, account="sso")
+    assert is_sso_namespace_name(jit_claim) and validate_namespace_name(jit_claim) == jit_claim
     jit_rows = [{**_account("acme", jit, "émile@x"), "password_hash": ""}]
     jit_held = TargetOrg({jit: {"kind": "memory"}}, frozenset())
     sso: dict[str, Any] = {"sso_same_issuer": True}
     first = _plan(jit_rows, target=jit_held, rules=sso)
-    assert first.proposals == {"subjects": {f"acme/{jit}": {"claim": other}}}
+    assert first.proposals == {"subjects": {f"acme/{jit}": {"claim": jit_claim}}}
     assert _plan(jit_rows, target=jit_held, rules=sso | first.proposals).problems == []
     assert legacy_name("bob") == legacy_name("bob", account="claim") == "bob-legacy"
     assert legacy_name("u-bob") == "u-bob-legacy"  # a namespace may have the prefix
@@ -2306,8 +2353,9 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     for a higher role stays pending, and one under another spelling is left alone. Each
     row outranks the one it read and the run's own earlier write of it. Case folds as
     the gate folds it: a revocation under the subject it would write holds in any case
-    of its ASCII letters, and a live row the gate matches to no one does not hold the
-    grant back."""
+    of its ASCII letters, so does one under a spelling the directory ties to it, folded
+    as ClickHouse folds the tie (`Ünal@z.test`), and a live row the gate matches to no
+    one does not hold the grant back."""
     from contextlib import nullcontext
     from types import SimpleNamespace
 

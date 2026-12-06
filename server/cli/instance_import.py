@@ -679,7 +679,9 @@ _CARRIED = {
 async def _carry(run: _Run, d: NsDecision) -> None:
     """A created namespace's per-type settings, policies and guide revisions: a merged one
     keeps the target's. A row the target holds under the same key, in any state, is left
-    as it is, so a resumed run never writes back what the target's owners changed."""
+    as it is, and a namespace that holds any guide revision takes none: its highest
+    revision is its guide, and a run writes them all in one insert, so one held is that
+    insert's or its owners' guide. A resumed run never writes back what they changed."""
     for table, (key, by) in _CARRIED.items():
         have = await run.ch.query_all(
             f"SELECT DISTINCT toString({key}) AS k FROM loom.{table} "
@@ -687,6 +689,8 @@ async def _carry(run: _Run, d: NsDecision) -> None:
             params={"org": d.target_org, "ns": d.target},
         )
         held = {str(r["k"]) for r in have}
+        if held and table == "namespace_guides":
+            continue
         rows = [
             {**t, "org": d.target_org, "namespace": d.target}
             for t in run.bundle.records(table)

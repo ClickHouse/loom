@@ -288,11 +288,11 @@ its owners deleted or revoked on the target since stays so. Within an unfinished
 namespace, a run writes nothing the target holds already: no memory key (agent, user,
 session and key) the namespace has held, deleted ones included, so a fact someone wrote
 there before the rerun stays theirs, no document whose `source_uri` it has held, no
-setting, policy, guide revision or single sign-on link it holds in any state, and no
-grant the person holds at that role or higher, or was revoked from. Under the Postgres
-memory authority, what the authority holds counts, its publication to ClickHouse owed or
-not. These rows live as long as the audit log keeps rows
-(`LOOM_RETENTION_AUDIT_LOG_DAYS`).
+setting, policy or single sign-on link it holds in any state, no guide revision where it
+holds a guide (its highest revision is the guide), and no grant the person holds at that
+role or higher, or was revoked from. Under the Postgres memory authority, what the
+authority holds counts, its publication to ClickHouse owed or not. These rows live as
+long as the audit log keeps rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
 An erasure that runs on the target while an import is unfinished removes what the target
 holds then, and a purge leaves no row for a later run to find: as after a
