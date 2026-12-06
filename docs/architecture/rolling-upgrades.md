@@ -1665,11 +1665,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
      (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
      while both serve is of N-1's version, and N rebuilds it once. A build that cannot store
-     its brief writes the old one again with `rebuilt_for` set to its version, at the
-     replaced row's version plus one, so any build stored later replaces it, and neither
-     build tries that row again until a higher version serves. Both builds read the same
-     rows, so a rollback leaves rebuilt briefs as newer rows N-1 serves as they are ([PR
-     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     its brief writes the old one again with `rebuilt_for` set to its version, with the
+     replaced row's `version` column plus one, so any build stored later replaces it, and
+     neither build tries that row again until a higher version serves. Both builds read the
+     same rows, so a rollback leaves rebuilt briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 

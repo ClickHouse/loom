@@ -713,7 +713,7 @@ async def test_a_read_that_may_not_store_or_has_no_mirror_serves_the_stale_brief
     assert demo["mirror"] == [] and repo.inserted == []
 
 
-def _diff_fails(monkeypatch: pytest.MonkeyPatch) -> str:
+def _diff_fails(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Make the mirror's diff reads fail; the notes a build then records."""
     import server.code.app.index.gitrepo as gitrepo_mod
 
@@ -746,8 +746,12 @@ async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
         h.REBUILT_FOR: rb.PAYLOAD_VERSION,
         h.REBUILD_NOTES: built,
     }
-    # one above the row it replaces, so a rebuild stored by another replica still wins
+    # one above the row it replaces, so a rebuild stored by another replica still wins;
+    # read again and written under the row's own key, every other column as it was
     assert row["version"] == stale["version"] + 1
+    assert repo.reads[-1] == (42, DEMO_SHA)
+    kept = ("pr_number", "merge_sha", "sections", "indexed_commit", "tokens", "build_ms")
+    assert {k: row[k] for k in kept} == {k: stale[k] for k in kept}
     repo.stored = row
     again, notes = await _read()
     assert again.source == "precomputed" and again.sections == out.sections
@@ -834,8 +838,9 @@ async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries
 async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_stale_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A build stored under another key leaves the stale row as it was: the row is marked,
-    so a read that names the old merge commit does not build again on every call."""
+    """A build stored under another key leaves the stale row as it was. A read by the PR's
+    number serves it, the PR's newest brief from then on; a read that names the old merge
+    commit marks the old row, so it does not build again on every call."""
     repo = demo["repo"]
     repo.stored = stale = await _stale_row(demo)
     other = "d4" * 20
@@ -845,7 +850,12 @@ async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_sta
         return {**DEMO_FACTS, "merge_sha": other}
 
     monkeypatch.setattr(review_brief_sources, "mirror_merge_facts", _moved)
-    out, notes = await _read()
+    by_number, notes = await _read()
+    assert by_number.source == "built_from_mirror" and by_number.merge_sha == other
+    assert notes == [] and [r["merge_sha"] for _t, [r] in repo.inserted] == [other]
+
+    repo.inserted.clear()
+    out, notes = await _read(merge_sha=DEMO_SHA)
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
     assert notes == [f"code.review_brief: rebuilt_at_another_commit ({other[:12]})", STALE]
     assert [r["merge_sha"] for _t, [r] in repo.inserted] == [other, DEMO_SHA]
@@ -933,7 +943,7 @@ async def test_an_open_prs_brief_of_an_older_version_is_rebuilt_at_its_head(
     assert notes == ["code.review_brief: brief_missing", STALE]
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_HEAD)
-    assert row["built_at"] == repo.stored["built_at"]
+    assert row["built_at"] == repo.stored["built_at"] and repo.reads[-1] == (42, DEMO_HEAD)
     assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
 
     # read by its number as merged, an open PR's brief is not built as a merged one

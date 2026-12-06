@@ -272,7 +272,16 @@ async def _payload_for(
             # builds it
             return _stale_served(payload, "an open PR's brief read as merged")
         sha = head_sha if is_open else str(payload.get("merge_sha") or "")
-        return await _rebuild(repo, org, ns, payload, sha, is_open=is_open, store=store)
+        return await _rebuild(
+            repo,
+            org,
+            ns,
+            payload,
+            sha,
+            is_open=is_open,
+            store=store,
+            named=is_open or bool(merge_sha),
+        )
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
@@ -319,11 +328,13 @@ async def _rebuild(
     *,
     is_open: bool,
     store: bool,
+    named: bool,
 ) -> tuple[dict[str, Any], Source]:
-    """A stored brief of an older payload version, built again at `sha`, its row's key with
-    its PR number (an open PR's head, or the merge commit), and stored in its place, at
-    most once per row and version; when it is served instead is in
-    docs/features/code-index/history-and-prs.md."""
+    """Build a stored brief of an older payload version again at `sha`, its row's key (an
+    open PR's head or the merge commit), and store it in its place, at most once per row
+    and version; docs/features/code-index/history-and-prs.md says when the stored one is
+    served instead. A read that `named` no merge commit serves a rebuild the mirror places
+    at another one, which is the PR's newest brief from then on."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -335,23 +346,24 @@ async def _rebuild(
         return _stale_served(stale, "no mirror on this host")
     with code_span("review_brief.rebuild") as sp, degradations.scoped():
         try:
-            fresh, _source = await _build_at(
+            fresh, source = await _build_at(
                 repo, org, ns, is_open=is_open, pr_number=pr_number, sha=sha, store=True
             )
         except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
             logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
             degradations.partial("code.review_brief", "brief_missing", e)
-            fresh, _source = None, "missing"
+            fresh, source = None, "missing"
+        span_attrs(sp, results=int(fresh is not None))
         if fresh is not None:
             at = str(fresh.get("head_sha" if is_open else "merge_sha") or "")
+            stored = bool(fresh.get("stored", True))
+            if stored and (at == sha or not named):
+                return fresh, source
             if at != sha:  # another key than the stored row's
                 degradations.partial("code.review_brief", "rebuilt_at_another_commit", at[:12])
-            elif fresh.get("stored", True):
-                return fresh, _source
         notes = degradations.current() or [
             "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
         ]
-        span_attrs(sp, results=int(fresh is not None))
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:

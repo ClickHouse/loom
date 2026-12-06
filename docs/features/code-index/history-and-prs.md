@@ -303,8 +303,9 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository;
 - an open PR's brief is found by its number on a merged read;
-- the build raised, found nothing, was not stored, or was stored under another merge
-  commit the mirror names for the PR (`rebuild failed`, after the build's own notes in
+- the build raised, found nothing, was not stored, or, on a read that names the old
+  merge commit, was stored under another one the mirror names for the PR (a read by
+  number serves that new brief) (`rebuild failed`, after the build's own notes in
   `degraded`). The stored row then records the version that tried and those notes, and
   a later read by a build of the same or a lower version serves it, with the same
   notes, without a build.

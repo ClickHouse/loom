@@ -64,7 +64,8 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     touched symbols with callers and fan-in, coverage verdicts, setting facts,
     regression history, blame of the deleted lines, path classes, the tracker record and
     the calibrated risk priors (`jit_risk` and `author_revert_prior`, ranking signals,
-    never a gate) — or a build on the first miss. `rationale`, read on every call and
+    never a gate) — or a build on the first miss, or again for a brief stored at an older
+    payload version. `rationale`, read on every call and
     never stored, lists the repository's design decisions and constraints that govern the
     PR's files. `tier` selects sections (trivial: paths + symbols;
     standard: + tests, settings, history, risk, rationale; full: + blame, qa);
