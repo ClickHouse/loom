@@ -488,7 +488,8 @@ class _Sites:
         self.found: list[tuple[int, str, str, int]] = []  # line, name, kind, scope node id
         self.locals: dict[int, set[str]] = {}
         self.parent: dict[int, int] = {}  # a block's or rescue clause's enclosing scope
-        self.clauses: set[int] = set()  # rescue scopes: only the exception variable is theirs
+        self.clauses: dict[int, int] = {}  # rescue scope: its line; only its variable is its own
+        self.after: dict[int, dict[str, int]] = {}  # the line a rescue variable binds from
         self.skip: set[int] = set()  # nodes that are a definition, not a read
 
     def run(self, root: Any) -> list[Site]:
@@ -501,21 +502,29 @@ class _Sites:
         return [
             (line, name, kind)
             for line, name, kind, scope in self.found
-            if kind != SITE_BARE or not self._local(scope, name)
+            if kind != SITE_BARE or not self._local(scope, name, line)
         ]
 
-    def _local(self, scope: int | None, name: str) -> bool:
+    def _local(self, scope: int | None, name: str, line: int) -> bool:
+        """Whether `name` read on `line` is a local of the scope or one around it. A rescue
+        variable stays a local of the scope after its clause, as Ruby has it."""
         while scope is not None:
-            if name in self.locals.get(scope, ()):
+            if (
+                name in self.locals.get(scope, ())
+                or self.after.get(scope, {}).get(name, line) < line
+            ):
                 return True
             scope = self.parent.get(scope)
         return False
 
-    def _home(self, scope: int) -> set[str]:
-        """The names a write binds: those of the nearest scope that is not a rescue clause."""
+    def _home_scope(self, scope: int) -> int:
+        """The nearest scope that is not a rescue clause: where a write binds its name."""
         while scope in self.clauses:
             scope = self.parent[scope]
-        return self.locals.setdefault(scope, set())
+        return scope
+
+    def _home(self, scope: int) -> set[str]:
+        return self.locals.setdefault(self._home_scope(scope), set())
 
     def _add(self, line: int, name: str, kind: str, scope: int) -> None:
         self.found.append((line, name, kind, scope))
@@ -535,10 +544,10 @@ class _Sites:
             return node.id, owner
         elif t == "rescue":
             self.parent[node.id] = scope
-            self.clauses.add(node.id)
+            self.clauses[node.id] = node.start_point[0] + 1
             return node.id, owner
         elif t == "exception_variable":
-            self._collect(node, scope, self.locals.setdefault(scope, set()))
+            self._exception_variable(node, scope)
         elif t in _PATTERN_NODES:
             self._collect(node.child_by_field_name("pattern"), scope)
         elif t == "for":
@@ -567,6 +576,14 @@ class _Sites:
             return owner
         parts = _const_parts(target, self.source)[0]
         return parts[-1] if parts else ""
+
+    def _exception_variable(self, node: Any, clause: int) -> None:
+        """`rescue => e` binds `e` in its clause, and in the scope around it from the clause on."""
+        names = self.locals.setdefault(clause, set())
+        self._collect(node, clause, names)
+        later = self.after.setdefault(self._home_scope(clause), {})
+        for name in names:
+            later.setdefault(name, self.clauses[clause])
 
     def _collect(self, node: Any, scope: int, names: set[str] | None = None) -> None:
         """Every identifier under `node` is a local variable of the scope, and so is the key

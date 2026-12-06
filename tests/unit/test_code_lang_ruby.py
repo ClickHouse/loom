@@ -511,7 +511,7 @@ end
     assert reference_sites(parse_ruby("a.rb", src)) == [(7, "total", "bare")]
 
 
-def test_a_rescue_variable_shadows_only_inside_its_clause() -> None:
+def test_a_rescue_variable_is_a_local_from_its_clause_on() -> None:
     src = b"""def run
   recover
   work
@@ -521,6 +521,7 @@ rescue Boom => recover
   cleanup
 ensure
   made
+  recover
 end
 
 def other
@@ -528,12 +529,13 @@ def other
   made
 end
 """
+    # a call before the clause is a method call, as in `other`
     assert reference_sites(parse_ruby("a.rb", src)) == [
         (2, "recover", "bare"),
         (3, "work", "bare"),
         (7, "cleanup", "bare"),
-        (13, "recover", "bare"),
-        (14, "made", "bare"),
+        (14, "recover", "bare"),
+        (15, "made", "bare"),
     ]
 
 
