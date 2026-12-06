@@ -1765,6 +1765,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first. `tests/unit/test_conflicts_resolve_scope.py` checks the gate and the constant
      against the migration's file name, `tests/unit/test_definition_disputes.py` the read
      of a pair without hashes, and the mixed-version gate does not check this rule.
+
 106. **A document's source link and source date** (`source_link` and
      `source_modified_at` on `knowledge.add`, `knowledge.upsert`, a `knowledge.bulk_add`
      entry and `knowledge.ingest`; migration `142_document_source_columns.sql`): N
