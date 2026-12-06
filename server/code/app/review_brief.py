@@ -679,15 +679,17 @@ async def _mirror_facts(
     try:
         if merge_sha:  # a named commit is the exact key; a PR number is looked up by subject
             facts = await review_brief_sources.mirror_commit_facts(git_dir, merge_sha)
+            if facts and pr_number and int(facts["pr_number"]) != pr_number:
+                logger.info(
+                    "code.review_brief: %s names another PR than %s", merge_sha[:12], pr_number
+                )
+                return None
             if facts:
                 facts["named_commit"] = True  # disclosed: not placed on the first-parent chain
         else:
             facts = await review_brief_sources.mirror_merge_facts(
                 git_dir, cfg.git_branch, pr_number
             )
-        if facts and pr_number and int(facts.get("pr_number") or 0) != pr_number:
-            logger.info("code.review_brief: %s names another PR than %s", merge_sha[:12], pr_number)
-            return None
         if facts and not await history_bound.holds(repo, org, ns, git_dir, str(facts["merge_sha"])):
             return None
         return facts

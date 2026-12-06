@@ -168,11 +168,11 @@ async def tracker_pr_facts(org: str, ns: str, pr_number: int) -> tuple[str, dict
 
 async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[str, Any]:
     """The disclosure a mirror-built brief carries in its payload: where the
-    merge commit, files and title came from, the reviewers when the QA
-    record has them. The QA title, when there is one, replaces the merge
+    merge commit, files and title came from, the reviewers when the tracker
+    record has them. The tracker title, when there is one, replaces the merge
     commit's in `facts` (the body's first line is the title as the author
-    typed it at merge time; QA carries the PR's current one). QA failing is
-    a fact on the record, never a failed brief."""
+    typed it at merge time; the tracker carries the PR's current one). The
+    tracker failing is a fact on the record, never a failed brief."""
     try:
         tracker_status, tracker_row = await tracker_pr_facts(org, ns, int(facts["pr_number"]))
     except Exception as e:  # noqa: BLE001 — the brief stands without the reviewers, unstored

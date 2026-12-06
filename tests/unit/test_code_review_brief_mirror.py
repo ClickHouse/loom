@@ -1,9 +1,9 @@
-"""A review brief for a PR the ledger never saw. The merge
-commit is the one the read or the stored row names, else the mirror's first-parent
-merge for the PR number (one bounded grep per PR, cached), the title from the tracker record or the merge commit, the files from
-the merge's diff; the brief says `source: built_from_mirror`, `ledger:
-absent`; the on-demand store is the caller's `store` flag and never a
-measurement consumer's. A ledger-backed build is byte-identical to the base brief."""
+"""A review brief for a PR the ledger never saw. The merge commit is the one the read or
+the stored row names, else the mirror's first-parent merge for the PR number (one
+bounded grep per PR, cached), the title from the tracker record or the merge commit, the
+files from the merge's diff; the brief says `source: built_from_mirror`, `ledger:
+absent`; the on-demand store is the caller's `store` flag and never a measurement
+consumer's. A ledger-backed build is byte-identical to the base brief."""
 
 from __future__ import annotations
 
