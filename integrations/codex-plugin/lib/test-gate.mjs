@@ -1310,14 +1310,15 @@ const ENDED = /^!{3,} .*(?:stopping after \d+ failures|Interrupted: ).* !{3,}$/;
 // Only spaces and tabs are read between a separator and `cd`: a line's end is
 // a separator itself, and a run of blank lines is then read once. Nor is a
 // line's end read between `cd` and its folder: a `cd` with no folder goes to
-// the home folder, and is a move with no directory. A `cd` straight before a
-// separator or a line's end is that move where it is a word of its own, after
-// a keyword or a word the shell runs it under too (`then cd`, `builtin cd`),
-// and an argument that is the word alone is read as one (`echo cd`). The end
-// of a longer argument is none (`ls /media/cd; pytest <file>`). Before a
-// space or a tab it counts as a move wherever it stands.
+// the home folder, and is a move with no directory. Before a blank the word
+// counts as a move wherever it stands. Straight before a separator it is one
+// where it is a word of its own, `\cd` too, after a keyword or a word the
+// shell runs it under (`then cd`, `builtin cd`): the end of a longer argument
+// is none (`ls /media/cd; pytest <file>`).
 const CD = /(?:^|[;&|(\n])[ \t]*cd[ \t]+([^\s;&|)]+)/g;
-const MOVE = /\bcd[ \t]|\b(?:pushd|popd)\s|(?<![^\s;&|(])cd(?=[\s;&|)])/g;
+const MOVE = /\b(?:cd|pushd|popd)\s|(?<![^\s;&|(\\])cd(?=[;&|)])/g;
+// The word of a move wherever it stands, by any spelling (`"cd"`, `/media/cd`).
+const MOVE_WORD = /\b(?:cd|pushd|popd)\b/g;
 const unquoted = (word) => word.replace(/^["']|["']$/g, "");
 // pytest flags known to take no value. The word after any other flag written
 // without `=` may be its value (`--cov src`, `--rootdir sub`), not a path
@@ -1542,8 +1543,9 @@ const counted = (line, kinds) =>
  * one. Nor is a run that does not write the session's result file
  * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
  * `cd`, `pushd`, a `cd` with no folder, one in a subshell that closed, one
- * to a folder that is not written plainly, `PLAIN_FOLDER`, or one that does
- * not start the command where `afterSetUpOnly` is false). The word after a
+ * to a folder that is not written plainly, `PLAIN_FOLDER`, or, where
+ * `afterSetUpOnly` is false, the word `cd`, `pushd` or `popd` anywhere but
+ * at the command's start, `MOVE_WORD`). The word after a
  * flag that may take a value is that value and no path (`BARE`); a short flag
  * written with its value (`-rf`, `-kparse`, `-n4`) takes none after it. A
  * long flag may take none (`--no-header`), and the word after it is then a
@@ -1572,10 +1574,12 @@ export function fileRun(command, output = "") {
   // starts the command, outside a group. Further on it may be the text of a
   // heredoc or of a quoted argument (`cat > run.sh <<'E'`, `cd pkg`, `E`,
   // then the run), which is not read, and neither is the text after the `cd`
-  // for the end of a group: an edit holds its own parentheses.
+  // for the end of a group: an edit holds its own parentheses. The word of a
+  // move anywhere else there may be one by a spelling `MOVE` does not read
+  // (`"cd"; pytest <file>`).
   const followed =
     cd.length < 2 &&
-    (head.match(MOVE) || []).length === cd.length &&
+    (head.match(afterSetUpOnly ? MOVE : MOVE_WORD) || []).length === cd.length &&
     cd.every(
       (m) =>
         PLAIN_FOLDER.test(m[1]) &&

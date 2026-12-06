@@ -105,9 +105,9 @@ function located(run, cwd) {
  *  report is then the file's when the case's class is under the file's
  *  module, which pytest names from its root too. A case pytest collected
  *  from a data file itself has that file's path as its class, with `/`
- *  turned into `.`: a data file under a folder or a name with the test
- *  file's stem (`tests/test_big/cases.yaml`, `tests/test_big.yaml`) is not
- *  taken for one the test file read. */
+ *  turned into `.`: a data file whose path starts with the test file's,
+ *  less `.py` (`tests/test_big/cases.yaml`, `tests/test_big`), is not taken
+ *  for one the test file read. */
 function ofFile(run, cost) {
   const file = run.file.split(path.sep).join("/");
   if (!cost.file) return false;
@@ -116,7 +116,7 @@ function ofFile(run, cost) {
   return parts.some((_, at) => {
     const stem = parts.slice(at);
     const under = `${cost.classname}.`.startsWith(`${stem.join(".")}.`);
-    return under && ![".", "/"].some((next) => cost.file.startsWith(`${stem.join("/")}${next}`));
+    return under && !cost.file.startsWith(stem.join("/"));
   });
 }
 

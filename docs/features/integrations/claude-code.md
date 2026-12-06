@@ -1807,12 +1807,12 @@ session's private state, by the file:
     (`tail -5 out.txt; pytest tests/test_big.py > out2.txt 2>&1 &`): the call does not
     wait for the run, and a summary line its output shows may be an earlier run's. The
     `&` of `&&`, `&>` and `|&` puts nothing in the background;
-  - a `cd` stands before the run that does not start the command, or that starts it in
-    a group (`(cd pkg && git stash -q); pytest tests/test_big.py`). A `cd` is followed
-    where it starts the command
-    (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py`): further on
-    it may be the text of a heredoc or of a quoted argument, as a `cd pkg` line under
-    `cat > run.sh <<'E'`;
+  - the word `cd`, `pushd` or `popd` stands before the run anywhere but as the one
+    `cd` that starts the command, outside a group
+    (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py` counts,
+    `(cd pkg && git stash -q); pytest tests/test_big.py` and
+    `ls /media/cd; pytest tests/test_big.py` do not): further on the word may be the
+    text of a heredoc or a move by another spelling;
   - the text before the run holds the word `ssh`, `docker`, `podman` or `kubectl`, in
     a set-up command's value too: what follows one may run elsewhere, so
     `docker compose up -d db; pytest tests/test_big.py` counts as neither;
@@ -1840,8 +1840,8 @@ A case that a data-driven suite reads from a data file names that file in the re
 file, not the test file that collected it. Such a case is in the command's test file
 when its class is under that file's module (`tests.test_big.Suite` for
 `tests/test_big.py`). A case pytest collected from a data file itself has that file's
-path as its class, so a data file under a folder or a name with the test file's stem
-(`tests/test_big/cases.yaml`, `tests/test_big.yaml`) is not in the test file.
+path as its class, so a data file whose path starts with the test file's, less `.py`
+(`tests/test_big/cases.yaml`), is not in the test file.
 
 A run that outlives its shell call writes the file after the hook ran: it is read after
 the next shell command that names a test runner, or when the session ends. That file is
@@ -1946,9 +1946,9 @@ What it does not do:
   (`tail -5 out.txt; pytest tests/test_big.py | tail -5`): its output shows a summary
   line, so it is not kept as a run that outlives its call, and the result file it
   writes later is not read as its own;
-- a data-driven suite whose data files are under a folder named after its test file
-  (`tests/test_big/` for `tests/test_big.py`) is not counted: its cases are not told
-  apart from the ones pytest collects from such a file itself;
+- a data-driven suite is not counted where the path of its data files starts with its
+  test file's, less `.py` (`tests/test_big_cases/` for `tests/test_big.py`): its cases
+  are not told apart from the ones pytest collects from such a file itself;
 - a command before the run that starts pytest under no runner's name, such as a script
   of the repository, is not told apart from an edit. Its result file and summary line
   are counted as the run's where the script ended within 10 s of the call's return and

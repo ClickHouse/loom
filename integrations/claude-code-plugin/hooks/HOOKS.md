@@ -1522,13 +1522,12 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     call does not wait for the run, so a last line its output shows may
     be one a command before the run printed (`BACKGROUND`). The `&` of
     `&&`, `&>` and `|&` puts nothing in the background.
-    Sixth, a `cd` stands before the run that does not start the command,
-    or that starts it in a group. Further on, a `cd` may be the text of a
-    heredoc or of a quoted argument, which is not read
-    (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run). A group ends
-    before the run (`(cd pkg && git stash -q); pytest <file>`). The text
-    after a `cd` that starts the command outside a group is not read for
-    a parenthesis.
+    Sixth, the word `cd`, `pushd` or `popd` stands before the run anywhere
+    but as the one `cd` that starts the command, outside a group
+    (`MOVE_WORD` in lib/test-gate.mjs). Further on, the word may be the
+    text of a heredoc (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run)
+    or a move by another spelling (`"cd"; pytest <file>`). A group ends
+    before the run (`(cd pkg && git stash -q); pytest <file>`).
     Seventh, the text before the run holds the word `ssh`, `docker`,
     `podman` or `kubectl`, in a set-up command's value too (`ranHere`):
     what follows one may run elsewhere, so
@@ -1584,9 +1583,9 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     it is in the file where its `classname` is under the file's module
     (`ofFile` in lib/test-cost.mjs). A case pytest collected from a data
     file itself has that file's path as its `classname`, so a data file
-    under a folder or a name with the test file's stem
-    (`tests/test_big/cases.yaml` and `tests/test_big.yaml` for
-    `tests/test_big.py`) is not in the file. The summary is pytest's last
+    whose path starts with the test file's, less `.py`
+    (`tests/test_big/cases.yaml` for `tests/test_big.py`), is not in the
+    file. The summary is pytest's last
     line, whatever it counts (`8000 deselected in 1.20s` and
     `no tests ran in 0.01s` too), read without the colours of a pytest told
     to colour its output. A run whose output shows no such line may not have
