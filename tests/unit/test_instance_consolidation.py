@@ -2768,6 +2768,59 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     ]
 
 
+async def test_a_raising_grant_watermark_leaves_the_next_org_to_the_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each target org's grants are one statement: when its watermark move raises, the
+    next org's rows are not written yet, so the rerun writes them and moves that org's
+    watermark rather than finding them held and announcing nothing."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+
+    written: list[list[str]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.append(sorted({r["org"] for r in rows}))
+        raise RuntimeError("the authority's policy bump failed")  # after the rows landed
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def same(org: str, subject: str) -> str:
+        return subject
+
+    async def own(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    monkeypatch.setattr(aliases, "canonical_subject", same)
+    monkeypatch.setattr(aliases, "verified_spellings", own)
+    monkeypatch.setattr(aliases, "spellings", own)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [{"org": o, "namespace": "n", "subject": "bob", "role": "writer"} for o in "rs"]
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all),
+        bundle=SimpleNamespace(records=lambda section: iter(grants)),
+        by_source={
+            ("r", "n"): NsDecision("r", "n", "u", "team", "create"),
+            ("s", "n"): NsDecision("s", "n", "t", "team", "create"),
+        },
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda *_: None,
+    )
+    with pytest.raises(RuntimeError):
+        await imp._grants(run)
+    assert written == [["t"]]
+
+
 @pytest.mark.claim_cap
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_gate_fold_matches_a_person_as_the_grant_map_does(

@@ -830,8 +830,11 @@ async def _grants(run: _Run) -> None:
             }
         )
         run.count(d, "grants")
+    # One statement per target org, in order: an org's watermark move that raises stops
+    # the run before the next org's rows, which the rerun then writes and announces.
     with _identity():
-        await grants_repo.insert_rows(rows, ch=run.ch)
+        for org in sorted({r["org"] for r in rows}):
+            await grants_repo.insert_rows([r for r in rows if r["org"] == org], ch=run.ch)
 
 
 async def _links(run: _Run) -> None:
