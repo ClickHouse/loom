@@ -521,6 +521,9 @@ export function MemoryInspector({
   // absent.
   const whoami = useStore((s) => s.whoami);
   const pageNamespace = useStore((s) => s.identity?.namespace);
+  // A memory read in another namespace than the page's (a search hit's): every page shows
+  // the page's, so what would leave the drawer for one says where the memory was read.
+  const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const { role } = roleRead;
   const conflictsReadable = canCall("conflicts.list", role, whoami);
@@ -1340,12 +1343,18 @@ export function MemoryInspector({
                     Tags
                   </Title>
                   <div className="flex flex-wrap gap-1.5 items-center">
+                    {/* The Memories list shows the page's namespace: a tag of a memory read in
+                        another is named, and filters nothing. */}
                     {(detail.tags || []).map((t) => (
                       <Chip
                         key={t}
                         label={t}
-                        tip={`Show all memories tagged ${t}`}
-                        onClick={() => searchByTag(t)}
+                        tip={
+                          elsewhere
+                            ? `Read in ${identity.namespace}: switch to it to list its memories tagged ${t}`
+                            : `Show all memories tagged ${t}`
+                        }
+                        onClick={elsewhere ? undefined : () => searchByTag(t)}
                         onRemove={setReason ? undefined : () => onRemoveTag(t)}
                       />
                     ))}
@@ -1703,7 +1712,7 @@ export function MemoryInspector({
                 reason={
                   formOpen
                     ? "Save or cancel the edit first."
-                    : identity.namespace !== pageNamespace
+                    : elsewhere
                       ? "Ask AI reads the page's namespace, not this memory's."
                       : null
                 }
@@ -2608,6 +2617,11 @@ function EntityChip({
     setOpen(false);
     go();
   };
+  // An entity of a memory read in another namespace than the page's: the anchor names that
+  // namespace, so a new tab walks its graph, and the popover offers no walk in this tab,
+  // whose Graph shows the page's.
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   return (
     <AnchoredPopover
       open={open}
@@ -2615,7 +2629,7 @@ function EntityChip({
       anchor={
         <a
           ref={chipRef}
-          href={graphSeedHref(entity)}
+          href={graphSeedHref(entity, elsewhere ? identity.namespace : undefined)}
           data-focus-key={entityFocusKey(entity)}
           aria-label={`Entity ${entity}`}
           aria-haspopup="dialog"
@@ -2651,7 +2665,7 @@ function EntityChip({
           identity={identity}
           readMentions={readMentions}
           onInspect={(key) => leave(() => onInspect(key))}
-          onWalk={() => leave(() => onWalk(entity))}
+          onWalk={elsewhere ? undefined : () => leave(() => onWalk(entity))}
         />
       )}
     </AnchoredPopover>
@@ -2672,7 +2686,8 @@ function EntitySummary({
   identity: Identity;
   readMentions: () => Promise<RelatedMemoryRow[]>;
   onInspect: (key: string) => void;
-  onWalk: () => void;
+  /** Absent for an entity read in another namespace than the page's: no walk is offered. */
+  onWalk?: () => void;
 }) {
   const [mentions, setMentions] = useState<{ keys: string[]; capped: boolean } | null | { failed: string }>(null);
   const [neighbours, setNeighbours] = useState<string[] | null | { failed: string }>(null);
@@ -2777,18 +2792,22 @@ function EntitySummary({
         )}
       </section>
       <div className="border-t border-border pt-2">
-        <Link
-          href={graphSeedHref(entity)}
-          size="sm"
-          onClick={(e: React.MouseEvent) => {
-            if (isModifiedClick(e)) return;
-            e.preventDefault();
-            onWalk();
-          }}
-        >
-          Open in Graph
-          <Icon name="arrow-right" size="sm" aria-hidden="true" />
-        </Link>
+        {onWalk ? (
+          <Link
+            href={graphSeedHref(entity)}
+            size="sm"
+            onClick={(e: React.MouseEvent) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              onWalk();
+            }}
+          >
+            Open in Graph
+            <Icon name="arrow-right" size="sm" aria-hidden="true" />
+          </Link>
+        ) : (
+          <p className="text-xs text-text-muted">{`Read in ${identity.namespace}: switch to it to walk its graph.`}</p>
+        )}
       </div>
     </div>
   );

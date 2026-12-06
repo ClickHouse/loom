@@ -445,6 +445,36 @@ describe("a source conversation of a memory from another namespace", () => {
     expect(location.pathname + location.search).toBe("/conversations?namespace=other&thread=t-42");
     expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-42", namespace: "other" });
   });
+
+  // The Memories list and the Graph show the page's namespace: from this drawer they would
+  // list and walk another namespace's rows under this memory's tag and entity.
+  it("leaves for no page of the page's namespace from a tag or an entity", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DETAIL, tags: ["ops"] });
+    render(
+      <MemoryInspector
+        identity={{ ...identity, namespace: "other" }}
+        memoryKey="api/rate-limit"
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findByText("the public API allows 100 requests a minute");
+    // The tag is named, and is no button.
+    expect(screen.getByText("ops")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "ops" })).toBeNull();
+    // The entity's anchor names the memory's namespace, for a new tab; its popover reads the
+    // memory's namespace and offers no walk in this tab.
+    expect(chip("rate limiting")).toHaveAttribute("href", "/graph?namespace=other&seed=rate+limiting");
+    await userEvent.click(chip("rate limiting"));
+    const popover = await screen.findByRole("dialog", { name: "Entity rate limiting" });
+    await within(popover).findByRole("button", { name: "api/quota" });
+    expect(vi.mocked(memoryRelated).mock.calls[0][0]).toMatchObject({ namespace: "other" });
+    expect(vi.mocked(relatedFacts).mock.calls[0][0]).toMatchObject({ namespace: "other" });
+    expect(within(popover).queryByRole("link", { name: /Open in Graph/ })).toBeNull();
+    expect(within(popover).getByText("Read in other: switch to it to walk its graph.")).toBeInTheDocument();
+    expect(location.pathname + location.search).toBe("/memories?namespace=ns");
+    expect(useStore.getState().view).toBe("memories");
+  });
 });
 
 describe("the drawer footer: one row, two on a narrow drawer", () => {

@@ -610,7 +610,8 @@ links), each citation drawn as a number by where it first appears, as the search
 numbers it, then its **Sources**, one row per citation as the server checked it, led by the
 same number, which in the text links to its row once the check ends, named as the reader
 knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
-or document citation found in Loom opening where the dashboard shows it, a help citation
+or document citation found in Loom opening where the dashboard shows it (named, and opening
+nothing, while the conversation is about another namespace than the header's), a help citation
 found in the build's docs linking its section on the docs site, and any citation not found
 reading "not confirmed" with why, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
@@ -738,7 +739,9 @@ on with that conversation, as after any switch of namespace, and the chip keeps 
 The button is there for anyone the assistant's route admits on the namespace. It is
 unavailable, with the reason, while the assistant cannot answer, on a header namespace that
 holds no memories, on a document of a collection linked in the Library (the answer reads
-only the header's namespace), and in the drawer while an edit or a rename is open ("Save or
+only the header's namespace), in the drawer of a memory read in another namespace than the
+header's (a search hit's), whose tags and entities then name that namespace and lead to no
+page of the header's, and in the drawer while an edit or a rename is open ("Save or
 cancel the edit first."). Where the deployment's chat is not set up it is absent: it only
 ever asks a model.
 
@@ -868,7 +871,11 @@ shows the same namespace.
   claimed namespace.
 - **Back and Forward** never switch namespace: an entry made in another namespace opens
   nothing it names, and the address names the page's namespace. The one exception is Back
-  from a tracker's Patterns board, which returns to the namespace its Open left.
+  from a tracker's Patterns board, which returns to the namespace its Open left. A
+  conversation opened from a memory read in another namespace (a search hit's source
+  conversation) is read there while the page keeps its own: its entry names the
+  conversation and its namespace, Back and Forward reopen it there, and closing it makes
+  the entry the page's.
 - **On the bare root**, a default memory namespace opens on Memories (the landing rules
   above give the rest), and `?view=` names another page by view id or path
   (`/?view=memories`, `/?view=admin/health`) and `?memory=<key>` opens that memory on
