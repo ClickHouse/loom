@@ -450,6 +450,18 @@ async def _no_enrichment() -> None:
     return None
 
 
+async def _with_own_notes(coro: Awaitable[Any]) -> tuple[Any, list[Any]]:
+    """`coro`'s result and the degradation notes it recorded, kept out of the request's
+    until the caller lists them (`degradations.restore`)."""
+    with degradations.scoped() as notes:
+        result = await coro
+    return result, notes
+
+
+async def _no_notes() -> tuple[None, list[Any]]:
+    return None, []
+
+
 def _member_lessons(
     names: list[str], groups: list[list[dict[str, Any]] | None], unread: list[str]
 ) -> list[dict[str, Any]]:
@@ -602,23 +614,29 @@ async def _enrichment(
     if input.include_lessons and (lessons_out is None or unread):
         out["lessons_unread"] = True  # cut off or failed: not "no lessons"
     # The test links stand in when neither the definition nor its owning type has a test
-    # example; both reads start together, and the links are dropped if the owner has one.
+    # example; both reads start together, and the links are dropped if the owner has one,
+    # with the notes their read recorded (a timeout of a read not used is no degradation).
     owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
     links = for_edit and input.test_examples_only and examples is not None and not examples
-    owner_context, test_links = await asyncio.gather(
+    owner_context, (test_links, link_notes) = await asyncio.gather(
         _staged(
             "enrich.owner_context",
             code_enrich.bounded(_owner_context(repo, org, ns, input, head[0], out), {}),
         )
         if owner
         else _no_enrichment(),
-        _staged("enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, head[0]), {}))
+        _with_own_notes(
+            _staged(
+                "enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, head[0]), {})
+            )
+        )
         if links
-        else _no_enrichment(),
+        else _no_notes(),
     )
     out.update(owner_context or {})
     if test_links is not None and not out["examples"]:
         out.update(test_links)
+        degradations.restore(link_notes)
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
@@ -1021,9 +1039,10 @@ async def _read_edit_targets(
         with code_span("edit_context.target"):
             return await _edit_context_for_target(input, lookups[name], in_batch=True)
 
+    keys = {name: _shared_read_key(lookups[name]) for name in names}
     first: dict[str, str] = {}
     for name in names:
-        first.setdefault(_shared_read_key(lookups[name]), name)
+        first.setdefault(keys[name], name)
     readers = list(first.values())
     with code_span("edit_context.batch", seeds=len(readers)):
         async with share_edit_example_reads():
@@ -1032,7 +1051,7 @@ async def _read_edit_targets(
                 return_exceptions=True,
             )
     read = dict(zip(readers, results, strict=True))
-    return {name: read[first[_shared_read_key(lookups[name])]] for name in names}
+    return {name: read[first[keys[name]]] for name in names}
 
 
 def _shared_read_key(target: EditTarget) -> str:

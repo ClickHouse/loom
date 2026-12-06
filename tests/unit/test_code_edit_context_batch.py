@@ -449,3 +449,45 @@ def test_two_spellings_of_one_definition_keep_each_its_own_disclosure():
         ("pkg/a/x.py:get", "file_symbol"),
     ]
     assert [d.unit_id for d in out.definitions] == ["get-x"]
+
+
+@pytest.mark.parametrize("owner_has_examples", [True, False])
+def test_a_dropped_test_link_read_leaves_no_degradation(owner_has_examples):
+    """The links read runs beside the owning type's; when the owner's example drops the
+    links, the note their read recorded (a timeout) goes with them."""
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import outline
+    from server.code.app.symbol import symbol as h
+    from server.observability import degradations
+
+    example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+
+    async def owner(*_a, **_k):
+        return {"examples": [example]} if owner_has_examples else {}
+
+    async def links(*_a, **_k):
+        degradations.partial("code_index", "enrichment_skipped", "TimeoutError")
+        return {}
+
+    async def body(r, org, ns, sym):
+        return "<body>"
+
+    async def go() -> list[str]:
+        degradations.begin()
+        with (
+            patch.object(h, "CodeRepo", return_value=_Repo([_row("o", "pkg.a::f", "pkg/a/x.py")])),
+            patch.object(h, "symbol_body", new=body),
+            patch.object(outline, "symbol_body", new=body),
+            patch.object(h, "schedule_code_trace", new=lambda **k: None),
+            patch.object(h, "_owner_context", new=owner),
+            patch.object(h, "_test_links", new=links),
+        ):
+            await h.handle_code_edit_context(
+                CodeEditContextInput(names=["f"], include_lessons=False)
+            )
+        return degradations.current()
+
+    notes = asyncio.run(go())
+    timed_out = [n for n in notes if "(TimeoutError)" in n]
+    expected = [] if owner_has_examples else ["code_index: enrichment_skipped (TimeoutError)"]
+    assert timed_out == expected

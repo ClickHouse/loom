@@ -6560,7 +6560,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The definition's body and its examples and lessons, then its owning type and test
     # links side by side; each enrichment read stops at `code_enrich_timeout_s` (0.5 s).
     # Measured in process on a large C++ repository, two runs of 77 single `path:line`
-    # names: p50 405-410 ms, p99 929-1,170 ms.
+    # names: p50 391-443 ms, p99 1,105-1,196 ms.
     "code.edit_context": 1200,
     # symbol resolve + two loom reads gathered + items + up to three
     # bounded tracker reads (300 ms each, two gathered)
@@ -7187,8 +7187,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "named_batch": up to eight `names` read side by side, one read per definition they
     # resolve to; two runs of 40 batches of a merged pull request's changed lines measured
-    # p50 767-816 ms, p99 1,039-1,302 ms.
-    "code.edit_context": {"named_batch": 1400},
+    # p50 841-925 ms, p99 1,307-1,534 ms.
+    "code.edit_context": {"named_batch": 1600},
     # "lead": the answer with its `lead` block (docs/features/code-index/operations.md).
     # Not measured; a leg past it reads `unread: deadline`. Raise it with a multiplier in
     # `latency_budget_overrides` (`{"code.symbol": "2x"}`), which scales every shape.
