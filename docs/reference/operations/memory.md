@@ -441,7 +441,7 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `limit` | `int` | `200` | At most this many of the identity's newest eligible rows are clustered. |
 | `similarity_threshold` | `float` | `0.85` | Cosine at which two rows may cluster; they also need a shared entity unless the cosine reaches max(threshold + 0.05, 0.92). |
 | `min_age_seconds` | `int` | `3600` | Skip memories newer than this — protects in-flight writes from being consolidated away before retrieval can use them. |
-| `dry_run` | `bool` | `False` | True previews: one model call per cluster, no memory written and no consolidation run recorded. |
+| `dry_run` | `bool` | `False` | True previews: one model call per cluster, no memory written and no consolidation run recorded; a merging call asks the model again, so its merges can differ. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

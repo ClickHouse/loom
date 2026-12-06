@@ -41,7 +41,7 @@ class MemoryConsolidateInput(_Identity):
         default=False,
         description=(
             "True previews: one model call per cluster, no memory written and no "
-            "consolidation run recorded. A merging call asks the model again, so its "
+            "consolidation run recorded; a merging call asks the model again, so its "
             "merges can differ."
         ),
     )
