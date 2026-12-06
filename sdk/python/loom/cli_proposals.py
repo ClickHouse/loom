@@ -238,8 +238,8 @@ def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
         raise ValueError("--from takes its keys and hashes from the file: name no KEY or --sha256")
     text = sys.stdin.read() if args.batch == "-" else Path(args.batch).read_text(encoding="utf-8")
     named: dict[str, str] = {}
-    # A line ends at a line feed only: JSON takes the other characters `str.splitlines`
-    # breaks at unescaped inside a key.
+    # A line ends at a line feed only: JSON takes U+0085, U+2028 and U+2029, where
+    # `str.splitlines` also breaks, unescaped inside a key.
     for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
