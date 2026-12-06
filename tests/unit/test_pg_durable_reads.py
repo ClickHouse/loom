@@ -103,6 +103,8 @@ _CALLERS = {
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
+    "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
+    "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",
