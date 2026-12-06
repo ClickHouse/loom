@@ -17,7 +17,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import LearningsReviewInput
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.definitions import CURATOR_DRAFT_MIGRATION
@@ -25,6 +25,8 @@ from server.tasks.domain.session_runs import PASS_AGENT
 
 # The `source_trace` of the fact an accepted draft becomes, before its candidate id.
 TRACE = "curator:"
+# The refusals `memory.set` raises before it inserts a row.
+_REFUSED_BEFORE_INSERT = frozenset({"PRECONDITION_FAILED", "PINNED_CONFLICT", "BLACKLISTED"})
 
 
 async def require_fleet() -> None:
@@ -132,6 +134,29 @@ async def written(write: MemorySetInput) -> bool:
         and head.source_trace == write.source_trace
         and served_content_sha256(head.value) == served_content_sha256(write.value)
     )
+
+
+def require_stored(answer: MemorySetOutput) -> None:
+    """Refuse a promotion whose write stored no row under the draft's key: `memory.set`
+    merges a text a row of the namespace already states and inserts nothing, so no row
+    would carry the reviewer, the draft's trace or its pointer."""
+    if not answer.noop:
+        return
+    held = f" ({answer.merged_into_key!r})" if answer.merged_into_key else ""
+    raise PreconditionFailedError(
+        f"a row of this namespace{held} already states this draft's text, so no fact "
+        "was written; reject the draft"
+    )
+
+
+def stored_nothing(refusal: Exception) -> bool:
+    """Whether a refused promotion is known to have stored no row under the draft's key:
+    a refusal `memory.set` raises before its insert, or `require_stored` after its
+    answer. Any other failure leaves the write's outcome unknown."""
+    if isinstance(refusal, PreconditionFailedError):
+        return True
+    detail = getattr(refusal, "detail", None)
+    return isinstance(detail, dict) and detail.get("code") in _REFUSED_BEFORE_INSERT
 
 
 def candidate_of(agent: str, source_trace: str) -> str:

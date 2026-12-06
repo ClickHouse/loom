@@ -209,7 +209,8 @@ def test_a_human_admin_promotes_by_hash_and_the_fact_is_served(
     again = space.ok(space.alice, "learnings.review", **review, approved_sha256=sha)
     assert again["new_status"] == "promoted" and len(space.facts(ch_client)) == 1
 
-    # No request body reaches the two columns the review set.
+    # No `memory.set` body reaches the two columns the review set. A `memory.bulk_set`
+    # entry sets both, so neither column proves that a review accepted a row.
     space.ok(
         space.writer,
         "memory.set",
@@ -227,8 +228,9 @@ def test_a_human_admin_promotes_by_hash_and_the_fact_is_served(
 def test_a_key_that_now_holds_a_row_refuses_and_the_draft_stays_pending(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    """Fails when the candidate is decided after a refused write, or the row under the
-    key is replaced by the draft."""
+    """Fails when the candidate is decided after a refused write, the row under the key
+    is replaced by the draft, or the refusal keeps the next review of a private
+    candidate in the org out."""
     space = _Namespace(control_plane_url, "draft-taken")
     cid = _seed(ch_client, space.org, space.ns)
     sha = space.drafts(space.alice)[0]["content_sha256"]
@@ -250,6 +252,39 @@ def test_a_key_that_now_holds_a_row_refuses_and_the_draft_stays_pending(
     assert got["value"] == "Returns need a receipt."
     (fact,) = space.facts(ch_client)
     assert (fact[5], fact[9]) == ("human:wendy", "")
+    # The refusal released the org's writer lease, so the draft is rejected at once.
+    done = space.ok(space.robot, "learnings.review", candidate_id=cid, decision="reject")
+    assert done["new_status"] == "rejected"
+
+
+def test_a_text_another_row_states_refuses_and_the_draft_stays_pending(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Fails when a draft whose text a row of the namespace already states is recorded
+    as promoted: `memory.set` merges it into that row and stores nothing under the
+    draft's key, so no row is the reviewer's fact."""
+    space = _Namespace(control_plane_url, "draft-stated")
+    cid = _seed(ch_client, space.org, space.ns)
+    sha = space.drafts(space.alice)[0]["content_sha256"]
+    space.ok(
+        space.writer,
+        "memory.set",
+        agent="support-bot",
+        memory_key="policy/returns",
+        memory_type="semantic",
+        value=VALUE,
+    )
+
+    refused = space.post(
+        space.alice, "learnings.review", candidate_id=cid, decision="promote", approved_sha256=sha
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "PRECONDITION_FAILED"
+    # The refusal names the row that states the text, which the reviewer may read.
+    assert "policy/returns" in refused.json()["detail"]["message"]
+    assert space.candidate(ch_client, cid)[0] == "pending" and space.facts(ch_client) == []
+    done = space.ok(space.robot, "learnings.review", candidate_id=cid, decision="reject")
+    assert done["new_status"] == "rejected"
 
 
 def test_namespace_erasure_removes_a_draft(control_plane_url: str, ch_client: Any) -> None:

@@ -554,10 +554,12 @@ A promotion writes the draft through `memory.set` as the curator's namespace-wid
 | `source_class`          | `derived`                                                                              |
 | `source_trace`          | `curator:<candidate_id>`                                                               |
 | `source_resource_id`    | The `key` of the cited document.                                                       |
-| `grounding`, `evidence` | `verbatim` and the draft's pointer. No request body can set either column.             |
+| `grounding`, `evidence` | `verbatim` and the draft's pointer. No `memory.set` body sets either column.           |
 | Precondition            | `if_match_sha256: absent`: the write lands only where no live row holds the key.       |
 
-A refusal of the write leaves the draft pending: a row now under the key (409 `PRECONDITION_FAILED`), a blacklisted value, or a conflict with a pinned fact. A review that stopped after the write and before the decision row completes on a repeat: a live row of the curator that carries the draft's trace and content hash is taken as written, and the repeat records the decision without a second write. Rejecting a draft writes no memory.
+A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, so neither column proves that a review accepted a row.
+
+A refusal of the write leaves the draft pending: a row now under the key (409 `PRECONDITION_FAILED`), a blacklisted value, a conflict with a pinned fact, or a text that a row of the namespace already states. `memory.set` merges such a text into that row and stores nothing under the draft's key, so the review answers 409 `PRECONDITION_FAILED`, naming that row's key when the reviewer may read it. None of these refusals keeps the lease that serializes the private candidate writes of the org, so the next review, redaction or erasure proceeds at once. A review that stopped after the write and before the decision row completes on a repeat: a live row of the curator that carries the draft's trace and content hash is taken as written, and the repeat records the decision without a second write. Rejecting a draft writes no memory.
 
 ### Redaction and erasure
 

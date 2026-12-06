@@ -22,7 +22,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import (
     LearningsListInput,
     LearningsQualityInput,
@@ -95,8 +95,9 @@ def draft(**over: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The review's seams: the candidate it reads, the fact it writes, the decision row
-    it records, the live row under the draft's key, and whether the fleet is ready."""
+    """The review's seams: the candidate it reads, the fact it writes and what the write
+    answers or refuses with, the decision row it records, the live row under the draft's
+    key, and whether the fleet is ready."""
     from server.auth import aliases, authz
     from server.core import leases
 
@@ -106,6 +107,8 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "head": None,
         "fleet": True,
         "writes": [],
+        "answer": MemorySetOutput(version=1, memory_key=KEY, conflict_verdict="clear"),
+        "refusal": None,
         "decisions": [],
     }
 
@@ -116,8 +119,12 @@ def review(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["decisions"].append(row)
         state["candidate"] = {**state["candidate"], **row}
 
-    async def put(input: MemorySetInput) -> None:
+    async def put(input: MemorySetInput) -> MemorySetOutput:
         state["writes"].append(input)
+        if state["refusal"] is not None:
+            raise state["refusal"]
+        answer: MemorySetOutput = state["answer"]
+        return answer
 
     async def head(identity: Any, key: str, **kw: Any) -> Any:
         assert (identity.agent, identity.user_id, identity.session_id) == ("loom-curator", "-", "-")
@@ -381,6 +388,75 @@ async def test_a_promotion_interrupted_after_the_write_completes_on_retry(
         await decide(ALICE, approved_sha256=SHA)
         # The write is sent, and its `absent` precondition is what refuses it.
         assert [w.if_match_sha256 for w in review["writes"]] == ["absent"]
+
+
+def _refused(status: int, code: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code})
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        _refused(409, "PRECONDITION_FAILED"),
+        _refused(409, "PINNED_CONFLICT"),
+        _refused(422, "BLACKLISTED"),
+    ],
+    ids=["a row now under the key", "a pinned conflict", "the blacklist"],
+)
+async def test_a_refused_write_releases_the_writer_fence(
+    review: dict[str, Any], refusal: HTTPException
+) -> None:
+    """Fails when a refusal `memory.set` raises before its insert decides the draft, or
+    leaves the org's writer fence to expire: until it does, every other write of a
+    private candidate in the org is refused, a rejection of this draft included."""
+    review["refusal"] = refusal
+    with pytest.raises(HTTPException) as refused:
+        await decide(ALICE, approved_sha256=SHA)
+    assert refused.value is refusal
+    assert len(review["writes"]) == 1 and not review["decisions"]
+    assert not review["fence"].holders
+
+    review["refusal"] = None
+    out = await decide(ROBOT, "reject")
+    assert out.new_status == "rejected" and not review["fence"].holders
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("the connection dropped"), _refused(503, "BACKEND_UNAVAILABLE")],
+    ids=["a dropped connection", "an unavailable backend"],
+)
+async def test_a_write_of_unknown_outcome_keeps_the_writer_fence(
+    review: dict[str, Any], failure: Exception
+) -> None:
+    """Fails when a write that may have stored its row releases the fence a namespace
+    erasure takes, which lets the erasure pass a row still on its way."""
+    review["refusal"] = failure
+    with pytest.raises(type(failure)):
+        await decide(ALICE, approved_sha256=SHA)
+    assert not review["decisions"]
+    (holder,) = review["fence"].holders.values()
+    assert holder.retained
+
+
+async def test_a_draft_another_row_already_states_stays_pending(
+    review: dict[str, Any],
+) -> None:
+    """Fails when a write `memory.set` merged into a row that already states the text,
+    which stores nothing under the draft's key, is recorded as a promotion: no row would
+    carry the reviewer, the draft's trace or its pointer."""
+    review["answer"] = MemorySetOutput(
+        version=1,
+        memory_key=KEY,
+        merged_into_key="handbook/returns-window",
+        conflict_verdict="merge",
+        noop=True,
+    )
+    with pytest.raises(PreconditionFailedError) as refused:
+        await decide(ALICE, approved_sha256=SHA)
+    assert "handbook/returns-window" in str(refused.value)
+    assert len(review["writes"]) == 1 and not review["decisions"]
+    assert not review["fence"].holders
 
 
 async def test_review_waits_for_the_fleet(review: dict[str, Any]) -> None:

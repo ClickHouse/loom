@@ -421,9 +421,10 @@ class MemorySetInput(_Identity):
     # conflict-flags an established fact; a key that already holds one is
     # refused (409 KEY_HOLDS_FACT) — propose under a new key.
     proposed: bool = False
-    # Not on the wire: the row's `grounding` and `evidence` columns, set by the review
-    # that accepts a curator's draft (`learnings.review`) and by no request body. A
-    # private attribute is no field, so validation never reads either from a transport.
+    # Not on the wire: the row's `grounding` and `evidence` columns, which the review
+    # that accepts a curator's draft (`learnings.review`) sets and no `memory.set` body
+    # can. A private attribute is no field, so validation never reads either from a
+    # transport. A `memory.bulk_set` entry sets both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
 

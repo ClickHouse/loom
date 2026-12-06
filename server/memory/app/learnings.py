@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError
+from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.pg_lease import PublicationPending
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_learnings import (
@@ -60,12 +60,16 @@ async def handle_learnings_list(
     entries = []
     for r in rows:
         r = {**r, **support.get(str(r["candidate_id"]), {})}
-        try:
-            proposed_value = json.loads(r["proposed_value"]) if r["proposed_value"] else None
-        except (ValueError, TypeError):
-            proposed_value = r["proposed_value"]
-        # What a reviewer accepts a draft by, and what the draft rests on.
+        # What a reviewer accepts a draft by, and what the draft rests on. Its value
+        # comes from the decode its hash is taken over.
         draft = r.get("source_kind") == CURATOR_DRAFT_KIND
+        if draft:
+            proposed_value = curator_draft_review.value(r)
+        else:
+            try:
+                proposed_value = json.loads(r["proposed_value"]) if r["proposed_value"] else None
+            except (ValueError, TypeError):
+                proposed_value = r["proposed_value"]
         entries.append(
             _LearningEntry(
                 candidate_id=str(r["candidate_id"]),
@@ -353,6 +357,8 @@ async def _promote(
 ) -> tuple[bool, str | None]:
     """Write a promoted candidate to memory, knowledge, or both. Returns whether memory
     was written and the knowledge document's `source_uri` (None when none was written)."""
+    from fastapi import HTTPException
+
     private_definition = row.get("source_kind") in DEFINITION_DRAFT_KINDS
     curator_draft = row.get("source_kind") == CURATOR_DRAFT_KIND
     # A bot rule is promoted with the confidence the reviewer saw: the mean over
@@ -387,9 +393,17 @@ async def _promote(
         if curator_draft:
             assert uncertain is not None  # private reviews hold the evidence writer fence
             uncertain(True)
-        # A refused write (a row now under a draft's key, the blacklist, a pinned
-        # conflict) bubbles up and the candidate stays pending.
-        await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
+        try:
+            # A refused write (a row now under a draft's key, the blacklist, a pinned
+            # conflict, a text another row states) bubbles up and the candidate stays
+            # pending.
+            await _do_promote(input.org, input.namespace, promoted, input.approver, input.reason)
+        except (HTTPException, PreconditionFailedError) as refusal:
+            # Known to have stored no row: the org's writer fence is released now. Only
+            # a write of unknown outcome leaves it to expire.
+            if uncertain is not None and curator_draft_review.stored_nothing(refusal):
+                uncertain(False)
+            raise
         if curator_draft:
             assert uncertain is not None
             uncertain(False)
@@ -500,14 +514,15 @@ async def _promote_via_memory_set(
     namespace-wide row (`user_id` '-'), which reads bounded to one user do not serve,
     with the supporters' mean confidence. A curator's draft lands as the curator's
     namespace-wide row under the draft's key, only where no row is
-    (`curator_draft_review.fact`), and once: a repeat that finds it written writes nothing."""
+    (`curator_draft_review.fact`), and once: a repeat that finds it written writes nothing.
+    A write that stored no row, because another row states the text, is refused."""
     from server.memory.app.write import handle_memory_set
 
     if candidate_row.get("source_kind") == CURATOR_DRAFT_KIND:
         write = curator_draft_review.fact(org, namespace, candidate_row)
         if not await curator_draft_review.written(write):
             # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
-            await handle_memory_set(write)
+            curator_draft_review.require_stored(await handle_memory_set(write))
         return
     deserialized = _proposed_value(candidate_row)
 
