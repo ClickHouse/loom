@@ -249,6 +249,47 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     assert after["items"] == [{"id": "page-1"}, {"id": "page-2"}]
 
 
+def test_a_namespace_claimed_at_sign_up_is_refused_as_a_persons_own_place(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the mark an agent's claim leaves, which starts as a trust's tag does
+    and names no trust, makes the namespace read as an agent's own: the refusal would
+    send the administrator to an agent's subject, and no agent's subject is accepted
+    there."""
+    from server.auth.claim_codes import CLAIMED_TAG
+
+    org = worker_source_org(unique_org("assigned-claimed"))
+    claimed = "agent-quill"
+    # An agent's home as its trust leaves it, and a namespace as agent sign-up and its
+    # claim leave it: its own owner, carrying the claim's mark.
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, HOME, WORKER, ["machine:fleet"]], [org, claimed, claimed, [CLAIMED_TAG]]],
+        column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    host = mint_test_token(org=org, namespaces=[HOME, claimed], roles=["admin"], subject=HOST)
+    body = {
+        "org": org,
+        "name": "guide",
+        "worker_subject": "sa:docs-sync",
+        "reader": "pages",
+        "ref": "docs-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "listed",
+        "items": [{"id": "space-1"}],
+    }
+    for namespace, code in ((HOME, "SOURCE_WORKER_NAMESPACE"), (claimed, "PERSONAL_NAMESPACE")):
+        refused = _post(
+            control_plane_url,
+            host,
+            "knowledge.source.worker_assign",
+            {**body, "namespace": namespace},
+        )
+        assert refused.status_code == 422, refused.text[:300]
+        assert refused.json()["detail"]["code"] == code, namespace
+
+
 def _agent_home(ch_client: Any, org: str) -> None:
     """The agent's home as its first exchange leaves it: the directory row and the
     agent's own admin grant."""

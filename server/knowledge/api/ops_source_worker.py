@@ -2,11 +2,13 @@
 opens and closes a turn of an assigned document source with, and reads and uploads the
 source's copies inside it. Their wire models are in `models_source_worker`.
 
-A claim is answered by assignment alone: it names no namespace, so the gate admits a
-scoped token on its best role in the org (`row_scoped`), and the handler reads only the
-caller's home namespace and keeps the rows whose `worker_subject` is the caller. A
-commit names its namespace, so the gate requires the writer role there first, and the
-handler then requires the assignment; `stored` and `put` are gated as a commit is.
+A claim names no namespace, so the gate admits a scoped token on its best role in the
+org (`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
+caller. An agent's claim reads the agent's own namespace; any other service account's
+reads the org's rows that name it and starts a turn only in a namespace where the caller
+holds the writer role, the role the turn's commit needs. A commit names its namespace,
+so the gate requires the writer role there first, and the handler then requires the
+assignment; `stored` and `put` are gated as a commit is.
 Anyone else is answered as for a source that does not exist. Only `stored`, a read, is
 idempotent: a cached answer of another would keep a claim or repeat a write."""
 

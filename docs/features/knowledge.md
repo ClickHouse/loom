@@ -524,8 +524,11 @@ A probe's error names the HTTP status (`http_403`), never the store's response t
 An agent that runs beside an account host reads its documents through the host's own
 tool channel, which holds the credential. A namespace administrator assigns such a
 source to the agent's worker subject with `knowledge.source.worker_assign`
-(experimental; `loom knowledge source assign`). The assignment names who syncs
-(`worker_subject`, the agent's subject `sa:<trust>:<agent>`), the reader that subject
+(experimental; `loom knowledge source assign`). A team's shared index is assigned the
+same way to a service account that runs the worker
+([a team's shared namespace](#a-service-accounts-source-in-a-shared-namespace)). The
+assignment names who syncs (`worker_subject`: an agent's subject `sa:<trust>:<agent>`,
+or a service account's), the reader that subject
 runs, the host's id of the connection (`ref`) and its `generation`, the digest of the
 approved reader profile, and what to read: 1 to 1,000 document ids with
 `selection: selected`, or one container id with `selection: listed`. Its own fields take
@@ -545,9 +548,10 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
 `max_documents` (2,000 by default, at most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`) or
 `paused` writes one version of the same source.
 
-- The source lives only in the worker subject's own namespace, and every reader of that
-  namespace reads its copies (`access_rule` answers `collection_wide`). Any other
-  namespace answers `SOURCE_WORKER_NAMESPACE` (422).
+- An agent's source lives only in that agent's own namespace, and a source of any
+  other worker subject only in a shared namespace; every reader of the namespace reads
+  its copies (`access_rule` answers `collection_wide`). Any other pairing answers
+  `SOURCE_WORKER_NAMESPACE` (422).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -570,6 +574,38 @@ it is changed where it was assigned. `knowledge.source.sync_now` records a reque
 the worker subject's next turn runs at once. The other source operations refuse the
 source with `SOURCE_WORKER_OWNED`. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
+
+#### A service account's source in a shared namespace
+
+A team's shared index, such as public documentation, has no agent: an operator runs the
+worker under a service account, and every reader of the shared namespace reads the
+copies. Assign the source in that namespace to the service account's subject:
+
+```bash
+loom knowledge source assign --namespace team-docs --name handbook \
+  --worker-subject sa:docs-sync --reader pages --ref docs-1 --generation 1 \
+  --profile-digest <64 hex digits> --selection listed --item space-1
+```
+
+- The namespace is a shared one: not an agent's own (`SOURCE_WORKER_NAMESPACE`, 422),
+  not a person's own (`PERSONAL_NAMESPACE`, 422) and active (`NAMESPACE_INACTIVE`, 422).
+- Every reader of the namespace reads every copy. Assign a source there only when all
+  of them may read all of its upstream; otherwise keep it a source a person owns.
+- Give the service account's token the `writer` role on each namespace it syncs: the
+  turn's `put`, `stored` and `commit` name the namespace. A claim offers no source in a
+  namespace the token does not write, so no turn of a source assigned there starts: its
+  row keeps the `sync.status` and `sync.last_synced_at` of its last turn, both empty
+  when it ran none.
+- Name a service account. Only a service account calling as itself is answered a turn,
+  and `worker_assign` cannot tell what a subject string names, so a source that names a
+  person is stored and never synced.
+- One claim offers the service account its sources in every namespace of the org that
+  its token writes, of 2,000 at most that name it. Run a second worker under another
+  subject for more.
+- The subject that assigned the source removes it, with `loom knowledge source remove`
+  or the dashboard's Retire, and its copies go with it.
+
+#### Turns
 
 The worker subject syncs the source in turns: `knowledge.source.worker.claim`
 (experimental) answers the next due source assigned to the caller, with a claim that is

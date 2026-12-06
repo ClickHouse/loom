@@ -4748,7 +4748,7 @@ export interface KnowledgeReportsSubmitInput {
   agent?: string;
   user_id?: string;
   session_id?: string;
-  /** The run that hit the problem. */
+  /** The run that hit the problem; '-' and the empty string both mean no run. */
   run_id?: string;
   kind: "missing" | "incorrect" | "outdated";
   /** memory or document; empty for a missing-knowledge report. */
@@ -5529,11 +5529,11 @@ export interface KnowledgeSourceAssignedItem {
 export interface KnowledgeSourceWorkerAssignInput {
   /** The org. */
   org: string;
-  /** The worker subject's own namespace. */
+  /** The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. */
   namespace: string;
   /** The source name, unique in the namespace. */
   name: string;
-  /** The agent's subject (sa:<trust>:<agent>) whose token syncs the source. */
+  /** The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. */
   worker_subject: string;
   /** The reader the worker runs: a lower-case letter, then letters, digits or _. */
   reader: string;
@@ -6027,6 +6027,8 @@ export interface LearningEntry {
   rationale: string;
   source_kind?: string;
   source_resource_id?: string;
+  content_sha256?: string;
+  evidence?: Record<string, unknown> | null;
   agent?: string;
   status: "pending" | "promoted" | "rejected";
   proposed_at: string; // date-time
@@ -6065,6 +6067,7 @@ export interface LearningsReviewInput {
   reason?: string;
   destination?: "memory" | "knowledge" | "both" | null;
   approver?: string;
+  approved_sha256?: string;
 }
 
 export interface LearningsReviewOutput {

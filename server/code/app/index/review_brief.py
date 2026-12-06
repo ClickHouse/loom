@@ -24,9 +24,11 @@ tokens, truncated}`:
                 weekly fan-in; the wiring the PR adds that nothing but a registry
                 or its own class reaches (`WIRING_KINDS`) is a count per kind in
                 `collapsed`, not a row, and is claimed like any other row;
-- `tests`     — a coverage claim per touched function and setting, with the
-                claim's strongest evidence tier and only the tests of that tier,
-                and the test file this PR's fingerprint belongs in;
+- `tests`     — the first tests code.test_gate lists for the diff, one per test
+                with the reason it is there and how many were left out; a coverage
+                claim per touched function and setting, with the claim's strongest
+                evidence tier and only the tests of that tier; and the test file this
+                PR's fingerprint belongs in;
 - `settings`  — the facts of every setting the diff declares, changes in the
                 history file or uses in a new stateless test;
 - `history`   — each touched function's regression record;
@@ -79,7 +81,7 @@ logger = logging.getLogger(__name__)
 # builds it again (`server.code.app.review_brief._rebuild`). The previous release answers
 # a brief of this version by its own rules, so a new cause ships its reading there first
 # (rolling-upgrades rule 103).
-PAYLOAD_VERSION = 3
+PAYLOAD_VERSION = 4
 
 SECTION_ORDER: tuple[str, ...] = (
     "paths",
@@ -131,10 +133,13 @@ MAX_HISTORY_SYMBOLS = 6
 MAX_SETTINGS = 8
 MAX_COVERAGE_SETTINGS = 4
 MAX_BLAME_RANGES = 5
-MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's cap
-# The changed files the brief's impact read seeds from.
-# not a setting: CodeImpactInput.files' max_length
-IMPACT_SEED_FILES = 50
+MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's and CodeTestGateInput.diff's cap
+# The changed files the brief's impact and test-gate reads seed from.
+# not a setting: CodeImpactInput.files' and CodeTestGateInput.files' max_length
+SEED_FILES = 50
+# The rows of code.test_gate the tests to run first are picked from.
+# not a setting: CodeTestGateInput.limit's maximum
+GATE_ROWS = 200
 # The paths section stores the first this many changed paths as rows (impact's
 # `paths_seen` cut); `rows_total` counts them all, and its verdict and causes read all.
 # not a setting: it bounds a stored row list
@@ -553,8 +558,8 @@ def section(
     failed: list[str] | None = None,
 ) -> dict[str, Any]:
     """One section. `failed` names the reads of it that raised (`failure_cause`), which are
-    among its `causes` too unless no verdict rests on the read (`code.test_home`); the key
-    rides only when there are any."""
+    among its `causes` too unless no verdict rests on the read (`code.test_home`,
+    `code.test_gate`); the key rides only when there are any."""
     rows = rows or []
     out: dict[str, Any] = {
         "status": status if rows or status != SERVED else EMPTY,
@@ -857,6 +862,24 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     if is_constructor_name(qualified_name) or bare in _PY_CONSTRUCTORS:
         return WIRING_CONSTRUCTOR
     return WIRING_ONE_LINE if lines == 1 else ""
+
+
+def deleted_paths(diff: str) -> set[str]:
+    """The paths of the files a git diff deletes or moves away: a `+++ /dev/null` side
+    (`whole_files`), a `deleted file mode` line for a deletion git prints with no sides (a
+    binary or an empty file), or a rename's `rename from` path."""
+    marked: set[str] = set()
+    header = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
+            header = line
+        elif line.startswith("deleted file mode") and header:
+            marked.add(_git_header_paths(header)[0])
+        elif line.startswith("rename from "):
+            marked.add(line[len("rename from ") :])
+    marked.discard("")
+    return marked | set(whole_files(diff))
 
 
 def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
@@ -1194,7 +1217,7 @@ __all__ = [
     "DRIFTED",
     "EMPTY",
     "FAILED",
-    "IMPACT_SEED_FILES",
+    "GATE_ROWS",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",
@@ -1205,6 +1228,7 @@ __all__ = [
     "RATIONALE",
     "RESTRICTED",
     "SECTION_ORDER",
+    "SEED_FILES",
     "SERVED",
     "SERVED_ORDER",
     "TIERS",
@@ -1220,6 +1244,7 @@ __all__ = [
     "checked_names",
     "class_member",
     "decisions_of",
+    "deleted_paths",
     "deleted_ranges",
     "failed_reads",
     "failure_cause",

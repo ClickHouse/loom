@@ -420,7 +420,11 @@ The rules that let the two builds serve side by side are in
 
 ## Rollback
 
-Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
+Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. A rollback to a
+build that does not know a curator's drafted answers is not supported while a
+`curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
+namespace and delete those rows first
+([drafted answers](../architecture/curator.md#rolling-back)). Before rolling
 back to a build without assistant-turn learnings, turn `memory_extract_agent_learnings`
 off and delete the rows of `loom.learnings_supporters` and the `assistant_turn` rows of
 `loom.learnings_queue`

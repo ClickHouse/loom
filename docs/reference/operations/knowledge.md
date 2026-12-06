@@ -642,7 +642,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | `''` | The run that hit the problem. |
+| `run_id` | `str` | `''` | The run that hit the problem; '-' and the empty string both mean no run. |
 | `kind` | `Literal['missing', 'incorrect', 'outdated']` | required |  |
 | `target_kind` | `Literal['', 'memory', 'document']` | `''` | memory or document; empty for a missing-knowledge report. |
 | `target_key` | `str` | `''` | The memory key, or the document's source URI. |
@@ -1203,9 +1203,9 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
-| `namespace` | `str` | required | The worker subject's own namespace. |
+| `namespace` | `str` | required | The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. |
 | `name` | `str` | required | The source name, unique in the namespace. |
-| `worker_subject` | `str` | required | The agent's subject (sa:<trust>:<agent>) whose token syncs the source. |
+| `worker_subject` | `str` | required | The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. |
 | `reader` | `str` | required | The reader the worker runs: a lower-case letter, then letters, digits or _. |
 | `ref` | `str` | required | The host's id of the connection: lower-case letters, digits and -. |
 | `generation` | `int` | required | The connection's generation at the host, from 1. |

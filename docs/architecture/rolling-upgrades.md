@@ -1297,6 +1297,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     never reads it and it waits for a retirement pass of N, and `copies_expired_at` is a
     key of the state row N-1 never reads for a worker row. The scan's position in the
     worker's resume cursor is an exception to rule 4, described there.
+    N assigns a source to a subject that is no agent's, in a shared namespace
+    ([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)),
+    and offers that subject its sources across the org. The row has the shape of every
+    assigned row, so N-1 lists it, retires it on `remove` and expires its copies as it
+    does an agent's. N-1 refuses to make or change one with 422
+    `SOURCE_WORKER_NAMESPACE` and answers that subject's claim `none`, since it reads
+    only an agent's own namespace; a worker routed to N-1 polls again, and its `stored`,
+    `put` and `commit` on a turn N opened are served by both builds. No gate holds the
+    rollout. After a rollback below N such a source is never claimed: its copies are
+    served until the copy age bound retires them, or until its registrant removes it.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
@@ -1710,22 +1720,45 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
-104. **Namespace invitations** (`loom.namespace_invites`, migration
-     `139_namespace_invites.sql`): N-1 serves none of `grants.invite`,
+104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
+     migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`
+     `curator_draft` from everyone but the namespace's administrators in
+     `learnings.list`, `learnings.quality` and `memory.lineage`, and stores in
+     `evidence` a pointer to the document the draft cites. N-1 knows no such kind: it
+     lists the candidate, with its text, to every viewer of the namespace, counts it,
+     decides it on `learnings.review` as an ordinary candidate, with no person and no
+     hash, and writes a status row without `evidence`, which leaves the column's
+     default. So while any live replica, in every deployment sharing the database, has
+     a schema version below 139, or no heartbeat has been read, `learnings.review` of a
+     draft answers 503 `OVERLOADED` with `retry_after_s: 30`, and nothing writes the
+     kind. The gate protects the roll forward only. A rollback below N is not supported
+     while a `curator_draft` row of any status exists, and rejecting the drafts does not
+     make it safe, because a rejection keeps the draft's text on its status row. The way
+     back is `curator_mode` `off` in every namespace, then the statement that deletes
+     the rows, then the downgrade
+     ([drafted answers](curator.md#rolling-back)). A fact a draft became is an ordinary
+     memory row, which N-1 serves as any other.
+     `tests/unit/test_curator_draft_candidate.py` checks the gate and that its constant
+     names the migration file; the mixed-version gate does not check this rule.
+
+105. **Namespace invitations** (`loom.namespace_invites`, migration
+     `140_namespace_invites.sql`): N-1 serves none of `grants.invite`,
      `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
      answers one routed to it as an unknown operation. N's dashboard sends a person's
-     add to `grants.invite`, so while N-1 serves, an add or an acceptance can fail on an
-     N-1 replica and succeed on a retry that reaches N. N-1's in-use check of a new name
-     does not count an open invitation: a name retired with one outstanding can be
-     registered as new on an N-1 replica, and the link would then grant on the new
-     owner's namespace; cancel open invitations before retiring a name during the
-     rollout. N-1's user erasure does not take the user off the invitations they made:
-     one an N-1 replica runs leaves their `user:<id>` as an invitation's `created_by`
-     until the TTL drops the row, a week after the link expires. Those links admit
-     nobody, since the erasure revoked the user's grants, and the erasure's residue
-     check does not count the table. After a rollback the table stays, its rows dropped
-     by TTL a week after they expire. No gate holds the rollout, and the mixed-version
-     gate does not check this rule.
+     add to `grants.invite` and lists a namespace's open invitations through
+     `grants.list_invites` in the members dialog and a repository's Access tab, so while
+     N-1 serves, an add or an acceptance can fail on an N-1 replica and the list can
+     show "Couldn't load the invitations" with Retry; each succeeds on a retry that
+     reaches N. N-1's in-use check of a new name does not count an open invitation: a
+     name retired with one outstanding can be registered as new on an N-1 replica, and
+     the link would then grant on the new owner's namespace; cancel open invitations
+     before retiring a name during the rollout. N-1's user erasure does not take the
+     user off the invitations they made: one an N-1 replica runs leaves their
+     `user:<id>` as an invitation's `created_by` until the TTL drops the row, a week
+     after the link expires. Those links admit nobody, since the erasure revoked the
+     user's grants, and the erasure's residue check does not count the table. After a
+     rollback the table stays, its rows dropped by TTL a week after they expire. No gate
+     holds the rollout, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -481,6 +481,135 @@ def test_an_uploaded_document_is_found_by_search_and_read_by_get(
     assert _claimed(control_plane_url, worker, org)["source"]["remaining_documents"] == 1997
 
 
+def test_a_reader_of_the_shared_namespace_finds_a_service_workers_copy(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a service account that is no agent's is not offered its sources in two
+    shared namespaces, is offered another subject's, or is accepted in an agent's own
+    namespace; when a reader of the shared namespace does not find the copy, or a
+    reader of the other one does; or when the copy outlives the source's removal."""
+    service, other, docs, ops = "sa:docs-sync", "sa:wiki-sync", "team-docs", "team-ops"
+    org = worker_source_org(unique_org("worker-service"))
+    # A registered shared namespace with a tag of its own, one with no directory row,
+    # and an agent's home as its trust leaves it.
+    ch_client.insert(
+        "loom.namespaces",
+        [[org, docs, "lead@example.com", ["team"]], [org, HOME, WORKER, ["machine:fleet"]]],
+        column_names=["org", "namespace", "owner_email", "tags"],
+    )
+    host = mint_test_token(org=org, namespaces=[docs, ops, HOME], roles=["admin"], subject=HOST)
+    op = "knowledge.source.worker_assign"
+
+    def assignment(namespace: str, name: str, subject: str) -> dict[str, Any]:
+        return {
+            "org": org,
+            "namespace": namespace,
+            "name": name,
+            "worker_subject": subject,
+            "reader": "pages",
+            "ref": "docs-1",
+            "generation": 1,
+            "profile_digest": DIGEST,
+            "selection": "listed",
+            "items": [{"id": "space-1"}],
+        }
+
+    # Neither kind of subject is accepted in the other's place.
+    for refused in (assignment(HOME, "guide", service), assignment(docs, "guide", WORKER)):
+        answer = _post(control_plane_url, host, op, refused)
+        assert answer.status_code == 422, answer.text[:300]
+        assert answer.json()["detail"]["code"] == "SOURCE_WORKER_NAMESPACE"
+    for namespace, name, subject in (
+        (docs, "guide", service),
+        (ops, "manual", service),
+        (docs, "theirs", other),
+    ):
+        made = _post(control_plane_url, host, op, assignment(namespace, name, subject))
+        assert made.status_code == 200 and made.json()["created"], made.text[:300]
+
+    worker = mint_test_token(org=org, namespaces=[docs, ops], roles=["writer"], subject=service)
+    poll = {"org": org, **POLL}
+    text = "# Harbour rules\n\nThe quillfen lock is closed to barges after the dusk bell."
+    stored: dict[str, str] = {}
+    for _ in range(2):
+        turn = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll).json()
+        assert turn["status"] == "claimed", turn
+        source = turn["source"]
+        mine = {
+            "org": org,
+            "namespace": source["namespace"],
+            "name": source["name"],
+            "claim": turn["claim"],
+        }
+        put = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload("page-1", text, title="Harbour rules")},
+        )
+        assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
+        stored[f"{source['namespace']}/{source['name']}"] = put.json()["source_uri"]
+        done = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.commit",
+            {**mine, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 1}},
+        )
+        assert done.status_code == 200, done.text[:300]
+    # Both of its sources, one in each namespace, and never the other subject's.
+    assert sorted(stored) == [f"{docs}/guide", f"{ops}/manual"]
+    waits = _post(control_plane_url, worker, "knowledge.source.worker.claim", poll).json()
+    assert (waits["status"], waits["attention"]) == ("none", [])
+    # The other subject is offered its own source, and an agent's token nothing here.
+    theirs = _post(
+        control_plane_url,
+        mint_test_token(org=org, namespaces=[docs], roles=["writer"], subject=other),
+        "knowledge.source.worker.claim",
+        poll,
+    ).json()
+    assert (theirs["source"]["namespace"], theirs["source"]["name"]) == (docs, "theirs")
+    agent = mint_test_token(org=org, namespaces=[HOME, docs], roles=["writer"], subject=WORKER)
+    assert (
+        _post(control_plane_url, agent, "knowledge.source.worker.claim", poll).json()["status"]
+        == "none"
+    )
+
+    # A reader of the shared namespace finds the copy and is shown who syncs the source.
+    reader = mint_test_token(org=org, namespaces=[docs], roles=["viewer"], subject="vera")
+    query = {"org": org, "query": "quillfen lock dusk bell", "top_k": 5}
+    found = _post(control_plane_url, reader, "knowledge.search", {**query, "namespace": docs})
+    assert found.status_code == 200, found.text[:300]
+    (hit,) = [h for h in found.json()["results"] if h["source_uri"] == stored[f"{docs}/guide"]]
+    assert (hit["synced_from"]["name"], hit["synced_from"]["uploaded_by"]) == ("guide", service)
+    listed = _post(
+        control_plane_url, reader, "knowledge.source.list", {"org": org, "namespace": docs}
+    ).json()["sources"]
+    shown = {row["name"]: (row["worker_subject"], row["managed_by"]) for row in listed}
+    assert shown == {"guide": (service, HOST), "theirs": (other, HOST)}
+    # A reader of the other namespace reads that namespace's copy and not this one.
+    elsewhere = _post(control_plane_url, reader, "knowledge.search", {**query, "namespace": ops})
+    assert elsewhere.status_code == 403, elsewhere.text[:300]
+
+    # The subject that assigned it removes it, and its copy goes with it.
+    removed = _post(
+        control_plane_url,
+        host,
+        "knowledge.source.remove",
+        {"org": org, "namespace": docs, "name": "guide", "confirm": "guide"},
+    )
+    assert removed.status_code == 200 and removed.json()["documents_pending"] == 0, removed.text
+    after = _post(control_plane_url, reader, "knowledge.search", {**query, "namespace": docs})
+    assert after.status_code == 200, after.text[:300]
+    assert stored[f"{docs}/guide"] not in [h["source_uri"] for h in after.json()["results"]]
+    left = _post(
+        control_plane_url,
+        mint_test_token(org=org, namespaces=[ops], roles=["viewer"], subject="otto"),
+        "knowledge.search",
+        {**query, "namespace": ops},
+    )
+    assert stored[f"{ops}/manual"] in [h["source_uri"] for h in left.json()["results"]]
+
+
 def _hit(base: str, token: str, org: str, query: str, uri: str) -> dict[str, Any]:
     """The hit of the document at `uri` in a member's search of the namespace."""
     found = _post(

@@ -188,7 +188,8 @@ def test_the_journal_files() -> None:
         "135_knowledge_suite_drafts.sql",
         "137_knowledge_reports.sql",
         "138_knowledge_suite_required.sql",
-        "139_namespace_invites.sql",
+        "139_curator_draft_evidence.sql",
+        "140_namespace_invites.sql",
     ]
 
 

@@ -263,9 +263,6 @@ QUESTION_TITLES: dict[str, str] = {
 QUESTIONS_A_PASS = 20
 # not a setting: the passages one question is decided on
 PASSAGES_A_QUESTION = 4
-# The source kind of a review candidate that holds a drafted answer to a gap. The walk
-# reads whether one claims a question.
-DRAFT_SOURCE_KIND = "curator_draft"
 # A gap's draft key: this prefix, then a keyed hash of the gap's id
 # (`curator_questions.draft_key`).
 DRAFT_KEY_PREFIX = "curator/gap/"
