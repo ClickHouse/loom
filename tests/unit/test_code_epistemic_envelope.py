@@ -585,8 +585,8 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     assert await causes(member + inside, through="src/W.h", **cpp) == []
     assert await causes(member + inside, through="src/V.h", **cpp) == pending
     # a line placed on nothing names the hold of a file the request only reads too, whose
-    # rows a prototype may be placed on, but not of one with no rows or outside the
-    # indexed prefixes
+    # rows a prototype may be placed on, or that has no rows yet and may get one, but not
+    # of one outside the indexed prefixes
     loose = "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
     loose += "@@ -40,1 +40,1 @@\n-int area(int x);\n+int area(int x = 0);\n"
 
@@ -608,7 +608,7 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     monkeypatch.setattr(impact, "_indexed_prefixes", lambda org, ns: ("src/",))
     assert await named(["src/W.h"]) == ["unmapped_changes"]
     assert await named(["src/W.h", "src/g0.cpp"]) == pending
-    assert await named(["src/W.h", "src/Y.cpp"]) == ["unmapped_changes"]
+    assert await named(["src/W.h", "src/Y.cpp"]) == pending
     assert await named(["src/W.h", "utils/y.cpp"]) == ["unmapped_changes"]
     for detail in (
         {"through": "", **cpp},

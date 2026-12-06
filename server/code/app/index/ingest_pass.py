@@ -801,13 +801,15 @@ def _heal_languages(
     progress keeps the families it started with (`detail["languages"]`); a
     fresh one takes the families whose stamp moved; a namespace with no
     family record heals every family, as does a move no family explains."""
-    from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, moved_languages
+    from server.code.domain.extract.extractor_stamp import (
+        LANGUAGE_FAMILIES,
+        heal_families,
+        moved_languages,
+    )
 
     kept = detail.get("languages")
     if isinstance(kept, list) and kept:
-        return frozenset(str(x) for x in kept if x in LANGUAGE_FAMILIES) or frozenset(
-            LANGUAGE_FAMILIES
-        )
+        return heal_families(kept)
     if not any(recorded.get(lang) for lang in LANGUAGE_FAMILIES):
         return frozenset(LANGUAGE_FAMILIES)
     moved = moved_languages(recorded, current)

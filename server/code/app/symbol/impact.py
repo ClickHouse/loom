@@ -59,8 +59,8 @@ from server.code.app.symbol.test_links import (
 )
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.extractor_stamp import (
-    LANGUAGE_FAMILIES,
     extractor_stamp,
+    heal_families,
     heal_stages,
     language_family_of_path,
     stage_stamps,
@@ -196,8 +196,10 @@ class SymbolStage(NamedTuple):
         return language_family_of_path(path) not in self.languages or path <= self.through
 
 
+# How long a namespace's stage read is kept.
+STAGE_READ_TTL_S = 300.0
 # Per namespace, what its state says of its rows' symbol extraction.
-_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(300.0)
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(STAGE_READ_TTL_S)
 
 
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
@@ -244,8 +246,7 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
         or not languages
     ):
         return SymbolStage(False)
-    known = frozenset(str(x) for x in languages) & frozenset(LANGUAGE_FAMILIES)
-    return SymbolStage(False, through, known or frozenset(LANGUAGE_FAMILIES))
+    return SymbolStage(False, through, heal_families(languages))
 
 
 async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | None) -> bool:
@@ -354,10 +355,12 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    # held: the files whose rows are read and the changed files the diff does not delete
+    # held: the files whose rows are read, and every other file the request reads or
+    # changes but one the diff deletes (a file with no rows yet may get one)
     gone = deleted_paths(in_diff) if in_diff else set()
     lent = {str(r["path"]) for r in [*definitions, *parsed]}
-    held_paths = _held(stage, [*lent, *(p for p in changes if p not in gone)], org, ns)
+    read_paths = [p for p in [*seed_paths, *changes] if p not in gone]
+    held_paths = _held(stage, [*lent, *read_paths], org, ns)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")
@@ -380,7 +383,7 @@ async def _diff_seeds(
     # functions are then a floor
     if unmapped:
         causes.append(CAUSE_UNMAPPED)
-        # a held file's rows are read for no line, its own or another file's prototype
+        # a held file's rows place no line, its own or another file's prototype
         if held_paths and settings.code_extractor_rechunk_enabled:
             causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a

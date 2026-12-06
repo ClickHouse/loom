@@ -361,6 +361,17 @@ def language_modules(lang: str) -> tuple[str, ...]:
     )
 
 
+def heal_families(kept: object) -> frozenset[str]:
+    """The families a heal's progress record names (`languages`), those this build knows;
+    every family when it names none of them, or is no list."""
+    known = (
+        frozenset(str(x) for x in kept if x in LANGUAGE_FAMILIES)
+        if isinstance(kept, list)
+        else frozenset()
+    )
+    return known or frozenset(LANGUAGE_FAMILIES)
+
+
 def language_family_of_path(path: str) -> str:
     """Which family's stamp a file's rows follow, by extension; `other` for
     the line-window languages that read the shared modules only."""

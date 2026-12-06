@@ -320,9 +320,19 @@ REBUILD_FAILED = "rebuild failed"
 # is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
+
+
+def _stage_read_ttl() -> float:
+    """How long a stage read is kept, read at each `put` (impact imports this module)."""
+    from server.code.app.symbol.impact import STAGE_READ_TTL_S
+
+    return STAGE_READ_TTL_S
+
+
 # Stored briefs, by PR, merge commit and payload version, whose last build reported
-# `placement_pending`: served stale, unbuilt, for five minutes on this replica
-_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(300.0)
+# `placement_pending`: served stale, unbuilt, on this replica for as long as a stage read
+# is kept (`impact.STAGE_READ_TTL_S`)
+_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(_stage_read_ttl)
 
 
 async def _rebuild(

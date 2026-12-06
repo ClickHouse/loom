@@ -854,7 +854,7 @@ def place_lines(
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
     row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
-    off no line is placed this way; no line of a file in `held` is placed, and while any
+    off no member line or prototype is placed; no line of a file in `held` is placed, and while any
     file is held no prototype is placed: a held file may lack a row the running parser
     writes, which would keep the prototype unplaced."""
     by_path: dict[str, list[dict[str, Any]]] = {}
@@ -862,8 +862,6 @@ def place_lines(
     for r in definitions:
         into = structs if str(r.get("kind")) == "struct" else by_path
         into.setdefault(str(r["path"]), []).append(r)
-    # a held file may lack a row the running parser writes (a nested type's method of a
-    # prototype's name), so while one is held no prototype is placed
     functions = (
         None
         if held
