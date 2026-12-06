@@ -6198,6 +6198,7 @@ type KnowledgeSourceEntry struct {
 	Reader         *string                             `json:"reader,omitempty"`
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
 	MaxDocuments   *int64                              `json:"max_documents,omitempty"`
+	URIPrefix      *string                             `json:"uri_prefix,omitempty"`
 	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
@@ -6234,6 +6235,7 @@ type KnowledgeSourceInspectOutput struct {
 	Reader             *string                             `json:"reader,omitempty"`
 	ManagedBy          *string                             `json:"managed_by,omitempty"`
 	MaxDocuments       *int64                              `json:"max_documents,omitempty"`
+	URIPrefix          *string                             `json:"uri_prefix,omitempty"`
 	Worker             Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 

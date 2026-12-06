@@ -29121,6 +29121,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_inspect_output_max_documents")]
     pub max_documents: Integer,
+    #[serde(default = "default_knowledge_source_inspect_output_uri_prefix")]
+    pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -29206,6 +29208,8 @@ pub struct KnowledgeSourceEntry {
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_entry_max_documents")]
     pub max_documents: Integer,
+    #[serde(default = "default_knowledge_source_entry_uri_prefix")]
+    pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -72144,6 +72148,9 @@ fn default_knowledge_source_inspect_output_managed_by() -> String {
 fn default_knowledge_source_inspect_output_max_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_uri_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -72212,6 +72219,9 @@ fn default_knowledge_source_entry_managed_by() -> String {
 }
 fn default_knowledge_source_entry_max_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_entry_uri_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")

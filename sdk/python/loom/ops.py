@@ -13279,6 +13279,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reader: NotRequired[str]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
+    uri_prefix: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13369,6 +13370,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     reader: NotRequired[str]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
+    uri_prefix: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
