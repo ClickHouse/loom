@@ -485,11 +485,7 @@ def _index_quality(
     git_head: str,
     fetch_overdue: bool,
 ) -> tuple[list[str], dict[str, str], list[str]]:
-    from server.code.app.index.producer_inference import EXCLUDED, tier_rules
-    from server.code.domain.index.compiler_tiers import TIERS
-
-    def value(key: str) -> str:
-        return _s((state.get(key) or {}).get("value"))
+    from server.code.app.index.producer_inference import tier_rules
 
     warnings: list[str] = []
     if not git_head:
@@ -497,12 +493,26 @@ def _index_quality(
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
     rules = tier_rules(cfg, candidates)
+    return candidates, rules, warnings + _unrun_tier_warnings(state, candidates, rules)
+
+
+_UNRUN_TIER = "is available for this tree but has not run"
+
+
+def _unrun_tier_warnings(
+    state: IndexState, candidates: list[str], rules: dict[str, str]
+) -> list[str]:
+    """One warning for each tier the tree calls for that runs on this entry and has no
+    watermark."""
+    from server.code.app.index.producer_inference import EXCLUDED
+    from server.code.domain.index.compiler_tiers import TIERS
+
+    out: list[str] = []
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec and rules[producer] != EXCLUDED and not value(spec.watermark_key):
-            names = ", ".join(spec.workers)
-            warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
-    return candidates, rules, warnings
+        if spec and rules[producer] != EXCLUDED and not state_value(state, spec.watermark_key):
+            out.append(f"{spec.tool} {_UNRUN_TIER} ({', '.join(spec.workers)}).")
+    return out
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:
@@ -673,9 +683,10 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         from server.code.app.index.mirrors import history_dir
         from server.code.app.index.producer_inference import read_tree, runnable_producers
 
-        head = state_value(state, "git_head")
-        runs = runnable_producers(cfg, await read_tree(CodeRepo(), cfg, head))
+        tree = await read_tree(CodeRepo(), cfg, state_value(state, "git_head"))
+        runs = runnable_producers(cfg, tree)
         _fresh_heads(st, state, cfg.scip_producer, runs)  # Never a cached head or tier
+        _fresh_selection(st, cfg, state, tree)
 
         git_dir, gap = await history_dir(entry)  # the stand-in has no mirror to name
         cov = await commit_coverage(
@@ -737,6 +748,26 @@ def _fresh_heads(
     st.scip_producer = primary.producer if primary else ""
     st.scip_commit = primary.commit if primary else ""
     st.scip_lag = primary.lag if primary else -1
+
+
+def _fresh_selection(
+    st: CodeIndexStatusOutput, cfg: Any, state: IndexState, tree: list[str] | None
+) -> None:
+    """The tiers the tree calls for, the rule behind each and the warnings about the ones
+    that have not run, from the tree `_fresh_heads` judged the tiers on (none when it is
+    unread, as in a computed status), so a cached status never names a tier the answer's
+    cards and coverage have dropped. An empty state keeps the cached ones."""
+    from server.code.app.index.producer_inference import tier_rules
+
+    if not state:
+        return
+    candidates = tree or []
+    rules = tier_rules(cfg, candidates)
+    st.compiler_candidates, st.compiler_tier_rules = candidates, rules
+    st.quality_warnings = [
+        *(w for w in st.quality_warnings if _UNRUN_TIER not in w),
+        *_unrun_tier_warnings(state, candidates, rules),
+    ]
 
 
 async def _state_for_status(org: str, ns: str) -> dict[str, Any]:

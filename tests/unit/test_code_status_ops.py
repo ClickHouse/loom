@@ -410,18 +410,66 @@ async def test_a_commit_is_judged_on_the_tiers_the_tree_calls_for_now_not_the_ca
     monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
     monkeypatch.setattr(mirrors, "history_dir", no_mirror)
 
-    async def waiting_on() -> list[str]:
+    async def answer() -> Any:
         out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
         assert out.commit_coverage is not None
-        return out.commit_coverage.waiting_on
+        return out
 
-    assert await waiting_on() == ["Go"]
+    # the selection fields and the warnings follow the same tree as the coverage
+    out = await answer()
+    assert out.commit_coverage.waiting_on == ["Go"]
+    assert out.compiler_candidates == ["go", "clang"]
+    assert out.compiler_tier_rules == {"clang": "scip_producer", "go": "tree"}
     tree.discard("go.mod")
     head = "c" * 40
-    assert await waiting_on() == []
+    out = await answer()
+    assert out.commit_coverage.waiting_on == []
+    assert out.compiler_candidates == ["clang"]
+    assert out.compiler_tier_rules == {"clang": "scip_producer"}
     tree.add("go.mod")  # Go resumes from its watermark at A
     head = "d" * 40
-    assert await waiting_on() == ["Go"]
+    assert (await answer()).commit_coverage.waiting_on == ["Go"]
+
+
+@pytest.mark.asyncio
+async def test_a_warning_about_a_tier_the_tree_no_longer_calls_for_goes_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Go has never run. The cached status warns about it while the tree has a go.mod. A
+    commit asked after the last go.mod went is answered without that warning."""
+    import json
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index import mirrors
+
+    tree = {"CMakeLists.txt", "go.mod"}
+
+    class GoModGoes(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {"git_head": {"value": head}, "scip_commit": {"value": head}}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return {p for p in paths if p in tree}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def no_mirror(cfg: Any, **_: Any) -> tuple[str, str]:
+        return "", "no mirror here"
+
+    head = "b" * 40
+    entry = {"namespace": "code-clickhouse", "scip_producer": "clang"}
+    monkeypatch.setattr(index_status, "CodeRepo", GoModGoes)
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    monkeypatch.setattr(mirrors, "history_dir", no_mirror)
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert [w for w in out.quality_warnings if w.startswith("scip-go")]
+    tree.discard("go.mod")
+    head = "c" * 40
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=head))
+    assert out.compiler_candidates == ["clang"]
+    assert not [w for w in out.quality_warnings if w.startswith("scip-go")]
 
 
 @pytest.mark.asyncio
