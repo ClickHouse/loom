@@ -3533,6 +3533,15 @@ class StewardshipOps:
             await self._agent.call("stewardship.list", body, **options),
         )
 
+    async def review(
+        self, body: _ops.StewardshipReviewBody | None = None, /, **options: Any
+    ) -> _ops.StewardshipReviewOutput:
+        """`stewardship.review`."""
+        return cast(
+            "_ops.StewardshipReviewOutput",
+            await self._agent.call("stewardship.review", body, **options),
+        )
+
 
 class TaskOps:
     """The `task.*` operations."""

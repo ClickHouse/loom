@@ -2147,6 +2147,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "stewardship.review",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("stewardship.list", true, true, &["namespace", "org"], &[]),
     ("stewardship.get", true, true, &["namespace", "org"], &[]),
     (
@@ -61815,6 +61822,104 @@ impl StewardshipListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<StewardshipListOutput>, crate::CallFailure> {
         client.call("stewardship.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipReviewOutput {
+    pub item: StewardshipItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipReviewInputTargetKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "namespace")]
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum StewardshipReviewInputResult {
+    #[serde(rename = "confirmed")]
+    Confirmed,
+    #[serde(rename = "correction_requested")]
+    CorrectionRequested,
+    #[serde(rename = "needs_evidence")]
+    NeedsEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StewardshipReviewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub target_kind: StewardshipReviewInputTargetKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub target_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    pub result: StewardshipReviewInputResult,
+    pub if_match_sha256: String,
+}
+impl StewardshipReviewInput {
+    pub fn new(
+        target_kind: StewardshipReviewInputTargetKind,
+        result: StewardshipReviewInputResult,
+        if_match_sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            target_kind,
+            target_key: None,
+            agent: None,
+            result,
+            if_match_sha256: if_match_sha256.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn target_key(mut self, target_key: impl Into<String>) -> Self {
+        self.target_key = Some(target_key.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<StewardshipReviewOutput>, crate::CallFailure> {
+        client.call("stewardship.review", &self, options).await
     }
 }
 

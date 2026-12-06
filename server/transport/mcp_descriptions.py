@@ -540,6 +540,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
     ),
+    "stewardship.review": (
+        "Record the signed-in person's review of a memory under stewardship: "
+        "`confirmed`, `correction_requested` or `needs_evidence`. Call it only "
+        "when the user read the content in this conversation and said so — "
+        "never on your own judgement. For an item under stewardship use it "
+        "instead of memory.verify: a confirm also verifies the memory and sets "
+        "the next review date; the other two results remove its verification "
+        "and change no value. Send if_match_sha256, the content_sha256 "
+        "memory.get returned with the text the user read. A 409 means the "
+        "content changed: read it again, show the current text and ask again, "
+        "never resend the returned hash unseen. A service account is refused."
+    ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
         "memories whose files[] facet names the path (the path itself, a tail of "

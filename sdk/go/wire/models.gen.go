@@ -13273,6 +13273,26 @@ type StewardshipReview struct {
 	TargetVersionText string `json:"target_version_text"`
 }
 
+// StewardshipReviewInput is the request to stewardship.review.
+type StewardshipReviewInput struct {
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	TargetKind    string  `json:"target_kind"`
+	TargetKey     *string `json:"target_key,omitempty"`
+	Agent         *string `json:"agent,omitempty"`
+	Result        string  `json:"result"`
+	IfMatchSHA256 string  `json:"if_match_sha256"`
+}
+
+// StewardshipReviewOutput is the response from stewardship.review.
+type StewardshipReviewOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Item        StewardshipItem    `json:"item"`
+}
+
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow struct {
 	ReviewedBy        string `json:"reviewed_by"`
