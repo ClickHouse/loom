@@ -473,6 +473,16 @@ not know the code or the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
 
+Some candidates of that queue are private: only an administrator of the namespace lists
+them, and everyone else gets neither the row nor a count of it. They are the definition
+drafts (`source_kind` `knowledge_gap` and `query_history`,
+[definition drafts](../../architecture/definition-drafts.md)) and a curator's drafted
+answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted-answers)).
+A drafted answer is not a proposal: `memory.proposals` does not list it and no read
+serves it. A person who administers the namespace accepts it with `learnings.review`
+and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
+becomes a fact with that reviewer as its `actor`.
+
 ### Deciding proposals from a script
 
 A decision is three calls: list the proposals, read each chosen text whole, decide with

@@ -140,9 +140,9 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
         return (kind, resource_id) in q.claims
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        # The namespace's shared identity, read where the last write is, a deleted
-        # fact included.
-        assert (identity.org, identity.namespace, identity.agent) == (ORG, NS, "-")
+        # The identity a promotion writes its fact under, read where the last write is,
+        # a deleted fact included.
+        assert (identity.org, identity.namespace, identity.agent) == (ORG, NS, PASS_AGENT)
         assert (identity.user_id, identity.session_id) == ("-", "-")
         assert kw == {
             "scope": curator_questions.WHOLE_NAMESPACE,

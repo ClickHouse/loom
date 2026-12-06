@@ -5968,6 +5968,8 @@ export interface LearningEntry {
   rationale: string;
   source_kind?: string;
   source_resource_id?: string;
+  content_sha256?: string;
+  evidence?: Record<string, unknown> | null;
   agent?: string;
   status: "pending" | "promoted" | "rejected";
   proposed_at: string; // date-time
@@ -6006,6 +6008,7 @@ export interface LearningsReviewInput {
   reason?: string;
   destination?: "memory" | "knowledge" | "both" | null;
   approver?: string;
+  approved_sha256?: string;
 }
 
 export interface LearningsReviewOutput {
