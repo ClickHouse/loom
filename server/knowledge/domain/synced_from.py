@@ -1,5 +1,5 @@
-"""The line the combined search tool prints under a hit of a copy a source's worker
-uploaded (`synced_from`). Pure: no I/O."""
+"""The line the combined search tool prints under a hit of an imported copy
+(`synced_from`): an assigned source's upload or an MCP worker copy. Pure: no I/O."""
 
 from __future__ import annotations
 
