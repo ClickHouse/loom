@@ -35,9 +35,26 @@ Four sub-commands, run in order:
            model). The summary carries `<arm>_vs_strong` for every arm and a
            `routed_bucket` block: cost and accuracy on exactly the asks the
            mid routes moved, against the strong arm on the same asks.
+           A judged replay checks the run health of every arm against strong
+           (`bench/_gate.py`) and writes `<arm>_gate`. A failed capture is a
+           broken run of both arms, an errored ask or judge call of its own
+           arm; a question with no reference is no item. A pair is withheld
+           when a question it ran has no row or an arm's broken share is
+           above --gate-failure-limit, and the summary is then the gate
+           blocks and the config alone: no table, cost or accuracy.
+           Otherwise every table leaves out the questions a pair excluded
+           (`excluded_qids`). --gate prints the statistical verdict block.
+           With --judge '' no gate runs and the cost and latency report
+           stands alone.
 
   rejudge  Re-grade an existing results file with the current judge prompt
-           (or another judge) without re-synthesizing.
+           (or another judge) without re-synthesizing. The summary is
+           validated as the replay's is, with the same --gate* flags, over
+           the questions the replay ran (`config.qids`) and on the regraded
+           verdict of each row. A repeated replay saved the answer of its
+           first run: a row whose first run errored stays an errored ask.
+           A file that records no questions is read by the union of its
+           arms' rows, and the output says so.
 
 `sample`, `replay` and `rejudge` construct LLM clients in-process, so they need the
 provider keys in the environment (OPENAI_API_KEY / ANTHROPIC_API_KEY) and
@@ -62,6 +79,7 @@ import statistics
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -76,6 +94,7 @@ from bench._gate import (
     majority_label,
     measurement_fields,
     normalize_label,
+    printed_lines,
 )
 
 # ---- data shapes -----------------------------------------------------------
@@ -664,30 +683,41 @@ def cite_metrics(
 
 
 ACCURACY_DENOMINATOR = "graded = correct + wrong; abstained and errored asks are left out"
-GATE_DENOMINATOR = "correct + wrong + abstained; an abstention counts wrong, as in the gate"
+GATE_DENOMINATOR = (
+    "correct + wrong + abstained on a question the gate reads; "
+    "an abstention counts wrong, as in the gate"
+)
 
 
-def _accuracy_fields(rows: list[ArmResult], graded: list[ArmResult]) -> dict[str, Any]:
+def _accuracy_fields(
+    rows: list[ArmResult], graded: list[ArmResult], unjudged: Collection[str] = ()
+) -> dict[str, Any]:
     """Accuracy over two stated denominators. `accuracy` reads only the
-    judged answers; `accuracy_abstain_wrong` also counts every abstention as
-    wrong, which is the verdict `--gate` reads (errored asks are out of both)."""
+    judged answers; `accuracy_abstain_wrong` also counts an abstention as
+    wrong, which is the verdict `--gate` reads (errored asks are out of both).
+    A question in `unjudged` was never to be judged, because judging is off
+    or it has no reference, and is no item of the gate: an abstention on it
+    is in `abstained` and out of that denominator."""
     correct = sum(1 for r in graded if r.verdict == "correct")
-    abstained = sum(1 for r in rows if r.verdict == "abstained")
-    with_abstain = len(graded) + abstained
+    abstained = [r for r in rows if r.verdict == "abstained"]
+    with_abstain = len(graded) + sum(1 for r in abstained if r.qid not in unjudged)
     return {
         "graded": len(graded),
         "correct": correct,
         "accuracy": round(correct / len(graded), 3) if graded else None,
         "accuracy_denominator": ACCURACY_DENOMINATOR,
-        "abstained": abstained,
+        "abstained": len(abstained),
         "accuracy_abstain_wrong": round(correct / with_abstain, 3) if with_abstain else None,
         "accuracy_abstain_wrong_denominator": GATE_DENOMINATOR,
         "errors": sum(1 for r in rows if r.verdict == "error"),
     }
 
 
-def summarize(results: dict[str, list[ArmResult]]) -> dict[str, Any]:
-    """Pure aggregation, so the numbers in the report are testable."""
+def summarize(
+    results: dict[str, list[ArmResult]], unjudged: Collection[str] = ()
+) -> dict[str, Any]:
+    """Pure aggregation, so the numbers in the report are testable. `unjudged`
+    names the questions that were never to be judged (`_accuracy_fields`)."""
     summary: dict[str, Any] = {"arms": {}}
     for arm, rows in results.items():
         graded = [r for r in rows if r.verdict in ("correct", "wrong")]
@@ -733,7 +763,7 @@ def summarize(results: dict[str, list[ArmResult]]) -> dict[str, Any]:
             "cost_usd": round(sum(r.cost_usd for r in rows), 4),
             "cost_per_ask": round(sum(r.cost_usd for r in rows) / len(rows), 5) if rows else 0.0,
             "latency_p50_ms": int(statistics.median(r.latency_ms for r in rows)) if rows else 0,
-            **_accuracy_fields(rows, graded),
+            **_accuracy_fields(rows, graded, unjudged),
             # Per-item flip rate over --repeats verdicts.
             "flip_rate": flip_rate(
                 [normalize_label(v) for v in (r.repeat_verdicts or "").split("|") if v]
@@ -958,6 +988,74 @@ def _print_summary(s: dict[str, Any]) -> None:
         )
 
 
+def validated_summary(
+    results: dict[str, list[ArmResult]], frozen: list[Frozen], a: argparse.Namespace
+) -> dict[str, Any]:
+    """The summary of a replay over `frozen`, the questions it ran, by the
+    state of each arm's pair with strong (the three states in `bench/_gate.py`).
+
+    Not judged: judging is off, or no question has a reference. The summary of
+    every row, as `summarize` gives it, and no gate. Otherwise the items of the
+    gate are the questions that have a reference, and a capture error is a
+    broken run of both arms. One withheld pair leaves the gate blocks alone:
+    cost saved against accuracy lost is one comparison, and neither half is
+    published without the other. Published pairs keep the whole summary over
+    the rows left: a question any pair excluded leaves every table, so the
+    arms stay comparable row for row. A question that was never to be judged
+    keeps its row in the tables, judged replay or not, and an abstention on
+    it is out of `accuracy_abstain_wrong`, the denominator the gate reads."""
+    judging = bool(getattr(a, "judge", ""))
+    judged = [fz.q.qid for fz in frozen if fz.q.reference] if judging else []
+    items = set(judged)
+    unjudged = [fz.q.qid for fz in frozen if fz.q.qid not in items]
+    if unjudged:
+        why = f"(no reference): {', '.join(unjudged)}" if judging else "(judging is off)"
+        print(f"\n  not judged: {len(unjudged)} of {len(frozen)} question(s) {why}")
+    others = [arm for arm in results if arm != "strong"]
+    if not (judged and others and "strong" in results):
+        return summarize(results, unjudged)
+    capture_errors = {
+        fz.q.qid: "capture_error"
+        for fz in frozen
+        if fz.q.qid in items and fz.search.get("abstain_code") == "capture_error"
+    }
+
+    def labels(rows: list[ArmResult]) -> dict[str, list[str]]:
+        return {qid: v for qid, v in _labels_of(rows).items() if qid in items}
+
+    # Every arm against strong, over MAJORITY verdicts. Run health prints
+    # whatever the flags; `--gate` adds the statistical verdict block.
+    gates = {}
+    for arm in others:
+        g = gate_from_args(
+            a,
+            labels(results["strong"]),
+            labels(results[arm]),
+            expected=judged,
+            broken_a=capture_errors,
+            broken_b=capture_errors,
+        )
+        gates[f"{arm}_gate"] = g
+        print(f"\n  {arm} vs strong (accuracy gate):")
+        for line in printed_lines(g, a):
+            print("    " + line)
+    blocks = {name: g.as_dict() for name, g in gates.items()}
+    if any(g.verdict == "withheld" for g in gates.values()):
+        return blocks
+    excluded = items - set.intersection(*(set(g.keys) for g in gates.values()))
+    summary = summarize(
+        {arm: [r for r in rows if r.qid not in excluded] for arm, rows in results.items()},
+        unjudged,
+    )
+    if excluded:
+        summary["excluded_qids"] = sorted(excluded)
+        print(
+            f"\n  excluded from every table: {len(excluded)} question(s) a comparison "
+            f"left out: {', '.join(sorted(excluded))}"
+        )
+    return {**summary, **blocks}
+
+
 async def cmd_replay(a: argparse.Namespace) -> int:
     frozen = _load_frozen(a.frozen, a.limit)
     if not frozen:
@@ -983,19 +1081,7 @@ async def cmd_replay(a: argparse.Namespace) -> int:
                 judge_cost += await _judge(rows, by_qid, a)
             runs.append(rows)
         results[arm] = fold_arm_repeats(runs)
-    summary = summarize(results)
-    if getattr(a, "gate", False):
-        # The verdict every arm reads against strong — the
-        # paired clustered bootstrap over MAJORITY verdicts, flip rate beside
-        # it, pass|fail|unresolved against the measured band.
-        for arm in arms:
-            if arm == "strong" or "strong" not in results:
-                continue
-            g = gate_from_args(a, _labels_of(results["strong"]), _labels_of(results[arm]))
-            summary[f"{arm}_gate"] = g.as_dict()
-            print(f"\n  {arm} vs strong (accuracy gate):")
-            for line in g.lines():
-                print("    " + line)
+    summary = validated_summary(results, frozen, a)
     summary["config"] = {
         "strong": a.strong,
         "cheap": a.cheap,
@@ -1005,9 +1091,12 @@ async def cmd_replay(a: argparse.Namespace) -> int:
         "mid_routes": getattr(a, "mid_routes", "") or "",
         "frozen": a.frozen,
         "n": len(frozen),
+        # The questions this replay ran: the inventory `rejudge` validates against.
+        "qids": [fz.q.qid for fz in frozen],
         "judge_cost_usd": round(judge_cost, 4),
     }
-    _print_summary(summary)
+    if "arms" in summary:
+        _print_summary(summary)
     if a.out:
         Path(a.out).write_text(
             json.dumps(
@@ -1023,31 +1112,68 @@ async def cmd_replay(a: argparse.Namespace) -> int:
     return 0
 
 
+def replayed_questions(
+    frozen: list[Frozen], results: dict[str, list[ArmResult]], qids: list[str] | None
+) -> tuple[list[Frozen], list[str]]:
+    """The frozen questions a results file's replay ran, and the ids of those
+    the frozen file lacks. `qids` is the inventory the replay saved. A file
+    with none is read by the union of its arms' rows: a question no arm holds
+    a row for is then unknown, where a saved inventory names it unfinished."""
+    if qids is None:
+        qids = list(dict.fromkeys(r.qid for rows in results.values() for r in rows))
+    by_qid = {fz.q.qid: fz for fz in frozen}
+    return [by_qid[q] for q in qids if q in by_qid], [q for q in qids if q not in by_qid]
+
+
 async def cmd_rejudge(a: argparse.Namespace) -> int:
     """Re-grade the answers in an existing results file with the current judge
     prompt (or a different judge) — no synthesis, so a judge iteration costs
-    judge calls only. Rewrites the file's summary and verdicts in place."""
+    judge calls only. Rewrites the file's summary and verdicts in place. The
+    summary is validated as the replay's is, over the questions the replay
+    ran and on the regraded verdict of each row."""
     data = json.loads(Path(a.results).read_text())
     cfg = data.get("summary", {}).get("config", {})
-    frozen = _load_frozen(a.frozen or cfg.get("frozen", ""))
+    results = {arm: [ArmResult(**r) for r in rows] for arm, rows in data["rows"].items()}
+    frozen, missing = replayed_questions(
+        _load_frozen(a.frozen or cfg.get("frozen", "")), results, cfg.get("qids")
+    )
+    if missing:
+        print(
+            f"the frozen file lacks {len(missing)} question(s) the replay ran: "
+            f"{', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 2
+    if "qids" not in cfg:
+        print(
+            "the results file records no plan: the inventory is the union of its arms' "
+            "rows, and a question with no row in any arm goes uncounted"
+        )
     by_qid = {fz.q.qid: fz for fz in frozen}
-    results: dict[str, list[ArmResult]] = {}
     judge_cost = 0.0
-    for arm, rows in data["rows"].items():
-        rs = [ArmResult(**r) for r in rows]
+    for rs in results.values():
         for r in rs:
-            if r.verdict in ("correct", "wrong"):
+            # One label per question. A repeated replay saved every run's
+            # verdict of its own judge; the regraded verdict of the one saved
+            # answer replaces them. That answer is the first run's, so a row
+            # whose first run errored keeps `error`, as the row of a single
+            # run does: the later runs' answers were not saved.
+            first_run = (r.repeat_verdicts or "").split("|")[0]
+            r.repeat_verdicts, r.repeat_agreement = "", 1.0
+            if first_run == "error":
+                r.verdict = "error"
+            elif r.verdict in ("correct", "wrong"):
                 r.verdict, r.detail = "", ""
         judge_cost += await _judge(rs, by_qid, a)
-        results[arm] = rs
-    summary = summarize(results)
+    summary = validated_summary(results, frozen, a)
     summary["config"] = {
         **cfg,
         "judge": a.judge,
         "rejudged": True,
         "judge_cost_usd": round(judge_cost, 4),
     }
-    _print_summary(summary)
+    if "arms" in summary:
+        _print_summary(summary)
     out = a.out or a.results
     Path(out).write_text(
         json.dumps(
@@ -1145,6 +1271,9 @@ def main(argv: list[str] | None = None) -> int:
     j.add_argument("--judge", default="gpt-4o-2024-08-06")
     j.add_argument("--concurrency", type=int, default=4)
     j.add_argument("--out", default="", help="defaults to overwriting --results")
+    # --gate* / --judge-calibration, as replay reads them. A rejudge regrades
+    # one saved answer and reads no memory: no --repeats and no --credit.
+    add_gate_arguments(j, repeats=False, credit=False)
 
     a = p.parse_args(argv)
     fn = {

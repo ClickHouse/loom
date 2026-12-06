@@ -40,9 +40,15 @@ The rules every quoted number follows:
 
 ## Reading a result
 
+- **Run health.** `bench/_gate.py` checks every paired comparison before it reads a
+  verdict. An arm with an item that has no result, or with more broken runs than
+  `--gate-failure-limit` allows, gives `withheld` and no accuracy or delta. Otherwise
+  the items a failed ingest, request or judge call left unusable leave both arms, and
+  the excluded count prints with the result.
 - **The null band.** Two identical single-trial runs of a judged bench differ by
   ±3–4 points on ~160 questions; `bench/_gate.py` (`--repeats`, the paired bootstrap
-  in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved.
+  in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved
+  for a comparison that passes run health.
 - **A bench read is an evaluation read.** Harnesses send `auto_touch: false` and
   `reinforce: false` (`measurement_fields()` in `_gate.py`) unless `--credit`.
 - **Bench namespaces are throwaway** (`bench/bench_namespaces.py`, `erase_on_exit`).
