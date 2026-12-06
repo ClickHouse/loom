@@ -76,6 +76,9 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "deleted", label: "Recently deleted" },
 ];
 const EVERY_AGENT = "*";
+/** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
+ *  with no writer and no revision, so the drawer has no row to read or act on. */
+const PASSAGE_PREVIEW = "Preview only: this passage has no memory of its own to open.";
 
 /** The tags and agent a parsed search filters the list by. */
 function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
@@ -594,21 +597,18 @@ function MemoryList() {
   // A selection made before the role fell short is not acted on: the bar goes with the boxes.
   const selecting = selectable && selected.size > 0;
   const openCard = useCallback(
-    (e: MemoryListEntry) =>
-      selecting
-        ? toggleSelect(rowIdOf(identity.namespace, e))
-        : inspect(
-            e.memory_key,
-            namesWriter(e)
-              ? {
-                  agent: e.agent,
-                  userId: e.user_id,
-                  sessionId: e.session_id,
-                  namespace: e.namespace || identity.namespace,
-                  exact: true,
-                }
-              : { agent: e.agent },
-          ),
+    (e: MemoryListEntry) => {
+      if (selecting) return toggleSelect(rowIdOf(identity.namespace, e));
+      // Every row opens in the namespace it was read in. One that names its writer is held to
+      // that writer; a namespace-wide or shared row names none, and opens by its key there.
+      const namespace = e.namespace || identity.namespace;
+      inspect(
+        e.memory_key,
+        namesWriter(e)
+          ? { agent: e.agent, userId: e.user_id, sessionId: e.session_id, namespace, exact: true }
+          : { agent: e.agent, namespace },
+      );
+    },
     [selecting, toggleSelect, inspect, identity.namespace],
   );
 
@@ -1037,6 +1037,7 @@ function MemoryList() {
                       value={e.value !== undefined ? e.value : bulkValues.get(rowId)}
                       active={isActive}
                       onSelect={openCard}
+                      readOnly={e.memory_key.startsWith("chunk:") ? PASSAGE_PREVIEW : undefined}
                       onTagClick={toggleTag}
                       activeTags={activeTags}
                       meta={searchScores.get(rowId)}

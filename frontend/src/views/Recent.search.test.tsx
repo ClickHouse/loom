@@ -190,6 +190,11 @@ describe("Recent search with one key written by two sessions", () => {
       myNamespaces: [row("alice", "admin")],
       identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
       view: "memories",
+      // No row is open: a test that reads what a card opened reads its own click.
+      inspectedMemoryKey: null,
+      inspectedAgent: "",
+      inspectedOwner: null,
+      inspectedScope: null,
     });
   });
   afterEach(() => {
@@ -644,6 +649,89 @@ describe("Recent search with one key written by two sessions", () => {
     await search();
 
     expect(await screen.findByText("namespace-wide note")).toBeInTheDocument();
+  });
+
+  // A chunk preview names no writer, so the drawer could only read its key under the page's
+  // namespace: the card opens nothing, from this namespace or another, and says so.
+  it("opens no drawer for a chunk preview and says why; the fact hit beside it opens", async () => {
+    feed(written("one"));
+    const chunk = {
+      source: "chunk",
+      agent: undefined,
+      user_id: undefined,
+      session_id: undefined,
+    };
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [
+        ranked("one"),
+        ranked("one", { ...chunk, memory_key: "chunk:s1:0", namespace: "bob", content_excerpt: "bob deploys at noon" }),
+        ranked("one", { ...chunk, memory_key: "chunk:s2:4", content_excerpt: "alice deploys at one" }),
+      ],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    await screen.findByText("bob deploys at noon");
+    for (const key of ["chunk:s1:0", "chunk:s2:4"]) {
+      const card = screen.getByRole("button", { name: key });
+      expect(card).toHaveAttribute("aria-disabled", "true");
+      expect(card).toHaveAccessibleDescription(/Preview only: this passage has no memory of its own to open\./);
+      await userEvent.click(card);
+      card.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    }
+    expect(getMemory).not.toHaveBeenCalled();
+    // The fact hit opens as its writer's row, in the namespace it was read in.
+    const fact = screen.getByRole("button", { name: "deploy_note" });
+    expect(fact).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(fact);
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: "claude-desktop",
+      inspectedOwner: { user_id: "user", session_id: "one" },
+      inspectedScope: { namespace: "alice", exact: true },
+    });
+  });
+
+  // A namespace-wide row (`-`) and a shared one (`_shared`) name no writer to hold the read
+  // to, so they open by key: in the namespace the hit was read in, never the page's.
+  it.each([
+    ["-", "namespace-wide note"],
+    ["_shared", "shared note"],
+  ])("opens another namespace's %s hit in that namespace", async (agent, value) => {
+    const away = written("-", { agent, user_id: "-", value });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => {
+      const bob = (id as { namespace: string }).namespace === "bob" && !!opts?.prefix;
+      return { entries: bob ? [away] : [], total: bob ? 1 : 0, today: 0, truncated: false, namespace_version: "1" };
+    });
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("-", { agent, user_id: "-", namespace: "bob", content_excerpt: value })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({ myNamespaces: [row("alice", "admin"), row("bob", "writer")] });
+    await search();
+
+    await screen.findByText(value);
+    await userEvent.click(screen.getByRole("button", { name: "deploy_note" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: agent,
+      inspectedScope: { namespace: "bob", exact: false },
+    });
+  });
+
+  it("opens the page's own namespace-wide row by key in the page's namespace", async () => {
+    feed(written("-", { agent: "-", user_id: "-", value: "namespace-wide note" }));
+    render(<Recent />);
+    await userEvent.click(await screen.findByRole("button", { name: "deploy_note" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "deploy_note",
+      inspectedAgent: "-",
+      inspectedOwner: null,
+      inspectedScope: { namespace: "alice", exact: false },
+    });
   });
 });
 
