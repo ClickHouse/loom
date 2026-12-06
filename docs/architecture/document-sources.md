@@ -1462,7 +1462,21 @@ lost row is repaired without waiting for a session-content call. Startup refuses
 unconfirmed write. The common gate runs after token verification. HTTP checks before
 reading the operation body; MCP checks after resolving the operation and before
 content validation, identity defaults, history, replay or implicit session runs. Its fixed `SESSION_PROTECTION_REQUIRED` refusal is HTTP 409 and is not
-retryable without changing the client or completing the documented cleanup.
+retryable without changing the client or completing the documented cleanup. It answers
+a latch that was read as set, and a proof that failed in any way but the two below: one
+that distrusts what it read (a wrong engine, a changed Keeper identity, a nonce
+mismatch, a missing row), a connection failure, a lost coordination session.
+
+A proof that ran past its 5-second deadline, or one of whose statements was refused as
+too busy to run (every pooled connection of the process in use, or ClickHouse short of
+shared memory), ended without a decision about the latch. The gate refuses that request
+too, before the body is read, with 503 `BACKEND_UNAVAILABLE`, `Retry-After: 5` and
+`retryable: true`; over MCP it is a JSON-RPC error with the same code and class. The
+answers differ because their remedies do: a 409 resent unchanged cannot pass, while a
+busy store clears and the same request can then be admitted. The hint is the proof's
+own deadline, because a resend runs a whole new proof. Neither answer admits the request
+or caches an absence. Worker setup and a live source read, which require the same
+protection inside their handlers, answer the 503 for the same condition.
 
 The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant

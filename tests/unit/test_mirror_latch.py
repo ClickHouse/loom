@@ -8,9 +8,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.core import request_work
-from server.core.ch import current_query_tag, query_tag, statement_settings
+from server.core.ch import (
+    CoordinationSessionLost,
+    current_query_tag,
+    query_tag,
+    statement_settings,
+)
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock
 from tests.unit.mirror_latch_fake import A, B, KeeperWorld
@@ -143,7 +150,8 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
             return await super().query_one(sql, params)
 
     world = TimedWorld()
-    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnavailable):
+    # A statement that timed out and the proof's own deadline are the same class.
+    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
 
     records = [record for record in caplog.records if record.name == store.__name__]
@@ -208,6 +216,41 @@ async def test_diagnostic_logger_failure_cannot_replace_the_privacy_refusal(monk
     ):
         await store.enabled(ch=world)
     assert not world.leases
+
+
+@pytest.mark.parametrize("operation", [store.enabled, store.ensure])
+async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, monkeypatch):
+    """Fails when a proof that read nothing is classed with a refusal of what was read,
+    or when a failure outside the two classes stops being that constant refusal."""
+    for error in (
+        TimeoutError("private timeout"),
+        OverloadedError("every ClickHouse connection of this process is busy; retry shortly"),
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
+        with pytest.raises(
+            store.LatchUnreadable, match="^Session protection state could not be confirmed$"
+        ):
+            await operation(ch=world)
+        assert not world.enabled and not world.leases
+
+    distrusted = KeeperWorld()
+    distrusted.fault = "wrong_engine"
+    worlds = [distrusted]
+    for error in (
+        ConnectionError("private peer"),
+        OperationalError("Network Error: private peer"),
+        BackendUnavailableError("private reconnect"),
+        CoordinationSessionLost(),
+    ):
+        world = KeeperWorld()
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
+        worlds.append(world)
+    for world in worlds:
+        with pytest.raises(store.LatchUnavailable) as refused:
+            await operation(ch=world)
+        assert type(refused.value) is store.LatchUnavailable
+        assert not world.enabled and not world.leases
 
 
 async def test_an_absent_latch_is_never_a_cached_negative_decision():

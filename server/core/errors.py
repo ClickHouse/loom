@@ -72,7 +72,8 @@ class AuthInsufficientError(LoomServerError, PermissionError):
 
 
 class SessionProtectionRequiredError(LoomServerError):
-    """409 — session-content operations need the client's protection promise."""
+    """409 — session-content operations need the client's protection promise; a protection
+    proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead."""
 
     code = "SESSION_PROTECTION_REQUIRED"
     status_code = 409
@@ -417,12 +418,17 @@ class ModelCallDeferred(ModelCallRefused):
 
 
 class BackendUnavailableError(LoomServerError):
-    """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the
-    router's directory failed, or the git mirror an `at_commit` read needs is not ready yet
-    or git did not answer. The router's lookup and operator API send the code for their
-    directory. `retry_after_s` is the wait: 1 s, unless the router named one, the mirror
-    read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most 60 s either way),
-    or a credit retraction's mutation check asks for 5 s.
+    """503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the
+    router's directory or git failed, an `at_commit` read's mirror is not ready, or a
+    session-protection proof was not read. The router's lookup and operator API send the
+    code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
+    one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
+    60 s either way), or a credit retraction's mutation check or a session-protection
+    proof that was not read asks for 5 s.
+
+    The proof is not read when it runs past its deadline or one of its statements finds
+    every pooled connection busy. The session-content gate runs it before the body is
+    read, so resending that refusal is safe on any op.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

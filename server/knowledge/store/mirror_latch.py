@@ -11,6 +11,7 @@ from typing import Any
 from server.core.ch import CHClient, get_client, query_tag
 from server.core.ch_errors import error_code
 from server.core.ch_names import database, qualify
+from server.core.errors import OverloadedError
 from server.core.leases import LOCK_INSERT, LOCK_RELEASE, key_exists
 from server.core.logging_config import request_id_var
 
@@ -47,6 +48,19 @@ _NONCE = (
 class LatchUnavailable(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Session protection state could not be confirmed")
+
+
+class LatchUnreadable(LatchUnavailable):
+    """The store was busy or did not answer within the proof's deadline: the proof ended
+    without a decision, and a later one may reach it."""
+
+
+def _refusal(error: Exception) -> LatchUnavailable:
+    # Out of time or without a pool slot, the proof says nothing about the latch. Every
+    # other failure may be the store's own answer, so it refuses as a set latch does.
+    if isinstance(error, TimeoutError | OverloadedError):
+        return LatchUnreadable()
+    return LatchUnavailable()
 
 
 class _ProofProgress:
@@ -198,7 +212,7 @@ async def enabled(*, ch: CHClient | None = None) -> bool:
                 return latched
         except Exception as error:  # noqa: BLE001 — uncertain privacy state refuses without public backend diagnostics
             _log_unavailable(progress, error, deadline)
-            raise LatchUnavailable() from None
+            raise _refusal(error) from None
         finally:
             if sent:
                 try:
@@ -239,4 +253,4 @@ async def ensure(*, ch: CHClient | None = None) -> None:
                     progress.enter("ensure.close_after")
         except Exception as error:  # noqa: BLE001 — uncertain privacy state refuses without public backend diagnostics
             _log_unavailable(progress, error, deadline)
-            raise LatchUnavailable() from None
+            raise _refusal(error) from None
