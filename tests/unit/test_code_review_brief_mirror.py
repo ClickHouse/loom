@@ -741,12 +741,19 @@ async def test_a_host_without_the_merge_serves_the_stale_brief_unbuilt_and_unmar
     async def _unreadable(git_dir: str, sha: str, **kw: Any) -> bool:
         raise gitrepo_mod.GitError("fatal: not a git repository", returncode=128)
 
-    for holds in (_not_fetched, _unreadable):
+    async def _unstarted(git_dir: str, sha: str, **kw: Any) -> bool:
+        raise OSError(24, "Too many open files")
+
+    for holds, cause in (
+        (_not_fetched, "merge not on this host's mirror"),
+        (_unreadable, "mirror unreadable"),
+        (_unstarted, "mirror unreadable"),
+    ):
         with monkeypatch.context() as m:
             m.setattr(gitrepo_mod, "holds_commit", holds)
             out, notes = await _read()
         assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-        assert notes == ["code.review_brief: stale_brief_served (merge not on this host's mirror)"]
+        assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
         assert demo["mirror"] == [] and repo.inserted == []
 
     out, _ = await _read()  # the host that holds the merge builds it

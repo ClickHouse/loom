@@ -130,8 +130,20 @@ the place in view, or a collection you write. Under the pick the dialog says who
 it, from its grants and those of each collection above it. Check and Add go to the pick,
 a change of pick asks for a new check, and Add reads who can see it once more and adds
 nothing when that changed or could not be read. A source added elsewhere than the place
-in view is reported with that place's title and an **Open** action. See
+in view is reported with that place's title and an **Open** action. **My files** take no
+source: **Add a source** in their header (its icon alone on a phone) opens the same
+dialog with nothing picked, and **New collection** beside the Destination creates the
+collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
+
+A source's details show a **Permissions** row under Access for a connected source whose
+copies the provider's permissions decide. Its owner reads there whether a current
+listing of those permissions stands behind the copies: current; not listed yet, until
+the first sync completes; not current, with a warning badge, when nobody can read the
+copies and **Sync now** on the source's row starts a listing; or that the state could
+not be read. Any other reader is told the row is shown to the source's owner. A state
+this dashboard does not know reads as one that could not be read. See
+[whether a source's permissions are current](knowledge.md#whether-a-sources-permissions-are-current).
 
 **Documentation** opens the [Loom docs site](../index.md) in a new tab. The
 site describes the latest `main`, which can be ahead of the running release.

@@ -301,8 +301,8 @@ served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degra
 names `code.review_brief: stale_brief_served` with the reason. That happens when:
 
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
-- the host has no mirror of the repository, or its mirror has yet to fetch the merge
-  commit (a later read, on this host or another, builds it);
+- the host has no mirror of the repository, its mirror does not hold the merge commit
+  or git cannot read it; a later read builds the brief once a mirror holds the merge;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing or was not stored.
 

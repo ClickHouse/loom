@@ -1657,7 +1657,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `frontend/src/views/assistant/cards/WorklistCard.test.tsx` checks N's card, and the
      mixed-version gate does not check this rule.
 
-101. **A review brief's payload version** (`PAYLOAD_VERSION` in
+101. **Knowledge reports** (`loom.knowledge_reports`, migration
+     `137_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+     any live replica, in every deployment sharing the database, has a schema version
+     below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+     `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
+     `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
+     again after the first N-1 replica serves
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+     `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
+     does not.
+
+102. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
      lower version on read and stores it under the same key; N-1 serves a brief of N's
      higher version as it is, answering its verdict (where N-1 has one) by its own rules,
