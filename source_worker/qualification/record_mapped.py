@@ -66,9 +66,10 @@ def upstream_ids(text: str) -> list[str]:
 
 
 def spellings(value: str) -> list[str]:
-    """A value as written and as a link spells it: percent-encoded, or with `_` for a
-    space."""
-    return list(dict.fromkeys((value, quote(value.replace(" ", "_")), quote(value))))
+    """A value as written and as a link spells it: with `_` for a space, percent-encoded,
+    or both. A link that spells a space as `_` may keep a title's punctuation."""
+    underscored = value.replace(" ", "_")
+    return list(dict.fromkeys((value, underscored, quote(underscored), quote(value))))
 
 
 def placed(template: Any, arguments: Any) -> dict[str, Any]:
@@ -194,9 +195,9 @@ class _Neutral:
         return value
 
 
-async def _expected(mapping: Mapping, out: Path, scope: str, document: str) -> dict[str, Any]:
-    """What the reader makes of the written recording: every listed document, and the
-    fetched one with the hash of its text."""
+async def expected(mapping: Mapping, out: Path, scope: str, document: str) -> dict[str, Any]:
+    """What the reader makes of the written recording, as `expected.json` holds it:
+    every listed document, and the fetched one with the hash of its text."""
     reader = MappedReader(mapping, Replay(out), items=[], scope=scope)
     deadline = asyncio.get_running_loop().time() + _SECONDS
     documents: dict[str, dict[str, str]] = {}
@@ -297,8 +298,8 @@ async def record(
     _write(out / "tools.json", [_entry(tool) for tool in tools])
     for name, call in scrubbed.items():
         _write(out / f"{name}.json", call)
-    expected = await _expected(mapping, out, neutral.scrub(scope), neutral.scrub(document))
-    _write(out / "expected.json", expected)
+    made = await expected(mapping, out, neutral.scrub(scope), neutral.scrub(document))
+    _write(out / "expected.json", made)
 
 
 def main() -> None:

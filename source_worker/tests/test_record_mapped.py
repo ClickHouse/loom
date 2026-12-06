@@ -85,12 +85,13 @@ class _Titled(_Workspace):
     """The same workspace on a server whose ids are titles."""
 
     scope, empty = "Field desk", "Night desk"
-    pages = [f"Field note {n}" for n in range(1, 5)]
+    pages = ["Field note 1", "Field note 2", "Field note (old) 3", "Field note 4"]
     missing, denied = "Field note 8", "Field note 9"
 
     @staticmethod
     def link(key: str) -> str:
-        # One page's link spells a space as `_`, the next percent-encodes it.
+        # One page's link spells a space as `_` and keeps the title's punctuation, the
+        # next percent-encodes both.
         spelled = key.replace(" ", "_") if key[-1] in "13" else quote(key)
         return "https://docs.example.test/" + spelled
 

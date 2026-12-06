@@ -37,7 +37,10 @@ mapping stops the run with a `ValueError`.
 
 `source_worker/mappings/wiki.json` is the worked example: the reference mapping for an
 open-source wiki's protocol server, which a test reads on results recorded from that
-server. A deployment proves its own channel with the same
+server. Its listing is the wiki's feed of changes, so a page changed twice is two items
+with one id: the worker fetches the page once more for each older change, and a fetched
+page carries the modified time of the item listed last for it. A deployment proves its
+own channel with the same
 [recorder](../architecture/source-mapping.md#recording-fixtures): its operators run it
 through the host's channel when the server or the host is upgraded, and replay the
 recording before they approve the mapping's digest.

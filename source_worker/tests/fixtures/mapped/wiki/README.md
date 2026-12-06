@@ -11,6 +11,19 @@ keep the wiki's row numbers (pages, revisions, users) and the times of the chang
 `tools.json` holds the two tool definitions as the server advertises them, parameter
 descriptions included, because a mapping pins their digest.
 
+## A page changed twice
+
+The mapping lists the wiki's feed of changes, newest first, so an item is a change and
+not a page. The server lists every change of a page: the page that was changed twice,
+`doc-0001`, is two items with one id, one on each page of the listing, and
+`expected.json` holds it once. The reader makes this of it:
+
+- It yields both items, each with its own change's time as revision and modified time.
+- A fetch returns the page's newest revision. Its modified time is that of the item
+  listed last for the page, which is the older change.
+- The sync engine compares each item's revision with the stored copy's, so an older
+  change of a page costs one more fetch in every listing that names it.
+
 ## Repeat the recording
 
 The server is the npm package `@professional-wiki/mediawiki-mcp-server` at 0.24.0, run
@@ -27,9 +40,10 @@ Node.js 22 and the worker package's Python environment.
      --pass "$(head -c 18 /dev/urandom | base64)" "Harbor log" Keeper'
    ```
 
-2. Make the pages: 53 short pages and one long page by one user, the last four changes
-   more than a minute after the others, and a user with no change. The listing then
-   fills two pages of 50, and the listing of what changed in the last minute fits one.
+2. Make the pages: 53 short pages and one long page by one user, then a second change
+   of the first page, the last five changes more than a minute after the others, and a
+   user with no change. The listing then holds 55 changes on two pages of 50, and the
+   listing of what changed in the last minute fits one.
 
    ```bash
    docker exec -i wiki-recording sh -s <<'SH'
@@ -46,6 +60,8 @@ Node.js 22 and the worker package's Python environment.
    for n in $(seq 51 53); do note "$n"; done
    awk 'BEGIN { for (i = 1; i <= 2400; i++) printf "Line %d of the tide table: the reading was taken at the outer mark.\n", i }' |
      php maintenance/run.php edit --user "Harbor desk" --summary "Tide table" "Tide table"
+   printf 'Berth 1 is checked at the start of each watch.\n\nThe lamp was replaced.\n' |
+     php maintenance/run.php edit --user "Harbor desk" --summary "Lamp replaced" "Berth note 1"
    chown -R www-data:www-data /var/www/data
    SH
    ```

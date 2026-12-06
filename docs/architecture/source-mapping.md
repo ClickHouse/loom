@@ -362,9 +362,10 @@ SHA-256 of its text.
 Before anything is written, every upstream id, every cursor and every name given with
 `--name` is replaced by a neutral value such as `doc-0001`, the same wherever it recurs.
 A UUID is found in either spelling. Any other value is replaced as written and as a
-link spells it: percent-encoded, or with `_` for a space. A number is never replaced, so
-a server that names its rows by number is recorded from a workspace made for the
-recording. The recorder stops when a call still holds one of the values. Tool
+link spells it: with `_` for a space, percent-encoded, or both. A number is never
+replaced, so a server that names its rows by number is recorded from a workspace made
+for the recording. The recorder stops when a call still holds one of the values in one
+of those spellings. Tool
 definitions are written as advertised, parameter descriptions included and without the
 tool's own description, because their digest is what a mapping pins. Run `make format`
 on the written files before committing them.

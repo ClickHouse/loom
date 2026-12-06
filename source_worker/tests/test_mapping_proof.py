@@ -27,7 +27,7 @@ from loom_source_worker.sync_types import (
     ToolDefinition,
     ToolResult,
 )
-from record_mapped import CALLS, NEUTRAL, Replay, placed, upstream_ids
+from record_mapped import CALLS, NEUTRAL, Replay, expected, placed, upstream_ids
 from stand_in_channel import Channel
 
 _DIR = Path(__file__).parent / "fixtures" / "mapped" / "example"
@@ -467,18 +467,24 @@ async def test_no_fixture_holds_an_upstream_id_or_name(recording: str) -> None:
     assert mapping.listing is not None
     # The wiki had no page its reader may not read, so that recording holds no denial.
     assert set(CALLS) - set(replay.recorded) == ({"fetch_denied"} if recording == "wiki" else set())
+    # The definitions are written as advertised, so only an id is looked for in them.
+    assert upstream_ids((directory / "tools.json").read_text()) == []
     for name in (*replay.recorded, "expected"):
         text = (directory / f"{name}.json").read_text()
         assert upstream_ids(text) == [], name
-        # A link is on the made-up origin the mapping approves: no file names a real host.
-        origins = {"{0.scheme}://{0.netloc}".format(urlsplit(url)) for url in _URL.findall(text)}
-        assert origins <= set(mapping.link_origins), name
+        for url in _URL.findall(text):
+            link = urlsplit(url)
+            # A link is on the made-up origin the mapping approves and ends in a neutral
+            # value: no file names a real host or spells a document's name in a link.
+            assert f"{link.scheme}://{link.netloc}" in mapping.link_origins, (name, url)
+            assert NEUTRAL.fullmatch(link.path.rpartition("/")[2]), (name, url)
     assert upstream_ids(
         "the page 0b9f6a52-3c1d-4e7a-9f20-6d5c4b3a2e1f, also 0B9F6A523C1D4E7A9F206D5C4B3A2E1F"
     )
 
     ids = [item.id for page in await _pages(_reader(mapping, replay)) for item in page.items]
-    assert ids == list(_expected(directory))
+    # A listing of changes names a page once a change; the expected file holds it once.
+    assert list(dict.fromkeys(ids)) == list(_expected(directory))
     for call in replay.recorded.values():
         part = mapping.fetch if call["name"] == mapping.fetch.tool else mapping.listing
         at = placed(part.arguments, call["arguments"])
@@ -491,7 +497,12 @@ async def test_no_fixture_holds_an_upstream_id_or_name(recording: str) -> None:
         for call in ("list_first", "list_second", "list_changed"):
             for change in _structured(replay, call)["changes"]:
                 ids += [change["title"], change["user"]]
-        hosts = {_structured(replay, call)["wiki"] for call in replay.recorded if "list" in call}
+        results = [call["result"] for call in replay.recorded.values()]
+        hosts = {
+            result["structuredContent"]["wiki"]
+            for result in results
+            if "structuredContent" in result
+        }
         assert hosts == {urlsplit(origin).netloc for origin in mapping.link_origins}
     assert all(NEUTRAL.fullmatch(value) for value in ids), ids
 
@@ -508,31 +519,32 @@ async def test_the_reference_mapping_pins_the_recorded_definitions() -> None:
 
 async def test_the_reference_mapping_reads_what_the_recording_expects() -> None:
     mapping, replay = _reference(), Replay(_WIKI)
-    reader = _reader(mapping, replay)
-    produced = {
-        item.id: {
-            "id": item.id,
-            "title": item.title,
-            "text_sha256": "",
-            "link": item.link,
-            "revision": item.revision,
-            "modified_at": item.modified_at,
-        }
-        for page in await _pages(reader)
-        for item in page.items
-    }
-    document = await reader.fetch(_asked(mapping, replay, "fetch"), deadline=_soon())
-    produced[document.id] = {
-        "id": document.id,
-        "title": document.title,
-        "text_sha256": hashlib.sha256(document.text.encode()).hexdigest(),
-        "link": document.link,
-        "revision": document.revision,
-        "modified_at": document.modified_at,
-    }
-    assert produced == _expected(_WIKI)
+    asked = _asked(mapping, replay, "fetch")
+    # The recorder reads the directory again as it did when it wrote the file.
+    assert await expected(mapping, _WIKI, _SCOPE, asked) == json.loads(
+        (_WIKI / "expected.json").read_text()
+    )
+    document = await _reader(mapping, replay).fetch(asked, deadline=_soon())
     # The server spells a link with the page's name, which the recording replaced.
     assert document.link == f"{mapping.link_origins[0]}/index.php/{document.id}"
+
+
+async def test_a_page_changed_twice_is_two_items_and_is_fetched_with_the_older_time() -> None:
+    mapping, replay = _reference(), Replay(_WIKI)
+    reader = _reader(mapping, replay)
+    listed = [item for page in await _pages(reader) for item in page.items]
+    asked = _asked(mapping, replay, "fetch")
+    # The server lists every change of a page, newest first, and one page was changed
+    # twice: it is two items with one id.
+    ids = [item.id for item in listed]
+    assert {key for key in ids if ids.count(key) > 1} == {asked}
+    newer, older = (item for item in listed if item.id == asked)
+    assert datetime.fromisoformat(newer.revision) > datetime.fromisoformat(older.revision)
+    assert (older.revision, newer.revision) == (older.modified_at, newer.modified_at)
+    # A fetch reads the newest revision. Its modified time is that of the item listed
+    # last for the page, which is the older change.
+    document = await reader.fetch(asked, deadline=_soon())
+    assert (document.revision, document.modified_at) == (newer.revision, older.modified_at)
 
 
 async def test_the_recorded_listing_ends_where_the_server_leaves_its_cursor_member_out() -> None:
@@ -548,7 +560,7 @@ async def test_the_recorded_listing_ends_where_the_server_leaves_its_cursor_memb
     after = datetime(2027, 1, 1, tzinfo=UTC)
     reader = MappedReader(mapping, replay, items=[], scope=_SCOPE, now=lambda: after)
     pages = await _pages(reader)
-    assert [len(page.items) for page in pages] == [50, 4]
+    assert [len(page.items) for page in pages] == [50, 5]
     assert [page.more for page in pages] == [True, False]
     first, second = replay.recorded["list_first"], replay.recorded["list_second"]
     assert replay.calls == [
