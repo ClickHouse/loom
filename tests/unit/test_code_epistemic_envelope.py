@@ -384,31 +384,72 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
     assert place_lines([cls, seed], changes).unmapped
 
 
-async def test_no_line_is_placed_when_a_changed_file_is_past_the_rows_read(
+class _ClassRepo(_Repo):
+    """The index holds class `ui::W` over the first 30 lines of `src/W.h`, a free function
+    `area` in `src/W.cpp`, a function over the first 10 lines of each `src/g<k>.cpp`, and
+    `filler` more rows of another file."""
+
+    def __init__(self, filler: int = 0) -> None:
+        super().__init__()
+        self.filler = filler
+
+    async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=(), **_kw):
+        if "class" not in kinds:
+            return []
+        rows = [
+            {**_sym(p, p, p), "start_line": 1, "end_line": 10}
+            for p in paths
+            if p.startswith("src/g")
+        ]
+        cls = {**_sym("ui::W", "cW", "src/W.h"), "kind": "class", "start_line": 1, "end_line": 30}
+        rows += [cls] if "src/W.h" in paths else []
+        area = {**_sym("area", "fA", "src/W.cpp"), "start_line": 1, "end_line": 10}
+        rows += [area] if "src/W.cpp" in paths else []
+        return rows + [_sym(f"ui::f{k}", f"f{k}", "src/F.cpp") for k in range(self.filler)]
+
+
+async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     intel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """impact reads the rows of the first 200 files a diff names: a changed file past them
-    has no rows at all, so its class-body lines would read as file scope, and nothing is
-    placed. A diff within the read places as usual."""
-    asked: list[bool] = []
-    real = impact.touched_by_diff
+    """A member line of a class body is placed on the class, and impact names no
+    `unmapped_changes`. It reads the rows of the first 200 files a diff names, and at most
+    2,000 of them: with the read at its limit a row it lacks may hold a line, and a header
+    past the 200 has no rows, so a prototype of its class body would read as file scope
+    and land on the free function of its name in the source read: the line stays a
+    change."""
 
-    def recording(*args: Any, **kw: Any) -> Any:
-        asked.append(kw["placing"])
-        return real(*args, **kw)
+    async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
+        return {p: [] for p in paths}, False
 
-    monkeypatch.setattr(impact, "touched_by_diff", recording)
+    monkeypatch.setattr(impact, "_parsed_at", parsed_at)
+    member = (
+        "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
+        "@@ -11,2 +11,2 @@\n     int a;\n-    int w = 0;\n+    int w = 1;\n"
+    )
 
-    def diff(n: int) -> str:
+    prototype = (
+        "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
+        "@@ -11,2 +11,2 @@\n     int a;\n-    static int area(int x);\n"
+        "+    static int area(int x, int y);\n"
+    )
+    source = "diff --git a/src/W.cpp b/src/W.cpp\n--- a/src/W.cpp\n+++ b/src/W.cpp\n"
+    source += "@@ -2,1 +1,0 @@\n-a();\n"
+
+    def functions(n: int) -> str:
         return "".join(
-            f"diff --git a/src/f{k}.h b/src/f{k}.h\n--- a/src/f{k}.h\n+++ b/src/f{k}.h\n"
-            "@@ -2,1 +2,1 @@\n-a\n+b\n"
+            f"diff --git a/src/g{k}.cpp b/src/g{k}.cpp\n--- a/src/g{k}.cpp\n"
+            f"+++ b/src/g{k}.cpp\n@@ -2,1 +1,0 @@\n-a();\n"
             for k in range(n)
         )
 
-    await _impact(impact, _Repo(), diff=diff(200))
-    await _impact(impact, _Repo(), diff=diff(201))
-    assert asked == [True, False]
+    async def causes(diff: str, filler: int = 0) -> list[str]:
+        out = await _impact(impact, _ClassRepo(filler), diff=diff, new_side_sha="c" * 40)
+        return [c for c in out.causes if c == "unmapped_changes"]
+
+    assert await causes(member) == []
+    assert await causes(functions(199) + member) == []  # 200 files, all read
+    assert await causes(source + functions(199) + prototype) == ["unmapped_changes"]
+    assert await causes(member, filler=2000) == ["unmapped_changes"]
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

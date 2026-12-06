@@ -432,9 +432,10 @@ uncovered one answers `gaps`.
   prototype in a class body when a function of its name sits in a scope nested in the
   class, which it may declare instead, and a class-body line that names something before
   a `(` but is not read as a prototype (a default argument written with braces). A
-  trailing `//` comment is not read. The namespace a file-scope prototype sits in is not
-  read either: a free function of its name in another namespace of the same-stem file is
-  its candidate as well. Definitions under two qualified names leave it a change, and so
+  trailing `//` comment is not read, unless it holds a `#`, `/*`, `*/` or a quote, which
+  keep the line a change. The namespace a file-scope prototype sits in is not read
+  either: a free function of its name in another namespace of the same-stem file is its
+  candidate as well. Definitions under two qualified names leave it a change, and so
   does a file-scope line whose parentheses start with a literal
   (`static const std::regex re("a+");`), a constant built by a constructor. A
   registration statement inside a registration function's body is that function's line
@@ -450,7 +451,11 @@ uncovered one answers `gaps`.
   (`struct { int a; } pair;`) has none, so its body reads as the scope around it, a
   statement in an inline method of it too. A C++ `struct` is no definition the brief
   claims, and `code.impact` reads its rows for placement alone: a line of the body of a
-  struct the index holds a row of stays a change.
+  struct the index holds a row of stays a change. Since only the changed line and the
+  one above it are read, a line inside a string or a macro call that spans lines with no
+  `\` (a raw string's body, a call's arguments) reads as what its own text declares when
+  the line above ends a declaration, and is placed as one: the hunk's lines are not read
+  for the string or the call around it.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.

@@ -316,7 +316,8 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
         if name_node is not None and body is not None:
             cls_name = node_text(name_node, source)
             qname = "::".join(scope + (cls_name,))
-            # a union is a struct row, as Thrift's is: a scope of members no claim is read for
+            # a union is a struct row, as Thrift's is: a scope of members no claim is
+            # read for
             kind = "class" if t == "class_specifier" else "struct"
             pf.symbols.append(
                 Symbol(

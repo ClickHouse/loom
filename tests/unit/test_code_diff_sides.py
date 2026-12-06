@@ -1037,7 +1037,7 @@ def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> Non
 def test_reading_a_long_line_that_declares_nothing_costs_time_linear_in_it() -> None:
     """A changed line of many words and `*`s that is no declaration fails the member-line
     and prototype reads in time linear in its length: its words split one way."""
-    from server.code.app.symbol.cpp_members import declared_name, member_line, names_call
+    from server.code.domain.index.cpp_members import declared_name, member_line, names_call
     from tests.unit.code_fixtures import grows_linearly
 
     def run(n: int) -> None:

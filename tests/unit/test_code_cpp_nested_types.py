@@ -82,3 +82,9 @@ def test_a_union_is_a_struct_row() -> None:
         ("function", "Cell::Storage::set"),
         ("struct", "Bits"),
     }
+
+
+def test_a_method_under_elifdef_gets_a_row() -> None:
+    source = b"class Cell\n{\n#ifdef A\n    void a() {}\n#elifdef B\n    void b() {}\n#endif\n};\n"
+    rows = {s.qualified_name for s in parse_cpp("cell.h", source).symbols}
+    assert rows == {"Cell", "Cell::a", "Cell::b"}

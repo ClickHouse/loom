@@ -1,14 +1,14 @@
 """What a changed C++ line outside every function declares, read off its text: a member of
 the class whose body holds it, and the function a prototype declares.
 
-`diff.place_lines` places such a line on the class, and a prototype on the function the
-index holds too, so a claim about that definition decides the line. Only a line shaped
-as a declaration is a member line. A line that shapes a scope (a brace, a class head or
-its base clause, an access specifier, `using`, `friend`, a namespace, preprocessor or
-compound statement line), one that may open or close a comment or a string the diff
-leaves as it was, a statement and a macro call stay changes in no definition: they can
-move unchanged code into another scope or change what an unchanged line means, which no
-claim about one definition shows.
+The review brief's placement (`place_lines`) puts such a line on the class, and a
+prototype on the function the index holds too, so a claim about that definition decides
+the line. Only a line shaped as a declaration is a member line. A line that shapes a
+scope (a brace, a class head or its base clause, an access specifier, `using`, `friend`,
+a namespace, preprocessor or compound statement line), one that may open or close a
+comment or a string the diff leaves as it was, a statement and a macro call stay changes
+in no definition: they can move unchanged code into another scope or change what an
+unchanged line means, which no claim about one definition shows.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ _STATEMENT_WORDS = frozenset(
 _STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
 _RAW_STRING = re.compile(r'R"')
 # What a constant's direct initializer may start with, which a parameter cannot.
-_LITERAL_START = (*"\"'0123456789-+.{", 'u8"', 'L"')
+_LITERAL_START = (*"\"'0123456789-+.", 'u8"', 'L"')
 
 
 def member_line(text: str, *, owner: str = "") -> bool:

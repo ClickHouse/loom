@@ -11,10 +11,10 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
-from server.code.app.symbol.cpp_members import declared_name, member_line, names_call
 from server.code.domain.extract.registration import is_registration_caller
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
+from server.code.domain.index.cpp_members import declared_name, member_line, names_call
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import is_graphed_path
 
@@ -998,9 +998,7 @@ def _place_member(
         return []
     stem = _stem(path)
     registration = is_registration_caller(name)
-    return functions.free_rows(
-        name, lambda p: registration or p == path or _same_unit(p, path, stem)
-    )
+    return functions.free_rows(name, lambda p: registration or _same_unit(p, path, stem))
 
 
 # A Python attribute (`retries = 3`, `name: str`, `limit: int = 4`), whose name is no
@@ -1083,7 +1081,7 @@ class _Functions:
         # class whose row sits in a file outside the diff.
         self.namespaces: set[str] = set()
         for c in self.classes:
-            q = str(c).split("::")[:-1]
+            q = c.split("::")[:-1]
             for k in range(1, len(q) + 1):
                 scope = "::".join(q[:k])
                 if scope in self.classes:
