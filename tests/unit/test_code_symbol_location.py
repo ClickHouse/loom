@@ -754,3 +754,20 @@ def test_a_static_functions_compiler_row_scoped_by_its_file_joins_its_parser_twi
 
     (flush,) = _at(rows, 15, "src/jobs.cc")
     assert (flush["symbol_id"], flush["tier_ids"], flush["end_line"]) == ("c1", ["c1", "p1"], 20)
+
+
+def test_a_decorated_methods_tiers_joined_by_one_id_own_the_method():
+    """The parser's span of a decorated TypeScript method starts at the decorator, the
+    compiler's at the name: one definition of one id at one commit, which owns its line
+    rather than leaving it to nothing in a file the parser read."""
+    from server.code.store.index.symbol_rank import _prefer_scip
+
+    rows = _prefer_scip(
+        [
+            _ts(_fn("o", "create", "treesitter", 32, 40, "c")),
+            _ts(_fn("m", "findAll", "treesitter", 9, 30, "c")),
+            _ts(_fn("m", "findAll", "scip", 10, 30, "c")),
+        ]
+    )
+    (found,) = _at(rows, 20, _TS)
+    assert (found["symbol_id"], found["tier"], found["tier_ids"]) == ("m", "scip", ["m"])
