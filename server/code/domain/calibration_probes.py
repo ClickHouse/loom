@@ -86,25 +86,65 @@ def probe_query(doc_comment: str, name: str = "") -> str:
     return " ".join(query.split()[:_MAX_QUERY_WORDS])
 
 
+# A comment's opening token ahead of its text on the same line (or alone on the line
+# before), as `_LEADER` reads them; a docstring's quote may sit right after the `:` of
+# its `def`.
+_OPENER = re.compile(
+    r"(?:(?:/\*+!?|[rRuUbBfF]{0,2}(?:\"{3}|'{3}))[ \t]*\n[ \t]*"
+    r"|(?:/{2,3}!?|/\*+!?|\*+|#+|--|[rRuUbBfF]{0,2}(?:\"{3}|'{3}|\"|'))[ \t]*)$"
+)
+_QUOTE = re.compile(r"\"{3}|'{3}|\"|'")
+# A block comment or docstring closed on a line of its own, when no opener names it.
+_CLOSING_LINE = re.compile(r"[ \t]*\n[ \t]*(?:\*+/|\"{3}|'{3})[ \t]*(?=\n|$)")
+
+
+def _closer(opener: str) -> re.Pattern[str]:
+    quote = _QUOTE.search(opener)
+    token = re.escape(quote.group()) if quote else (r"\*+/" if "*" in opener else "")
+    return re.compile(rf"[ \t]*(?:\n[ \t]*)?(?:{token})") if token else _CLOSING_LINE
+
+
+def _doc_span(body: str, start: int, doc: list[str], limit: int) -> tuple[int, int]:
+    """The doc text found at `start`, its opener ahead of it and its closer after it."""
+    end = start + len(doc[0])
+    if len(doc) > 1 and (last := body.find(doc[-1], end, limit)) >= 0:
+        end = last + len(doc[-1])
+    opener = _OPENER.search(body, 0, start)
+    closing = (_closer(opener.group()) if opener else _CLOSING_LINE).match(body, end)
+    return (opener.start() if opener else start), (closing.end() if closing else end)
+
+
+def _cut(body: str, start: int, end: int) -> str:
+    """`body` without [start, end): a line the doc owned goes with it; a line that also
+    holds code keeps the code (`def f(): \"\"\"doc\"\"\"; return 1` becomes `def f(): return 1`)."""
+    left, right = body[:start], body[end:].lstrip(" \t;")
+    line_start = left.rfind("\n") + 1
+    code_left = bool(left[line_start:].strip())
+    code_right = bool(right.partition("\n")[0].strip())
+    if code_left:
+        return left.rstrip(" \t") + (" " if code_right else "") + right
+    if code_right:
+        return left + right
+    return left[:line_start] + right.partition("\n")[2]
+
+
 def without_doc(context_text: str, doc_comment: str) -> str:
     """`context_text` with every copy of the doc comment removed from its body (a unit's
     chunk can carry it both ahead of the declaration and inside it), so a probe's
-    positive does not contain its own query."""
+    positive does not contain its own query. Only the doc text goes, with its comment
+    opener and closer: a one-line function keeps its declaration and body."""
     doc = [line.strip() for line in doc_comment.strip().splitlines() if _WORD.search(line)]
     if not doc:
         return context_text
     head, sep, body = context_text.partition("\n---\n")
     if not sep:
         head, body = "", context_text
-    lines = body.splitlines()
-    span = len(doc_comment.strip().splitlines()) + 2
-    while (first := next((i for i, line in enumerate(lines) if doc[0] in line), None)) is not None:
-        end = min(len(lines), first + span)
-        last = next((i for i in range(first, end) if doc[-1] in lines[i]), first)
-        if last + 1 < len(lines) and lines[last + 1].strip() in ('"""', "'''", "*/"):
-            last += 1
-        lines = lines[:first] + lines[last + 1 :]
-    kept = "\n".join(lines)
+    # a copy's lines may carry a comment leader the parsed doc comment lacks
+    reach = len(doc_comment) + 16 * len(doc) + 64
+    while (found := body.find(doc[0])) >= 0:
+        start, end = _doc_span(body, found, doc, found + reach)
+        body = _cut(body, start, end)
+    kept = body.removesuffix("\n")
     return f"{head}{sep}{kept}" if sep else kept
 
 
