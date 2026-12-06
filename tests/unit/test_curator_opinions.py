@@ -4,8 +4,8 @@ before every call, what enters the prompt and how, which answers are stored, and
 
 A tick runs over the worker test's world (a run ledger kept in a list, the registry, the
 lease and the clock answered by the test) with a scripted `LLMClient` in place of the
-deployment's. The rule that lives in SQL, which rows a model may be sent, is run on
-clickhouse-local against the real `loom.memory`.
+deployment's. The rules that live in SQL, which rows a model may be sent and in what
+order they are listed, are run on clickhouse-local against the real `loom.memory`.
 """
 
 from __future__ import annotations
@@ -620,7 +620,7 @@ def _row(n: int, **kw: Any) -> str:
         "value": f"'{stored}'",
         "sensitivity": f"'{kw.get('sensitivity', '')}'",
         "version": str(kw.get("version", 1)),
-        "created_at": f"now() - toIntervalMinute({n})",
+        "created_at": kw.get("created_at", f"now() - toIntervalMinute({n})"),
         "status": f"'{kw.get('status', 'proposed')}'",
         "memory_id": f"'{_id(n)}'",
         "content_sha256": f"'{_sha(n)}'",
@@ -671,6 +671,60 @@ async def test_the_statements_list_only_what_a_model_may_be_sent() -> None:
         _id(9): json.dumps({"region": "eu"}),
     }
     assert await store.opinion_texts(ORG, NS, [], chars=2000, ch=ch) == {}
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_opinions_on_proposals_of_one_instant_come_in_one_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`created_at` holds whole seconds. Ordered by it and then by id alone, proposals
+    created in one second are served, and taken up by a pass, in the order of their
+    random ids: the older before the newer as often as not."""
+    second = "toDateTime('2024-01-01 00:00:00')"
+    ch = LocalCH(
+        ddl("memory"),
+        "SYSTEM STOP MERGES loom.memory",
+        # Four of one second, written 1, then 3 and 4 at one version, then 2.
+        _row(1, created_at=second, version=10),
+        _row(2, created_at=second, version=30),
+        _row(3, created_at=second, version=20),
+        _row(4, created_at=second, version=20),
+        # Created a second earlier and written last of all: the version only breaks a tie.
+        _row(5, created_at=f"{second} - 1", version=40),
+    )
+    order = [_id(n) for n in (2, 3, 4, 1, 5)]
+    assert [r["id"] for r in await store.opinion_rows(ORG, NS, limit=10, ch=ch)] == order
+    # A cut list is the head of the same order.
+    assert [r["id"] for r in await store.opinion_rows(ORG, NS, limit=2, ch=ch)] == order[:2]
+
+    # `curator.status` serves the opinions in the order of that statement.
+    stored = [
+        {
+            "memory_id": _id(n),
+            "hash_prefix": opinions.hash_prefix(_sha(n)),
+            "verdict": "fits",
+            "reason": "in_scope",
+            "guide_revision": 1,
+        }
+        for n in (1, 2, 3, 4, 5)
+    ]
+
+    async def assist_mode(org: str, namespace: str, **_: Any) -> str:
+        return codes.MODE_ASSIST
+
+    async def current_guide(org: str, namespace: str) -> Any:
+        return SimpleNamespace(found=True, revision=1)
+
+    async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        return [{"metadata": json.dumps({"prompt_version": 1, "opinions": stored})}]
+
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(store, "pass_mode", assist_mode)
+    monkeypatch.setattr(opinions, "current_guide", current_guide)
+    monkeypatch.setattr(run, "pass_rows", pass_rows)
+    served = await opinions.current_opinions(ORG, NS)
+    assert [o.memory_id for o in served.items] == order
 
 
 # ---------------------------------------------------------------- what is stored

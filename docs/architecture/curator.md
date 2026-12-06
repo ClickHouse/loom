@@ -45,7 +45,7 @@ Every statement names one `(org, namespace)`. A fact's `value` is read to hash i
 
 ### `opinions`
 
-What the model answered about the pending proposals of a namespace in `assist` mode, from the rows [the model step](#the-model-step) stored. The section holds `items`, the newest proposal first, and `unavailable`.
+What the model answered about the pending proposals of a namespace in `assist` mode, from the rows [the model step](#the-model-step) stored. The section holds `items`, the newest proposal first, and `unavailable`. Of proposals created in the same second, the one written last comes first.
 
 | Field                     | Meaning                                                                                                                                                                                                                                                                |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
