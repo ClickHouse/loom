@@ -995,26 +995,36 @@ def test_every_op_that_queues_drops_or_serves_a_bundle_is_audited() -> None:
     assert part.audit_subject(inp, {"data_b64": "x"}) == {"transfer_id": "t1", "seq": 3}
 
 
-async def test_a_stored_bundle_is_read_back_with_no_time_limit() -> None:
+async def test_a_stored_bundle_is_read_back_with_no_time_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An upload's check and an import stream the whole bundle, for longer than a read's
-    deadline when it is many GB."""
-    seen: list[Any] = []
+    deadline when it is many GB: the statement reaches the driver with no time limit,
+    where another streamed read takes the read deadline."""
+    import server.core.ch as ch_mod
 
-    class _Ch:
-        @asynccontextmanager
-        async def raw_stream(
-            self, sql: str, params: dict[str, Any], *, settings: Any = None
-        ) -> AsyncIterator[AsyncIterator[bytes]]:
-            seen.append(settings)
+    sent: list[dict[str, Any]] = []
 
-            async def raw() -> AsyncIterator[bytes]:
-                yield b"tar"
+    class _Stream:
+        async def __aenter__(self) -> _Stream:
+            return self
 
-            yield raw()
+        async def __aexit__(self, *_: Any) -> None:
+            return None
 
-    async with store.bundle_bytes("t1", ch=_Ch()) as raw:
-        assert [c async for c in raw] == [b"tar"]
-    assert seen == [{"max_execution_time": 0}]
+    class _Driver:
+        async def raw_stream(self, sql: str, settings: Any = None, **_: Any) -> _Stream:
+            sent.append(settings)
+            return _Stream()
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30)
+    client = ch_mod.CHClient()
+    client._client = _Driver()
+    async with store.bundle_bytes("t1", ch=client):
+        pass
+    async with client.raw_stream("SELECT data FROM t FORMAT RawBLOB"):
+        pass
+    assert [s["max_execution_time"] for s in sent] == [0, 30]
 
 
 class _Agent:
