@@ -45,6 +45,11 @@ module ClickHouse
       CODE = "ASSISTANT_UPSTREAM_FAILED"
     end
 
+    # `AS_OF_AMBIGUOUS`: HTTP 422. 422 — a read of the past names its record time twice: `known_as_of` with `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`.
+    class AsOfAmbiguous < Error
+      CODE = "AS_OF_AMBIGUOUS"
+    end
+
     # `AUTH_INSUFFICIENT`: HTTP 403. A public 403 that remains catchable as ``PermissionError`` internally.
     class AuthInsufficient < Error
       CODE = "AUTH_INSUFFICIENT"
@@ -483,6 +488,11 @@ module ClickHouse
     # `KEY_HOLDS_FACT`: Server code
     class KeyHoldsFact < Error
       CODE = "KEY_HOLDS_FACT"
+    end
+
+    # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
+    class KnownAsOfInFuture < Error
+      CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
     # `LOCKED`: Server code
@@ -1035,7 +1045,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (206 codes); a code not
+    # The Error subclass for each server code (208 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1046,6 +1056,7 @@ module ClickHouse
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,
       "ASSISTANT_UNAVAILABLE" => AssistantUnavailable,
       "ASSISTANT_UPSTREAM_FAILED" => AssistantUpstreamFailed,
+      "AS_OF_AMBIGUOUS" => AsOfAmbiguous,
       "AUTH_INSUFFICIENT" => AuthInsufficient,
       "AUTH_INVALID" => AuthInvalid,
       "AUTH_UNAVAILABLE" => AuthUnavailable,
@@ -1134,6 +1145,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
+      "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LOCKED" => Locked,
       "MAPPING_FAILED" => MappingFailed,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,

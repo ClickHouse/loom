@@ -203,20 +203,116 @@ def test_gate_pairs_one_fact_with_two_fact_inside_an_episode() -> None:
     # Episode 0's one-fact question at depth 1 errored: its pair is gone.
     assert (rows[0]["ep"], rows[0]["depth"], rows[0]["kind"]) == (0, 1, "current")
     rows[0] = {**rows[0], "labels": ["ERROR"], "error": {"_err": 500}}
-    a, b, clusters = pi_llm.gate_pairs(rows)
+    planned = pi_llm.planned_pairs(20, (1, 2), pi_llm.KINDS)
+    a, b, clusters = pi_llm.gate_pairs(rows, planned)
     items = {(ep, 1, "current") for ep in range(20)} | {
         (ep, 2, time) for ep in range(20) for time in ("current", "asof")
     }
+    assert set(planned) == items and len(planned) == 60
     assert set(b) == items and set(a) == items - {(0, 1, "current")}
     for key in a:
         assert a[key] == _LABELS[key[2]] and b[key] == _LABELS[f"{key[2]}_2hop"]
         assert clusters[key] == str(key[0])
+    # The errored row has no label in its arm and a receipt that says why.
+    broken_a, broken_b = pi_llm.gate_receipts(rows, planned)
+    assert (broken_a, broken_b) == ({(0, 1, "current"): "request_error"}, {})
     # Every two-fact answer stale, every one-fact answer clean: the two-fact
     # question is 100 points worse, far below the -4 margin.
     args = pi_llm._parse(["--gate", "--gate-min-delta", "-4"])
-    gate = gate_from_args(args, a, b, clusters=clusters)
+    gate = gate_from_args(
+        args, a, b, clusters=clusters, expected=planned, broken_a=broken_a, broken_b=broken_b
+    )
     assert (gate.n, gate.clusters) == (59, 20)
     assert (gate.accuracy_a, gate.accuracy_b, gate.verdict) == (1.0, 0.0, "fail")
+    # One broken item of 60 is under the limit: it leaves both arms and is counted.
+    assert gate.excluded == 1 and gate.health_a.reasons == {"request_error": 1}
+    assert (gate.health_a.unfinished, gate.health_b.broken) == (0, 0)
+
+
+def _gate_of(rows: list[dict[str, Any]], planned: list[tuple[int, int, str]]) -> Any:
+    a, b, clusters = pi_llm.gate_pairs(rows, planned)
+    broken_a, broken_b = pi_llm.gate_receipts(rows, planned)
+    return gate_from_args(
+        pi_llm._parse(["--gate"]),
+        a,
+        b,
+        clusters=clusters,
+        expected=planned,
+        broken_a=broken_a,
+        broken_b=broken_b,
+    )
+
+
+def test_a_planned_question_with_no_row_in_an_arm_withholds_the_gate() -> None:
+    rows = [
+        {"ep": ep, "depth": 2, "kind": q.kind, "labels": _LABELS[q.kind]}
+        for ep in range(20)
+        for q in pi_llm.questions(ep, 2, pi_llm.KINDS)
+    ]
+    planned = pi_llm.planned_pairs(20, (2,), pi_llm.KINDS)
+    assert _gate_of(rows, planned).verdict == "fail"
+    # Episode 0's two-fact as-of question has no row and no error: nothing says it ran.
+    lost = [r for r in rows if (r["ep"], r["kind"]) != (0, "asof_2hop")]
+    gate = _gate_of(lost, planned)
+    assert gate.verdict == "withheld" and "delta_pp" not in gate.as_dict()
+    assert (gate.health_a.unfinished, gate.health_b.unfinished) == (0, 1)
+
+
+def test_a_kind_asked_without_its_twin_is_not_an_item_of_the_gate() -> None:
+    kinds = ("current", "current_2hop", "asof")
+    rows = [
+        {"ep": ep, "depth": 2, "kind": q.kind, "labels": _LABELS[q.kind]}
+        for ep in range(20)
+        for q in pi_llm.questions(ep, 2, kinds)
+    ]
+    planned = pi_llm.planned_pairs(20, (2,), kinds)
+    assert planned == [(ep, 2, "current") for ep in range(20)]
+    # An as-of question that errored has no two-fact twin to be missing from.
+    asof = next(i for i, r in enumerate(rows) if r["kind"] == "asof")
+    rows[asof] = {**rows[asof], "labels": ["ERROR"], "error": {"_err": 500}}
+    a, b, _ = pi_llm.gate_pairs(rows, planned)
+    assert set(a) == set(b) == set(planned)
+    assert pi_llm.gate_receipts(rows, planned) == ({}, {})
+    gate = _gate_of(rows, planned)
+    assert (gate.n, gate.excluded, gate.verdict) == (20, 0, "fail")
+    # Depth 1 asks no as-of question, and a run of one-fact kinds plans no pair.
+    assert pi_llm.planned_pairs(2, (1,), pi_llm.KINDS) == [(0, 1, "current"), (1, 1, "current")]
+    assert pi_llm.planned_pairs(20, (1, 2), ("current", "asof")) == []
+
+
+async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_questions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    flags = ["--kinds", "current,current_2hop", "--depths", "1,2", "--episodes", "20", "--gate"]
+    args = pi_llm._parse(flags)
+
+    async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
+        rows = []
+        for q in pi_llm.questions(ep, depth, args.kinds):
+            # Three two-fact questions at depth 1 get no answer: their requests failed.
+            failed = (q.kind, depth) == ("current_2hop", 1) and ep < 3
+            reply = {"_err": 500} if failed else {"answer": f"The assigned module is {q.gold}."}
+            rows.append(pi_llm._item("ns", ep, depth, q, [pi_llm._repeat(reply, q)]))
+        return rows
+
+    items, table = await pi_llm._run_depths(args, [1, 2], episode)
+    assert pi_llm._finish(args, [1, 2], "run", {}, items, table) == 0
+    printed = capsys.readouterr().out
+    # Three broken runs of forty are above the limit: the comparison is withheld.
+    assert "broken=3 share=0.0750" in printed and "VERDICT WITHHELD" in printed
+    assert "gate: n=" not in printed and "delta" not in printed
+    # The table is each kind's own report and prints as each depth finishes, before
+    # the gate: a failed question is in `errs` and out of the kind's denominator.
+    lines = [line.split() for line in printed.splitlines() if "errs=" in line]
+    assert [(depth, kind, n, errs) for depth, kind, n, *_, errs in lines] == [
+        ("1", "current", "20", "errs=0"),
+        ("1", "current_2hop", "17", "errs=3"),
+        ("2", "current", "20", "errs=0"),
+        ("2", "current_2hop", "20", "errs=0"),
+    ]
+    assert {(accuracy, clean) for _, _, _, accuracy, _, _, clean, *_ in lines} == {
+        ("100.0%", "100.0%")
+    }
 
 
 def test_the_planned_run_is_wide_enough() -> None:
@@ -232,7 +328,12 @@ def test_the_planned_run_is_wide_enough() -> None:
         for depth in (int(d) for d in depths.group(1).split(","))
         for q in pi_llm.questions(ep, depth, kinds.group(1).split(","))
     ]
-    a, b, clusters = pi_llm.gate_pairs(rows)
+    planned = pi_llm.planned_pairs(
+        int(episodes.group(1)),
+        [int(d) for d in depths.group(1).split(",")],
+        kinds.group(1).split(","),
+    )
+    a, b, clusters = pi_llm.gate_pairs(rows, planned)
     keys = sorted(set(a) & set(b))
     assert len(keys) == 700 and len({clusters[k] for k in keys}) == 100
     # One pair in five differs between the arms, placed at random across the
@@ -291,6 +392,20 @@ async def test_dry_run_passes_and_writes_the_artifact_shape(
                 "decomposed_parts",
             }
             assert question.gold in repeat["answer"] and repeat["label"] == "CORRECT"
+
+    # A kind asked without its twin pairs with nothing: the as-of questions of
+    # this run are no items, and the questions asked today still publish.
+    lone = ["--dry", "--kinds", "current,current_2hop,asof", "--depths", "2", "--episodes", "4"]
+    assert await pi_llm.main([*lone, "--gate", "--out", str(out)]) == 0
+    header = json.loads(out.read_text().splitlines()[0])
+    assert (header["gate"]["n"], header["gate"]["excluded"]) == (4, 0)
+    assert header["gate"]["verdict"] == "unresolved"
+    assert header["gate"]["health_b"]["unfinished"] == 0
+    # A run that asks no question both ways has no comparison.
+    assert (
+        await pi_llm.main([*_DRY[:2], "current,asof", *_DRY[3:], "--gate", "--out", str(out)]) == 0
+    )
+    assert json.loads(out.read_text().splitlines()[0])["gate"] is None
 
     # A scorer that calls every answer clean passes the reader that gives another value.
     always_clean = {"has_gold": True, "has_stale": False, "has_later": False}

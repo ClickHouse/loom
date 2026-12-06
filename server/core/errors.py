@@ -60,6 +60,23 @@ class BadConfigError(ValidationError):
     status_code = 422
 
 
+class KnownAsOfInFutureError(ValidationError):
+    """422 — a read of the past names a record time later than now by more than the
+    clock tolerance; the message names the field. Send an instant at or before now."""
+
+    code = "KNOWN_AS_OF_IN_FUTURE"
+    status_code = 422
+
+
+class AsOfAmbiguousError(ValidationError):
+    """422 — a read of the past names its record time twice: `known_as_of` with
+    `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`. The
+    message names the fields and what to send instead."""
+
+    code = "AS_OF_AMBIGUOUS"
+    status_code = 422
+
+
 class AuthInsufficientError(LoomServerError, PermissionError):
     """A public 403 that remains catchable as ``PermissionError`` internally.
 
