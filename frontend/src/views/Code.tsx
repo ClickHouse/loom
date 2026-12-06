@@ -2494,7 +2494,7 @@ function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void
             {open ? "Hide" : "Show"} body{u.elided ? " (elided)" : ""}
           </Button>
           {open && (
-            <pre className="mt-2 p-3 rounded-lg bg-bg border border-border text-xs font-mono overflow-x-auto max-h-96">
+            <pre className="mt-2 p-3 rounded-lg bg-surface-2 border border-border text-xs font-mono overflow-x-auto max-h-96">
               {u.body}
             </pre>
           )}
