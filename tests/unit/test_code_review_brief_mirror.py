@@ -1226,9 +1226,7 @@ def test_sdk_body_is_unchanged_unless_store_is_false() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_waits_while_placement_is_held_back(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_rebuild_waits_while_placement_is_held_back(demo: dict[str, Any]) -> None:
     """While `code.impact` places no line in the namespace (its rows are not the running
     parser's), a read of an older brief serves it with no build and no marker; the first
     read once placement runs builds it and stores it in its place."""
@@ -1253,7 +1251,7 @@ async def test_a_rebuild_waits_while_placement_is_held_back(
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_with_re_extraction_off_builds_as_before(
+async def test_a_rebuild_with_re_extraction_off_builds_and_stores(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With `code_extractor_rechunk_enabled` off the rows never change, so an older parser's
@@ -1269,3 +1267,26 @@ async def test_a_rebuild_with_re_extraction_off_builds_as_before(
     assert "brief:v2" not in out.verdict_causes
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_waits_while_the_stage_state_cannot_be_read(
+    demo: dict[str, Any],
+) -> None:
+    """An unreadable stage state holds placement back too: the stored brief is served with
+    the read's note and no build or marker."""
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    builds = len(demo["mirror"])
+
+    async def _down(org: str, ns: str) -> dict[str, Any]:
+        raise TimeoutError("state read timed out")
+
+    repo.all_state = _down
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes == [
+        "code_index: symbol_stage_unread (TimeoutError)",
+        f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})",
+    ]
+    assert repo.inserted == [] and len(demo["mirror"]) == builds

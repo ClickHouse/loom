@@ -186,9 +186,12 @@ async def placement_held(repo: CodeRepo, org: str, ns: str) -> bool:
     the recorded `symbol` stage stamp is not the running one, a re-extraction of that
     stage is under way or the state was not read, and `code_extractor_rechunk_enabled`
     is on (`placement_pending`)."""
-    if not settings.code_extractor_rechunk_enabled:
-        return False
-    return not await _symbol_stage_converged(repo, org, ns)
+    return _held(await _symbol_stage_converged(repo, org, ns))
+
+
+def _held(converged: bool) -> bool:
+    """`placement_held` over a stage read already made: one call reads the state once."""
+    return not converged and bool(settings.code_extractor_rechunk_enabled)
 
 
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
@@ -292,7 +295,7 @@ async def _diff_seeds(
     # functions are then a floor
     if unmapped:
         causes.append(CAUSE_UNMAPPED)
-        if not current and await placement_held(repo, org, ns):
+        if _held(current):
             causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.

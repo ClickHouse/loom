@@ -528,6 +528,18 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     # with re-extraction off the rows never change, so no later call places the line
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    # the cause rests on the stage read that held placement back, not on a second one that
+    # may answer otherwise once the cached answer expires
+    answers = iter([False, True])
+    reads: list[str] = []
+
+    async def converged(repo: Any, org: str, ns: str) -> bool:
+        reads.append(ns)
+        return next(answers)
+
+    monkeypatch.setattr(impact, "_symbol_stage_converged", converged)
+    assert await causes(member) == pending and len(reads) == 1
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

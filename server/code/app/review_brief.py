@@ -314,8 +314,8 @@ async def _build_at(
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
 REBUILD_FAILED = "rebuild failed"
-# `code.impact` places no line in the namespace now (`placement_pending`): a rebuild
-# then would only store the answer the rows give before they are the running parser's
+# `code.impact` places no line in the namespace now (`placement_pending`): a build then is
+# not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
 
 

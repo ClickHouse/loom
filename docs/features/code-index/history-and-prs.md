@@ -544,14 +544,14 @@ uncovered one answers `gaps`.
   the state records a re-extraction of the symbol stage under way; the state is read at
   most five minutes late). It then names `placement_pending` beside `unmapped_changes`,
   and a review brief built then is served and not stored, so a read after the
-  re-extraction builds it again; a brief of an older payload version is not rebuilt
-  then (`placement pending`, above). An older
-  build serving beside this one during an upgrade is a known gap: the rows it writes
-  before it records a re-extraction, and those of the commits it ingests, are its parser's
-  under this build's stamp, so in those files a line of a nested type's body may be placed
-  on the class around it until the file is extracted again. With
-  `code_extractor_rechunk_enabled` off the stamp never moves, so a namespace indexed by an
-  older parser places no line until it is re-extracted, and names no `placement_pending`.
+  re-extraction builds it again; a brief of an older payload version is not rebuilt then
+  (`placement pending`, above). An older build serving beside this one during an upgrade
+  is a known gap: the rows it writes before it records a re-extraction, and those of the
+  commits it ingests, are its parser's under this build's stamp, so in those files a line
+  of a nested type's body may be placed on the class around it until the file is extracted
+  again. With `code_extractor_rechunk_enabled` off no re-extraction runs and the ingest
+  records no stage stamp: a namespace whose bootstrap ran the running parser places lines,
+  any other places none, and neither names `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
