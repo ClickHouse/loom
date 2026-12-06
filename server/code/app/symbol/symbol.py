@@ -800,7 +800,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     if not names:
         raise ValidationError(
             "code.edit_context diff changes only files the index reads no definitions from "
-            "(docs, plain config or a language it does not parse)"
+            "(docs, plain config, a language it does not parse, or a path the repository "
+            "entry leaves out)"
         )
     if long := next((name for name in names if len(name) > EDIT_NAME_CHARS), ""):
         raise ValidationError(

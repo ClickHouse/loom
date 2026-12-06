@@ -174,6 +174,9 @@ def test_a_repository_entrys_prefixes_and_excludes_take_no_reads(monkeypatch) ->
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: entry)
     names = ["utils/tool.py:3", "src/gen/api.py:3", "src/app.py:3"]
     assert asyncio.run(h._source_lines(EditRepo([]), "o", "n", names)) == ["src/app.py:3"]
+    outside = "--- a/utils/tool.py\n+++ b/utils/tool.py\n@@ -3 +3 @@\n-x\n+y\n"
+    with pytest.raises(ValidationError, match="a path the repository entry leaves out"):
+        run_edit_context(EditRepo([]), diff=outside)
 
 
 def test_names_past_the_listed_bound_are_counted() -> None:
