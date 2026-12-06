@@ -1,6 +1,6 @@
-"""Unified-diff parsing for the diff-shaped ops (code.impact, code.test_gate): the changed
-lines on the side the index holds, the new-side ranges and the hunk context names, and the
-touched definitions those lines sit in.
+"""Unified-diff parsing for the ops that take a diff: the changed lines on the side the
+index holds, the new-side ranges and the hunk context names, and the touched definitions
+those lines sit in.
 """
 
 from __future__ import annotations

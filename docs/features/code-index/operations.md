@@ -260,7 +260,8 @@ which are text of the indexed head, is refused too.
 run removes or rewrites, or the line that added lines follow. The old side is the
 revision the index holds, as for a working tree's diff, or `at_commit`, such as a
 merged PR's merge base. The first eight names are read as `names`, and the response's
-`names_not_read` lists the rest to send in another call. A file the diff adds or
+`names_not_read` lists the rest to send as `names`, with the same `at_commit`, in
+another call. A file the diff adds or
 deletes names no line. `diff` with `name`, `names` or `clues` is refused, and so is a
 diff that names no line.
 
