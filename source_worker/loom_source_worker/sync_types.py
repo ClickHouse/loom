@@ -43,13 +43,17 @@ class Listed:
 @dataclass(frozen=True)
 class Page:
     """One page of a listing. `complete` is true only on the last page of a listing
-    that named every document of its scope; `gone` names ids the upstream reported
-    removed. The checkpoint resumes the listing after this page."""
+    that the call read from its start and that named every document of its scope: a
+    call that resumes a listing names only the rest of it. `more` is true when the
+    listing has pages after this one, so a call that stops before the listing's end
+    leaves it true on its last page. `gone` names ids the upstream reported removed.
+    The checkpoint resumes the listing after this page."""
 
     items: list[Listed]
     gone: list[str]
     checkpoint: str
     complete: bool
+    more: bool = False
 
 
 @dataclass(frozen=True, repr=False)

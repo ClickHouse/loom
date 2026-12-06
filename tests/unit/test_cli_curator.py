@@ -357,6 +357,103 @@ def test_opinions_that_were_not_computed_say_why_and_a_later_model_code_is_print
     assert lines[4] == "opinions: not computed (too_large)"
 
 
+def _need(code: str, needed_for: str, changed_by: str, met: bool) -> dict[str, Any]:
+    return {
+        "code": code,
+        "title": f"Title of {code}",
+        "needed_for": needed_for,
+        "met": met,
+        "changed_by": changed_by,
+    }
+
+
+SETUP = [
+    _need("deployment_on", "pass", "operator", False),
+    _need("mode", "pass", "namespace_admin", True),
+    _need("model_on", "opinions", "org_admin", False),
+    _need("guide", "opinions", "namespace_admin", False),
+    # A prerequisite and a role a later server names are printed by their codes.
+    _need("drafts_on", "drafts", "reviewer", False),
+]
+BUDGET = {
+    "cap_usd": 5.0,
+    "spent_24h_usd": 0.75,
+    "curator_cap_usd": 1.25,
+    "curator_spent_24h_usd": 0.00125,
+    "unavailable": "",
+}
+
+
+def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_last_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a met prerequisite is printed, when an unmet one is printed without who
+    can change it, or when the budget line leaves out the curator's share."""
+    answer = {**ANSWER, **ASSIST, "setup": SETUP, "budget": BUDGET}
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines()[:7] == [
+        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
+        "not met: Title of deployment_on (needed for a pass; an operator can change it)",
+        "not met: Title of model_on (needed for model opinions; an org admin can change it)",
+        "not met: Title of guide (needed for model opinions; a namespace admin can change it)",
+        "not met: Title of drafts_on (needed for drafts; reviewer can change it)",
+        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+        "counted proposals 3, flagged 2",
+        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+        "2 calls, $0.0013",
+    ]
+    assert out.splitlines()[7] == (
+        "budget: the curator spent $0.0013 of its $1.2500 share in 24 hours; "
+        "the namespace $0.7500 of its $5.0000 daily cost cap"
+    )
+    assert out.splitlines()[8:] == REPORT
+
+
+@pytest.mark.parametrize(
+    ("answer", "lines"),
+    [
+        # In a mode that asks no model, what the opinions need is not asked for, and
+        # the curator spends nothing: only what a pass needs is printed.
+        (
+            {**RUNNING, "setup": SETUP, "budget": BUDGET},
+            ["not met: Title of deployment_on (needed for a pass; an operator can change it)"],
+        ),
+        # Every prerequisite met: no line.
+        ({**RUNNING, "setup": [{**entry, "met": True} for entry in SETUP]}, []),
+        # A namespace whose mode is off asks for no pass: nothing it needs is unmet.
+        ({"mode": "off", "state": "off", "next_due_at": None, "setup": SETUP}, []),
+        # A server that lists none.
+        (RUNNING, []),
+        # A namespace with no cap, and a budget that could not be read.
+        (
+            {**ASSIST, "last_pass": None, "budget": {**BUDGET, "cap_usd": 0, "curator_cap_usd": 0}},
+            [
+                "budget: the curator spent $0.0013 of the namespace's $0.7500 in 24 hours; "
+                "the namespace has no daily cost cap"
+            ],
+        ),
+        (
+            {**ASSIST, "last_pass": None, "budget": {"unavailable": "unreadable"}},
+            ["budget: not computed (unreadable)"],
+        ),
+    ],
+)
+def test_the_setup_and_budget_lines_follow_the_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    lines: list[str],
+) -> None:
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **answer}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    printed = [line for line in out.splitlines() if line.startswith(("not met:", "budget:"))]
+    assert printed == lines
+
+
 def test_json_prints_the_operations_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -924,6 +924,10 @@ Raised in `server/tracker/app/sources.py`.
 
 Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`.
 
+#### `SOURCE_METADATA_LOCKED`
+
+Raised in `server/knowledge/app/writes.py`.
+
 #### `SOURCE_NOT_FOUND`
 
 Raised in `server/knowledge/app/sources.py`.

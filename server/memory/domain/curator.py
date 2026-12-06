@@ -4,21 +4,26 @@ answers when it cannot be computed, the thresholds of the pin findings and the s
 budgets the primer is measured against. A surface prints the title it is sent, so every
 surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
 the codes and bounds of its model step, and the state that says whether the curator runs
-in a namespace follow."""
+in a namespace follow, then what the curator needs before it runs."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal, get_args
 
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
-# What `curator.status` computes: the sections a pass counts, and the model's opinions on
-# the pending proposals, which a pass stores and never counts.
+# What `curator.status` computes: the sections a pass counts, the model's opinions on the
+# pending proposals, which a pass stores and never counts, and the namespace's daily cost
+# cap with the curator's share of it.
 OPINIONS = "opinions"
-StatusSection = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]
+BUDGET = "budget"
+StatusSection = Literal[
+    "proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"
+]
 STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
 # flagged: an accepted fact reported harmful, or relied on by runs graded fail
@@ -61,6 +66,9 @@ FINDING_TITLES: dict[str, str] = {
 
 # A section whose read reached its scan cap: its list would be cut, so it lists nothing.
 TOO_LARGE = "too_large"
+# The budget of a namespace whose cap or spend could not be read: no figure is shown,
+# since a spend of 0 would read as nothing spent.
+UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
 NO_USAGE_LABELS = "no_usage_labels"
@@ -281,3 +289,66 @@ def pass_facts(metadata: Mapping[str, object]) -> tuple[str, str, dict[str, int]
             if type(count) is int
         },
     )
+
+
+# ---- what the curator needs before it runs (`setup` of `curator.status`) ---------------
+
+# What a prerequisite is needed for: a scheduled pass, or the model's opinions of a pass
+# in `assist` mode, which needs those of a pass as well.
+NEEDED_PASS = "pass"
+NEEDED_OPINIONS = "opinions"
+# Who can change a prerequisite: a role, never a person.
+BY_OPERATOR = "operator"
+BY_ORG_ADMIN = "org_admin"
+BY_NAMESPACE_ADMIN = "namespace_admin"
+
+
+@dataclass(frozen=True, slots=True)
+class Prerequisite:
+    """One thing the curator needs, and who can change it."""
+
+    code: str
+    # What holds when the prerequisite is met, the same words on every surface.
+    title: str
+    needed_for: str
+    changed_by: str
+
+
+# Every prerequisite, in the order the worker reads them. `curator_gates` holds the read
+# of each, which the worker and the model step call, and tests/unit/test_curator_status.py
+# fails when one of the two has an entry the other lacks.
+SETUP: tuple[Prerequisite, ...] = (
+    Prerequisite(
+        "deployment_on", "The curator is turned on for this deployment", NEEDED_PASS, BY_OPERATOR
+    ),
+    Prerequisite(
+        "fleet_ready",
+        "Every replica of the deployment runs a build that has the curator",
+        NEEDED_PASS,
+        BY_OPERATOR,
+    ),
+    Prerequisite("mode", "The namespace's curator mode is on", NEEDED_PASS, BY_NAMESPACE_ADMIN),
+    Prerequisite(
+        "restricted_serve",
+        "The deployment's workers may read a namespace of this classification",
+        NEEDED_PASS,
+        BY_OPERATOR,
+    ),
+    Prerequisite("provider", "The deployment has a model provider", NEEDED_OPINIONS, BY_OPERATOR),
+    Prerequisite(
+        "model_on", "The org's model calls are switched on", NEEDED_OPINIONS, BY_ORG_ADMIN
+    ),
+    Prerequisite(
+        "under_cap",
+        "The curator's share of the namespace's daily cost cap is unspent",
+        NEEDED_OPINIONS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite("guide", "The namespace has a guide", NEEDED_OPINIONS, BY_NAMESPACE_ADMIN),
+)
+
+
+def curator_cap(cap_usd: float, share: float) -> float:
+    """The most the curator's model calls may spend in 24 hours: its share of the
+    namespace's daily cost cap. 0 for a namespace with no cap, whose spend is not capped."""
+    return round(share * cap_usd, 6)
