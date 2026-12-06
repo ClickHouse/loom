@@ -667,11 +667,10 @@ def compare_command(a: argparse.Namespace) -> int:
         return out
 
     def _broken(rows: list[dict[str, Any]]) -> dict[str, str]:
-        return {
-            str(r["qid"]): "execution_error" if r.get("error") else "zero_evidence"
-            for r in rows
-            if r.get("error") or r.get("evidence_sessions") == 0
-        }
+        # `error` is the one receipt. `evidence_sessions` counts the evidence
+        # steps the dataset annotates for the item, equal in both arms: 0 is
+        # an item with no evidence to score, not a run that evaluated none.
+        return {str(r["qid"]): "execution_error" for r in rows if r.get("error")}
 
     g = gate_from_args(
         a,

@@ -49,14 +49,21 @@ class ArmScores:
     rows: list[Row]
 
     @property
+    def answered(self) -> list[Row]:
+        """The rows whose request succeeded. A failed request is counted and
+        never scored: as a miss it would read as a ranking regression."""
+        return [r for r in self.rows if not r.error]
+
+    @property
     def mrr(self) -> float:
-        return sum(r.rr for r in self.rows) / len(self.rows) if self.rows else 0.0
+        rows = self.answered
+        return sum(r.rr for r in rows) / len(rows) if rows else 0.0
 
     def recall_at(self, k: int) -> float:
-        if not self.rows:
+        rows = self.answered
+        if not rows:
             return 0.0
-        hits = sum(1 for r in self.rows if r.hit_rank is not None and r.hit_rank <= k)
-        return hits / len(self.rows)
+        return sum(1 for r in rows if r.hit_rank is not None and r.hit_rank <= k) / len(rows)
 
 
 def per_question(rows: list[Row], *, k: int) -> tuple[list[float], list[float]]:
@@ -303,9 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 for i in range(len(s.rows))
             ) / max(1, len(s.rows))
             identical_rates.append(round(ident, 4))
+            # The scores follow the comparisons: a withheld pair shows none.
             print(
-                f"  arm {json.dumps(arm):<48} MRR {s.mrr:.3f}  "
-                f"hit@{args.top_k} {s.recall_at(args.top_k):.3f}  errors {errs}"
+                f"  arm {json.dumps(arm):<48} errors {errs}"
                 + (f"  identical over {repeats} repeats {ident:.3f}" if repeats > 1 else "")
             )
             scored.append(s)
@@ -316,46 +323,70 @@ def main(argv: list[str] | None = None) -> int:
         "arms": [],
     }
     base = scored[0]
+    cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
+    # Gate verdict on hit@k (a 0/1 label per question), each arm against the
+    # first. A failed request is a broken run of its arm.
+    gates = [
+        gate_from_args(
+            args,
+            hit_labels(base, args.top_k),
+            hit_labels(s, args.top_k),
+            clusters=cl,
+            seed=args.seed,
+            expected=[str(i) for i in range(len(qs))],
+            broken_a={str(i): "request_error" for i, r in enumerate(base.rows) if r.error},
+            broken_b={str(i): "request_error" for i, r in enumerate(s.rows) if r.error},
+        )
+        for s in scored[1:]
+    ]
+
+    def score_line(s: ArmScores, over: str) -> str:
+        return (
+            f"MRR {s.mrr:.3f}  hit@{args.top_k} {s.recall_at(args.top_k):.3f}  "
+            f"over {len(s.answered)} {over}"
+        )
+
     last_lb = None
-    for s in scored:
-        entry: dict[str, Any] = {
-            "arm": s.arm,
-            "mrr": round(s.mrr, 4),
-            f"hit@{args.top_k}": round(s.recall_at(args.top_k), 4),
-            # per-question rows so the bound can be recomputed offline
-            "rows": [
-                {
-                    "query": r.query,
-                    "hit_rank": r.hit_rank,
-                    "rr": round(r.rr, 4),
-                    "returned": r.returned,
-                    "error": r.error,
-                }
-                for r in s.rows
-            ],
-        }
-        if s is not base:
-            cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
-            g = gate_from_args(
-                args,
-                hit_labels(base, args.top_k),
-                hit_labels(s, args.top_k),
-                clusters=cl,
-                seed=args.seed,
-                expected=[str(i) for i in range(len(qs))],
-                broken_a={str(i): "request_error" for i, r in enumerate(base.rows) if r.error},
-                broken_b={str(i): "request_error" for i, r in enumerate(s.rows) if r.error},
-            )
+    for s, g in zip(scored, [None, *gates], strict=True):
+        # The scores an arm shows: the baseline's over the requests it
+        # answered, another arm's over the questions the gate paired. A
+        # withheld pair shows none, and the baseline none when every pair is.
+        keep: list[int] = []
+        shown: ArmScores | None = None
+        if g is None:
+            shown = s if not gates or any(x.verdict != "withheld" for x in gates) else None
+        elif g.verdict != "withheld":
+            keep = [int(key) for key in g.keys]
+            shown = ArmScores(s.arm, [s.rows[i] for i in keep])
+        entry: dict[str, Any] = {"arm": s.arm}
+        if shown is not None:
+            entry["mrr"] = round(shown.mrr, 4)
+            entry[f"hit@{args.top_k}"] = round(shown.recall_at(args.top_k), 4)
+        # per-question rows so the bound can be recomputed offline
+        entry["rows"] = [
+            {
+                "query": r.query,
+                "hit_rank": r.hit_rank,
+                "rr": round(r.rr, 4),
+                "returned": r.returned,
+                "error": r.error,
+            }
+            for r in s.rows
+        ]
+        if g is None:
+            line = score_line(shown, "answered request(s)") if shown else "scores withheld"
+            print(f"\n# baseline {json.dumps(s.arm)}: {line}")
+        else:
             entry["gate"] = g.as_dict()
             print(f"\n# {json.dumps(s.arm)} vs baseline")
             for line in g.lines():
                 print("  " + line)
             last_lb = None
-            if g.verdict != "withheld":
-                keep = [i for i in range(len(qs)) if not base.rows[i].error and not s.rows[i].error]
+            if shown is not None:
+                print("  " + score_line(shown, "paired question(s)"))
                 res = compare(
                     ArmScores(base.arm, [base.rows[i] for i in keep]),
-                    ArmScores(s.arm, [s.rows[i] for i in keep]),
+                    shown,
                     k=args.top_k,
                     clusters=[clusters[i] for i in keep] if clusters else None,
                     resamples=args.resamples,
@@ -383,6 +414,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=1))
         print(f"wrote {args.out}")
+    if args.min_lb is not None and gates and gates[-1].verdict == "withheld":
+        print("GATE: the last arm's comparison was withheld: it has no MRR lower bound")
+        return 1
     if args.min_lb is not None and (last_lb is None or last_lb <= args.min_lb):
         print(f"GATE: last arm MRR lower bound {last_lb} <= {args.min_lb}")
         return 1

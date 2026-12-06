@@ -1635,12 +1635,11 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
         else ("question_index", "question")
     )
 
+    def key_of(r: dict[str, str]) -> tuple[str, ...]:
+        return tuple(str(r.get(k, "")) for k in key)
+
     def broken(rows: list[dict[str, str]]) -> dict[Any, str]:
-        return {
-            tuple(str(r.get(k, "")) for k in key): "failed_ingest"
-            for r in rows
-            if int(r.get("ingest_errors") or 0) > 0
-        }
+        return {key_of(r): "failed_ingest" for r in rows if int(r.get("ingest_errors") or 0) > 0}
 
     gate = gate_from_args(
         args or argparse.Namespace(),
@@ -1650,8 +1649,15 @@ def compare_command(path_a: str, path_b: str, args: argparse.Namespace | None = 
         broken_a=broken(rows_a),
         broken_b=broken(rows_b),
     )
-    if gate.verdict == "withheld" or gate.excluded:
+    if gate.verdict == "withheld":
         report = {"paired_by": report["paired_by"]}
+    elif gate.excluded:
+        # The report reads the rows the gate paired, so the two agree: a
+        # question the gate excluded is in neither.
+        kept = set(gate.keys)
+        report = paired_compare(
+            [r for r in rows_a if key_of(r) in kept], [r for r in rows_b if key_of(r) in kept]
+        )
     report["gate"] = gate.as_dict()
     print("\n".join(gate.lines()))
     print(json.dumps(report, indent=1))

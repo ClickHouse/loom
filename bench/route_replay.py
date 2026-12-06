@@ -961,36 +961,67 @@ def _print_summary(s: dict[str, Any]) -> None:
 def validated_summary(
     results: dict[str, list[ArmResult]], frozen: list[Frozen], a: argparse.Namespace
 ) -> dict[str, Any]:
-    """A published comparison must retain the frozen capture's health receipts."""
-    summary = summarize(results)
-    if "strong" in results:
-        # The verdict every arm reads against strong — the
-        # paired clustered bootstrap over MAJORITY verdicts, flip rate beside
-        # it, pass|fail|unresolved against the measured band.
-        for arm in results:
-            if arm == "strong" or "strong" not in results:
-                continue
-            capture_errors = {
-                fz.q.qid: "capture_error"
-                for fz in frozen
-                if fz.search.get("abstain_code") == "capture_error"
-            }
-            g = gate_from_args(
-                a,
-                _labels_of(results["strong"]),
-                _labels_of(results[arm]),
-                expected=[fz.q.qid for fz in frozen],
-                broken_a=capture_errors,
-                broken_b=capture_errors,
-            )
-            summary[f"{arm}_gate"] = g.as_dict()
-            print(f"\n  {arm} vs strong (accuracy gate):")
-            for line in g.lines():
-                print("    " + line)
-    gates = {k: v for k, v in summary.items() if k.endswith("_gate")}
-    if any(g["verdict"] == "withheld" or g["excluded"] for g in gates.values()):
-        return gates
-    return summary
+    """The summary of a replay over `frozen`, by the state of each arm's pair
+    with strong (the three states in `bench/_gate.py`).
+
+    Not judged: judging is off, or no question has a reference. The summary of
+    every row, as `summarize` gives it, and no gate. Otherwise the items of the
+    gate are the questions that have a reference, and a capture error is a
+    broken run of both arms. One withheld pair leaves the gate blocks alone:
+    cost saved against accuracy lost is one comparison, and neither half is
+    published without the other. Published pairs keep the whole summary over
+    the rows left: a question any pair excluded leaves every table, so the
+    arms stay comparable row for row."""
+    judging = bool(getattr(a, "judge", ""))
+    judged = [fz.q.qid for fz in frozen if fz.q.reference] if judging else []
+    items = set(judged)
+    unjudged = [fz.q.qid for fz in frozen if fz.q.qid not in items]
+    if unjudged:
+        why = f"(no reference): {', '.join(unjudged)}" if judging else "(judging is off)"
+        print(f"\n  not judged: {len(unjudged)} of {len(frozen)} question(s) {why}")
+    others = [arm for arm in results if arm != "strong"]
+    if not (judged and others and "strong" in results):
+        return summarize(results)
+    capture_errors = {
+        fz.q.qid: "capture_error"
+        for fz in frozen
+        if fz.q.qid in items and fz.search.get("abstain_code") == "capture_error"
+    }
+
+    def labels(rows: list[ArmResult]) -> dict[str, list[str]]:
+        return {qid: v for qid, v in _labels_of(rows).items() if qid in items}
+
+    # The verdict every arm reads against strong: the paired clustered
+    # bootstrap over MAJORITY verdicts, flip rate beside it, and
+    # pass|fail|unresolved against the measured band.
+    gates = {}
+    for arm in others:
+        g = gate_from_args(
+            a,
+            labels(results["strong"]),
+            labels(results[arm]),
+            expected=judged,
+            broken_a=capture_errors,
+            broken_b=capture_errors,
+        )
+        gates[f"{arm}_gate"] = g
+        print(f"\n  {arm} vs strong (accuracy gate):")
+        for line in g.lines():
+            print("    " + line)
+    blocks = {name: g.as_dict() for name, g in gates.items()}
+    if any(g.verdict == "withheld" for g in gates.values()):
+        return blocks
+    excluded = items - set.intersection(*(set(g.keys) for g in gates.values()))
+    summary = summarize(
+        {arm: [r for r in rows if r.qid not in excluded] for arm, rows in results.items()}
+    )
+    if excluded:
+        summary["excluded_qids"] = sorted(excluded)
+        print(
+            f"\n  excluded from every table: {len(excluded)} question(s) a comparison "
+            f"left out: {', '.join(sorted(excluded))}"
+        )
+    return {**summary, **blocks}
 
 
 async def cmd_replay(a: argparse.Namespace) -> int:
