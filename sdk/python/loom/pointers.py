@@ -410,9 +410,10 @@ _DEFINITION_SOURCE = _js(
     r"\.(?:py|pyi|pyw|c|cc|cpp|cxx|h|hpp|hxx|ipp|inl|ts|tsx|mts|cts|js|jsx|mjs|cjs|go|rs|java)$",
     re.I,
 )
-# A test path: a test, tests, __tests__, spec or specs directory, or a test-named file.
+# A test path: a test, tests, __tests__, spec, specs or test data directory, or a
+# test-named file.
 _TEST_PATH = _js(
-    r"(?:^|/)(?:tests?|__tests__|specs?)/"
+    r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
 )
 # A document: the index's document suffixes, a change log, release notes or a README by
@@ -427,11 +428,15 @@ _DOCUMENTS = (
         re.I,
     ),
 )
-# Other files a fix is not made in: a Python migration file named by its number, and at
-# the top of a repository its `extern` and `release` directories and packaging scripts.
+# Other files a fix is not made in: a Python migration file named by its number, a C or
+# C++ file of a library directory under an `external` directory at any depth, and at the
+# top of a repository its `extern` and `release` directories, packaging scripts and
+# `pyproject.toml`.
 _NOT_SOURCE = (
-    _js(r"(?:^|/)migrations/\d[^/]*\.py$"),
-    _js(r"^(?:(?:extern|release)/|(?:setup|fabfile|noxfile)\.py$)"),
+    _js(
+        r"(?:^|/)(?:migrations/\d[^/]*\.py|external/[^/]+/.*\.(?:c|cc|cpp|cxx|h|hpp|hxx|ipp|inl))$"
+    ),
+    _js(r"^(?:(?:extern|release)/|(?:(?:setup|fabfile|noxfile)\.py|pyproject\.toml)$)"),
 )
 # The index ranks tests, or documents, first for a query that holds one of these words,
 # so the ones it ranked are there on purpose
@@ -584,10 +589,14 @@ def _pointer(unit: Mapping[str, Any]) -> str:
 def _places(
     results: list[Mapping[str, Any]], *, query: str, text: str, cap: int
 ) -> list[Mapping[str, Any]]:
-    """The pointers a search answer sends: the units that pass the place test, in rank
-    order, at most `cap`, and no range inside another. `query` is the text the search
-    was asked with (it says whether tests or documentation were asked for) and `text`
-    the whole prompt (it says what is named).
+    """The pointers a search answer sends: the units that pass the place test, at most
+    `cap`, and no range inside another. `query` is the text the search was asked with
+    (it says whether tests or documentation were asked for) and `text` the whole prompt
+    (it says what is named).
+
+    The first-ranked result's file leads: the highest-ranked of the pointers in that file
+    is listed first, also when the unit sent for it ranks below another file's. The
+    others keep rank order, as all do when that file has no pointer.
 
     A range and the ranges inside it (a class and its own methods) send one pointer:
     each innermost definition inside the range that `text` names; else the range when
@@ -635,12 +644,16 @@ def _places(
     sent = [by_length(chosen) for unit in outermost for chosen in by_name(unit)]
     # No range inside another: two ranges that overlap without one holding the other can
     # each choose a unit inside both.
-    return [
+    listed = [
         unit
         for unit in ranked
         if any(unit is one for one in sent)
         and not any(other is not unit and _within(unit, other) for other in sent)
-    ][:cap]
+    ]
+    lead = next((unit for unit in listed if unit.get("path") == results[0].get("path")), None)
+    if lead is not None:
+        listed = [lead, *(unit for unit in listed if unit is not lead)]
+    return listed[:cap]
 
 
 # ---------------------------------------------------------------- the block

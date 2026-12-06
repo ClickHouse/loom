@@ -562,8 +562,8 @@ def test_listing_budget_chars_over_four():
     """The ceilings sit a little above the current listings; a new tool or a
     long description pays for itself here."""
     assert _tok({"tools": _listing("core", True)}) <= 9_475
-    assert _tok({"tools": _listing("core", False)}) <= 5_950
-    assert _tok({"tools": _listing("coding", False)}) <= 9_100
+    assert _tok({"tools": _listing("core", False)}) <= 6_000
+    assert _tok({"tools": _listing("coding", False)}) <= 9_175
     assert _tok({"tools": _listing("atomic", False)}) <= 4_500
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed
@@ -587,11 +587,11 @@ def test_the_listing_of_code_tools_alone_stays_within_its_budget():
         reset_code_scope(bound)
 
 
-def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
+def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     """A coding-agent plugin's URL names `schema_profile=plugin`. Bound to a repository
-    or not, it lists every tool of the roster in the compact shapes and loads the
-    pre-edit read and the literal search up front: the memory tools stay listed for
-    the client's tool search."""
+    or not, it lists the roster without the tools its hooks run, in the compact shapes,
+    and loads the pre-edit read and the literal search up front: the memory tools stay
+    listed for the client's tool search."""
     from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILE, resolve_schema_profile
 
     assert PLUGIN_SCHEMA_PROFILE not in SCHEMA_PROFILES, "only a URL names it"
@@ -607,7 +607,12 @@ def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
         reset_code_scope(scope)
     assert bound == unbound, "the listing does not follow the repository header"
     names = {t["name"] for t in bound}
-    assert names == {t["name"] for t in _listing("coding", False)}
+    assert {t["name"] for t in _listing("coding", False)} - names == {
+        "loom_activate",
+        "loom_context_pack",
+        "loom_tracker_duplicate_check",
+        "loom_working_memory_set",
+    }
     assert {"loom_search", "loom_memory_set", "loom_op"} <= names - code_only
     compact = {t["name"]: t for t in _listing("coding", False, "compact")}
     upfront = [t for t in bound if t.get("_meta", {}).get("anthropic/alwaysLoad")]
@@ -634,62 +639,115 @@ def test_a_plugin_connection_lists_every_tool_in_the_compact_shapes():
     assert "namespace" in grep and "path_globs" in grep
 
 
-def _marked(tools: list[dict]) -> list[dict]:
-    return [t for t in tools if t.get("_meta", {}).get("anthropic/alwaysLoad")]
+# Every toolset that lists `loom_memory_get` but the assistant, a union included; `tasks`
+# and `tracker` do not list it.
+_NEXT_TOOLSETS = ["core", "coding", "atomic", "all", "readonly", "coding+tracker"]
 
 
-def _unmarked(tools: list[dict]) -> list[dict]:
-    return [{k: v for k, v in t.items() if k != "_meta"} for t in tools]
+@pytest.mark.parametrize("profile", [*SCHEMA_PROFILES, "plugin"])
+@pytest.mark.parametrize("toolset", [*_NEXT_TOOLSETS, "assistant"])
+def test_memory_get_describes_the_identity_a_search_hit_names_on_every_profile(
+    toolset: str, profile: str
+):
+    """A search hit's `next` names the row's agent, user_id and session_id, and the key
+    alone reads the newest row of the key. The compact shapes keep a structured
+    description's WHAT and WHEN lines and one sentence of each field description, so each
+    field says where its value comes from on every profile."""
+    tool = next(t for t in _listing(toolset, False, profile) if t["name"] == "loom_memory_get")
+    props = tool["inputSchema"]["properties"]
+    for arg in ("agent", "user_id", "session_id"):
+        assert "search hit" in props[arg].get("description", ""), (toolset, profile, arg)
 
 
-_PLUGIN_PROFILES = ("plugin", "plugin-code", "plugin-memory")
+@pytest.mark.parametrize("toolset", _NEXT_TOOLSETS)
+def test_memory_get_takes_the_identity_from_next_alone(toolset: str):
+    """A hit's own fields do not read its row: the lean result drops its `session_id`, and a
+    shared hit's `agent` is `_shared`, which memory.get does not read. So each description
+    names only the call in the hit's `next`."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.search_types import SHARED_AGENT
+    from server.transport.lean_results import lean_result
+
+    hit = _MemorySearchHit(
+        memory_key="release/checklist",
+        memory_type="semantic",
+        content_excerpt="The release checklist.",
+        distance=0.2,
+        similarity=0.8,
+        session_id="s1",
+    )
+    hit._row_identity = ("release-bot", "-", "s1")
+    served = lean_result({"results": [hit.model_dump()]}, {"query": "release checklist"})
+    assert "session_id" not in served["results"][0]
+    hit._row_identity = (SHARED_AGENT, "-", "-")
+    assert hit.model_dump()["agent"] == SHARED_AGENT
+    tool = next(t for t in _listing(toolset, False) if t["name"] == "loom_memory_get")
+    props = tool["inputSchema"]["properties"]
+    for arg in ("agent", "user_id", "session_id"):
+        text = props[arg]["description"]
+        assert text.endswith(", as a search hit's `next` names it.") and text.count("`") == 2, text
 
 
-def test_a_plugin_connection_that_loads_on_demand_in_an_indexed_checkout_marks_the_pre_edit_read():
-    """`X-Loom-Tool-Loading: on-demand` on a request bound to a repository
-    (`X-Loom-Code-Scope`) marks one schema to load upfront, the pre-edit read the
-    plugin's instruction block names, and changes nothing else: every tool stays
-    listed, in the same shape, for the client's tool search. Memory mode lists no
-    code tool, so it marks none."""
+def test_the_assistant_reads_name_a_search_hit_s_own_fields():
+    """An assistant result is not lean, so a hit served whole, which has no `next`, still
+    carries its writer's `agent` and its `session_id`: each assistant read that lists them
+    names the hit's own field, `memory.provenance` and `memory.aggregate` included, which
+    refuse a missing `agent`."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="pr/7",
+        memory_type="semantic",
+        content_excerpt="PR 7 adds the release checklist.",
+        distance=0.2,
+        similarity=0.8,
+        session_id="s2",
+    )
+    hit._row_identity = ("pr-bot", "-", "s2")
+    served = hit.model_dump()
+    assert (served["next"], served["agent"], served["session_id"]) == ("", "pr-bot", "s2")
+    tools = {t["name"]: t for t in _listing("assistant", False)}
+    for name in (
+        "loom_memory_get",
+        "loom_memory_provenance",
+        "loom_memory_aggregate",
+        "loom_memory_history",
+    ):
+        props = tools[name]["inputSchema"]["properties"]
+        assert {arg: props[arg]["description"] for arg in ("agent", "user_id", "session_id")} == {
+            "agent": "The agent the read is about: a search hit's `agent` names its row's writer.",
+            "user_id": "The user the row belongs to: a search hit's `user_id`.",
+            "session_id": "The session the row belongs to: a search hit's `session_id`.",
+        }, name
+
+
+def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none_upfront():
+    """`X-Loom-Tool-Loading: on-demand` changes which schemas a plugin connection's
+    `tools/list` marks to load upfront and nothing else: every tool stays listed, in the
+    same shape, for the client's tool search. It marks none, also where the request is
+    bound to a repository: a schema loaded upfront is in every request of a session,
+    called or not. The list follows a request header, so no shared cache may keep it."""
     from server.transport.mcp_schemas import loads_on_demand, set_tool_loading
 
-    eager = {profile: _listing("coding", False, profile) for profile in _PLUGIN_PROFILES}
-    scope = set_code_scope("acme/code-app")
-    try:
-        set_tool_loading("on-demand")
-        for profile in _PLUGIN_PROFILES:
-            assert loads_on_demand(profile)
-            listed = _listing("coding", False, profile)
-            names = [] if profile == "plugin-memory" else ["loom_code_edit_context"]
-            assert [t["name"] for t in _marked(listed)] == names, profile
-            assert _unmarked(listed) == _unmarked(eager[profile]), profile
-            assert mt.tools_follow_loading_header(profile)
-        marked = _marked(_listing("coding", False, "plugin-code"))
-    finally:
-        set_tool_loading(None)
-        reset_code_scope(scope)
-    # what the header leaves in the first request of a session in an indexed checkout
-    assert 190 <= _tok(marked) <= 215
-    # and what it takes out of one: the literal search and the code search
-    assert len(_marked(eager["plugin-code"])) == 3
-    assert 900 <= _tok(_marked(eager["plugin-code"])) <= 1100
+    def unmarked(tools: list[dict]) -> list[dict]:
+        return [{k: v for k, v in t.items() if k != "_meta"} for t in tools]
 
-
-def test_a_plugin_connection_that_loads_on_demand_outside_an_indexed_checkout_marks_none():
-    """With the header and no bound repository the listing marks no schema: the block
-    is not written in a checkout the index does not hold. The list follows request
-    headers, so no shared cache may keep it."""
-    from server.transport.mcp_schemas import loads_on_demand, set_tool_loading
-
-    eager = {profile: _listing("coding", False, profile) for profile in _PLUGIN_PROFILES}
+    profiles = ("plugin", "plugin-code", "plugin-memory")
+    eager = {profile: _listing("coding", False, profile) for profile in profiles}
     standard = _listing("coding", False)
     try:
         set_tool_loading("on-demand")
-        for profile in _PLUGIN_PROFILES:
+        for profile in profiles:
             assert loads_on_demand(profile)
-            listed = _listing("coding", False, profile)
-            assert not _marked(listed), profile
-            assert _unmarked(listed) == _unmarked(eager[profile]), profile
+            for repository in ("acme/code-app", None):
+                scope = set_code_scope(repository)
+                try:
+                    listed = _listing("coding", False, profile)
+                finally:
+                    reset_code_scope(scope)
+                assert not [t for t in listed if t.get("_meta", {}).get("anthropic/alwaysLoad")]
+                assert unmarked(listed) == unmarked(eager[profile]), profile
+            assert mt.tools_follow_loading_header(profile)
         for profile in (None, "standard", "compact", "full"):
             assert not loads_on_demand(profile)
             assert not mt.tools_follow_loading_header(profile)
@@ -697,13 +755,19 @@ def test_a_plugin_connection_that_loads_on_demand_outside_an_indexed_checkout_ma
     finally:
         set_tool_loading(None)
     assert not loads_on_demand("plugin")
+    marked = [t for t in eager["plugin-code"] if t.get("_meta", {}).get("anthropic/alwaysLoad")]
+    assert len(marked) == 3
+    # what the header takes out of a code-mode session's first request
+    assert 900 <= _tok(marked) <= 1100
 
 
 def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     """A plugin installed for one plane adds `?mode=memory` or `?mode=code` to its URL.
-    Memory mode lists the plugin's listing without its code tools, code mode its code
-    tools alone, bound to a repository or not, each tool exactly as the full listing
-    describes it. Any other mode, and a mode on another profile, changes nothing."""
+    Memory mode lists the plugin's listing without its code tools and with the
+    duplicate check, which no hook runs there; code mode lists its code tools alone,
+    bound to a repository or not. Each tool is exactly as the listing of both planes
+    describes it, and the duplicate check as the compact `coding` listing does. Any
+    other mode, and a mode on another profile, changes nothing."""
     from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
@@ -712,7 +776,8 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
 
     both = {t["name"]: t for t in _listing("coding", False, "plugin")}
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
-    assert len(both) == 23 and len(code_names) == 13
+    assert len(both) == 19 and len(code_names) == 13
+    described = {t["name"]: t for t in _listing("coding", False, "compact")} | both
     listed = {}
     for mode in ("memory", "code"):
         profile = selectors(toolset="coding", schema_profile="plugin", mode=mode)["schema_profile"]
@@ -725,13 +790,16 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            assert tool == both[name], name
+            assert tool == described[name], name
     assert set(listed["code"]) == code_names
-    assert set(listed["memory"]) == set(both) - code_names
+    assert set(listed["memory"]) == (set(both) - code_names) | {"loom_tracker_duplicate_check"}
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])
-    # Code mode lists no prompt and no resource, so it declares neither.
+    # A plugin connection lists no resource, and in code mode no prompt: it declares
+    # neither.
     assert _capabilities({}, "coding", "plugin-code") == {"tools": {}}
-    for profile in ("plugin", "plugin-memory", "compact", None):
+    for profile in ("plugin", "plugin-memory"):
+        assert _capabilities({}, "coding", profile) == {"tools": {}, "prompts": {}}
+    for profile in ("compact", None):
         assert set(_capabilities({}, "coding", profile)) == {"tools", "prompts", "resources"}
     scope = set_code_scope("acme/code-repo")
     try:

@@ -53,8 +53,8 @@ from server.code.domain.index import blame_introduced as intro
 from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
-from server.code.domain.index.repos import default_git_dir
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
 
@@ -134,18 +134,11 @@ def repo_siblings(org: str, ns: str) -> tuple[Any, list[Any]]:
     return mine, [c for c in cfgs if c.org == org and c.git_dir == mine.git_dir]
 
 
-async def history_git_dir(cfg: Any, op: str, *, head: str = "") -> tuple[str, str]:
-    """`mirrors.history_dir` for a read of `op`, the scalar entry's mirror when no
-    entry indexes the namespace."""
-    if cfg is None:
-        return default_git_dir(), ""
-    return await mirrors.history_dir(cfg, op=op, head=head)
-
-
 async def _namespace_head(repo: CodeRepo, org: str, ns: str) -> str:
     try:
         state = await repo.all_state(org, ns)
     except Exception as e:  # noqa: BLE001 — the mirror's ref is the fallback
+        degradations.partial("code_index", "branch_head_unread", e)
         logger.debug("blame_range: state read failed for %s: %s", ns, e)
         return ""
     return state_value(state, "git_head")
@@ -280,7 +273,7 @@ async def _resolve_window(
     else:
         w.to_sha = await view.head()
         w.sources["to"] = "namespace_head"
-        if not w.to_sha and cfg is not None:  # nothing indexed yet: the mirror's branch
+        if not w.to_sha:  # nothing indexed yet: the mirror's branch
             try:
                 w.to_sha = await gitrepo.head_sha(git_dir, cfg.git_branch)
                 w.sources["to"] = "mirror_ref"
@@ -476,6 +469,7 @@ async def _ledger_leg(
     ok = True
     for res in results:
         if isinstance(res, BaseException):
+            degradations.partial("code_index", "merge_ledger_unread", res)  # beside `failed`
             logger.info("blame_range: ledger read failed: %s", res)
             ok = False
             continue
@@ -582,11 +576,14 @@ async def _symbol_and_comments(
         repo.review_comments_for(org, ns, [path], limit=120, humans_only=True),
         return_exceptions=True,
     )
-    rows: list[dict[str, Any]] = [] if isinstance(got[0], BaseException) else list(got[0])
-    comments: list[dict[str, Any]] = [] if isinstance(got[1], BaseException) else list(got[1])
-    for name, res in (("functions", got[0]), ("review comments", got[1])):
+    halves: list[list[dict[str, Any]]] = []
+    for name, res in (("enclosing_function", got[0]), ("review_comments", got[1])):
         if isinstance(res, BaseException):
+            degradations.partial("code_index", f"{name}_unread", res)
             logger.info("blame_range: %s read failed: %s", name, res)
+            res = []
+        halves.append(list(res))
+    rows, comments = halves
     sym = intro.enclosing_symbol(rows, start, end)
     return (dict(sym) if sym else {}), comments
 
@@ -650,6 +647,7 @@ async def _issue_titles(
         items = await repo.items_by_number(org, ns, nums)
     except Exception as e:  # noqa: BLE001 — a promotion source, not a leg
         logger.info("blame_range: issue titles unread: %s", e)
+        degradations.partial("tracker", "issue_titles_unread", e)
         return {}
     return {n: str(r.get("title") or "") for n, r in items.items()}
 
@@ -755,8 +753,7 @@ async def handle_code_blame_range(input: Any) -> Any:
         if cfg is not None and not (input.to_sha or input.to_version)
         else None
     )
-    git_dir, gap = await history_git_dir(cfg, "code.blame_range", head=head or "")
-    gh_repo = (cfg.repo if cfg is not None else "") or settings.code_repo
+    git_dir, gap = await mirrors.history_dir(cfg, op="code.blame_range", head=head or "")
     path = input.path.strip().lstrip("/")
     start, end, truncated = br.clamp_range(input.start_line, input.end_line)
     stage = str(getattr(input, "stage", "") or intro.STAGE_INTRODUCED)
@@ -822,9 +819,9 @@ async def handle_code_blame_range(input: Any) -> Any:
         ledger_rows,
         range_len=end - start + 1,
         branch_points=points,
-        repo=gh_repo,
-        git_remote=cfg.git_remote if cfg is not None else "",
-        forge=cfg.forge if cfg is not None else "",
+        repo=cfg.repo,  # past the window: only an entry's namespace has a mirror
+        git_remote=cfg.git_remote,
+        forge=cfg.forge,
         limit=max(input.limit, intro.STAGE_POOL) if introduced else input.limit,
     )
     await fill_merge_shas(git_dir, w.to_sha, candidates)
@@ -926,6 +923,7 @@ async def _indexed(repo: CodeRepo, org: str, ns: str, path: str) -> bool:
     try:
         return path in await repo.live_paths_present(org, ns, [path])
     except Exception as e:  # noqa: BLE001 — a fact for the verdict, not a leg
+        degradations.partial("code_index", "path_presence_unread", e)
         logger.debug("blame_range: live_paths_present failed: %s", e)
         return False
 

@@ -2,7 +2,7 @@
 name: loom
 license: Apache-2.0
 metadata:
-  version: "1.3.0"
+  version: "1.4.1"
 description: "How an agent uses Loom: memory, documents, working state, runs and code intelligence that persist across sessions and are shared with other agents. WHEN: you have a Loom server (LOOM_BASE_URL, an SDK `Agent`, `loom_*` MCP tools) and you start a task, learn a durable fact, hold a document or a large blob, need to resume, hand work to another agent, or answer from what an earlier session knew. Covers MCP, the Python and TypeScript SDKs and plain HTTP."
 ---
 
@@ -67,12 +67,13 @@ change between releases, and ops MCP does not serve with ‡.
    its `run_id` on your writes, your working-memory calls and
    `context.pack`, and keep it off `memory.search`‡ and `memory.ask`, where
    a `run_id` filters to the run's own rows (over HTTP, the `X-Loom-Run-Id`
-   header labels a read without filtering it). In Python, the typed
-   helpers inside `agent.run_scope(...)` carry the run for you, and a raw
-   `agent.call` there gets it only on some writes (the reference's Runs
-   section lists them); in TypeScript, pass `runId` in the scope argument
-   of writes, working-memory calls and `contextPack`, never of `recall` or
-   `ask`; over MCP, the connection's own run labels reads.
+   header labels a read without filtering it). In Python, every call
+   inside `agent.run_scope(...)` is labelled with that header and the typed
+   helpers carry the `run_id` for you; a raw `agent.call` there gets the
+   body `run_id` only on some writes (the reference's Runs section lists
+   them). In TypeScript, pass `runId` in the scope argument of writes,
+   working-memory calls and `contextPack`, never of `recall` or `ask`; over
+   MCP, the connection's own run labels reads.
 3. **Search once per question.** `search.query`† (`loom_search` over MCP)
    covers memory, profile, knowledge and conversations in one call;
    `memory.ask` returns a cited answer. Do not search before writing a fact

@@ -30,12 +30,21 @@ rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in th
 
 A plain MCP entry does not install session hooks or the code shunt. The session primer
 arrives in the `initialize` instructions where the client reads them, and `loom_activate`
-returns it on demand. Loom still records an implicit run per MCP session and names the
+returns it on demand. The primer is the Loom rules and the caller's profile; it holds no
+[namespace guide](../namespaces-and-sharing.md#a-namespaces-guide), which a session reads
+in a pack (`loom_context_pack`, its `namespace_guide` section) or with
+`namespace.guide_get`. Loom still records an implicit run per MCP session and names the
 agent after the client's `clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent
 when to call the tools, add the [agent instructions](agent-instructions.md) block to a
 coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset coding`
 with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI and
 OpenCode).
+
+Where the connection reaches `skill.get`, the rules also say what to do with a
+[skill a pack lists](../skills.md#what-a-session-is-listed): load it with `skill.get` when
+its description fits the task. Its text was approved by an administrator of the namespace
+its line names, and does not override the user. A connection that lists the code tools
+alone carries no such sentence.
 
 ### Skills from the server
 
@@ -68,10 +77,11 @@ session has with the server alone and with the plugin:
   interactive sessions only: not under `claude -p`, the Agent SDK, GitHub Actions or
   cloud sessions. Those sessions get Loom's guidance from the plugin's skills, the
   standalone bundles in a skills folder or the agent instructions block.
-- **No skill twice.** The Claude Code plugin's MCP entry is served no skill: its URL
-  names the `plugin` profile. The Codex plugin's entry and the skills-only packages
-  connect with an ordinary URL, so a client of theirs that loads served skills lists
-  the served ones beside the installed ones, each under its server's name.
+- **No skill twice.** The Claude Code plugin's MCP entry is served no skill: its default
+  endpoint names the `plugin` profile, and a `server_url` without it is served the
+  skills. The Codex plugin's entry and the skills-only packages connect with an ordinary
+  URL, so a client of theirs that loads served skills lists the served ones beside the
+  installed ones, each under its server's name.
 - **Size.** The two names and descriptions are under 700 characters, the part a
   client adds to every request. A skill's files load when the agent uses it:
   `loom-memory` is about 13 KB and `loom-code` about 10 KB, under the 100 KB a file
@@ -366,10 +376,10 @@ Gemini CLI also installs Loom as an extension, which asks for the MCP URL and, f
 server, a token (leave it empty for a single-user server):
 
 ```bash
-gemini extensions install https://github.com/ClickHouse/loom --ref v1.3.0-rc.1
+gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
 ```
 
-The command pins a release candidate that contains the extension manifest. An unpinned
+The command pins a release that contains the extension manifest. An unpinned
 install follows the repository's latest release; `--ref <tag-or-branch>` selects a
 different revision. The extension also installs Loom's two agent skills, `loom` and
 `loom-code`. `gemini extensions config clickhouse-loom` changes the two values later; a

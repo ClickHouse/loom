@@ -22,7 +22,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._resources import unique_org, worker_history_orgs
 
 pytestmark = pytest.mark.asyncio
 
@@ -180,7 +180,9 @@ async def test_a_clickhouse_restore_is_reconciled(
     assert _ch_text(ch_client, o.org, _SECRET) > 0  # the erased memory came back
 
     rc = await cli_restore.reconcile("clickhouse", point, apply=True, live=True, ch=stores)
-    assert rc == 0
+    # `loom reconcile` refuses while any org holds source worker history: the orgs
+    # name the test that left it.
+    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     assert _ch_text(ch_client, o.org, _SECRET) == 0
     # The replayed erasure reads completed in the restored ledger: nothing for the
     # recovery worker to resume.
@@ -264,7 +266,7 @@ async def test_a_postgres_restore_is_reconciled(
     assert heads == 1  # the erased memory is a live head again
 
     rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores)
-    assert rc == 0
+    assert rc == 0, f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
     assert not await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
     )

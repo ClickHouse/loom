@@ -169,10 +169,10 @@ resend are in each page's Errors section. Each op's kind is in the
 | `UNKNOWN_ARGUMENT`                  | 422  | An op that changes state (any op that is not read-only) got a key that is a near miss for one of its fields (`namepsace`, `tag`). Nothing was written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Use the field in `did_you_mean`. Read ops serve unknown keys instead and name them in `ignored_args`; see [HTTP API](./http-api.md#unknown-and-removed-fields).                                                                                                                                                                                                                                                                                                                                                                        |
 | `IDENTITY_INCOMPLETE`               | 400  | A namespace-scoped token called without `org` and `namespace`, or a `read_scope` read without the `user_id` / `session_id` it binds to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Put the identity in the body. This is not a permissions failure; the token may be fine.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `AUTH_INVALID`                      | 401  | No bearer where auth is required, a header that is not `Bearer <token>`, or a malformed, expired, revoked or unverifiable token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Mint or fetch a fresh token. A stale `LOOM_API_KEY` in the environment wins over `~/.loom/token`; check which one the client sends.                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `AUTH_INSUFFICIENT`                 | 403  | The token's role or namespace access does not cover the op (over MCP the result carries `required_role`). The assistant's refusals carry `reason`: `org_wide`, `narrowed` or `token_expires_soon` with `left_s` ([the assistant's refusals](../architecture/assistant.md#each-callers-own-identity)).                                                                                                                                                                                                                                                                                                                                                                                            | A namespace that does not exist is refused with the same code as one the token may not read, so check the name against `namespace.list_mine` first. Then compare the op's role in the [operations reference](./operations.md) with the token (`GET /v1/whoami`) and ask a namespace admin for a grant.                                                                                                                                                                                                                                 |
+| `AUTH_INSUFFICIENT`                 | 403  | The token's role or namespace access does not cover the op (over MCP the result carries `required_role`). The assistant's refusals carry `reason`: `org_wide`, `narrowed` or `token_expires_soon` with `left_s` ([the assistant's refusals](../architecture/assistant.md#each-callers-own-identity)).                                                                                                                                                                                                                                                                                                                                                                                            | A namespace that does not exist is refused with the same code as one the token may not read, so check the name against `namespace.list_mine` first. Then compare the op's role in the [operations reference](./operations.md) with the token (`GET /v1/whoami`) and ask a namespace admin for a grant; a namespace-scoped token (one with `ns_roles`) is raised by minting one with the role on the namespace, not by a grant, which admits it only to read a repository.                                                              |
 | `POLICY_FORBIDDEN`                  | 403  | A history-policy rule denied the call (`decision`, `determining_rules`, `errors`) with `LOOM_POLICY_MODE=enforce`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Read `determining_rules`; `errors` tells "denied by policy" from "could not evaluate". See [Tokens and grants](../guides/tokens-and-grants.md).                                                                                                                                                                                                                                                                                                                                                                                        |
 | `RESOURCE_NOT_FOUND`                | 404  | The addressed row, namespace or document does not exist, or is not visible to the caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Check the identity tuple and key. Ops addressed only by an org-wide id answer as for a missing row (`found: false`, `updated: false`, `redacted: false`, `removed: false`) when the caller lacks the op's role on the row's namespace, rather than 404, so they never confirm it exists ([row-scoped operations](../architecture/security.md#row-scoped-operations)).                                                                                                                                                                  |
-| `PRECONDITION_FAILED`               | 409  | `if_match_sha256` does not match the live row: another writer changed it. Under the Postgres authority, also an erasure that removed some of a snapshot's memories from the namespace while a `namespace.restore` of it ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `detail.current_sha256` is the live hash. Re-read if your change depends on the new value, then resend with that hash; no separate read is needed to retry a blind overwrite. For the restore (no hash), retry it: it leaves out the erased memories.                                                                                                                                                                                                                                                                                  |
+| `PRECONDITION_FAILED`               | 409  | `if_match_sha256` does not match the live row: another writer changed it. Under the Postgres authority, also an erasure that removed some of a snapshot's memories from the namespace while a `namespace.restore` of it ran. For `memory.copy_rule.set`, a save that names another source than the saved rule's, or a new rule in a namespace that already holds 100.                                                                                                                                                                                                                                                                                                                            | `detail.current_sha256` is the live hash. Re-read if your change depends on the new value, then resend with that hash; no separate read is needed to retry a blind overwrite. For `memory.verify`, read the row again and attest what it says: resending the returned hash attests content nobody read, and the 409 of a `high` row carries none. For the restore (no hash), retry it: it leaves out the erased memories. For `memory.copy_rule.set` (no hash): delete the rule to change its source, or another to make room.         |
 | `WRONG_CELL`                        | 409  | The org the call acts in is placed in another [cell](../architecture/cells.md) of this deployment, or in none and the caller is not scoped to it; nothing was written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Call the org's cell: `detail.cell` names it when this cell knows where the org is placed ('' otherwise), and `GET /cells/lookup?org=` on the router gives its cell and host; a new org reaches a cell through a request with a token of that org.                                                                                                                                                                                                                                                                                      |
 | `PINNED_CONFLICT`                   | 409  | `memory.set` on a key, or close to a fact, that is pinned. A write that does not pin never replaces a pinned memory. `detail.pinned_blocker_id` names the blocking row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Change it with `memory.update` (keeps the pin) or `memory.pin` (re-pins), or store the new fact under its own key.                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `IDEMPOTENT_CONFLICT`               | 409  | An `Idempotency-Key` (or MCP `_idempotency_key`) reused with a different body for the same op and caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Use a new key per distinct request. Resending the original body with the old key replays the stored answer.                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -266,7 +266,7 @@ HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHou
 
 #### `BACKEND_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, or a cell's tenancy read or placement failed; the router's lookup and operator API send the code when their directory fails. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
 
 #### `BAD_BRANCH`
 
@@ -326,7 +326,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `BAD_NAME`
 
-Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `BAD_NAMESPACE`
 
@@ -396,6 +396,10 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `server/memory/app/write.py`.
 
+#### `CLAIM_LOST`
+
+HTTP 409, raised as `server.core.errors.ClaimLostError`. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not… Category `input`, retryable: no.
+
 #### `CODED_WIDTH_MISMATCH`
 
 HTTP 503, raised as `server.core.errors.CodedWidthMismatchError`. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert. Category `configuration`, retryable: no.
@@ -430,7 +434,7 @@ Raised in `server/knowledge/app/conversations.py`.
 
 #### `CONNECTION_UNAVAILABLE`
 
-Raised in `server/knowledge/app/connected_accounts.py`.
+Raised in `server/knowledge/app/connected_accounts.py`, `server/knowledge/app/connected_sources.py`.
 
 #### `CONSTRAINT_VIOLATION`
 
@@ -652,6 +656,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/insights/app/admin_routes.py`.
 
+#### `NAMESPACE_HOLDS_ASSIGNED_SOURCE`
+
+HTTP 409, raised as `server.core.errors.NamespaceHoldsAssignedSourceError`. 409 — the namespace holds a document source assigned to its agent's worker subject, so the agent does not lend it to another agent: who reads those copies is not widened in Loom. Category `input`, retryable: no.
+
 #### `NAMESPACE_INACTIVE`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -722,7 +730,7 @@ Raised in `server/router/app.py`. Category `input`, retryable: no.
 
 #### `OVERLOADED`
 
-HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's transfers or streams, an override's lock, a namespace's document-source lease or… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `OVERRIDE_NOT_STORED`
 
@@ -734,7 +742,7 @@ Raised in `server/auth/login.py`.
 
 #### `PERSONAL_NAMESPACE`
 
-Raised in `server/knowledge/app/sources.py`.
+Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.
 
 #### `PINNED_CONFLICT`
 
@@ -754,7 +762,7 @@ HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres,
 
 #### `PRECONDITION_FAILED`
 
-HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, or an erasure that landed while a `namespace.restore` ran. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `PROBE_BUSY`
 
@@ -892,6 +900,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/auth/self_signup.py`.
 
+#### `SOURCE_ADDRESS_TAKEN`
+
+HTTP 409, raised as `server.core.errors.SourceAddressTakenError`. 409 — a document that a worker subject uploads for its source has an address another writer's live document already holds. Category `input`, retryable: no.
+
 #### `SOURCE_DELETE_PENDING`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -908,6 +920,14 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 Raised in `server/tracker/app/sources.py`.
 
+#### `SOURCE_MANAGED_BY_REGISTRANT`
+
+Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`.
+
+#### `SOURCE_METADATA_LOCKED`
+
+Raised in `server/knowledge/app/writes.py`.
+
 #### `SOURCE_NOT_FOUND`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -922,7 +942,11 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_REPLACED`
 
-HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one. Category `input`, retryable: no.
+
+#### `SOURCE_RETIRING`
+
+HTTP 409, raised as `server.core.errors.SourceRetiringError`. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet. Category `input`, retryable: no.
 
 #### `SOURCE_TAGS_LOCKED`
 
@@ -931,6 +955,22 @@ Raised in `server/knowledge/app/writes.py`.
 #### `SOURCE_UNREACHABLE`
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+
+#### `SOURCE_WORKER_NAMESPACE`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
+
+#### `SOURCE_WORKER_NAMESPACE_SHARED`
+
+HTTP 409, raised as `server.core.errors.SourceWorkerNamespaceSharedError`. 409 — the agent whose namespace it is has lent it to another agent, so no document source is assigned to a worker subject there: the copies would reach readers the assignment never named. Category `input`, retryable: no.
+
+#### `SOURCE_WORKER_OWNED`
+
+Raised in `server/knowledge/app/sources.py`.
+
+#### `SOURCE_WORKER_SELF_ASSIGNED`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
 
 #### `SUBSTRING_NOT_FOUND`
 
@@ -963,6 +1003,10 @@ Raised in `server/identity/app/me_service_accounts.py`.
 #### `UNKNOWN_ARGUMENT`
 
 Raised in `server/transport/arg_check.py`. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `UNKNOWN_BRANCH`
+
+HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read. Category `input`, retryable: no.
 
 #### `UNKNOWN_FIELD`
 

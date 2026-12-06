@@ -7,8 +7,6 @@ python scripts/codegen/sdk_go_gen.py --check
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import re
 import shutil
 import subprocess
@@ -59,6 +57,7 @@ _HTTP_FIELDS = {
     "ignored_args": {"type": "array", "items": {"type": "string"}},
     "did_you_mean": {"type": "object", "additionalProperties": {"type": "string"}},
     "mirrored": {"type": "boolean"},
+    "degraded": {"type": "array", "items": {"type": "string"}},
 }
 _IDENTITY_FIELDS = {"org", "namespace", "agent"}
 # These namespaces name the object being managed, not the caller's scope.
@@ -86,11 +85,15 @@ _NO_IDENTITY_DEFAULTS = {
     "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
 }
 _SNAPSHOT_KEY = "NamespaceSnapshotOutput"
-# conflicts.list reads and compares the memory row's ClickHouse UInt64 version.
+# conflicts.list compares the memory row's ClickHouse UInt64 version, and a report's
+# target_version is a UInt64 column; both overflow int64.
 _UINT64_FIELDS = {
-    "ConflictsListInput": "before_version",
-    "ConflictsListOutput": "next_before_version",
-    "_ConflictRow": "version",
+    ("server.memory.api.models_conflicts", "ConflictsListInput"): "before_version",
+    ("server.memory.api.models_conflicts", "ConflictsListOutput"): "next_before_version",
+    ("server.memory.api.models_conflicts", "_ConflictRow"): "version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportsSubmitInput"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReport"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportDetail"): "target_version",
 }
 # Keep the existing Client.Search method and SearchHit result type.
 _GROUP_NAMES = {"search": "LoomSearch"}
@@ -106,16 +109,6 @@ _OPTION_FIELDS = {
     "knowledge.search": {"top_k": "WithKnowledgeSearchTopK"},
     "working_memory.get": {"block_key": "WithWorkingMemoryGetBlockKey"},
     "working_memory.set": {"block_key": "WithWorkingMemorySetBlockKey"},
-}
-# These factories build constants or copy static collections.
-_STATIC_FACTORIES = {
-    ("CodeBisectCandidatesInput", "wideners"),
-    ("CodeOutlineInput", "kinds"),
-    ("CostSummaryInput", "group_by"),
-    ("InboxRegisterInput", "accept_disclosure"),
-    ("InspectSettings", "extraction_instructions_refs"),
-    ("TrackerSimilarInput", "kinds"),
-    ("WebhookRegisterInput", "events"),
 }
 
 
@@ -138,20 +131,6 @@ def _parameter_name(field: str) -> str:
     first, *rest = _WORDS.findall(field) or ["value"]
     name = first.lower() + (_name("_".join(rest)) if rest else "")
     return name if name.isidentifier() and name not in _PARAM_RESERVED else "value"
-
-
-def _factory_defaults(model: type[BaseModel]) -> dict[str, Any]:
-    defaults: dict[str, Any] = {}
-    for name, field in model.model_fields.items():
-        factory = field.default_factory
-        if factory is None or field.default_factory_takes_validated_data:
-            continue
-        if factory in (list, dict, set, tuple) or (model.__name__, name) in _STATIC_FACTORIES:
-            defaults[name] = field.get_default(call_default_factory=True)
-        elif not (isinstance(factory, type) and issubclass(factory, BaseModel)):
-            raise ValueError(f"{model.__name__}.{name}: classify the Go schema default factory")
-        # Nested models have their own schemas; do not run their constructors.
-    return defaults
 
 
 class WireSchema(GenerateJsonSchema):
@@ -184,11 +163,8 @@ class WireSchema(GenerateJsonSchema):
             self.by_alias = by_alias
         if self.mode == "serialization" and issubclass(model, ProjectedRow):
             result.pop("required", None)
-        if defaults := _factory_defaults(model):
-            result["x-loom-factory-defaults"] = self.encode_default(defaults)
-        if model.__module__ == "server.memory.api.models_conflicts":
-            if field := _UINT64_FIELDS.get(model.__name__):
-                result["properties"][field]["x-loom-go-uint64"] = True
+        if field := _UINT64_FIELDS.get((model.__module__, model.__name__)):
+            result["properties"][field]["x-loom-go-uint64"] = True
         return result
 
 
@@ -264,6 +240,9 @@ class Emitter:
             return self.names[_ref_key(schema["$ref"])]
         if "anyOf" in schema:
             branches = [item for item in schema["anyOf"] if item.get("type") != "null"]
+            # A UInt64 that also takes a decimal string for JavaScript: Go's uint64 is exact.
+            if unsigned and {item.get("type") for item in branches} == {"integer", "string"}:
+                return "*uint64" if len(branches) < len(schema["anyOf"]) else "uint64"
             if len(branches) == 1 and len(branches) < len(schema["anyOf"]):
                 inner = self.render(branches[0], unsigned=unsigned)
                 return inner if inner == _RAW else f"*{inner}"
@@ -399,11 +378,10 @@ def build_sources() -> tuple[str, str]:
         if name != emitter.names[key]:
             decls[name] = f"type {name} = {emitter.names[key]}"
 
-    # A bound, static default or enum can change without changing the Go field type.
-    digest = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+    # The header holds no digest or count of the registry: such a line changes with
+    # every model, so two changes to different ops would always conflict on it.
     parts = [
-        "// Code generated by scripts/codegen/sdk_go_gen.py; DO NOT EDIT.\n"
-        f"// Registry model schema SHA-256: {digest}\n\n"
+        "// Code generated by scripts/codegen/sdk_go_gen.py; DO NOT EDIT.\n\n"
         "// Package wire contains the Go requests and responses for Loom operations.\n"
         "package wire"
     ]

@@ -10,6 +10,7 @@ async function painted(): Promise<void> {
 }
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, ReviewCounts, WhoAmI } from "../api";
+import { DOCS_URL } from "../lib/docsLinks";
 import { useStore, viewHref } from "../lib/state";
 import { Sidebar } from "./Sidebar";
 import { MobileNav } from "./MobileNav";
@@ -33,8 +34,14 @@ vi.mock("../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/audit")>()),
   hasAutoResolved: vi.fn(async () => false),
 }));
+// The sidebar asks through sharedSkillDraftCount, which calls api/skillDrafts: no draft waits.
+vi.mock("../api/skillDrafts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/skillDrafts")>()),
+  countSkillDrafts: vi.fn(async () => 0),
+}));
 import { getBudgetStatus, countNewAgents, countReview } from "../api";
 import { hasAutoResolved } from "../api/audit";
+import { countSkillDrafts } from "../api/skillDrafts";
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
@@ -236,6 +243,73 @@ describe("Sidebar admin drawer", () => {
     render(<Sidebar />);
     await painted();
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
+  });
+
+  // The count adds the skill drafts that wait, from a read made only for a role that decides
+  // on them. Fails if the sum leaves them out, if a count that failed is drawn as a number
+  // or kept from the other counts, or if a role below admin makes the call.
+  it("adds waiting drafts to the Review queue badge", async () => {
+    sessionStorage.clear();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 2, proposals: 3 });
+    vi.mocked(countSkillDrafts).mockResolvedValueOnce(4);
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    const counted = render(<Sidebar />);
+    await painted();
+    expect(countSkillDrafts).toHaveBeenCalledTimes(1);
+    expect(countSkillDrafts).toHaveBeenCalledWith({ org: "dev", namespace: "team-a" });
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("9");
+    expect(useStore.getState().adminBadges?.skillDrafts).toBe(4);
+    counted.unmount();
+
+    // A count that failed is unknown: the other counts stand, and it is no zero.
+    sessionStorage.clear();
+    invalidateShared();
+    vi.mocked(countReview).mockResolvedValueOnce({ total: 2, proposals: 0 });
+    vi.mocked(countSkillDrafts).mockRejectedValueOnce(new Error("refused"));
+    const refused = render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
+    expect(useStore.getState().adminBadges?.skillDrafts ?? null).toBeNull();
+    refused.unmount();
+
+    // Alone, it draws no number, and neither does a server that answers no count.
+    for (const unknown of [() => Promise.reject(new Error("refused")), async () => null]) {
+      sessionStorage.clear();
+      invalidateShared();
+      vi.mocked(countSkillDrafts).mockImplementationOnce(unknown);
+      const alone = render(<Sidebar />);
+      await painted();
+      expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
+      alone.unmount();
+    }
+
+    // A writer's poll counts no draft: the entry of its own carries no number.
+    sessionStorage.clear();
+    invalidateShared();
+    vi.mocked(countSkillDrafts).mockClear();
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(countSkillDrafts).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
+  });
+
+  // A decision on a skill's page changes how many drafts wait. Fails if the badge keeps
+  // the number it held: the read after a decision goes past the answer the sidebar and
+  // the Review queue page share.
+  it("reads the count again after a decision", async () => {
+    sessionStorage.clear();
+    vi.mocked(countSkillDrafts).mockResolvedValueOnce(2).mockResolvedValueOnce(1);
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ view: "admin:health" });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
+    act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
+    await painted();
+    expect(countSkillDrafts).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("1");
   });
 
   // A decision reads the counts again for the namespace shown, and an answer read before
@@ -441,6 +515,21 @@ describe("the admin list on every width", () => {
     expect(review()).toHaveTextContent("5");
   });
 
+  // Fails if the sheet's Review queue count leaves the waiting skill drafts out, or draws
+  // a draft count that is not known as a number.
+  it("draws the same sum on the More sheet, waiting skill drafts included", async () => {
+    const badges = { conflicts: 1, proposals: 1, autoResolved: false, overCap: false, newAgents: 0 };
+    seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+    useStore.setState({ adminBadges: { ...badges, skillDrafts: 2 } });
+    render(<MobileNav />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+    const sheet = await screen.findByRole("dialog", { name: "More" });
+    const review = () => within(sheet).getByRole("link", { name: /Review queue/ });
+    expect(review()).toHaveTextContent("4");
+    act(() => useStore.setState({ adminBadges: { ...badges, skillDrafts: null } }));
+    expect(review()).toHaveTextContent("2");
+  });
+
   it("drops the previous namespace's Review queue from the open sheet on a namespace switch", async () => {
     vi.mocked(countReview).mockResolvedValueOnce({ total: 3, proposals: 0 });
     seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin"), row("team-b", "admin")]);
@@ -530,6 +619,14 @@ describe("Sidebar collapsed rail", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, sidebarCollapsed: false });
   });
 
+  // Fails if a route of the Memories section leaves the rail with no current entry.
+  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ view });
+    render(<Sidebar />);
+    expect(screen.getByRole("link", { name: "Memories" })).toHaveAttribute("aria-current", "page");
+  });
+
   // The rail shows icons only, so each entry names itself in the shared tooltip, reachable
   // from the keyboard as well as on hover.
   it("names a rail entry in a tooltip on keyboard focus", async () => {
@@ -567,5 +664,15 @@ describe("Sidebar collapsed rail", () => {
     useStore.setState({ sidebarCollapsed: true });
     render(<Sidebar />);
     expect(glyph("Expand sidebar")).toBe("slide-in");
+  });
+
+  it.each([false, true])("links Documentation to the docs site in a new tab (collapsed: %s)", (collapsed) => {
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ sidebarCollapsed: collapsed });
+    render(<Sidebar />);
+    const docs = screen.getByRole("link", { name: "Documentation (opens in a new tab)" });
+    expect(docs).toHaveAttribute("href", DOCS_URL);
+    expect(docs).toHaveAttribute("target", "_blank");
+    expect(docs).toHaveAttribute("rel", "noreferrer");
   });
 });

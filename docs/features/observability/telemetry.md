@@ -137,10 +137,14 @@ The overview and directory use the selected 30, 90, or 365 complete UTC days.
 A user, installation, or domain is active after at least one eligible successful
 request in that window. Each row sums the available distinct user counts and
 shows partial coverage when some active installations have yet to report a
-matching count. The Loom, ClickHouse, and Postgres columns use each row's
-latest active UTC day in the window. The database columns show each
-active installation's latest hosting and version pair for that day, with
-duplicates removed. Older reports can supply a ClickHouse version alone.
+matching count. A named domain with more than one installation has a plus button
+that shows each installation's requests, users, dates, and software versions.
+The domain row shows the totals and distinct versions across its installations.
+Each installation's Loom version and ClickHouse and Postgres hosting and
+versions come from its latest active UTC day in the window. The public
+directory uses numbered rows for installations and keeps reporting UUIDs in the
+warehouse. The unassigned row shows aggregate activity only. Older reports can
+supply a ClickHouse version alone.
 The **Active domains** growth chart uses the directory's assignments and counts
 each assigned domain once per daily, weekly, or monthly period with
 successful requests. The chart covers the directory window through the last
@@ -225,6 +229,10 @@ builds and retries. Self-hosted reports measure activity after installation.
 `instance_label`, and an `args` map of bounded, redacted request and output fields. Worker
 passes write rows with `kind='worker'`. [Cost and usage](./cost-and-usage.md) is built on
 this table.
+
+A string in a row that UTF-8 cannot encode is stored with `?` in place of what cannot be
+encoded. The same holds for `loom.events`, `loom.memory_usage_events`,
+`loom.memory_drops`, `loom.memory_exposures` and `loom.policy_decisions`.
 
 Successful `code.*` answers also carry numeric content counts in `args`:
 
@@ -387,6 +395,9 @@ observability tables. `LOOM_OTEL_ENABLED=false` turns emission off.
 The `ch` exporter writes the tables ClickStack/HyperDX reads, so the stock stack has
 dashboards with no collector. See [ClickStack](../integrations/clickstack.md) and
 `deploy/hyperdx_dashboards.md`.
+
+The `ch` exporter stores a string in a span, a log line or a metric point that UTF-8 cannot
+encode with `?` in place of what cannot be encoded.
 
 ## Metrics
 

@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { MyNamespaceEntry } from "../api";
+import { DOCS_URL } from "../lib/docsLinks";
 import { useStore, viewHref, type View } from "../lib/state";
 import { useNewDialogs } from "../lib/newDialogs";
 import { MAIN, ADMIN_BASE, ADMIN_OPERATOR_ONLY } from "./Sidebar";
@@ -37,7 +38,6 @@ describe("mobileMoreItems", () => {
       ...ADMIN_BASE.map((m) => m.id),
       ...ADMIN_OPERATOR_ONLY.map((m) => m.id),
       "setup",
-      "help",
     ];
     for (const id of expected) {
       if (PRIMARY_IDS.includes(id)) continue;
@@ -81,7 +81,10 @@ describe("mobileMoreItems", () => {
     const groups = (role: MyNamespaceEntry["role"]) =>
       mobileMoreItems(writer, [row(role)], NS, null).map((g) => g.group);
     expect(groups("admin")).toEqual(["Context", "Agent activity", "Sources", "Review", "Observe", "Workspace"]);
-    expect(groups("writer")).toEqual(["Context", "Agent activity", "Sources", "Workspace"]);
+    // A writer's Review group holds one entry, the Review queue open on Stewardship.
+    expect(groups("writer")).toEqual(["Context", "Agent activity", "Sources", "Review", "Workspace"]);
+    const review = mobileMoreItems(writer, [row("writer")], NS, null).find((g) => g.group === "Review");
+    expect(review?.items.map((i) => [i.id, i.query])).toEqual([["admin:review_queue", { tab: "stewardship" }]]);
     expect(groups("viewer")).not.toContain("Review");
     expect(groups("viewer")).not.toContain("Observe");
   });
@@ -100,6 +103,9 @@ describe("MobileNav", () => {
       expect(link).toHaveAttribute("href", viewHref(m.id));
     }
     expect(within(sheet).getByRole("link", { name: "Settings" })).toHaveAttribute("href", viewHref("setup"));
+    const docs = within(sheet).getByRole("link", { name: "Documentation (opens in a new tab)" });
+    expect(docs).toHaveAttribute("href", DOCS_URL);
+    expect(docs).toHaveAttribute("target", "_blank");
   });
 
   it("navigates and closes when a sheet link is tapped", async () => {
@@ -117,6 +123,14 @@ describe("MobileNav", () => {
     render(<MobileNav />);
     expect(screen.getByRole("link", { name: "Library" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: "Memories" })).not.toHaveAttribute("aria-current");
+  });
+
+  // Fails if a route of the Memories section leaves no tab current, or marks More.
+  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+    useStore.setState({ view });
+    render(<MobileNav />);
+    expect(screen.getByRole("link", { name: "Memories" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "More" })).not.toHaveAttribute("aria-current");
   });
 });
 

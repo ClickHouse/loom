@@ -21,8 +21,8 @@ class CodeReposMixin(CodeRepoBase):
         (`repos._with_registry`)."""
         rows: list[dict[str, Any]] = await self._ch.query_all(
             """
-            -- A removed row's repository, remote, branch, paths, token and git proxy
-            -- identity read empty.
+            -- A removed row's repository, remote, branch, paths, token, git proxy
+            -- identity and base namespace read empty.
             SELECT org, namespace, if(active, repo, '') AS repo,
                    if(active, git_remote, '') AS git_remote,
                    if(active, git_branch, '') AS git_branch,
@@ -32,6 +32,7 @@ class CodeReposMixin(CodeRepoBase):
                    toString(join_policy) AS join_policy,
                    if(active, github_token_enc, '') AS github_token_enc,
                    if(active, git_proxy_identity, '') AS git_proxy_identity,
+                   if(active, base_namespace, '') AS base_namespace,
                    exclude_generated, toString(scip_producer) AS scip_producer,
                    row_kind, active
             FROM loom.code_repos FINAL
@@ -58,6 +59,18 @@ class CodeReposMixin(CodeRepoBase):
             {"org": org, "ns": ns},
         )
         return row
+
+    async def is_registered_repository(self, org: str, ns: str) -> bool:
+        """Whether the namespace holds an active registry row that is not a maintainer's
+        access row, one point read. An access row refines an operator entry and names no
+        repository of its own: once the entry is gone, the configured entries drop it too
+        (`repos._with_registry`), so `code_entry` names none."""
+        row: dict[str, Any] | None = await self._ch.query_one(
+            "SELECT active, row_kind FROM loom.code_repos FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+            {"org": org, "ns": ns},
+        )
+        return bool(row and row.get("active") and row.get("row_kind") != "access")
 
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
         await self._ch.insert("loom.code_repos", [row])

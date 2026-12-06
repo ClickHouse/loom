@@ -29,6 +29,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | `code_intel_qa.py`    | Row `type`: `symbol_def`, `callers`, `conceptual`, `hub`, `history`, `test_set`, `abstain_probe`; plus `lane` and `facets`.                                     |
 | `coding_agent_qa.py`  | Bug-fix landing, infra fix, refactor location, flaky test, perf leak, schema migration, multi-session causal, temporal, team convention.                        |
 | `op_planning.py`      | Each task's `class`: `instruction_type` × `structure`.                                                                                                          |
+| `pi_llm.py`           | `--kinds`: `current`, `current_2hop`, `asof`, `asof_2hop`. One fact or two, asked today or as of an earlier update's day; reported per update depth.            |
 
 ## Ground truth
 
@@ -262,7 +263,7 @@ key-less provider makes `/v1/health` report `degraded` before you spend a run.
 | Evaluation reads           | `measurement_fields()` sends `auto_touch: false` / `reinforce: false`; `--credit` opts in; on a namespace read before, pass `reinforcement_weight: 0` or use fresh rows            |
 | Fresh namespaces           | One throwaway namespace per item or conversation, erased at the end                                                                                                                |
 | Warm-up                    | `search_latency.py --warm 1` discards the first call per query, so embedding-cache misses do not count as retrieval                                                                |
-| Token lifetime             | Mint a token that outlives the run ([running](./running.md#2-mint-a-token-that-outlives-the-run))                                                                                  |
+| Token lifetime             | Mint a token that outlives the run ([running](./running.md))                                                                                                                       |
 
 ### Bench namespaces
 

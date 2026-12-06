@@ -19,6 +19,12 @@ name, or an indexed namespace's name with a longer or shorter commit hash, when 
 caller can read exactly one match. The result says so in `namespace_resolved`
 ([MCP reference](../../reference/mcp.md#sessions-and-identity)).
 
+On every surface, a code call's `namespace` may name a branch as
+`<repository or namespace>@<branch>` (`ClickHouse/ClickHouse@26.4`). It runs on the
+namespace that indexes that branch of the repository, and authorization runs on that
+namespace as on any other. A branch the repository does not index, or the caller cannot
+read, answers `UNKNOWN_BRANCH` and lists the branches the caller can read.
+
 Several ops also take `namespaces=[…]` (up to 8) to ask across branch indexes at once.
 Every answer that returns results carries a `trace_run_id`; report what you did with the
 hits through `code.outcome` so ranking learns from it.
@@ -89,6 +95,112 @@ underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
 | `code.outline`   | you would otherwise read a whole file to see what is in it                                                                                                                                        |
 | `code.map`       | you want an orientation map of the repository's modules                                                                                                                                           |
 | `code.trace`     | you have a stack trace: each frame resolved to its unit                                                                                                                                           |
+
+`code.symbol` and `code.grep` start their answer with a `lead` block: what a
+text search cannot answer about the definition they found. It covers one
+definition: the first function, method, class or type definition outside test
+files and documents (variables, fields, macros and document sections are
+skipped). For `code.symbol` it is the first such definition the name resolves
+to, and the block is left out when the answer does not serve that definition
+(`min_fan_in`, `token_budget`). For `code.grep` it is the first such enclosing
+definition of a first page's bodies whose name the pattern holds as a whole
+identifier, else the first such one. Its entry carries `symbol`, `path` and
+`line` and three answers:
+
+- `callers`, from [`code.callers`](../../reference/operations/code.md#codecallers)
+  one hop: `count`, `files`, `through_overrides` (callers reached through a base
+  or an override), `dispatch` seeds, the first three call sites, `truncated` and
+  `epistemic`.
+- `tested`, from
+  [`code.coverage_claim`](../../reference/operations/code.md#codecoverage_claim):
+  `verdict`, `tests`, `strongest_tier`, `measured` (`executed` or `unexecuted` by
+  a verified coverage run) and the first three test files.
+- `changed_by`, from
+  [`code.symbol_history`](../../reference/operations/code.md#codesymbol_history):
+  `prs`, `level` (`function` when the tracker read the diffs, `file` otherwise),
+  `fixes`, `reverts` and the first three PRs, those naming the definition first.
+
+`at_commit` takes a commit, such as the merge commit of a reviewed PR, and the block
+answers as of it, so a replay does not see what merged later. The index keeps only the
+indexed head's rows, so each answer keeps the head's rows the commit held:
+
+- `changed_by` keeps the PRs whose merge commit the commit contains; a PR with no merge
+  commit recorded, or one the mirror lacks, is left out. It reads the newest 120 PRs of
+  the file, as at the head; when the window is full and holds a PR the commit does not
+  contain, `truncated: true` says the commit's own may be past it.
+- `tested` and `callers` keep the tests and call sites whose files the commit holds, and
+  a kept row whose file differs between the commit and the head carries
+  `changed_since_at: true`. `tested` reads up to 100 tests, and `truncated: true` says
+  `tests` also counts ones past those, never checked. Its `verdict` and `strongest_tier`
+  are those `code.coverage_claim` gives the tests it keeps, with the head's coverage run
+  read as not current (so it never makes the definition unexecuted, and with a run a
+  `weak_evidence` or `uncovered` verdict reads `unknown`) and a control a test proved
+  holding only while the commit holds such a test; `unknown` when it keeps none of the
+  tests it read. It leaves `measured` out.
+- Each answer counts what it left out in `dropped`, and the entry carries
+  `at_commit: {sha, head}`.
+
+The rows are the head's: a test or call site added after the commit to a file it
+already held still counts, and so do a kept test's tier from the head's coverage run
+(`executed`) and a `pr_cooccurrence` tier a later PR earned. `code.test_gate` instead
+counts only a run the commit contains.
+
+The commit is resolved as for [`code.test_gate`](#find-the-tests-a-change-obliges), with
+the same refusals: a commit the mirror cannot place inside the indexed head is a 422,
+and a mirror not ready yet a 503. The indexed head's full sha checks nothing and reads
+no mirror. With no definition to lead with, the commit is not read. Placing the commit
+runs under the block's wall (and `code.grep`'s `deadline_ms`): a call that leaves it no
+time serves no block and notes `lead_at_commit_deadline` in `degraded`. `at_commit` is
+read only with `lead`. A server older than the field ignores it and names it in
+`ignored_args`, so a replay checks that the entry carries `at_commit`.
+
+The three answers run at once: in `code.symbol` beside the op's own reads, in
+`code.grep` once the page's reads are done. Each passes the
+[history policy](../tasks-and-decisions.md#history-policies) gate its op has.
+The answers write no `agent_events` row of their own, so a rule leaf that reads
+past events (`formerly`, `count_within`, `not_since`) on `code.callers`,
+`code.coverage_claim` or `code.symbol_history` does not count them: a rule meant
+to count the reads a `lead` block makes names `code.symbol` or `code.grep`.
+
+The answers share what the latency budget of the call's shape leaves after the
+time already spent, less a reserve for the rest of the answer, and at most what
+`deadline_ms` leaves. In a `code.grep` that reads lessons the reserve is the
+lessons read's own bound (`LOOM_CODE_ENRICH_TIMEOUT_S`, 0.5 s): the answers leave
+it its whole bound; it still ends where the `lead` budget does. A value near that
+budget leaves the answers no time, and such a call serves no block. The shape is
+`lead`, 600 ms for `code.symbol` and 1000 ms for `code.grep`; a `code.symbol`
+lookup ranked by `near_paths` or `pr_number` keeps its `ranked` budget (3000 ms) and one that
+reads the uses brief its `uses_brief` budget (1500 ms). These budgets are not
+measured in production. Raise them with a multiplier in
+`LOOM_LATENCY_BUDGET_OVERRIDES`: `{"code.symbol": "2x"}` scales every shape. A
+tracker statement of `changed_by` can keep running on the tracker's server after
+the wall; the answer does not wait for it.
+The answers' ClickHouse statements hold a bounded share of the pool
+(`LOOM_CH_POOL_MAXSIZE`) and never wait for a pool slot:
+[statement classes](../../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)
+gives the share, each call's width and the work that runs outside it. An answer
+that does not come back reads `{"unread": why}`, and the rest of the response is
+served:
+
+- `deadline`: still running when the budget ran out.
+- `busy`: other calls held the share, or the pool had no slot free at once.
+- `failed`: the op raised.
+- `policy`: a history policy rule denies the op.
+- `ambiguous`: the op refused an ambiguous name.
+- `unresolved`: the op did not resolve the definition.
+
+The response's [`degraded`](../../reference/http-api.md#degraded-answers) names
+each answer that read `busy` or `failed`, as
+`code.symbol: lead_tested_unread (busy)`; a `failed` one names the error the op
+raised. The other kinds are not listed: each is a limit working, not a fallback.
+
+The uses brief and the definitions are fitted to `token_budget` first; a block
+that does not fit what they leave is withheld whole. When less than 0.1 s is left
+for the answers, none starts and the block is left out, so the call keeps the
+budget it has without the block. A block whose answers all came back as `busy`,
+`policy` or `unresolved` before any of them read in the share is served, and its
+call keeps that budget too. `lead: false` leaves the block out.
+`code.edit_context` has no `lead` block; it reads the definition's tests itself.
 
 Pass `pattern` as a list of exact strings to find any of them in one scan. For
 example, `["parse(", "parse_async("]` matches both fragments without escaping
@@ -524,13 +636,22 @@ for row in r.get("co_change_missing", []):
     print("usually changes with this diff:", row)
 ```
 
-The diff shape returns the functions the changed lines sit in, the tests linked to them, and
-`co_change_missing`; `files` alone treats every function in those files as changed.
+The diff shape returns the functions the changed lines sit in, the tests linked to them,
+and `co_change_missing`; `files` alone treats every function in those files as changed.
+A line the diff removes sits in a function the index holds. A line it adds sits in a
+function of the diff's new side, which `code.impact` reads for an open pull request
+(`pr_number`) from its overlay: one the index holds, found by the name the parser gives
+it there, or one the pull request adds, which holds its own lines. Without a new side, a
+line the diff adds that the unmapped-line rule does not exempt (a blank line or a C++
+`//`, prose or doxygen comment line, with the limits in [history and
+PRs](history-and-prs.md)) sits in no function, and so does each line of a hunk sent with
+its header alone that replaces lines: `causes` holds `unmapped_changes` and `epistemic`
+is `lower_bound`.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
-name the same tests; test-map rows of the impacted paths ride as `test_map` rows. A
-change with nothing but leads lists at most four of them here too, and
-`code.test_gate` says in `tests_unnamed` how many more there are.
+name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At
+most four leads are listed here too, and `code.test_gate` says in `tests_unnamed` how
+many more there are.
 Both shapes return `owners`: recency-weighted PR authors over the seed paths, with
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
@@ -561,7 +682,9 @@ touches only the definitions it edits. Added lines that replace nothing touch th
 definition that holds the lines on both sides of them. When the diff carries its lines
 and not only its hunk headers, the added text decides two more cases: lines that are all
 decorators touch the definition below them, and in Python a run indented as deep as the
-line above it touches the definition that line ends. Text added directly above a
+line above it touches the definition that line ends. A Python decorator the diff removes
+or replaces directly above a `def` or `class` is a line of that definition as well, so
+it touches the function and not the class around it. Text added directly above a
 definition is otherwise a new definition, which the index does not hold. A run added after
 a definition's last line and indented less than that line is not placed: the index holds
 no column for a definition, so the run may sit in that definition or in one around it (a
@@ -579,26 +702,35 @@ Each row of `tests` is one test file with the kind of evidence in `why`, stronge
   a call chain links the file too, `evidence` names the chain's test and the row carries
   its `hop`, `callers` and `via`.
 - `static_call`: a call chain links one of the file's tests to a touched definition
-  (`links_to`), with the nearest `hop` and how many of its tests do (`callers`).
+  (`links_to`), with the `hop` of the file's surest test and how many of its definitions the
+  walk reaches (`callers`). The surest test is one that uses a touched definition, itself or
+  through a test helper, then the nearest.
 - `stem_partner`: the file is named after an edited file: the `named_for` file of a
   Python module, or a test-map row whose name holds the stem of an edited file. It says
   nothing about a touched definition.
 - `test_map`: mined history ties the file to an edited file, and says nothing about a
   touched definition. The history is the merged changes the indexed commit contains,
   as of the last `code_graph_stats` pass
-  ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)).
+  ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)). `evidence`
+  names the methods that mined the row. A row the file changed with in merged PRs
+  (`pr_cooccurrence`) comes first, then a row that names the file (its path, an include,
+  a name it registers), then a row only a coverage run made: a coverage run
+  that measured a touched definition is a `coverage` row of its own, so a run left here
+  executed some line of the file, as a suite that calls every function of a directory
+  does for each of them.
 - `file_neighbor`: the file calls `callees` other definitions of the edited files and says
   nothing about a touched definition. Neighbours are a lead when little else is known:
   they are listed only while the other kinds leave fewer than four rows, and never more
   than fill the list to four.
 
 A `static_call` row carries `via` when the chain does not start at the definition itself:
-`constructor` (the test calls the class of a touched `__init__` or `__new__`), `enclosing`
-(it calls the function a touched nested function is defined in) or `fixture` (it reaches
-through a fixture). Within a kind a file a call chain names a test in is first, the
-nearest hop before the others, then the file linked to more of the touched definitions,
-then the one with more tests doing so, then the more specific `coverage` row. A test file
-is listed once, under its strongest kind.
+`constructor` (the test calls the class of a touched `__init__` or `__new__`, or a subclass
+that inherits it), `enclosing` (it calls the function a touched nested function is defined
+in) or `fixture` (it reaches through a fixture). Within a kind a file a call chain names a
+test in is first, the nearest hop before the others, then the file linked to more of the
+touched definitions, then the one with more `callers` (its definitions the walk reaches),
+then the surer `test_map` class above, then the more specific `coverage` or `test_map` row.
+A test file is listed once, under its strongest kind.
 
 One row stands ahead of its kind. The test file named after an edited Python module
 (`test_foo.py` for `foo.py`) carries `named_for` with the module's path and comes right
@@ -608,17 +740,55 @@ no call chain; it is a `stem_partner` row unless a call chain links the file too
 several files that carry the name, the one that shares more directories with the module
 is the named one. A tie names none, and a package's `__init__.py` has none.
 
-A `static_call` row at two or more hops and a `file_neighbor` row are leads: a base class
-that every test reaches through its subclasses, or a file many tests call into, links to
-dozens of test files. When every row of a change is a lead, `tests` names at most four of
-them, the strongest first, and `tests_unnamed` counts the ones left out. The cut does not
-fall between `file_neighbor` rows the order cannot tell apart: when the fifth row is as
-strong as the fourth, every neighbour of that strength is left out, so seven files that
-each call one definition of the edited file name none. `static_call` rows of one strength
-are cut by path: each links a test to a touched definition, so a change a call chain
-links to tests always names one. `tests_unnamed` is a lower bound: the index reads at
-most 200 neighbour files, and counts no neighbour beside four or more `static_call` rows.
-A row of any other kind keeps the whole list, and `tests_unnamed` is then 0.
+A `static_call` row whose test uses no touched definition, itself or through a test helper,
+a `test_map` row and a `file_neighbor` row are leads: a base class that every test reaches
+through its subclasses, a suite that runs every function of a directory, or a file many
+tests call into, links to dozens of test files. `tests` names at most four leads, the
+strongest first, beside every row of another kind, and `tests_unnamed` counts the leads left
+out. The file named after an edited module is never a lead, however the index reaches it. A
+`test_map` row of a file changed with the edited file in merged PRs ranks among the
+`static_call` rows: a lead, after the rows that say `must_run: true` and the one-hop leads,
+and ahead of a lead chain of two or more calls. The cut does not fall between
+`file_neighbor` rows the order cannot tell apart: when the fifth lead is as strong as the
+fourth, every neighbour of that strength is left out, so seven files that each call one
+definition of the edited file name none. `static_call` and `test_map` rows of one strength
+are cut by path: a change a call chain links to tests always names one. `tests_unnamed` is a
+lower bound: the index reads at most 200 test-map rows and 200 neighbour files, and counts
+no neighbour beside four or more other rows. It is 0 when four or fewer rows are leads.
+
+Each row says `must_run`, and `must_run_total` counts the rows that say `true` before
+`limit`. A `changed_test` or `coverage` row, a `static_call` row whose test uses a touched
+definition, itself or through a test helper, and the file named after an edited module say
+`true`: they are the tests to run first. A test uses a definition itself when it calls it
+(or the class of a touched constructor), reads or writes it, or takes it as a fixture;
+through a helper when it calls one that does. The order lists these rows ahead of every
+other row, and the named file is never a lead, so the cut above never drops one. The named
+file says `true` because the repository keeps the module's tests there, not because its name
+says anything about a touched definition. A `static_call` row whose test reaches the change
+only through another definition, not a test helper, says `false`: a chain of two or more
+calls, a call of the function a touched nested function is defined in (which need not run
+the nested one), or an override or a subclass, as a test double is. The other `stem_partner`
+rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run
+the changed code, and a caller with a budget can leave them out.
+
+A review brief names the first five tests of this list, one per test, in its `tests`
+section's `run_first` row, with the count of the test files it leaves out ([review
+briefs](history-and-prs.md#review-briefs-and-conventions)).
+
+The gate reads a test file (one under a test directory such as `tests/`, `test/` or `spec/`,
+or a test-named file such as `foo_test.go`) as a test, except a definition there that other
+tests call or take as a fixture (a `conftest.py` fixture, a builder): that is a helper. A
+test uses the change through a helper when the helper uses a touched definition itself or
+through another helper (a fixture built on a fixture), and says `true`; the `static_call`
+row of a file whose only use of the change is a helper says `false`. A function of a source
+file passes nothing on: a test that calls one is a lead. No path rule tells a helper from a
+test in every language, so the index reads some files as what they look like:
+
+- A helper whose callers the walk does not read says `true` like a test: any helper at
+  `depth` 1, a helper at the walk's last hop (at depth 2, a fixture built on a fixture),
+  and one whose callers fall past the hop's row limit, which the `truncated` cause says.
+- A test that another test calls reads as a helper, and its file's `static_call` row says
+  `false` unless another of its tests uses the change.
 
 The touched definitions land in two lists with different meanings:
 
@@ -636,19 +806,87 @@ The touched definitions land in two lists with different meanings:
   string-dispatched entry points and public APIs the call graph holds no edge for. A
   `stem_partner`, `test_map` or `file_neighbor` row never takes a definition off this list.
 
-`obligations` is true while `tests` or `untested` is non-empty, so a change whose only
-leads are neighbours of one strength, all counted in `tests_unnamed`, obliges none. A
-green test says as much
-as its row's `why`: a `coverage` test was measured executing a touched definition; a
-`static_call` test is linked to one by a call chain and usually, not always, runs it; a
-`stem_partner`, `test_map` or `file_neighbor` test is about the file and may not run the
-changed code. `epistemic` is `measured` when a verified coverage run settled every touched
-definition, every changed line sat in one and every changed source file touched one, and
-`lower_bound` otherwise; the op never answers `exact`. `causes` lists what limits the
-answer under either value: the call graph's own causes limit `tests`, and `truncated` also
-says that the read of the coverage rows was cut. A change of test files only touches no
-source definition: it is `lower_bound` with no cause, because the gate lists the changed
-tests and does not look for the tests that use a changed test helper.
+`obligations` is true while `tests` or `untested` is non-empty, whatever each row's
+`must_run`, so a change whose only leads are neighbours of one strength, all counted in
+`tests_unnamed`, obliges none. A green test says as much as its row's `why`: a `coverage`
+test was measured executing a touched definition; a `static_call` test is linked to one by a
+call chain and usually, not always, runs it; a `stem_partner`, `test_map` or `file_neighbor`
+test is about the file and may not run the changed code. `epistemic` is `measured` when a
+verified coverage run settled every touched definition, every changed line sat in one and
+every changed source file touched one, and `lower_bound` otherwise; the op never answers
+`exact`. `causes` lists what limits the answer under either value: the call graph's own
+causes limit `tests`, and `truncated` also says that the read of the coverage rows was cut.
+A change of test files only touches no source definition: it is `lower_bound` with no cause,
+because the gate lists the changed tests and does not look for the tests that use a changed
+test helper.
+
+`at_commit` takes a commit, such as the merge commit of a reviewed PR, and answers as of
+it: a replay or a backfill sees the tests a reviewer had at the merge, not the regression
+test a later fix added. The index keeps only the indexed head's rows, so the gate keeps
+the head's links and checks every test file they name against the namespace's mirror. One
+`git cat-file --batch-check` at the commit and at the head reads those files and the
+change's source files:
+
+- A test file the index rows name that the commit does not hold is left out, and
+  `at_commit.dropped` counts these files.
+- A test file the commit holds with other content than the head's stays, and a row the
+  index derives from it carries `changed_since_at: true`; a `changed_test` row is the
+  caller's own and carries none. A test or a call added to it after the commit still
+  links. So does a call added after the commit to any other file on the chain: only the
+  test file's own change is flagged.
+- A test the commit held that the head no longer links is not listed: the answer is the
+  head's links filtered to the commit, so a test file deleted or renamed after it, a call
+  removed after it, or a test file a later one of the same name displaced, is missing.
+- The change in `files` and `diff` is the caller's own and is read as sent: its test files
+  are never left out or counted. Its hunks land on the head's definitions, and a file in
+  `files` alone touches every function the head holds in it. So when a changed source file
+  differs between the commit and the head, its rows in `touched_symbols` and `unlinked`
+  carry `changed_since_at: true`.
+- A coverage run counts only at a commit that `at_commit` contains. A kept coverage link's
+  `confidence` is still the highest across all of that test file's coverage rows, so it
+  can come from a run `at_commit` leaves out. The test map's rows a coverage run wrote are
+  left out, as they do not say which run wrote them. `untested` is empty: only a run at
+  the indexed head counts a definition unexecuted, and the commit does not contain the
+  head.
+
+An answer at a commit older than the head is `lower_bound`, with `head_links` in `causes`
+when the change has a source file (a change of test files only reads nothing of the head),
+and `by_hop_counts` counts the nodes kept. At such a commit the test map's read (200 rows)
+and the file-neighbour read (`LOOM_CODE_TEST_NEIGHBOR_ROWS`, 200 by default) each take one
+row past their cap. When that row comes back and `at_commit` leaves some of the rows
+within the cap out, the rows past the cap were never checked: `tests_capped` is true and
+`truncated` is in `causes`. `at_commit` set to the head answers as the gate does without
+it.
+
+`code.tests_for` takes the same `at_commit`. It reads up to 500 of the head's matching
+tests (with `closest`, its candidates: 400, or `limit` when larger) and every CMake list
+whose source globs cover an asked `builds` path, leaves out the files the commit does not
+hold and flags the changed ones before it applies `limit`. Its `at_commit.dropped` counts
+the files left out of what it read. When it leaves out every test it read while more
+match, the empty page is `truncated` with no `verdict`: it says nothing about the tests it
+did not read. With `closest` it reads one candidate more than the head's read to tell
+whether more share a facet, and scores the same candidates as the head; when more do, the
+answer is `truncated`. As for the gate, the answer is the head's matches filtered to the
+commit: a test the commit held that the head no longer matches (deleted, renamed, or the
+statement removed after it) is not listed. So when nothing matches at an older commit,
+`verdict` is empty, not `no_match`; `not_covered` still names a kind the namespace's lanes
+never wrote.
+
+The commit must be one the indexed head contains
+([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), on the mirror
+of the namespace's repository entry; `at_commit` equal to the indexed head's full sha
+reads no mirror. A namespace no entry indexes is refused for any other commit with
+`no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
+entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror
+lacks or places outside the indexed head, an abbreviation that matches more than one
+object on the mirror and no single commit, or hex that git reads as a branch or tag name
+whose commit's sha does not start with it, is refused with a validation error that names
+why: the last one asks for the full sha, which git always reads as the commit. An
+entry's mirror that is still cloning, retrying a failed clone or has not fetched the
+indexed head yet answers 503 `BACKEND_UNAVAILABLE` with a retry hint when this host
+clones or fetches it (the entry names a remote this host may reach): the read starts
+that clone or fetch. Otherwise what the mirror lacks is refused. A git call that fails
+or times out answers 503 too. No refusal falls back to an answer at the head.
 
 ## History, PRs and releases
 
@@ -699,7 +937,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
 | `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                           |
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
-| `code.reindex`          | admin  | move the ingest watermark to a commit                                                                                                                                         |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                      |
 | `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
 
 `code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.

@@ -469,6 +469,74 @@ async fn route_options_reject_write_keys_and_a_body_that_cannot_be_encoded() {
     );
 }
 
+struct RejectingProvider(Arc<std::sync::atomic::AtomicUsize>);
+
+impl clickhouse_loom::CredentialProvider for RejectingProvider {
+    fn token(&self) -> clickhouse_loom::CredentialFuture<'_> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(Error::Configuration("provider unavailable".into())) })
+    }
+}
+
+#[tokio::test]
+async fn unencodable_route_does_not_acquire_credentials() {
+    let server = Server::new(vec![unused_response()]);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(RejectingProvider(calls.clone()))
+        .build()
+        .unwrap();
+    let unencodable = std::collections::HashMap::from([((1, 2), "value")]);
+    let failure = client
+        .request_with_options(
+            RouteRequest::post("/data").json(&unencodable),
+            CallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(
+        matches!(failure.error, Error::Input(ref message) if message.contains("cannot encode request body"))
+    );
+    assert!(failure.metadata.is_none());
+    let failure = client
+        .request(RouteRequest::post("/data").json(&json!({})))
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, Error::Configuration(_)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.request())
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_unencodable_route_does_not_acquire_credentials() {
+    let server = Server::new(vec![unused_response()]);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let client = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .credential_provider(RejectingProvider(calls.clone()))
+        .build()
+        .unwrap();
+    let unencodable = std::collections::HashMap::from([((1, 2), "value")]);
+    let failure = client
+        .request_with_options(
+            RouteRequest::post("/data").json(&unencodable),
+            CallOptions::default(),
+        )
+        .unwrap_err();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(
+        matches!(failure.error, Error::Input(ref message) if message.contains("cannot encode request body"))
+    );
+    assert!(failure.metadata.is_none());
+}
+
 #[tokio::test]
 async fn an_unreachable_route_keeps_the_status_and_headers_it_received() {
     let unreachable = Client::builder("org", "ns", "bot")

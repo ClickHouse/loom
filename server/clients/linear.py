@@ -30,7 +30,7 @@ import httpx
 
 from server.clients._checked_access import CheckedAccess, Credential
 from server.clients._http import get_client
-from server.clients._vendor import read_capped
+from server.core.capped_body import read_capped
 from server.settings import settings
 
 _GRAPHQL_URL = "https://api.linear.app/graphql"

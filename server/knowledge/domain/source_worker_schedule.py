@@ -1,0 +1,325 @@
+"""When a source assigned to a worker subject is due, whether its turn lists everything,
+and what a turn's outcome leaves in the source's sync state. Pure: no I/O.
+
+A worker beside an account host asks for work (`knowledge.source.worker.claim`) and closes
+each turn itself (`knowledge.source.worker.commit`). The state row those two ops read and
+write is the source's sync state (`knowledge_source:<name>`), under the keys of
+`TurnState`; a request (`knowledge.source.sync_now`) sets `requested_at` beside them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Any
+
+from server.core.datetimes import as_aware_utc
+
+OK = "ok"
+IMPORTING = "importing"
+NEEDS_RECONNECT = "needs_reconnect"
+BLOCKED = "blocked"
+FAILED = "failed"
+REVOKED = "revoked"
+# A status only a person ends: by changing the assignment, or for the first two by
+# asking for a sync.
+NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED})
+
+# What a turn's error code leaves: the status, and whether the code is its reason.
+_ERRORS: dict[str, tuple[str, bool]] = {
+    "reconnect_required": (NEEDS_RECONNECT, False),
+    "tool_not_allowed": (BLOCKED, True),
+    "server_off": (BLOCKED, True),
+    "mapping_changed": (BLOCKED, True),
+    "rate_limited": (FAILED, True),
+    "upstream_unavailable": (FAILED, True),
+    "timeout": (FAILED, True),
+    "protocol": (FAILED, True),
+    "internal": (FAILED, True),
+    "access_revoked": (REVOKED, False),
+}
+ERROR_CODES = tuple(sorted(_ERRORS))
+MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
+MAX_CHECKPOINT_BYTES = 4096  # not a setting: the commit op's wire contract
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _number(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _time(value: str) -> datetime | None:
+    try:
+        return as_aware_utc(datetime.fromisoformat(value)) if value else None
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class TurnState:
+    """The part of a stored sync state the turn ops read; a key of another type reads
+    as unset."""
+
+    requested_at: str = ""
+    # Whether the waiting request asked for a full listing.
+    request_full: bool = False
+    # The worker's own cursor, at most MAX_CHECKPOINT_BYTES; returned by claim only.
+    checkpoint: str = ""
+    # The turn whose commit wrote last (the row version it ran on and the digest of its
+    # claim), and that turn's highest `seq`.
+    turn: str = ""
+    turn_seq: int = 0
+    # Whether that turn's last commit landed: its retry is answered without its lease.
+    turn_done: bool = False
+    turn_ended_at: str = ""
+    # The registry row's version the last ended turn ran on.
+    turn_version: int = 0
+    turn_partial: bool = False
+    last_full_at: str = ""
+    verified_at: str = ""
+    # When the source's copies were last queued for retirement because nobody had
+    # verified it within the copy age bound.
+    copies_expired_at: str = ""
+    failures: int = 0
+    not_before: str = ""
+    status: str = ""
+    reason: str = ""
+    # The row version a status that needs a person was decided on.
+    decided_version: int = 0
+    counts: dict[str, int] = field(default_factory=dict)
+    # Copies the commits of that turn retired; with revoked access, every copy the
+    # source held when its retirement was queued.
+    retired: int = 0
+
+
+def turn_state(detail: dict[str, Any]) -> TurnState:
+    counts = detail.get("counts")
+    return TurnState(
+        requested_at=_text(detail.get("requested_at")),
+        request_full=detail.get("full") is True,
+        checkpoint=_text(detail.get("checkpoint")),
+        turn=_text(detail.get("turn")),
+        turn_seq=_number(detail.get("turn_seq")),
+        turn_done=detail.get("turn_done") is True,
+        turn_ended_at=_text(detail.get("turn_ended_at")),
+        turn_version=_number(detail.get("turn_version")),
+        turn_partial=detail.get("turn_partial") is True,
+        last_full_at=_text(detail.get("last_full_at")),
+        verified_at=_text(detail.get("verified_at")),
+        copies_expired_at=_text(detail.get("copies_expired_at")),
+        failures=_number(detail.get("failures")),
+        not_before=_text(detail.get("not_before")),
+        status=_text(detail.get("status")),
+        reason=_text(detail.get("reason")),
+        decided_version=_number(detail.get("decided_version")),
+        counts={k: _number(v) for k, v in counts.items()} if isinstance(counts, dict) else {},
+        retired=_number(detail.get("retired")),
+    )
+
+
+def interval_seconds(
+    *, selection: str, changed_since: bool, sync_interval: int, full_interval: int
+) -> int:
+    """Seconds between a source's turns: the sync interval for named documents and for a
+    container asked only for what changed, the full interval for a container listed
+    whole each time."""
+    return sync_interval if selection == "selected" or changed_since else full_interval
+
+
+def needs_person(state: TurnState, version: int) -> bool:
+    """Whether no turn starts until a person acts: the status was decided on this row
+    version and nothing has asked since. A request ends the wait of `needs_reconnect`
+    and `blocked`; only a new row version ends `revoked`."""
+    if state.status not in NEEDS_PERSON or state.decided_version != version:
+        return False
+    return state.status == REVOKED or not state.requested_at
+
+
+def due_at(state: TurnState, *, version: int, interval: int, now: datetime) -> datetime:
+    """When the source's next turn may start, `now` or earlier when it is due: at once
+    for a request, after a partial turn and for a registration changed since the last
+    turn, else an interval after that turn ended; and never before `not_before` unless a
+    request is set."""
+    if state.requested_at:
+        return now
+    ended = _time(state.turn_ended_at)
+    at_once = state.turn_partial or ended is None or version != state.turn_version
+    at = now if at_once or ended is None else ended + timedelta(seconds=interval)
+    held = _time(state.not_before)
+    return at if held is None else max(at, held)
+
+
+def due(state: TurnState, *, version: int, interval: int, now: datetime) -> bool:
+    return due_at(state, version=version, interval=interval, now=now) <= now
+
+
+def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -> bool:
+    """Whether the turn lists everything: the request asks for it, no full listing has
+    completed within the full interval, or the registration changed since the last
+    turn."""
+    listed = _time(state.last_full_at)
+    return (
+        (bool(state.requested_at) and state.request_full)
+        or listed is None
+        or now - listed >= timedelta(seconds=full_interval)
+        or version != state.turn_version
+    )
+
+
+def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
+    """Seconds since the source's connection was last verified: since its worker last
+    ended a turn without an error, or since the source's creation when that never
+    happened or its time does not parse. The worker's own statement, which bounds how
+    long a silent worker's copies are served; it is no evidence of a reader's
+    permission."""
+    return (now - (_time(state.verified_at) or created_at)).total_seconds()
+
+
+def outcome(error: str, listing: str) -> tuple[str, str]:
+    """(status, reason) a turn that ended with `error` leaves; KeyError for an error code
+    the table does not hold."""
+    if not error:
+        return (OK if listing == "complete" else IMPORTING), ""
+    status, named = _ERRORS[error]
+    return status, error if named else ""
+
+
+def backoff_seconds(interval: int, failures: int) -> int:
+    """Seconds a source that failed `failures` turns in a row waits: the interval
+    doubled for each, MAX_BACKOFF_SECONDS at most."""
+    return int(min(interval * 2 ** min(failures, 32), MAX_BACKOFF_SECONDS))
+
+
+def own_request(state: TurnState, claimed_at: datetime) -> bool:
+    """Whether the waiting request is the one the turn claimed at `claimed_at` started
+    with: it was set by then. A later one waits for the next turn."""
+    asked = _time(state.requested_at)
+    return asked is not None and asked <= claimed_at
+
+
+def claimed_full(
+    state: TurnState, *, version: int, full_interval: int, claimed_at: datetime
+) -> bool:
+    """Whether the turn claimed at `claimed_at` on row version `version` was answered
+    `full`: `full` on the state as that claim saw it, where a request set since is not
+    its own."""
+    claimed = (
+        state
+        if own_request(state, claimed_at)
+        else replace(state, requested_at="", request_full=False)
+    )
+    return full(claimed, version=version, full_interval=full_interval, now=claimed_at)
+
+
+def ended(
+    detail: dict[str, Any],
+    *,
+    version: int,
+    listing: str,
+    error: str,
+    interval: int,
+    full_interval: int,
+    claimed_at: datetime,
+    now: datetime,
+) -> dict[str, Any]:
+    """The sync state a turn's last commit leaves, from the state `detail` it read; the
+    turn was claimed at `claimed_at` on row version `version`."""
+    state = turn_state(detail)
+    own = own_request(state, claimed_at)
+    was_full = claimed_full(
+        state, version=version, full_interval=full_interval, claimed_at=claimed_at
+    )
+    status, reason = outcome(error, listing)
+    stamp = now.replace(microsecond=0).isoformat()
+    complete = listing == "complete" and not error
+    after = dict(detail)
+    after.update(
+        turn_ended_at=stamp,
+        turn_version=version,
+        turn_partial=listing == "partial" and not error,
+        status=status,
+        reason=reason,
+        failures=state.failures + 1 if error else 0,
+    )
+    after.pop("not_before", None)
+    after.pop("decided_version", None)
+    if status in NEEDS_PERSON:
+        after["decided_version"] = version
+    if status == FAILED:
+        wait = timedelta(seconds=backoff_seconds(interval, after["failures"]))
+        after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
+    if not error:
+        after["verified_at"] = stamp
+    if was_full:
+        # A full listing that has not completed leaves none recorded, so every later
+        # turn is full until one completes.
+        after["last_full_at"] = stamp if complete else ""
+    # A turn that ended answers the request it started with, unless its listing goes on:
+    # after an error the back-off, or the person the status names, decides the next turn.
+    if own and (complete or error):
+        after.pop("requested_at", None)
+        after.pop("full", None)
+    return after
+
+
+def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime) -> dict[str, Any]:
+    """What every reader of the namespace sees of an assigned source's sync: the waiting
+    request, the last turn's end, status and reason, when the source was last verified
+    and when its next turn is due ('' while a person must act), when its copies were
+    last retired for their age, and the turn's counts and the copies it retired as the
+    sync block names them."""
+    state = turn_state(detail)
+    counts = state.counts
+    refused = {
+        k: counts[k] for k in ("too_large", "failed", "over_cap", "over_budget") if counts.get(k)
+    }
+    waiting = needs_person(state, version)
+    return {
+        "requested_at": state.requested_at,
+        "last_synced_at": state.turn_ended_at,
+        "status": state.status,
+        "reason": state.reason,
+        "verified_at": state.verified_at,
+        "copies_expired_at": state.copies_expired_at,
+        "next_due_at": ""
+        if waiting
+        else due_at(state, version=version, interval=interval, now=now)
+        .replace(microsecond=0)
+        .isoformat(),
+        "documents_seen": counts.get("listed", 0),
+        "changed": counts.get("uploaded", 0),
+        "removed": state.retired,
+        "unconverted": sum(refused.values()),
+        "unconverted_reasons": refused,
+    }
+
+
+__all__ = [
+    "BLOCKED",
+    "ERROR_CODES",
+    "FAILED",
+    "IMPORTING",
+    "MAX_BACKOFF_SECONDS",
+    "MAX_CHECKPOINT_BYTES",
+    "NEEDS_PERSON",
+    "NEEDS_RECONNECT",
+    "OK",
+    "REVOKED",
+    "TurnState",
+    "backoff_seconds",
+    "claimed_full",
+    "due",
+    "due_at",
+    "ended",
+    "full",
+    "interval_seconds",
+    "needs_person",
+    "outcome",
+    "own_request",
+    "shown",
+    "turn_state",
+    "unverified_seconds",
+]

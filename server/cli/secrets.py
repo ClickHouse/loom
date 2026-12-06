@@ -157,29 +157,9 @@ async def reseal_all(
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
     for table, column, path, purpose, where in SEALED:
-        if table == "loom.knowledge_sources" and column == "approval_enc":
-            # Every raw version, under each source's lease, bound to its exact scope.
-            from server.knowledge.app import crawl_reseal
-
-            n, missing = await crawl_reseal.approvals(dry_run=dry_run, ch=ch)
-            counts[f"{table}.{column}"] = n
-            if missing:
-                lost[f"{table}.{column}"] = missing
-            continue
-        if table == "loom.connected_accounts":
-            from server.knowledge.app.connected_accounts import reseal_registry as reseal_accounts
-
-            n, missing = await reseal_accounts(column, purpose, dry_run=dry_run, ch=ch)
-            counts[f"{table}.{column}"] = n
-            if missing:
-                lost[f"{table}.{column}"] = missing
-            continue
-        if table == "loom.knowledge_source_push":
-            # This registry is physically erased. Its writer fence and re-read
-            # under the source lease prevent a scanned row from reviving it.
-            from server.knowledge.app.source_push import reseal_registry
-
-            n, missing = await reseal_registry(dry_run=dry_run, ch=ch)
+        registry = await _reseal_registry(table, column, purpose, dry_run=dry_run, ch=ch)
+        if registry is not None:
+            n, missing = registry
             counts[f"{table}.{column}"] = n
             if missing:
                 lost[f"{table}.{column}"] = missing
@@ -211,6 +191,78 @@ async def reseal_all(
             if out and not dry_run:
                 await ch.insert(table, out, settings={"async_insert": 0})
     return counts, lost, checked
+
+
+async def _reseal_registry(
+    table: str, column: str, purpose: str, *, dry_run: bool, ch: Any
+) -> tuple[int, list[str]] | None:
+    """The tables a physical erasure can delete from are resealed row by row under their
+    own leases: how many were resealed and the keys neither root opens, or None for a
+    table resealed in one scan."""
+    if table == "loom.knowledge_sources" and column == "approval_enc":
+        # Every raw version, under each source's lease, bound to its exact scope.
+        from server.knowledge.app import crawl_reseal
+
+        return await crawl_reseal.approvals(dry_run=dry_run, ch=ch)
+    if table == "loom.knowledge_sources":
+        return await _reseal_sources(column, purpose, dry_run=dry_run, ch=ch)
+    if table == "loom.connected_accounts":
+        from server.knowledge.app.connected_accounts import reseal_registry as reseal_accounts
+
+        return await reseal_accounts(column, purpose, dry_run=dry_run, ch=ch)
+    if table == "loom.knowledge_source_push":
+        # This registry is physically erased. Its writer fence and re-read
+        # under the source lease prevent a scanned row from reviving it.
+        from server.knowledge.app.source_push import reseal_registry
+
+        return await reseal_registry(dry_run=dry_run, ch=ch)
+    return None
+
+
+async def _reseal_sources(
+    column: str, purpose: str, *, dry_run: bool, ch: Any
+) -> tuple[int, list[str]]:
+    """Owner erasure deletes registry rows physically, so each row is resealed under its
+    namespace's source lease from a re-read: a row erased since the scan is left, and any
+    other is resealed from its newest version. A lease held past its wait answers
+    `OVERLOADED` and stops the reseal; run it again. How many were resealed, and the keys
+    of those neither root opens."""
+    from server.core.ch import sequential_reads
+    from server.knowledge.app.sources import sources_lease
+
+    scanned = await ch.query_all(
+        "SELECT org, namespace, name FROM loom.knowledge_sources FINAL "
+        f"WHERE {column} != '' ORDER BY org, namespace, name"
+    )
+    count = 0
+    lost: list[str] = []
+    for seen in scanned:
+        key = {"org": seen["org"], "ns": seen["namespace"], "name": seen["name"]}
+        async with sources_lease(seen["org"], seen["namespace"], ch=ch):
+            with sequential_reads():
+                row = await ch.query_one(
+                    "SELECT * FROM loom.knowledge_sources FINAL WHERE org = {org:String} "
+                    "AND namespace = {ns:String} AND name = {name:String} LIMIT 1",
+                    params=key,
+                )
+            # Under the lease this read is the newest row, so it is resealed whatever wrote
+            # it since.
+            if row is None or not row[column]:
+                continue
+            new, opens = _resealed_value(str(row[column]), (), purpose)
+            if not opens:
+                lost.append("/".join(str(row[k]) for k in _KEYS["loom.knowledge_sources"]))
+            if new is None:
+                continue
+            count += 1
+            if not dry_run:
+                # The lease orders this write after every other write of the row.
+                await ch.insert(
+                    "loom.knowledge_sources",
+                    [{**row, column: new, "version": int(row["version"]) + 1}],
+                    settings={"async_insert": 0},
+                )
+    return count, lost
 
 
 async def in_flight(ch: Any) -> tuple[int, int]:

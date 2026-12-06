@@ -79,7 +79,7 @@ def register_decisions_cli(sub: Any) -> None:
         "support check included), was refused or failed (a row changed since the run read "
         "it is reported, not counted).",
     )
-    p_ext.add_argument("--org", required=True)
+    p_ext.add_argument("--org", required=True, help="The org of the namespace holding the document")
     p_ext.add_argument("--namespace", required=True, help="The namespace holding the document")
     p_ext.add_argument("--source-uri", required=True, help="The document's source_uri")
     p_ext.add_argument(

@@ -282,7 +282,7 @@ def _mint_token(args: argparse.Namespace) -> tuple[str, dict[str, Any]] | int:
             "consumer": args.consumer or "",
         }
     else:
-        if args.platform_admin:  # the role reaches every namespace unless told otherwise
+        if args.platform_admin:  # a `*` claim: its own org's repositories, beside the role's reach
             namespaces = namespaces or ["*"]
         if not namespaces:
             print(
@@ -791,8 +791,8 @@ def _add_mint_token_parser(sub: Any) -> None:
     p_mint = sub.add_parser(
         "mint-token", help="Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores)."
     )
-    p_mint.add_argument("--subject", required=True)
-    p_mint.add_argument("--org", required=True)
+    p_mint.add_argument("--subject", required=True, help="The token's subject (sub claim).")
+    p_mint.add_argument("--org", required=True, help="The org the token belongs to.")
     p_mint.add_argument(
         "--namespaces",
         nargs="+",
@@ -801,15 +801,20 @@ def _add_mint_token_parser(sub: Any) -> None:
         "for wildcard. Mutually exclusive with --namespace-role.",
     )
     p_mint.add_argument(
-        "--roles", nargs="+", default=["writer"], choices=["viewer", "writer", "admin"]
+        "--roles",
+        nargs="+",
+        default=["writer"],
+        choices=["viewer", "writer", "admin"],
+        help="Roles the token grants (default writer).",
     )
     p_mint.add_argument(
         "--platform-admin",
         action="store_true",
         help="Mint the platform_admin role, which spans every org, instead of --roles: "
         "for a service account (--subject sa:<name>, never an agent's) and with --ttl-days "
-        "(at most 90); each mint is audited, and the token covers every namespace unless "
-        "--namespaces names some.",
+        "(at most 90); each mint is audited. The token reads, writes and administers every "
+        "standard namespace of every org whatever --namespaces names: that claim (default '*') "
+        "adds only what a claim covers, such as its own org's repositories.",
     )
     p_mint.add_argument(
         "--namespace-role",

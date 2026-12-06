@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -209,24 +210,31 @@ async def merged_prs_since(
     return collected
 
 
+async def _unpaced() -> None:
+    return None
+
+
 async def merged_prs_window(
     repo: str,
     token: str,
     day: str,
     *,
-    max_prs: int = 1000,
     base: str = "",
-) -> list[MergedPR]:
-    """All PRs MERGED on one calendar day (UTC), via the search API.
+    skip: Collection[int] = (),
+    pace: Callable[[], Awaitable[None]] = _unpaced,
+) -> AsyncGenerator[MergedPR, None]:
+    """The PRs merged on one UTC day, via the search API, except the numbers in `skip`,
+    each yielded as it is read, so a caller that stops early or meets an error keeps
+    the ones before. `pace` is awaited before each search request (GitHub allows 30 a
+    minute). A search GitHub did not finish (`incomplete_results`) is a GitHubError,
+    so a caller's day cursor stays on that day.
 
     merged_at is immutable, so day windows are a gapless, resumable
     backfill cursor (walk backward one day at a time). GitHub search caps
     a query at 1000 results; ClickHouse merges ~50-150 PRs/day, far under.
-    Search rate limit is 30 req/min — the caller paces day-by-day anyway.
     """
-    out: list[MergedPR] = []
-    page = 1
-    while len(out) < max_prs and page <= 10:
+    for page in range(1, 11):
+        await pace()
         res = await _get_object(
             f"{_API}/search/issues",
             token,
@@ -239,23 +247,23 @@ async def merged_prs_window(
                 "page": page,
             },
         )
+        if res.get("incomplete_results"):
+            raise GitHubError(f"search for PRs merged on {day} timed out at GitHub")
         items = res.get("items") or []
         if not isinstance(items, list) or not items:
-            break
+            return
         for item in items:
             number = int(item.get("number") or 0) if isinstance(item, dict) else 0
-            if not number:
+            if not number or number in skip:
                 continue
             pr = await _get_object(f"{_API}/repos/{repo}/pulls/{number}", token)
             merged = _parse_dt(pr.get("merged_at"))
             if merged is None:
                 continue
             updated = _parse_dt(pr.get("updated_at"))
-            out.append(await _hydrate_pr(repo, token, pr, merged, updated))
+            yield await _hydrate_pr(repo, token, pr, merged, updated)
         if len(items) < 100:
-            break
-        page += 1
-    return out
+            return
 
 
 async def _hydrate_pr(

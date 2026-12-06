@@ -67,6 +67,18 @@ def parse_iso_dt(raw: object) -> datetime | None:
     return None
 
 
+def ago(seconds: int) -> str:
+    """How long ago, for a line a reader skims: "just now", "12 min ago", "3 h ago",
+    "5 d ago"."""
+    if seconds < 90:
+        return "just now"
+    if seconds < 5400:
+        return f"{seconds // 60} min ago"
+    if seconds < 172_800:
+        return f"{seconds // 3600} h ago"
+    return f"{seconds // 86_400} d ago"
+
+
 # The tz-aware epoch: the "never" value of lease and watermark columns.
 UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 

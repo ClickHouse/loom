@@ -14,6 +14,7 @@ from server.code.app.spans import code_span, span_attrs
 from server.code.domain.units import CodeUnit, budget_units, remaining_token_budget
 from server.code.store.index import CodeRepo
 from server.core import bm25
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ async def _history_leg(
                     )
                 )
         except Exception as e:  # noqa: BLE001 — history is a vote, never a gate
+            degradations.partial("code_index", "history_leg_dropped", e)
             logger.warning("code.search history leg failed: %s", e)
             rows = []
         span_attrs(sp, results=len(rows), prs=history_stats["prs"], files=history_stats["files"])
@@ -153,6 +155,7 @@ async def _history_route_units(
                     paths,
                 )
         except Exception as e:  # noqa: BLE001 — the section is additive, never a gate
+            degradations.partial("code_index", "history_route_dropped", e)
             logger.warning("code.search history route failed: %s", e)
             st.history_section = history_section = {
                 "intent": intent.kind,

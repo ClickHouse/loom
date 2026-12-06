@@ -35,6 +35,7 @@ import re
 from typing import Any
 
 from server.auth.directory import DirectoryNotWired, directory
+from server.core.operation_privacy import PRIVATE_STATUSES
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
 
 # Fields that already live in dedicated columns on the row; never duplicated
@@ -306,6 +307,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # agent — the shown side of a ledger-derived utility.
         "procedure_keys",
         "procedure_keys_withheld",
+        # knowledge.citations.check: how many citations got each verdict and each
+        # reason, as `name=count` pairs, so the verdict mix of a deployment is a query.
+        "verdict_counts",
+        "reason_counts",
     }
 )
 
@@ -335,6 +340,8 @@ TEXT_KEYS: frozenset[str] = frozenset(
         "body",
         "diff",
         "code",
+        # knowledge.citations.check: each citation carries the quoted words.
+        "citations",
     }
 )
 
@@ -753,7 +760,8 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
 
 
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
-    """A marked row keeps numeric work, never result identifiers or error prose."""
+    """A marked row keeps numeric work and a closed outcome status, never result
+    identifiers or error prose."""
     integer_fields = (
         "out_ch_statements",
         "out_ch_read_rows",
@@ -772,6 +780,8 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     elapsed = args.get("out_ch_elapsed_ms")
     if isinstance(elapsed, str) and re.fullmatch(r"[0-9]{1,20}(?:\.[0-9]{1,6})?", elapsed):
         kept["out_ch_elapsed_ms"] = elapsed
+    if args.get("out_status") in PRIVATE_STATUSES:
+        kept["out_status"] = args["out_status"]
     return kept
 
 

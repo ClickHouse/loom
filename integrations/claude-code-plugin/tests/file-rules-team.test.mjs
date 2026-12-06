@@ -64,8 +64,12 @@ test("the hook asks for the team namespace when the cached repo entry has one", 
     extra_namespaces: ["code-clickhouse"],
   });
   assert.deepEqual(calls[0].bound, { token: "t" });
-  assert.match(out, /^- Team rule \(by alice, 3 days ago\) \[constraint\]: .* \[id: rules\/join\/bucket_count\]$/m);
-  assert.match(out, /^- my\/grace_notes:/m);
+  assert.match(
+    out.rendered,
+    /^- Team rule \(by alice, 3 days ago\) \[constraint\]: .* \[id: rules\/join\/bucket_count\]$/m,
+  );
+  assert.match(out.rendered, /^- my\/grace_notes:/m);
+  assert.deepEqual(out.rows, [], "this answer names no rows");
 });
 
 test("no team namespace: the body names only the caller's namespace; no answer injects nothing", async () => {
@@ -92,7 +96,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     repoIds,
     post: async () => ({ total: 0, rendered: "" }),
   });
-  assert.equal(empty, "");
+  assert.deepEqual(empty, { rendered: "", rows: [] });
 });
 
 test("resolveIndexedRepo caches the repository's primary namespace", async () => {

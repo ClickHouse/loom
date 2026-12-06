@@ -399,7 +399,7 @@ def test_a_row_landing_without_its_vector_retires_the_keys_old_one(vectorless: b
     from server.memory.app.bulk_rows import _BulkWriteState
     from server.memory.app.bulk_set import _vectors_to_retire
 
-    state = _BulkWriteState(now_utc=NOW, existing_lookup_ok=True)
+    state = _BulkWriteState(now_utc=NOW)
     state.existing_rows["k"] = NS(memory_type="semantic", sensitivity="")
     state.memory_rows = [
         {

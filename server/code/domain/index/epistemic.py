@@ -55,13 +55,28 @@ CAUSE_CTOR = "ctor_edges_absent"
 CAUSE_STALE = "scip_stale_files"
 # The walk stopped before the graph did: whatever else holds, the rows are part of it.
 CAUSE_TRUNCATED = "truncated"
-# code.test_gate only. A changed line sits in no definition the index holds (module-level
-# code, text added above a definition, a file with no definition or one the index does not
-# hold), so no definition answers for it.
+# code.test_gate and code.impact's diff shape. A changed source line sits in no
+# definition the index holds (module-level code, text added above a definition, a file
+# with no definition or one the index does not hold), so no definition answers for it.
+# Each op counts its own: code.impact places a line the diff adds on the diff's new side
+# and counts a line of a class body outside its methods too (`symbol.diff.unmapped_lines`),
+# where code.test_gate's line touches the class.
 CAUSE_UNMAPPED = "unmapped_changes"
+# code.impact's diff shape. The new side of a changed source file was asked for (an open
+# PR's overlay, `new_side_sha`) and not read: the lines the diff adds there are placed on
+# no function, so `unmapped_changes` may be only that. A parse that raised or ran past its
+# limits is this cause alone on either side: the same file parses the same way.
+CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
+# code.impact's diff shape, with `new_side_sha`. A read of the new side failed that a
+# later call may read (a git call that raised, a mirror not ready, a parse the window did
+# not run or that could not run here); `new_side_unread` is also named.
+CAUSE_NEW_SIDE_FAILED = "new_side_failed"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
 CAUSE_NO_COVERAGE = "no_coverage"
+# code.test_gate only, with `at_commit` older than the indexed head: the head's links,
+# filtered to the test files that commit holds (the operations page, `at_commit`).
+CAUSE_HEAD_LINKS = "head_links"
 CAUSES: tuple[str, ...] = (
     CAUSE_UNRESOLVED,
     CAUSE_AMBIGUOUS,

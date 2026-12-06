@@ -43,8 +43,10 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
@@ -53,13 +55,24 @@ from server.code.domain.extract.edges_treesitter import (
 from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.store.index import CodeRepo, build_row
+from server.core import leases
+from server.core.ch import own_write_reads
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable, Mapping
+
     from server.code.app.index.denylist import Denylist
 
 logger = logging.getLogger("loom.code_index.dependents")
 
 PENDING_KEY = "dependents_pending"
+# The reconcile's record of the symbols its writers are about to change (path ->
+# `[name, symbol_id]` pairs as they were before the write), kept until the dependents
+# step over them has run. Once a write lands its path is no longer stale, so this record
+# is all that tells the next reconcile the step is still owed. It has its own row: the
+# queue's writers, this build's and the previous one's, rewrite `PENDING_KEY` whole from
+# what they read before they worked.
+OWED_KEY = "dependents_owed"
 
 
 @dataclass
@@ -113,6 +126,7 @@ class DependentsResult:
     reingested: int = 0
     skipped: int = 0  # not at this commit / not indexable
     queued: int = 0  # overflow written to dependents_pending this commit
+    enqueued: bool = False  # the overflow was merged into the queue; pending_total is its size
     pending_total: int = 0  # size of the queue after this commit
     dropped: int = 0  # overflow beyond code_ingest_dependents_pending_max
     edges_new: int = 0
@@ -222,6 +236,64 @@ async def write_pending(
             }
         ),
     )
+
+
+async def read_owed(repo: Any, org: str, ns: str) -> dict[str, Any]:
+    """The reconcile's record of owed dependents (`OWED_KEY`): path -> the
+    `[name, symbol_id]` pairs it had before the write the step is owed for."""
+    state = await repo.all_state(org, ns)
+    row = state.get(OWED_KEY) or {}
+    try:
+        detail = json.loads(str(row.get("detail") or "{}"))
+    except ValueError:
+        detail = {}
+    return dict(detail.get("paths") or {})
+
+
+async def owe(repo: Any, org: str, ns: str, owed: Mapping[str, Any]) -> None:
+    """Add `owed` to the reconcile's record (`OWED_KEY`). A path the row already owes
+    keeps the record it has, which is older (a reconcile left it behind, or another one
+    is running past a stale lease)."""
+    await _rewrite_owed(repo, org, ns, lambda record: {**owed, **record})
+
+
+async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any]) -> None:
+    """Drop from the record the paths whose dependents step has run over `resolved`. A
+    path the row owes under another record stays for the reconcile that wrote it."""
+    await _rewrite_owed(
+        repo,
+        org,
+        ns,
+        lambda record: {p: keys for p, keys in record.items() if resolved.get(p) != keys},
+    )
+
+
+@asynccontextmanager
+async def _owed_claim(org: str, ns: str) -> AsyncIterator[None]:
+    """The record's writers, one at a time in every process (the worker's reconcile,
+    `loom code reconcile --heal`): each rewrites the row from what it read, so two that
+    read it together would each drop the other's paths."""
+    name = f"code.dependents_owed/{quote(org, safe='')}/{quote(ns, safe='')}"
+    async with leases.holding(name, ttl_s=30, wait_s=10) as held:
+        if not held:
+            raise leases.LeaseBusy(name)
+        yield
+
+
+async def _rewrite_owed(
+    repo: Any, org: str, ns: str, change: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    async with _owed_claim(org, ns):
+        with own_write_reads():  # the previous holder's row may sit on another replica
+            current = await read_owed(repo, org, ns)
+        record = change(current)
+        await repo.rewrite_state(
+            org,
+            ns,
+            OWED_KEY,
+            str(len(record)),
+            detail=json.dumps({"at": int(time.time()), "paths": record}),
+        )
 
 
 async def enqueue_pending(
@@ -564,6 +636,7 @@ async def run_for_commit(
     deps.by_source = by_source
     overflow.extend(deps.retry_paths)
     if overflow:
+        deps.enqueued = True
         deps.queued, deps.pending_total, deps.dropped = await enqueue_pending(
             repo,
             org,

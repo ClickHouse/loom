@@ -213,21 +213,49 @@ def register_tracker_feed(sub: Any) -> None:
         "tracker-feed", help="Maintain a team's GitHub or Linear tracker record"
     )
     commands = parser.add_subparsers(dest="feed_command", required=True)
+    helps = {
+        "init": "Initialize the team's tracker record database",
+        "configure": "Seal the provider token and enable one allowlisted repository for a source",
+        "sync": (
+            "Import issues, pull requests and comments from an allowlisted repository "
+            "into the tracker record"
+        ),
+    }
     for name in ("init", "configure", "sync"):
-        command = commands.add_parser(name)
-        command.add_argument("--org", required=True)
-        command.add_argument("--writer-user", required=True)
-        command.add_argument("--writer-password-env", default="LOOM_TRACKER_FEED_WRITER_PASSWORD")
+        command = commands.add_parser(name, help=helps[name])
+        command.add_argument(
+            "--org",
+            required=True,
+            help="Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+        )
+        command.add_argument(
+            "--writer-user", required=True, help="ClickHouse user that writes the record"
+        )
+        command.add_argument(
+            "--writer-password-env",
+            default="LOOM_TRACKER_FEED_WRITER_PASSWORD",
+            help=(
+                "Environment variable holding the writer's password "
+                "(default LOOM_TRACKER_FEED_WRITER_PASSWORD)"
+            ),
+        )
         command.set_defaults(func=_command)
         if name == "init":
-            command.add_argument("--host", required=True)
-            command.add_argument("--port", type=int, default=8443)
-            command.add_argument("--database", required=True)
+            command.add_argument("--host", required=True, help="ClickHouse host of the record")
+            command.add_argument(
+                "--port",
+                type=int,
+                default=8443,
+                help="ClickHouse port of the record (default 8443)",
+            )
+            command.add_argument(
+                "--database", required=True, help="Dedicated database of the record"
+            )
             command.add_argument(
                 "--insecure", action="store_true", help="Use HTTP for a private development record"
             )
         else:
-            command.add_argument("--source", required=True)
+            command.add_argument("--source", required=True, help="Name of the tracker source")
             command.add_argument(
                 "--repo",
                 required=True,

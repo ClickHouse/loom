@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.code.domain.idents import embedded_idents, spelled_names
+from server.code.domain.idents import embedded_idents, marked_literals, spelled_names
 from server.llm import fake
 from server.memory.domain.decision_extract import _BARE_CAMEL, sort_mentions
 from server.tracker.domain.catalogue import extract_anchors
@@ -56,6 +56,11 @@ CASES = [
         id="code-search-continued",
     ),
     pytest.param(lambda s: spelled_names(s, 32), "```py\n" + "a/" * 20000, id="code-search-path"),
+    # a hyphenated run after a quote that never closes, after the hyphens of an option,
+    # and a run of quoted ones: each character is read from one opening mark
+    pytest.param(lambda s: marked_literals(s, 8), "'" + "a-" * 20000, id="code-search-quoted"),
+    pytest.param(lambda s: marked_literals(s, 8), "--" + "a-" * 20000, id="code-search-option"),
+    pytest.param(lambda s: marked_literals(s, 8), "`a-b-c`d" * 20000, id="code-search-literals"),
     pytest.param(extract_anchors, "Ab" + "0" * 25 + "_", id="tracker-anchors"),
     pytest.param(lambda s: sort_mentions([s], s), "Ab" + "A" * 27 + "_", id="decision-mentions"),
     pytest.param(fake._CAMEL_RE.findall, "Ab" + "A" * 27 + "_", id="fake-mentions"),
@@ -74,6 +79,7 @@ def test_a_long_identifier_run_is_matched_in_linear_time(
 def test_the_shapes_still_match_what_they_named() -> None:
     assert embedded_idents("getUser and FooBar and foo_bar") == {"getuser", "foobar", "foo_bar"}
     assert spelled_names("getUser and Foo.bar()", 32)[0] == [("getUser",), ("Foo", "bar")]
+    assert marked_literals("`line-too-long` under --dry-run", 8) == ["line-too-long", "dry_run"]
     assert extract_anchors("why does MergeTreeData crash").components == ["MergeTreeData"]
     assert extract_anchors("why does S3Queue leak").components == ["S3Queue"]
     assert _BARE_CAMEL.match("StorageMergeTree") and not _BARE_CAMEL.match("Storage")

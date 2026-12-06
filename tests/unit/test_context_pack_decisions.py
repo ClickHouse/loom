@@ -40,7 +40,7 @@ _DECISION = NS(
     memory_type="decision",
 )
 # what a block says once when a line it renders holds a link
-_INDEXED = code_change.compared(["fresh"])
+_INDEXED = code_change.compared(["changed"])
 
 
 def _search_stub(hits: list[Any]) -> Any:
@@ -140,6 +140,34 @@ def test_record_fetch_failure_falls_back_to_the_excerpt(monkeypatch: pytest.Monk
     )
     assert out.sections["decisions"] == "- [ns/d1 by=unknown] we chose clickhouse"
     assert "memories" not in out.sections  # the only hit was a decision
+
+
+def test_a_decision_line_names_its_writer_also_when_the_reader_wrote_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a memory line leaves the reader's own `by=` out: the reader's own decision
+    names them, beside their own fact that names no writer."""
+    from server.memory.app.provenance import writer_actor
+    from tests.unit.principals import acting_as, principal
+
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", _search_stub([_FACT, _DECISION])
+    )
+    me = principal("writer", namespaces=("ns",), subject="alice@example.com", service_account=False)
+    with acting_as(me):
+        mine = writer_actor()
+
+        async def _actors(org: str, keys: Any, **kw: Any) -> Any:
+            row = {"agent": "a", "user_id": "-", "session_id": "-", "actor": mine}
+            return {("ns", key): [row] for key in ("m1", "d1")}
+
+        monkeypatch.setattr("server.memory.store.actors_by_key", _actors)
+        out = asyncio.run(
+            handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="q"))
+        )
+    assert out.sections["decisions"] == "- [ns/d1 by=human:alice@example.com] we chose clickhouse"
+    assert out.sections["memories"] == "- [memory:ns/m1] deploys are Tue/Thu"
 
 
 def test_include_decisions_false_keeps_them_in_memories(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -327,14 +355,15 @@ def test_a_line_that_names_code_says_its_state_revision_and_write_day(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An unlinked memory says so with the day it was written and the text it was written
-    with; a fresh one names the commit its link was anchored at. The `date=` label stays
-    the date the text is about."""
+    with; one whose code moved names the commit its link was anchored at; a fresh one
+    says nothing of its link. The `date=` label stays the date the text is about."""
     _dead_other_sections(monkeypatch)
     cause = "the cause is in src/core/print_helpers.py:8"
     written = {"content_excerpt": cause, "created_at": "2026-03-02T10:00:00"}
     unlinked = NS(**{**vars(_FACT), **written, "code_state": "unlinked"})
-    anchored = {"memory_key": "m2", "code_state": "fresh", "code_rev": "ba5e" * 10}
-    fresh = NS(**{**vars(_FACT), **written, **anchored, "valid_at": "2025-01-15T00:00:00"})
+    anchored = {"code_rev": "ba5e" * 10, "valid_at": "2025-01-15T00:00:00"}
+    moved = NS(**{**vars(_FACT), **written, **anchored, "memory_key": "m2", "code_state": "moved"})
+    fresh = NS(**{**vars(_FACT), **written, **anchored, "memory_key": "m4", "code_state": "fresh"})
     plain = NS(**{**vars(_FACT), "memory_key": "m3", "created_at": "2026-03-02T10:00:00"})
 
     def _memories(hits: list[Any]) -> list[str]:
@@ -342,15 +371,20 @@ def test_a_line_that_names_code_says_its_state_revision_and_write_day(
         pack = ContextPackInput(org="o", namespace="ns", agent="a", query="q")
         return asyncio.run(handle_context_pack(pack)).sections["memories"].splitlines()
 
-    assert _memories([unlinked, fresh, plain]) == [
-        code_change.compared(["unlinked", "fresh"]),
-        f"- [memory:ns/m1 source=fact by=unknown code_state=unlinked written=2026-03-02] {cause}",
-        "- [memory:ns/m2 source=fact by=unknown date=2025-01-15 code_state=fresh"
+    assert _memories([unlinked, moved, fresh, plain]) == [
+        code_change.compared(["unlinked", "moved"]),
+        f"- [memory:ns/m1 by=unknown code_state=unlinked written=2026-03-02] {cause}",
+        "- [memory:ns/m2 by=unknown date=2025-01-15 code_state=moved"
         f" rev=ba5eba5eba5e written=2026-03-02] {cause}",
-        "- [memory:ns/m3 source=fact by=unknown] deploys are Tue/Thu",
+        f"- [memory:ns/m4 by=unknown date=2025-01-15] {cause}",
+        "- [memory:ns/m3 by=unknown] deploys are Tue/Thu",
     ]
-    assert _memories([fresh, plain])[0] == _INDEXED
-    assert _memories([plain]) == ["- [memory:ns/m3 source=fact by=unknown] deploys are Tue/Thu"]
+    assert _memories([moved, plain])[0] == _INDEXED
+    # nothing is said of a link's state when no line shows one
+    assert _memories([fresh, plain]) == [
+        f"- [memory:ns/m4 by=unknown date=2025-01-15] {cause}",
+        "- [memory:ns/m3 by=unknown] deploys are Tue/Thu",
+    ]
 
 
 def test_every_governed_definition_leads_the_memories_block(

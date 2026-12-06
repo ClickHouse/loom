@@ -40,6 +40,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.domain.sensitivity import without_high
+from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
 log = logging.getLogger(__name__)
@@ -157,6 +158,7 @@ async def select_candidates(
     except LostCorpus:
         raise
     except Exception as e:  # noqa: BLE001 — the pass is best-effort
+        degradations.partial("memory.ask", "deep_selection_dropped", e)
         log.warning("deep-evidence selector failed (fail-open to top ranked): %s", e)
         picks = []
     if not picks:
@@ -300,6 +302,7 @@ async def fetch_raw_evidence(
             else []
         )
     except Exception as e:  # noqa: BLE001 — fail-open, keep the excerpt answer
+        degradations.partial("memory.ask", "raw_evidence_dropped", e)
         log.warning("deep-evidence fetch failed (fail-open): %s", e)
         return []
     rows = join_links_to_evidence(links, evidence)

@@ -129,6 +129,7 @@ arguments, locals, environment values and memory bytes are not collected.
 The integration suite runs against a live server, the way CI's `integration` job does:
 
 ```bash
+uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
 bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
@@ -158,6 +159,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `knowledge.inspect`, that the server has one configured, so give the server the same
   settings. CI starts the reference extractor before each part's server
   (`.github/workflows/ci.yml`; [running it](../../extractor/README.md)).
+- `tests/integration/test_assigned_source_turn.py` imports the source worker package and
+  fails at collection without it, so that a missing install is never a skip; a collection
+  error ends the session before any test runs. The first command above installs the
+  package beside the server, as CI's job does, and editable, so that the test runs the
+  code under `source_worker/` as it is. `uv sync` removes the install: run the command
+  again after one.
 - `tests/integration/test_pg_authority.py` needs a server of the Postgres authority:
   start Postgres with `dev/ci_start_postgres.sh`, run `make migrate`, and set
   `LOOM_STORAGE_AUTHORITY=postgres` and
@@ -165,8 +172,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PG_HOST_PORT` moves the port) for both the server and pytest, since its tests
   also run the authority's code in the test process. A Postgres started with
   `LOOM_PG_STANDBY=0` (no synchronous standby) needs `LOOM_PG_STANDBY=0` in pytest's
-  environment too, so the standby health test skips. Against a ClickHouse-authority server
-  all but the tests that use the API alone skip.
+  environment too, so the standby health test skips. A server given a longer
+  `LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS` or
+  `LOOM_CH_TIMEOUT_WRITE_S` needs it in pytest's environment too: the raw-HTTP `call`
+  fixtures that redact derive their timeout from them (`tests/integration/_publisher_wait.py`);
+  the tests that redact through an SDK keep the SDK's own timeout for the call.
+  Against a ClickHouse-authority server all but the tests that use the API alone skip.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:
@@ -199,7 +210,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 - **Cleanup.** `unique_org(label)` (`tests/integration/_resources.py`) mints
   `it-<label>-<8 hex>`. At session end every row of every minted org is deleted from each
   table with an `org` column and the residue is counted; residue fails the run.
-  `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging.
+  `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
+  registry row for a source worker names its org to the `worker_source_org` fixture, which
+  deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
+  one, and the restore drills run before the purge.
 
 ## Concurrent write regressions
 
@@ -408,12 +422,9 @@ paths it leaves out, and why, are in the workflow's header.
 weekly and on demand. It publishes the score the README badge shows and adds the findings
 to code scanning; it does not run on pull requests and blocks no merge.
 
-`.github/workflows/docs-site.yml` builds the documentation site with `mkdocs build --strict`
-on pull requests into `main` that touch `docs/`, `mkdocs.yml`, `llms.txt`,
-`llms-install.md`, `scripts/docs_site/`, `scripts/codegen/page_summary.py` or the workflow
-itself, and on every push to `main`, so a broken link or anchor fails the
-`docs site / build` check. It publishes the site to GitHub Pages from `main` only while the
-repository variable `DOCS_SITE_ENABLED` is `true`.
+`npm --prefix docs run build` builds the documentation site from the
+`docs/` package. The deployment configuration publishes the result at
+`https://loom.clickhouse.com/docs/`.
 
 Retarget a stacked pull request to `main` or a `release/X.Y` line before pushing its next
 real change or required rebase. Editing the base alone does not trigger the default

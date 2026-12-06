@@ -62,9 +62,14 @@ def _add_entity_export_parser(sub: Any) -> None:
         "or JSON-LD for an external graph or RDF tool. Read-only; every edge "
         "carries its provenance and a note that a path is declared, not proven.",
     )
-    p.add_argument("--org", required=True)
-    p.add_argument("--namespace", required=True)
-    p.add_argument("--format", choices=("graphml", "jsonld"), default="graphml")
+    p.add_argument("--org", required=True, help="Org the report reads")
+    p.add_argument("--namespace", required=True, help="Namespace the report reads")
+    p.add_argument(
+        "--format",
+        choices=("graphml", "jsonld"),
+        default="graphml",
+        help="GraphML (graphml, the default) or JSON-LD (jsonld)",
+    )
     p.add_argument("--output", default="-", help="Output file, or '-' for stdout (default)")
     p.add_argument(
         "--all", action="store_true", help="Include invalidated/expired edges (default: live only)"
@@ -107,8 +112,8 @@ def _add_audit_namespace_parser(sub: Any) -> None:
         "Read-only; prints a table (code, severity, kind, count, share, first sample) or "
         "--json. Exit 1 on a critical finding.",
     )
-    p_an.add_argument("--org", required=True)
-    p_an.add_argument("--namespace", required=True)
+    p_an.add_argument("--org", required=True, help="Org the report reads")
+    p_an.add_argument("--namespace", required=True, help="Namespace the report reads")
     p_an.add_argument("--window-days", type=int, default=7, help="Ledger window (default 7)")
     p_an.add_argument("--samples", type=int, default=5, help="Sample keys per finding (default 5)")
     p_an.add_argument("--json", action="store_true", help="Dump the output model as JSON")
@@ -227,9 +232,9 @@ def _add_mentor_parser(sub: Any) -> None:
         "how often past hints were followed. Read-only; prints a table or --json. "
         "Exit 1 when a warning-level hint fires.",
     )
-    p_m.add_argument("--org", required=True)
-    p_m.add_argument("--namespace", required=True)
+    p_m.add_argument("--org", required=True, help="Org the report reads")
+    p_m.add_argument("--namespace", required=True, help="Namespace the report reads")
     p_m.add_argument("--agent", default="", help="Agent name (default: every hint for '-')")
     p_m.add_argument("--window-days", type=int, default=7, help="Ledger window (default 7)")
-    p_m.add_argument("--json", action="store_true")
+    p_m.add_argument("--json", action="store_true", help="Dump the output model as JSON")
     p_m.set_defaults(func=_cmd_mentor)

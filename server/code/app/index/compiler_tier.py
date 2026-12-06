@@ -18,16 +18,18 @@ import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
+from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core.errors import caller_text
@@ -447,11 +449,25 @@ def resolve_checkout(cfg: RepoConfig, producer: str) -> tuple[Path, Path, str | 
     return checkout, bare.resolve(), None
 
 
-def harness_failure(returncode: int | None, tail: str) -> RuntimeError:
-    """The error for a harness exit: `BaseUnknown` for `BASE_UNKNOWN_EXIT`."""
+# How much of a failed harness's output its error keeps.
+HARNESS_TAIL_CHARS = 2000
+
+
+def harness_failure(
+    returncode: int | None, output: str, printed: Unmasked, *, without_module_lines: bool = False
+) -> RuntimeError:
+    """The error for a harness exit: `BaseUnknown` for `BASE_UNKNOWN_EXIT`. Its message
+    ends with the end of `output` (masked); its kind is read from the output as printed
+    (`printed`). With `without_module_lines` the Go harness's module lines are left out
+    of both: for a run that failed outright, a module it skipped earlier is not the cause."""
+    if without_module_lines:
+        output = tier_health_rules.without_module_failures(output)
+    tail = output[-HARNESS_TAIL_CHARS:]
     if returncode == BASE_UNKNOWN_EXIT:
         return BaseUnknown(f"harness exit {returncode}: base commit unknown: {tail[-500:]}")
-    return tier_health.ToolOutputError(f"harness exit {returncode}: {tail}")
+    head = f"harness exit {returncode}: "
+    kind = printed.kind(head, chars=HARNESS_TAIL_CHARS, without_module_lines=without_module_lines)
+    return tier_health.ToolOutputError(f"{head}{tail}", kind=kind)
 
 
 async def restart_full(
@@ -623,14 +639,107 @@ SCIP_HEAD_REF = "refs/loom/scip-head"
 def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
     """`git` arguments that fetch `target` from the local bare clone into a
     checkout: no submodule recursion, and the commit recorded on
-    `SCIP_HEAD_REF` so the next fetch sends only what is new."""
+    `SCIP_HEAD_REF` so the next fetch sends only what is new. A mirror of a remote
+    that serves truncated history is shallow, and without `--update-shallow` git
+    drops the ref and still exits 0."""
     return [
         "fetch",
         "--recurse-submodules=no",
+        "--update-shallow",
         *upload_pack_args(str(bare)),
         str(bare),
         f"+{target}:{SCIP_HEAD_REF}",
     ]
+
+
+def fetch_timeout_s() -> float:
+    """`code_git_fetch_timeout_s` as the supervisor read it when it admitted this pass
+    (the value the pass deadline is priced at), the live setting outside a supervised
+    pass. A checkout reads it once and gives it to every git step, so a runtime update
+    during the checkout cannot outlast the deadline."""
+    ctx = pass_context.current()
+    if ctx is not None and ctx.git_fetch_timeout_s is not None:
+        return ctx.git_fetch_timeout_s
+    return float(settings.code_git_fetch_timeout_s)
+
+
+class GitBudget(TypedDict, total=False):
+    """`git`'s time budget, forwarded by a helper that runs several git jobs."""
+
+    timeout_s: float
+    retries: int
+
+
+class GitStep(NamedTuple):
+    """One `git` call of a checkout move: its words after `git`, the bare clone a
+    fetch reads, and whether the step reaches the network."""
+
+    args: tuple[str, ...]
+    local_remote: Path | None = None
+    network: bool = False
+
+
+# The submodule half of a checkout move. `update` fetches from the URL a submodule
+# was first initialized with, so the URLs are synced from the checked-out
+# .gitmodules: the top level's first, then, once it is at its pins, the nested ones'
+# from their parents' new trees. A submodule three levels down that moved syncs a
+# pass later.
+SUBMODULE_STEPS: tuple[GitStep, ...] = (
+    GitStep(("submodule", "sync", "--quiet")),
+    GitStep(("submodule", "update", "--init", "--quiet"), network=True),
+    GitStep(("submodule", "sync", "--recursive", "--quiet")),
+    GitStep(("submodule", "update", "--init", "--recursive", "--quiet"), network=True),
+)
+
+# How many times `git` runs a timed-out step again, so one step is up to
+# `1 + CHECKOUT_MOVE_RETRIES` attempts.
+CHECKOUT_MOVE_RETRIES = 1  # not a setting: the retry count the pass deadline is priced at
+
+
+def checkout_lead_steps(bare: Path, target: str) -> tuple[GitStep, ...]:
+    """The move's steps ahead of the submodules: the fetch of `target` from the bare
+    clone and the forced checkout of it. The fetch never recurses: one submodule pin
+    rewritten away upstream fatals the whole fetch."""
+    return (
+        GitStep(tuple(checkout_fetch_args(bare, target)), local_remote=bare),
+        GitStep(("checkout", "--force", target)),
+    )
+
+
+def checkout_move_attempts() -> int:
+    """The most `git` runs one checkout move can make: the lead steps, then the
+    submodule steps (`update_submodules`), each run once more after a timeout. A tier
+    whose pass moves a checkout adds this many `code_git_fetch_timeout_s` budgets to
+    its deadline (`WorkerSpec.git_fetch_budgets`), read from here so the count cannot
+    fall behind the sequence. The empty arguments only size the list: the builders
+    take their paths and read no repository."""
+    return (len(checkout_lead_steps(Path(), "")) + len(SUBMODULE_STEPS)) * (
+        1 + CHECKOUT_MOVE_RETRIES
+    )
+
+
+async def run_checkout_steps(
+    checkout: Path, steps: Sequence[GitStep], cfg: RepoConfig, **budget: Unpack[GitBudget]
+) -> None:
+    """Run `steps` in order as `git` jobs of `checkout`: the fetch reads its bare
+    clone and no network, the submodule updates reach the network with the entry's
+    token and proxy identity."""
+    for step in steps:
+        kwargs: dict[str, Any] = {"local_remote": step.local_remote, **budget}
+        if step.network:
+            kwargs.update(
+                network=True,
+                token=cfg.github_token,
+                remote=cfg.git_remote,
+                proxy_identity=cfg.git_proxy_identity,
+            )
+        await git(checkout, *step.args, **kwargs)
+
+
+async def update_submodules(checkout: Path, cfg: RepoConfig, **budget: Unpack[GitBudget]) -> None:
+    """Check the submodules out at their pins, through `SUBMODULE_STEPS` (the steps a
+    checkout move's submodule half is budgeted for)."""
+    await run_checkout_steps(checkout, SUBMODULE_STEPS, cfg, **budget)
 
 
 async def git(
@@ -707,6 +816,40 @@ async def git(
         return
 
 
+def _passthrough_names() -> set[str]:
+    return {n.strip() for n in settings.code_tier_env_passthrough.split(",")} - {""}
+
+
+def passthrough_env(cfg: RepoConfig) -> dict[str, str]:
+    """The worker's own values of the variables `code_tier_env_passthrough` names, for
+    an operator's entry; unset ones left out. Any other entry gets none: a self-registered
+    repository is chosen by an org member, and its files would read them. A tier spreads
+    it first, so a variable the tier sets keeps the tier's value. A job that carries
+    them passes `forwarded_values` to `run_job`, which masks them in its output."""
+    if cfg.source != "config":
+        return {}
+    return {n: os.environ[n] for n in sorted(_passthrough_names()) if n in os.environ}
+
+
+def forwarded_values(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The values in a job's `env` of the variables `code_tier_env_passthrough` names
+    that are the worker's own (`passthrough_env` forwarded them; a value the tier set
+    itself is not one) and not empty: what a job that carries `env` passes `run_job`
+    as `forwarded`, to be masked in its output. A value of any length is one: the
+    setting may name a short password. A named flag (`true`) costs the masking of its
+    characters, and one of one or two bytes (`1`) the job's whole output, which
+    `run_job` withholds."""
+    return tuple(
+        sorted(
+            {
+                env[name]
+                for name in _passthrough_names()
+                if env.get(name) and env[name] == os.environ.get(name)
+            }
+        )
+    )
+
+
 async def run_harness(
     harness: Path,
     checkout: Path,
@@ -718,8 +861,10 @@ async def run_harness(
     writable: Sequence[Path] = (),
     readonly: Sequence[Path] = (),
     network: bool = False,
-) -> tuple[int, str]:
-    """A tier harness as a repository job: (exit code, output). It runs the
+) -> tuple[int, str, Unmasked]:
+    """A tier harness as a repository job: (exit code, output, output as printed). The
+    output is masked (`run_job`); the output as printed is for `harness_failure` and the
+    Go tier's module lines alone. It runs the
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
     there would run outside the sandbox later), as do the harness scripts.
@@ -735,7 +880,8 @@ async def run_harness(
             readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
             network=network,
             merge_stderr=True,
+            forwarded=forwarded_values(env),
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None
-    return done.returncode, done.stdout.decode("utf-8", "replace")
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.printed()

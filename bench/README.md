@@ -132,7 +132,13 @@ built from it is right.
 - **`perltqa.py`** — PerLTQA: per-character memory banks, anchor reproduction,
   reference recall and an optional correctness judge.
 - **`pi_llm.py`** — proactive interference: an attribute updated n times,
-  then asked for its current value; reports the stale-retrieval rate.
+  then asked for its value; reports the stale-retrieval rate. `--kinds` adds
+  a question that needs two facts (the project's owning team, then the latest
+  update) and both questions as of the day of an earlier update; `--gate`
+  pairs one-fact with two-fact questions inside an episode; `--out` writes
+  every answer; `--dry` checks the scorer offline. `make bench-revision` runs
+  it with `fama_forgetting.py`, `forget_switch_eval.py` and the supersession
+  audit on the one generated corpus.
 - **`dialogue_consistency.py`** — a dialogue run autoregressively through
   `memory.ask`, each turn graded by an entailment judge
   (`bench/rubrics/entailment.md`); consistency by turn index.
@@ -166,7 +172,8 @@ built from it is right.
 - **`okf_roundtrip.py`** — export a namespace as an OKF bundle, import it into
   a fresh namespace, and measure what was lost.
 - **`forget_switch_eval.py`** — forget / switch / correction cases
-  through `set_from_messages`.
+  through `set_from_messages`; `--corpus-episodes N` appends one switch case
+  per episode of `pi_llm.py`'s corpus.
 
 External harnesses with loom plugged in live in their own folders:
 `memoryarena/` (MemoryArena's gym; see its README) and `memorydata/`
@@ -187,6 +194,8 @@ External harnesses with loom plugged in live in their own folders:
   resolver by arithmetic.
 - **`supersession_audit.py`** — what each supersession did to the fact
   (restates, extends, corrects, …), from `loom.memory_versions`.
+  `--namespace` repeats; `pi_llm.py --audit-out` runs it on a run's
+  namespaces before they are erased. Rates are null when no key was rewritten.
 - **`conflict_resolver_long_session.py`** — one user's twelve sessions in a
   `newest_wins` namespace, against a server with the conflict resolver on and
   one with it off: the share of changing attributes left with one live value,
@@ -196,6 +205,8 @@ External harnesses with loom plugged in live in their own folders:
 - **`fama_forgetting.py`**, **`mutation_sequence.py`**,
   **`temporal_assertions.py`** — bi-temporal invariants: a closed validity
   interval is never surfaced after it closes and stays queryable inside it.
+  `fama_forgetting.py --episodes N` checks the first two updates of N
+  episodes of `pi_llm.py`'s corpus.
 
 ## Agents, operations and cost
 
@@ -337,9 +348,30 @@ Latency, throughput and storage at scale.
   org, Postgres sizes, vacuum and a one-org dump, and `memory.set` at fixed rates over
   several servers. Free with the fake providers; point it only at a private ClickHouse
   and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
+  process keeps served: sources set up through the worker setup operations, then fixed
+  sync passes, recording per-copy and per-check latency, copies confirmed per pass,
+  listing lapses, pass bound marks and the worker's 429s in one JSON file. Its fixture,
+  `source_worker_copies_fixture.py`, runs the bundled worker and two owned synthetic MCP
+  upstreams in the worker's own environment. Free; it runs in the dispatched
+  `MCP source worker copy capacity` workflow
+  ([running](../docs/benchmarks/running.md#source-worker-copy-capacity),
+  [results](../docs/benchmarks/results.md#source-worker-copies)).
 - **`ch_cost_by_op.py`** — ClickHouse cost per loom operation from
   `system.query_log`, joined through the `log_comment` tag every loom query
   carries (`"<op> <request_id>"` / `"worker.<name>"`).
+- **`knowledge_citations_cost.py`** — `knowledge.citations.check` at its bounds
+  (one document at 512 KiB; 50 documents that share granules, and 50 with a
+  granule each; 50 past the request's 2 MiB; 50 over the per-document bound;
+  four namespaces): p50 and p99 at the client and in the ledger, what each
+  request's statements read, and the event-loop wait while the compared form
+  runs. Seeds its document rows straight into ClickHouse under a per-run org
+  and deletes them when it ends, so point it at a private one. Against a server
+  of the Postgres authority it writes the cited documents with `knowledge.add`,
+  so that they have heads, and leaves their heads and chunks behind. Calls are
+  paced at the op's rate limit. Needs no provider under the ClickHouse
+  authority. Under the Postgres authority the cited documents go through the
+  server's embedder: run it against a server on the fake or a local embedder.
 - **`vector_precision.py`**, **`vector_index_health.py`**,
   **`vector_tenant_recall.py`**, **`ann_final_staleness.py`** — does a
   narrower vector change results; would an HNSW index prune anything (no
@@ -425,6 +457,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does the memory guidance leave a clean namespace?                              | `skill_eval.py` (graded by `namespace.audit`)                                 |
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
+| Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

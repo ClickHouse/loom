@@ -201,6 +201,39 @@ async def test_the_substring_fallback_cuts_a_hit_as_the_vector_path_does(monkeyp
     assert hit.content_excerpt == content[:240]
 
 
+async def test_a_search_the_embedder_failed_answers_by_substring_and_says_so(
+    monkeypatch,
+) -> None:
+    """`conversation.search` and `loom_search`'s conversation leg answer by substring
+    when the query embed raises, and name it in `degraded`."""
+    from server.knowledge.api.models_conversations import ConversationSearchInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.observability import degradations
+
+    class _Down:
+        model_name = "m"
+
+        async def embed(self, text):
+            raise RuntimeError("embedder down")
+
+    async def namespaces(*a, **k):
+        return ["ns"], []
+
+    async def substring(*a, **k):
+        return []
+
+    monkeypatch.setattr(h, "get_embedder", lambda: _Down())
+    monkeypatch.setattr(h, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(conversation_repo, "search_substring", substring)
+    out = await h._search_conversations(
+        ConversationSearchInput(org="o", namespace="ns", agent="a", query="deploy"),
+        saved_only=False,
+    )
+    assert out.hits == []
+    assert degradations.current() == ["embedder: conversation_substring_fallback (RuntimeError)"]
+
+
 @pytest.mark.asyncio
 async def test_vector_search_holds_back_a_row_whose_text_reads_as_a_credential() -> None:
     """An embedding row an earlier build wrote for a credential turn is never a hit, even

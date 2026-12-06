@@ -396,7 +396,7 @@ export function denySymbolGrepWithAnswer(ctx, answer) {
   const { pattern, symbol } = ctx;
   return (
     `loom-code-shunt: ${JSON.stringify(String(pattern))} names a symbol. ${answer}${answer.includes("\n") ? "\n" : " "}` +
-    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))} uses_brief: true.` +
+    `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))}: its lead counts the callers and lists the first three; loom_code_callers for all or more hops.` +
     scopeSentence(ctx)
   );
 }
@@ -481,14 +481,16 @@ export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
 }
 
 /** The gh-search denial when the tracker record answered: the answer, then the
- *  calibrated follow-up, then the way to GitHub for a deliberate search. */
+ *  calibrated follow-up, then the way to GitHub for a deliberate search. The
+ *  follow-up is a `loom_op` call: a plugin's listing carries no tracker tool. */
 export function denyGhSearchWithAnswer(ctx, answer) {
-  const scope = ctx && ctx.namespace ? ` (namespace: ${JSON.stringify(String(ctx.namespace))})` : "";
+  const scope = ctx && ctx.namespace ? `, "namespace": ${JSON.stringify(String(ctx.namespace))}` : "";
   return (
     `loom-code-shunt: this GitHub search is answered by Loom's tracker record — the issues and PRs of this ` +
     `repository, searched by meaning, stack frames and words, not by exact phrase.\n${answer}\n` +
-    `For the calibrated verdict on a draft report call loom_tracker_duplicate_check with title, body and frames` +
-    `${scope}; loom_tracker_similar ranks more candidates. Re-run this exact gh command to search GitHub anyway ` +
+    `For the calibrated verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", ` +
+    `"arguments": {"title": …, "body": …, "frames": […]${scope}}}; the op tracker.similar ranks more ` +
+    `candidates. Re-run this exact gh command to search GitHub anyway ` +
     `(it passes on the next try), or set LOOM_TRACKER_SHUNT=off.`
   );
 }

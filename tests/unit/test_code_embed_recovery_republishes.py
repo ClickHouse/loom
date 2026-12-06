@@ -69,6 +69,8 @@ class _Table:
         return self._read(sql, dict(params or {}))
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        if "max(version) + 1" in sql:  # `set_state` reads its version first
+            return {"v": 1}
         rows = self._read(sql, dict(params or {}))
         return rows[0] if rows else None
 

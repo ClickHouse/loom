@@ -82,8 +82,10 @@ async def _run_steps(
     saga = "erasure-corpus" if c["saga"] else ""
     with erasure_mutations.purge_scope(c["purge"]), erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
+            # A user step scoped to the namespaces it claimed (the label scrub) takes them.
+            claimed = (["n", "n2"],) if "namespaces" in inspect.signature(fn).parameters else ()
             try:
-                await fn(ORG, value, ch=ch)
+                await fn(ORG, value, *claimed, ch=ch)
             except Exception:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
                 continue
 
@@ -102,7 +104,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_graph
+    from server.erasure.store import steps_graph, steps_ledgers
 
     scope_value: Any = (
         ["n", "n2"]
@@ -123,6 +125,16 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     cut = datetime(2026, 1, 1)
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
+    # The receipt step as a re-verify of a completed erasure bounds it, and its count.
+    if by_user:
+        await steps_ledgers.delete_read_receipts_by_user(ORG, ["alice"], up_to_recorded=True, ch=ch)
+    else:
+        await steps_ledgers.delete_read_receipts_by_namespace(ORG, scope_value, before=cut, ch=ch)
+    await steps_ledgers.count_late_read_receipts(
+        ORG, scope_type, scope_value, spellings=["alice"], verified_at=cut, ch=ch
+    )
+    if by_user:  # the namespaces whose retraction claims the user's label scrub takes
+        await steps_ledgers.usage_label_namespaces(ORG, ["alice"], ch=ch)
     await erasure_ledger.list_failed_requests(org=ORG, ch=ch)
     await erasure_ledger.list_failed_requests(ch=ch)
     await erasure_ledger.list_completed_requests(since=datetime(2026, 1, 1), org=ORG, ch=ch)

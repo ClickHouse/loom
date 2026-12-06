@@ -21,6 +21,7 @@ from server.code.domain.definition_header import (
 )
 from server.code.domain.symbol_body import complete_source_span, retained_source_lines
 from server.code.store.index import CodeRepo
+from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ async def verify_complete_contexts(
         async with asyncio.timeout(None if budget is None else budget.left_ms() / 1000):
             rows = await repo.symbol_spans_by_ids(org, ns, ids, source_only=True)
     except Exception as exc:  # noqa: BLE001 — keep centered excerpts if the optional lookup fails
+        degradations.partial("code_index", "declaration_extents_unread", exc)
         logger.debug("grep declaration extent lookup failed: %s", type(exc).__name__)
         return frozenset()
     ends: dict[tuple[str, str, int, str], set[int]] = {}
@@ -497,6 +499,7 @@ async def recover_page_context(
                 budget.drop("grep context recovery timed out")
             span_attrs(span, reason="deadline")
         except Exception as exc:  # noqa: BLE001 — keep the surrounding indexed evidence when recovery fails
+            degradations.partial("code_index", "context_recovery_dropped", exc)
             logger.debug("grep context recovery failed: %s", type(exc).__name__)
             span_attrs(span, reason="source_unavailable")
         recovered = sum(bool(result.windows) for result in readable)
@@ -566,6 +569,7 @@ async def recover_source_chunks(
                 budget.drop("grep source recovery timed out")
             break
         except Exception as exc:  # noqa: BLE001 — retain disclosed partial grep hits when source recovery fails
+            degradations.partial("code_index", "source_recovery_dropped", exc)
             logger.warning("code.grep source recovery failed for %s: %s", path, exc)
             continue
         remaining -= chars

@@ -19,11 +19,11 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Required, TypedDict, Unpack
 
-from server.code.app.index import git_proxy
+from server.code.app.index import git_proxy, output_mask
 from server.code.domain.index.state import GIT_PROXY_SANDBOX_REFUSAL, SANDBOX_REQUIRED_REFUSAL
 from server.core import readiness
 from server.settings import settings
@@ -44,6 +44,11 @@ _HOME_INSIDE = "/tmp/home"
 _STDOUT_LIMIT = 64 * 1024 * 1024  # not a setting: the parent's memory bound against a hostile job
 _TAIL_BYTES = 1024 * 1024
 _READ_CHUNK = 64 * 1024
+# What a value the job's `forwarded` names reads as in its output.
+FORWARDED_MASK = b"<forwarded-value>"
+# What a job's output reads as when a value its `forwarded` names is too short to mask
+# (`output_mask.maskable`).
+FORWARDED_WITHHELD = b"output withheld: a forwarded value is too short to mask reliably"
 # How long a killed job's pipes may stay open. Outside the sandbox a process that
 # left the job's session (setsid) can hold them for as long as it runs.
 _REAP_GRACE_S = 5.0
@@ -114,9 +119,21 @@ SECCOMP_RET_ALLOW = 0x7FFF0000
 
 @dataclass(frozen=True)
 class JobResult:
+    """A repository job's exit and its output, the values it carries masked
+    (`run_job`). Only the tiers' failure classification reads stdout as printed
+    (`printed`)."""
+
     returncode: int
     stdout: bytes
     stderr: bytes
+    _printed: output_mask.Unmasked | None = field(default=None, repr=False, compare=False)
+
+    def printed(self) -> output_mask.Unmasked:
+        """stdout as the job printed it, for failure classification: it gives out only
+        a kind or masked text (`output_mask.Unmasked`)."""
+        if self._printed is not None:
+            return self._printed
+        return output_mask.Unmasked(self.stdout)  # nothing was masked
 
 
 def seccomp_filter(machine: str = "") -> bytes:
@@ -524,7 +541,11 @@ class JobOptions(TypedDict, total=False):
     _STDOUT_LIMIT and the job killed past it; otherwise only its tail is kept.
     `network_git` is set by the git helpers alone, for git talking to a network remote:
     with LOOM_CODE_GIT_PROXY_URL such a job connects through that proxy (`git_proxy`)
-    or is refused. A harness job never carries it, so no build sees the proxy's password."""
+    or is refused. A harness job never carries it, so no build sees the proxy's password.
+    `forwarded`: the values `env` carries from the worker's own environment
+    (`compiler_tier.forwarded_values`); each is masked in every spelling
+    `output_mask.spellings` gives, in stdout and stderr alike. When one is too short to
+    mask (`output_mask.maskable`), both read FORWARDED_WITHHELD instead."""
 
     env: Required[Mapping[str, str]]
     timeout_s: Required[float]
@@ -537,6 +558,7 @@ class JobOptions(TypedDict, total=False):
     merge_stderr: bool
     keep_stdout: bool
     network_git: git_proxy.NetworkGit
+    forwarded: Sequence[str]
 
 
 async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
@@ -579,7 +601,7 @@ async def run_sandboxed(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobRe
             )
         finally:
             os.close(fd)
-        return await _result(proc, job)
+        return await _result(proc, job, _forwarded_spellings(job))
     finally:
         if proxy is not None:
             await proxy.close()
@@ -594,11 +616,16 @@ def _pipes(job: JobOptions) -> dict[str, Any]:
     return {"stdin": stdin, "stdout": pipe, "stderr": stderr, "start_new_session": True}
 
 
-async def _result(proc: asyncio.subprocess.Process, job: JobOptions) -> JobResult:
-    """Wait for the job with its output bounded. On the timeout, a cancellation or
-    an error the whole process group is killed and reaped."""
+async def _result(
+    proc: asyncio.subprocess.Process, job: JobOptions, secrets: Sequence[bytes]
+) -> JobResult:
+    """Wait for the job with its output bounded, never cutting it inside one of
+    `secrets`. On the timeout, a cancellation or an error the whole process group is
+    killed and reaped."""
     try:
-        out, err = await asyncio.wait_for(_talk_and_wait(proc, job), timeout=job["timeout_s"])
+        out, err = await asyncio.wait_for(
+            _talk_and_wait(proc, job, secrets), timeout=job["timeout_s"]
+        )
     except BaseException:
         await _kill_group(proc)
         raise
@@ -610,28 +637,37 @@ async def _result(proc: asyncio.subprocess.Process, job: JobOptions) -> JobResul
 
 
 async def _talk_and_wait(
-    proc: asyncio.subprocess.Process, job: JobOptions
+    proc: asyncio.subprocess.Process, job: JobOptions, secrets: Sequence[bytes]
 ) -> tuple[bytes | None, bytes]:
     """Output to EOF, then the exit: a job that closes its pipes and keeps
     running is still inside the deadline."""
-    done = await _talk(proc, job.get("stdin"), keep_stdout=job.get("keep_stdout", False))
+    keep_stdout = job.get("keep_stdout", False)
+    done = await _talk(proc, job.get("stdin"), keep_stdout=keep_stdout, secrets=secrets)
     await proc.wait()
     return done
 
 
 async def _talk(
-    proc: asyncio.subprocess.Process, stdin: bytes | None, *, keep_stdout: bool
+    proc: asyncio.subprocess.Process,
+    stdin: bytes | None,
+    *,
+    keep_stdout: bool,
+    secrets: Sequence[bytes],
 ) -> tuple[bytes | None, bytes]:
     """Feed stdin and read stdout and stderr to EOF, each into a bounded buffer.
     stdout is None when it passed _STDOUT_LIMIT (the job was killed then)."""
     feed = None
     if stdin is not None and proc.stdin is not None:
         feed = asyncio.create_task(_feed(proc.stdin, stdin))
-    errs = asyncio.create_task(_read(proc, proc.stderr, keep_all=False)) if proc.stderr else None
+    errs = (
+        asyncio.create_task(_read(proc, proc.stderr, keep_all=False, secrets=secrets))
+        if proc.stderr
+        else None
+    )
     tasks = [task for task in (feed, errs) if task is not None]
     try:
         assert proc.stdout is not None
-        out = await _read(proc, proc.stdout, keep_all=keep_stdout)
+        out = await _read(proc, proc.stdout, keep_all=keep_stdout, secrets=secrets)
         await asyncio.gather(*tasks)
     finally:
         for task in tasks:
@@ -649,11 +685,15 @@ async def _feed(pipe: asyncio.StreamWriter, data: bytes) -> None:
 
 
 async def _read(
-    proc: asyncio.subprocess.Process, stream: asyncio.StreamReader, *, keep_all: bool
+    proc: asyncio.subprocess.Process,
+    stream: asyncio.StreamReader,
+    *,
+    keep_all: bool,
+    secrets: Sequence[bytes],
 ) -> bytes | None:
-    """A stream to EOF: with `keep_all` all of it, else only its last _TAIL_BYTES.
-    A `keep_all` stream past _STDOUT_LIMIT kills the job and gives None; the rest
-    is read and dropped, as asyncio's wait() waits for the pipes to close."""
+    """A stream to EOF: with `keep_all` all of it, else only its last _TAIL_BYTES
+    (`_cut`). A `keep_all` stream past _STDOUT_LIMIT kills the job and gives None; the
+    rest is read and dropped, as asyncio's wait() waits for the pipes to close."""
     buf = bytearray()
     overflowed = False
     while chunk := await stream.read(_READ_CHUNK):
@@ -665,8 +705,27 @@ async def _read(
             buf.clear()
             _signal_group(proc)
         elif not keep_all and len(buf) > _TAIL_BYTES:
-            del buf[:-_TAIL_BYTES]
+            if secrets:  # a long run of copies takes time: off the event loop
+                await asyncio.to_thread(_cut, buf, secrets)
+            else:
+                del buf[: len(buf) - _TAIL_BYTES]
     return None if overflowed else bytes(buf)
+
+
+def _cut(buf: bytearray, secrets: Sequence[bytes]) -> None:
+    """Drop all but the last _TAIL_BYTES of `buf`, and with them the rest of any of
+    `secrets` the cut would split: the part left at the head would match no spelling
+    when the output is masked."""
+    cut = len(buf) - _TAIL_BYTES
+    moved = True
+    while moved:
+        moved = False
+        for secret in secrets:
+            # the last copy that starts before the cut and ends after it
+            at = buf.rfind(secret, max(0, cut - len(secret) + 1), cut + len(secret) - 1)
+            if 0 <= at < cut:
+                cut, moved = at + len(secret), True
+    del buf[:cut]
 
 
 def _signal_group(proc: asyncio.subprocess.Process) -> None:
@@ -715,9 +774,53 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     Network git (`network_git`) under LOOM_CODE_GIT_PROXY_URL runs here, as a plain
     process, with the proxy and its credentials in a copy of the environment
     (`git_proxy.job_env`) and the password taken out of what git says; GitProxyRefused
-    when it cannot go through the proxy."""
+    when it cannot go through the proxy.
+
+    On either path the values in `forwarded` are masked in the job's output, once and
+    in a worker thread, before a tier logs it, keeps it in the entry's tier-health record
+    or puts it in an error; when one of them is too short to mask, the job's output
+    is withheld whole (`_withheld`). stdout as printed stays in the result for the
+    tiers' failure classification alone (`JobResult.printed`)."""
     if sandbox_available():
-        return await run_sandboxed(argv, **job)
+        done = await run_sandboxed(argv, **job)
+    else:
+        done = await _run_plain(argv, **job)
+    forwarded = _forwarded_spellings(job)
+    if not forwarded:
+        return done
+    if not all(map(output_mask.maskable, job.get("forwarded", ()))):
+        return _withheld(done)
+    return await asyncio.to_thread(_mask_forwarded, done, forwarded)
+
+
+def _withheld(done: JobResult) -> JobResult:
+    """`done` with each stream that printed anything read as FORWARDED_WITHHELD. A value
+    of one or two bytes inside longer base64 text cannot be masked, and any output can
+    hold such text, so no part of it is shown. stdout as printed is kept for the tiers'
+    failure classification, which gives out only a kind or FORWARDED_WITHHELD."""
+    stdout = FORWARDED_WITHHELD if done.stdout else b""
+    stderr = FORWARDED_WITHHELD if done.stderr else b""
+    printed = output_mask.Unmasked(done.stdout, withheld=stdout)
+    return JobResult(done.returncode, stdout, stderr, printed)
+
+
+def _mask_forwarded(done: JobResult, forwarded: Sequence[bytes]) -> JobResult:
+    """`done` with the spellings in `forwarded` masked in stdout and stderr, one pass
+    each (`output_mask.redact` is not idempotent), and stdout as printed kept for the
+    tiers' failure classification."""
+    printed = output_mask.Unmasked.masking(done.stdout, forwarded, FORWARDED_MASK)
+    stderr = output_mask.redact(done.stderr, forwarded, FORWARDED_MASK)
+    return JobResult(done.returncode, printed.masked(), stderr, printed)
+
+
+def _forwarded_spellings(job: JobOptions) -> tuple[bytes, ...]:
+    """Every spelling of the job's `forwarded` values, longest first."""
+    forms = {form for value in job.get("forwarded", ()) for form in output_mask.spellings(value)}
+    return tuple(sorted(forms, key=len, reverse=True))
+
+
+async def _run_plain(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
+    """`run_job` without the sandbox, unless LOOM_CODE_SANDBOX_REQUIRED refuses it."""
     if settings.code_sandbox_required:
         raise SandboxRequiredError(SANDBOX_REQUIRED_REFUSAL)
     env = dict(job["env"])
@@ -725,17 +828,27 @@ async def run_job(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResult:
     if "network_git" in job and git_proxy.configured():
         env, secrets = await git_proxy.job_env(env, job["network_git"])
     proc = await asyncio.create_subprocess_exec(*argv, env=env, cwd=job.get("cwd"), **_pipes(job))
-    done = await _result(proc, job)
-    if not secrets:
-        return done
+    done = await _result(proc, job, (*secrets, *_forwarded_spellings(job)))
     # Stdout the caller parses is the remote's refs, which git never mixes its own
     # words into: masking a ref that happens to spell the password would corrupt it.
     parsed = job.get("keep_stdout", False) and not job.get("merge_stderr", False)
-    stdout = done.stdout if parsed else git_proxy.redact(done.stdout, secrets)
-    return JobResult(done.returncode, stdout, git_proxy.redact(done.stderr, secrets))
+    return await asyncio.to_thread(_masked, done, secrets, git_proxy.REDACTED, parsed_stdout=parsed)
+
+
+def _masked(
+    done: JobResult, secrets: Sequence[bytes], mask: bytes, *, parsed_stdout: bool
+) -> JobResult:
+    """`done` with every spelling in `secrets` replaced by `mask`; stdout left as it
+    is when `parsed_stdout`."""
+    if not secrets:
+        return done
+    stdout = done.stdout if parsed_stdout else output_mask.redact(done.stdout, secrets, mask)
+    return JobResult(done.returncode, stdout, output_mask.redact(done.stderr, secrets, mask))
 
 
 __all__ = [
+    "FORWARDED_MASK",
+    "FORWARDED_WITHHELD",
     "RELAY_URL",
     "JobOptions",
     "JobResult",

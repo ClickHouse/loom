@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
     model_serializer,
@@ -40,6 +41,10 @@ class SearchInput(BaseModel):
     top_k: int = Field(default=5, ge=1, le=100)
     # Tag filter for the memory and knowledge legs; profile and conversations ignore it.
     tags: list[str] = Field(default_factory=list)
+    # The first page's memory rows whose `kind:<name>` tag names one of these come first,
+    # around the rows that keep their places (the home fact that leads, rows placed by
+    # something other than rank), each group in rank order; empty = rank order.
+    kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
     # namespace; `all_mine` (default) adds readable memory-kind namespaces.
     # Tracker search independently reads authorized tracker namespaces.
@@ -48,8 +53,8 @@ class SearchInput(BaseModel):
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
     # What each memory hit carries: `excerpt` (the first 200 characters; a decision or a
-    # constraint as stored), `full` (the stored clip), `none` (keys and scores only) or
-    # `unit` (whole values within a budget).
+    # constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next`
+    # reads the rest), `none` (keys and scores only) or `unit` (whole values within a budget).
     bodies: Literal["full", "excerpt", "none", "unit"] = "excerpt"
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
@@ -88,6 +93,11 @@ class SearchOutput(BaseModel):
     `tracker` carries similar issues and PRs; a duplicate-check verdict leads for a
     defect report; `withheld` counts what the answer-first rules held back
     and why."""
+
+    # The search models of `memory.results`, in their order. A dumped row has lost the
+    # stored version its text came from, which the read receipt records. Private, never
+    # on the wire.
+    _memory_hits: list[Any] = PrivateAttr(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

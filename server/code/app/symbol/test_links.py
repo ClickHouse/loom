@@ -32,24 +32,33 @@ _CONSTRUCTORS = ("__init__", "__new__")
 LINK_DEPTH = 2
 # The edges that say the node at their source runs the definition at their target.
 _CALL_EDGE_KINDS = ("calls", "fixture_use")
+# The edges that say their source uses the definition at their target itself: a call, a
+# fixture, a read or a write of it. An override or a subclass is no use of it.
+_USE_EDGE_KINDS = ("calls", "fixture_use", "reads", "writes")
 # What a chain of calls ends at or passes, the surest first: the touched definition
 # itself, a fixture on the way, the class of a touched constructor, the function a
 # touched nested function is defined in (a call of it need not run the nested one).
 CHAIN_ENDS = ("", "fixture", "constructor", "enclosing")
 # Edges read per hop of the walk.
 READ_LIMIT = 300
-# Test-map rows read for the source paths of a definition.
-# not a setting: code.test_gate reads as many, and this answer is that one
-_TEST_MAP_ROWS = 200
+# Test-map rows `code.test_gate` reads for a change's source paths, and `definition_gate`
+# for a definition's.
+# not a setting: `definition_gate`'s answer is the gate's for those definitions
+TEST_MAP_ROWS = 200
 
 
 @dataclass
 class Links:
     # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence, roots,
-    # [via], [call_hop, call_via]}}, where roots is the touched symbol ids the node
-    # reaches and via is `constructor`, `enclosing` or `fixture`. A node that a chain of
-    # calls alone links to a touched definition carries the length of the shortest one
-    # (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`).
+    # [via], [call_hop, call_via], [direct], [callees]}}, where roots is the touched symbol
+    # ids the node reaches and via is `constructor`, `enclosing` or `fixture`. A node that a
+    # chain of calls alone links to a touched definition carries the length of the shortest
+    # one (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`). A node with an
+    # edge of `_USE_EDGE_KINDS` to a touched definition, or to the class of a touched
+    # constructor, says `direct`: it uses the change itself. A call of the function a
+    # touched nested function is defined in is not one: it need not run the nested one.
+    # `callees` lists the other reached nodes a node calls or takes as a fixture, so a
+    # reader can tell a test helper from a test (`test_gate.use_nodes`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -200,6 +209,14 @@ async def _walk(
                 elif to in stands:
                     impacted[sid]["via"] = stands[to]
                 nxt.append(sid)
+            if hop == 0 and kind in _USE_EDGE_KINDS and stands.get(to) != "enclosing":
+                impacted[sid]["direct"] = True
+                if impacted[sid].get("via") == "enclosing":
+                    del impacted[sid]["via"]  # it uses a touched definition itself too
+            if kind in _CALL_EDGE_KINDS and to in impacted and to != sid:
+                callees = impacted[sid].setdefault("callees", [])
+                if to not in callees:
+                    callees.append(to)
             _chain_step(chains, impacted[sid], sid, to, kind, hop)
             merged = roots_of.setdefault(sid, set())
             merged |= roots_of.get(to) or set()
@@ -397,7 +414,7 @@ async def definition_gate(
         return Gate()
     (found, _, links), test_map = await asyncio.gather(
         definition_links(repo, org, ns, rows, depth=depth),
-        repo.test_map_for(org, ns, paths, limit=_TEST_MAP_ROWS),
+        repo.test_map_for(org, ns, paths, limit=TEST_MAP_ROWS),
     )
     return gate_of(links, paths, touched_of(found), test_map, limit=limit)
 

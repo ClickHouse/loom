@@ -33,7 +33,10 @@ a lesson, the startup recall), and `written`, the write of the text served, on a
 hit. One that names a file and shows no link is `unlinked`, a label a read gives and no
 store holds: the read has no comparison with code to show for it. A reply that serves a
 memory with a state says once what was compared (`compared`): the repository as Loom
-indexed it, never the caller's checkout.
+indexed it, never the caller's checkout. A `context.pack` memory line and a
+`memory.for_file` line show none of this for a `fresh` link (`shown`): that state asks
+nothing of the reader, so a line with no state is of a memory whose code is as it was
+written against, or of one that names no code.
 """
 
 from __future__ import annotations
@@ -65,6 +68,13 @@ RETIRE_REMOVED, FLAG, REVISE = POLICIES
 
 def policy_of(raw: str) -> CodeChangePolicy:
     return next((p for p in POLICIES if p == raw), RETIRE_REMOVED)
+
+
+def shown(state: str) -> str:
+    """The state a `context.pack` memory line or a `memory.for_file` line shows for a
+    memory in `state`: '' for `fresh`, the one state a reader has nothing to do about,
+    and `state` itself otherwise."""
+    return "" if state == "fresh" else state
 
 
 def worst(states: Sequence[str]) -> CodeState | Literal[""]:
@@ -248,10 +258,12 @@ def _placed(hit: Any) -> bool:
 
 
 def spend_marks(hits: list[Any]) -> list[Any]:
-    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them."""
+    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them,
+    and no later reorder lifts them (`_code_settled`, read by `holds_place`)."""
     marked = [h for h in hits if getattr(h, "_code_ranked_down", False)]
     for hit in marked:
         hit._code_ranked_down = False
+        hit._code_settled = True
     return marked
 
 
@@ -265,6 +277,14 @@ def _below_the_floor(hit: Any) -> bool:
     """A row the search serves only as filler: under the similarity floor, or flagged
     below the abstain threshold."""
     return bool(hit.score_components.get("below_floor") or getattr(hit, "below_threshold", False))
+
+
+def holds_place(hit: Any) -> bool:
+    """A row a later step that reorders the served rows leaves where it is: placed by an
+    identifier match or a tier, served only as filler (`_below_the_floor`), or one whose
+    code changed and whose place the stale-code step settled, moved down or not
+    (`spend_marks`, which `rank_down` calls before it moves a row)."""
+    return _placed(hit) or _below_the_floor(hit) or bool(getattr(hit, "_code_settled", False))
 
 
 def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:

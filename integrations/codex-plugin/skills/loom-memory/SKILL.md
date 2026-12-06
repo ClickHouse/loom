@@ -14,7 +14,7 @@ a constraint, a correction — and about not poisoning the store with guesses.
 
 Not this skill: a code question is `loom-code`; "is this already reported?",
 a duplicate or a bisect check is a direct `loom_search` or
-`loom_tracker_duplicate_check` call with nothing to read first; a Loom
+`tracker.duplicate_check` call with nothing to read first; a Loom
 defect is `improve-loom-for-my-repo`.
 
 Ops are named by their dotted name. A listed one is the tool `loom_<op>`
@@ -64,9 +64,9 @@ file rules" in `reference.md` for removing a wrong one.
 
 ## Writing, reading, reviewing
 
-- Read the receipt: `memory_id` and `version` mean it was saved;
-  `status: duplicate` means `duplicate_of` already holds the fact, so leave
-  both rows; `status: conflicted` names a row to revise instead.
+- Read the receipt: it was saved unless `noop` is true; a merge
+  (`noop: true`) wrote nothing: `merged_into_key` holds the fact;
+  `status: duplicate`: leave both rows; a conflict: revise as `next` says.
 - `abstain` and `below_threshold` are answers; `verified: false` or a stale
   `valid_at` means say so; a moved key answers with `canonical_key`.
 - `code_state: changed` means the code the memory is about changed after it

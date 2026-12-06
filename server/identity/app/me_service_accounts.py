@@ -22,6 +22,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.public_url import public_base_url
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
+from server.code.domain.index.repos import derived_once
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
@@ -290,7 +291,8 @@ async def me_service_accounts_create(
     request: Request, payload: dict[str, object]
 ) -> dict[str, object]:
     """Mint a general service-account token under the caller's live grants."""
-    return await _create_token(request, payload)
+    with derived_once():  # each namespace the token names is asked for its entry
+        return await _create_token(request, payload)
 
 
 @router.post("/v1/me/personal_tokens.create")
@@ -312,7 +314,8 @@ async def me_personal_tokens_create(
         or request.headers.get("X-Loom-On-Behalf-Of") is not None
     ):
         raise _personal_session_required()
-    return await _create_token(request, payload, personal_parent=parent)
+    with derived_once():  # each namespace the token names is asked for its entry
+        return await _create_token(request, payload, personal_parent=parent)
 
 
 def _personal_session_required() -> HTTPException:

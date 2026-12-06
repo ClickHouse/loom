@@ -147,14 +147,16 @@ Why this order:
 controls. When either raises, the call is admitted and the failure is counted and logged
 at most once a minute (`gates._fail_open`). Authentication and authorization fail closed.
 
-**Unknown arguments.** Input models ignore unknown keys, so `server/transport/arg_check.py`
+**Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
 joining the header components with commas; the JSON names stay unchanged.
 A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
-`traffic_class`, `explain`, the idempotency key) are never reported.
+`traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
+of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
+naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of
 the call. The budget-violation row (over `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`),
@@ -254,7 +256,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
    code identity, and `working_memory.*` and `conversation.update`, where `run_id` scopes
-   or binds the row.
+   or binds the row. A read is labelled with it. A call that takes no run still carries
+   the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
+   `run.begin` records on the run it opens.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A

@@ -9,13 +9,14 @@ import { patchEntry, readPlace, rememberPlace, type InspectedOwner, type Place }
 export type View =
   | "memories"
   | "recall"
+  | "copy-rules"
   | "profile"
   | "knowledge"
+  | "skills"
   | "sharing"
   | "sessions"
   | "runs"
   | "graph"
-  | "help"
   | "browse"
   | "code"
   | "tasks"
@@ -25,6 +26,7 @@ export type View =
   | "admin:health"
   | "admin:guardrails"
   | "admin:policies"
+  | "admin:suites"
   | "admin:activity"
   | "admin:usage"
   | "admin:agents"
@@ -34,13 +36,14 @@ export type View =
 export const ALL_VIEWS: View[] = [
   "memories",
   "recall",
+  "copy-rules",
   "profile",
   "knowledge",
+  "skills",
   "sharing",
   "sessions",
   "runs",
   "graph",
-  "help",
   "browse",
   "code",
   "tasks",
@@ -50,6 +53,7 @@ export const ALL_VIEWS: View[] = [
   "admin:health",
   "admin:guardrails",
   "admin:policies",
+  "admin:suites",
   "admin:activity",
   "admin:usage",
   "admin:agents",
@@ -84,7 +88,6 @@ export function viewHref(v: View): string {
 }
 
 export const DEFAULT_SETTINGS_TAB = "tokens";
-export const HELP_HOME_PAGE = "index.md";
 
 /** Query-string keys a view owns. Graph links a walk with `?seed=`, the
  *  Repositories view a repo with `?repo=`; nobody else reads either, so a
@@ -100,16 +103,24 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   tasks: ["inbox", "task"],
   // Settings carries its open tab (`?tab=memory|system`).
   setup: ["tab"],
+  // The Review queue carries its open tab and the pending proposal open in it.
+  "admin:review_queue": ["tab", "key"],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
-  // the memory in the drawer, the document in the preview, the thread in the replay.
+  // the memory in the drawer, the document in the preview, the thread and the run in
+  // their replays.
   memories: ["memory"],
   // The Library also carries the place it shows (`?collection=`, or `?place=all`).
   knowledge: ["doc", "collection", "place"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
-  // The Help view's page of the docs (`?page=features/knowledge.md`); its section is the
-  // URL's anchor.
-  help: ["page"],
+  // The Runs page also starts its agent filter from the address (`?agent=`), so a link
+  // opens on one agent's runs.
+  runs: ["run", "agent"],
+  // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
+  // with the revision shown), and the tab open on it.
+  skills: ["skill", "tab", "revision"],
+  // The regression suite whose page is open.
+  "admin:suites": ["suite"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -195,7 +206,6 @@ export function navigationHref(v: View, query?: Record<string, string>): string 
     }
   }
   if (v === "setup" && kept.get("tab") === DEFAULT_SETTINGS_TAB) kept.delete("tab");
-  if (v === "help" && kept.get("page") === HELP_HOME_PAGE) kept.delete("page");
   const qs = withNamespace(kept);
   return qs ? `${want}?${qs}` : want;
 }
@@ -226,9 +236,14 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   else history.pushState(state, "", want);
 }
 
+/** The current history entry's state; null where there is no history. */
+function entryState(): unknown {
+  return typeof history === "undefined" ? null : history.state;
+}
+
 /** Whether the current history entry is the one the assistant's phone sheet pushed. */
 export function sheetEntry(): boolean {
-  const st: unknown = typeof history === "undefined" ? null : history.state;
+  const st = entryState();
   return !!st && typeof st === "object" && (st as Record<string, unknown>).loomSheet === true;
 }
 
@@ -252,7 +267,7 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 /** The writer agent a `?memory=` link opens under: the one the entry remembers (a reload
  *  keeps history.state), else every agent ("*", as Runs opens a key it only knows by name). */
 function linkedAgent(key: string): string {
-  const s: unknown = typeof history === "undefined" ? null : history.state;
+  const s = entryState();
   const remembered = s && typeof s === "object" ? (s as Record<string, unknown>).loomInspect : null;
   if (remembered && typeof remembered === "object") {
     const r = remembered as Record<string, unknown>;
@@ -261,8 +276,9 @@ function linkedAgent(key: string): string {
   return "*";
 }
 
-// The URL keys that name an object of one namespace: a switch drops them.
-const SWITCH_CLEARS = ["memory", "thread", "doc", "task", ...HANDOFF_QUERY_KEYS];
+// The URL keys that name an object of one namespace: a switch drops them. The Runs page's
+// agent filter goes with them: another namespace's list starts on every agent.
+const SWITCH_CLEARS = ["memory", "thread", "doc", "task", "key", "run", "suite", "agent", ...HANDOFF_QUERY_KEYS];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
 // and only the person's own switch of namespace leaves it.
 const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
@@ -270,7 +286,7 @@ const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
 /** The namespace the current history entry was made in: the app's stamp, else the one its
  *  address names (the entry a link opened, which boot rewrites and never stamps). */
 function entryNamespace(): string | null {
-  const s: unknown = typeof history === "undefined" ? null : history.state;
+  const s = entryState();
   const ns = s && typeof s === "object" ? (s as Record<string, unknown>).loomNamespace : null;
   return typeof ns === "string" ? ns : urlParam(NAMESPACE_KEY);
 }
@@ -304,7 +320,7 @@ export function addressPageNamespace(): void {
 /** The entry state that makes the current entry `namespace`'s: stamped with it, and
  *  remembering no memory of the namespace it was made in. */
 function stampFor(namespace: string | null): Record<string, unknown> {
-  const place = readPlace(typeof history === "undefined" ? null : history.state);
+  const place = readPlace(entryState());
   return {
     loomNamespace: namespace,
     loomInspect: null,
@@ -350,12 +366,14 @@ export function pathnameView(): View | null {
  *  sign-in link brought that it refused is "refused"; a first visit carries null. */
 export type GateReason = "expired" | "ended" | "refused" | null;
 
-/** One namespace's admin badge answer: its open conflicts and pending proposals (null or
- *  absent when that count is unknown), whether Loom retired a memory on its own lately,
- *  whether it is over its LLM cap, and the agents new in the last 24 h. */
+/** One namespace's admin badge answer: its open conflicts, pending proposals and skill
+ *  drafts that wait (each null or absent when that count is unknown), whether Loom retired
+ *  a memory on its own lately, whether it is over its LLM cap, and the agents new in the
+ *  last 24 h. */
 export interface AdminBadges {
   conflicts: number | null;
   proposals?: number | null;
+  skillDrafts?: number | null;
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
@@ -401,6 +419,9 @@ export interface AppState {
   inspectedOwner: InspectedOwner | null;
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
+  /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
+   *  Optional, with no initial value: one card's hand-off adds nothing to the index chunk. */
+  pendingMemoriesSearch?: string;
   // Header-search document target; Documents.tsx opens its preview dialog.
   pendingDocSourceUri: string | null;
   /** A thread to open on Conversations. */
@@ -450,8 +471,6 @@ export interface AppState {
   searchByTag: (tag: string) => void;
   setMemoryTagFilter: (tag: string | null) => void;
   openDocument: (sourceUri: string) => void;
-  /** Open a page of Loom's docs on the Help view, at a section's anchor when given. */
-  openDocsPage: (page: string, anchor?: string) => void;
   clearPendingDoc: () => void;
   /** The Library shows a place other than the header's namespace (a collection, or one it
    *  is confirming), or shows nothing of a namespace that holds no documents: the header's
@@ -519,7 +538,7 @@ export const useStore = create<AppState>((set, get) => ({
   setWhoami: (whoami) => set({ whoami }),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.
@@ -623,17 +642,6 @@ export const useStore = create<AppState>((set, get) => ({
     set({ pendingDocSourceUri: sourceUri });
   },
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
-  openDocsPage: (page, anchor = "") => {
-    const before = window.location.pathname + window.location.search;
-    get().navigate("help", { query: { page } });
-    // The section rides the URL's anchor, which the Help view scrolls to once it has read
-    // the page; navSeq moves on either way, so the view reads the address again. A move to
-    // another section of the same page gets its own entry, so Back returns to the first.
-    const here = window.location.pathname + window.location.search;
-    const hash = anchor ? `#${anchor}` : "";
-    if (here === before && hash !== window.location.hash) history.pushState(history.state, "", here + hash);
-    else history.replaceState(history.state, "", here + hash);
-  },
   openConversationThread: (threadId) => {
     get().navigate("sessions", { query: { thread: threadId } });
     set({ pendingConversationThread: { threadId } });

@@ -159,6 +159,10 @@
       "issue": false
     }
   ],
+  "deadline_min_ms": 200,
+  "deadline_max_ms": 60000,
+  "pick_start_floor_ms": 2600,
+  "cause_max_chars": 600,
   "definition_kinds": ["class_skeleton", "function", "symbol"],
   "test_intent_kinds": ["other"],
   "definition_source_paths": [
@@ -213,7 +217,9 @@
     "release/fabfile.py",
     "setup.py",
     "noxfile.py",
-    "extern/raster/include/line_interpolator.h"
+    "extern/raster/include/line_interpolator.h",
+    "lib/codec/external/zlib/inflate.h",
+    "pyproject.toml"
   ],
   "source_paths": [
     "pkg/db/migrations/operations/models.py",
@@ -236,7 +242,12 @@
     "src/generated_names.py",
     "app/setup.py",
     "src/lib/fixtures/loader.py",
-    "bin/history.py"
+    "bin/history.py",
+    "src/pkg/external.py",
+    "src/external/billing/client.py",
+    "pkg/external/codec.h",
+    "services/vendor/views.py",
+    "src/testdata.py"
   ],
   "other_paths": [
     ".cursor/rules/style.mdc",

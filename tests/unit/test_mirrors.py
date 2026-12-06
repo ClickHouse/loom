@@ -62,6 +62,65 @@ async def test_a_read_on_a_host_still_cloning_names_the_entry(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_read_whose_clone_failed_names_it_and_one_still_cloning_does_not(
+    monkeypatch, tmp_path
+) -> None:
+    from server.observability import degradations
+
+    fail = asyncio.Event()
+
+    async def _failed(cfg: Any) -> str:
+        await fail.wait()
+        return "git clone failed (exit 128)"
+
+    monkeypatch.setattr(bootstrap, "clone_and_pin", _failed)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg) == ("", "no_git_mirror: cloning o/code-r")
+        assert degradations.current() == []
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("clone", cfg.git_dir)][0]
+    with degradations.unit():
+        _, gap = await mirrors.history_dir(cfg)
+        assert gap.startswith("no_git_mirror: o/code-r: clone failed (git clone failed")
+        assert degradations.current() == ["git_mirror: clone_failed (git clone failed (exit 128))"]
+
+
+@pytest.mark.asyncio
+async def test_a_present_mirror_whose_fetch_failed_serves_and_names_it(
+    monkeypatch, tmp_path
+) -> None:
+    """A present mirror that lacks the head serves as it is: while the fetch for it
+    runs that is ordinary lag; once that fetch failed, each read names it."""
+    from server.observability import degradations
+
+    fail = asyncio.Event()
+
+    async def _failed(cfg: Any) -> str:
+        await fail.wait()
+        return "git fetch failed (exit 128)"
+
+    async def lacks(git_dir: str, *args: str) -> str:
+        raise gitrepo.GitError("missing", returncode=1)
+
+    monkeypatch.setattr(bootstrap, "fetch_mirror", _failed)
+    monkeypatch.setattr(bootstrap, "_FOREIGN", {})
+    monkeypatch.setattr(bootstrap, "_HAVE", set())
+    monkeypatch.setattr(gitrepo, "run", lacks)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    os.makedirs(cfg.git_dir)
+    head = "a" * 40
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, head=head) == (cfg.git_dir, "")
+        assert degradations.current() == []
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("fetch", cfg.git_dir)][0]
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, head=head) == (cfg.git_dir, "")
+        assert degradations.current() == ["git_mirror: fetch_failed (git fetch failed (exit 128))"]
+
+
+@pytest.mark.asyncio
 async def test_without_the_sandbox_a_read_clones_a_self_registered_mirror_only_with_the_git_waiver(
     monkeypatch, tmp_path
 ) -> None:
@@ -93,6 +152,68 @@ async def test_no_history_mode_reads_no_mirror(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(settings, "git_history", "none")
     assert await mirrors.history_dir(_Cfg(str(tmp_path))) == ("", mirrors.NO_GIT_HISTORY)
     assert mirrors.start_warmup() is None
+
+
+@pytest.mark.parametrize(
+    "case, clones",
+    [
+        ("remote", True),
+        ("no_remote", False),
+        ("network_refused", False),
+        ("clone_on_read_off", False),
+        ("no_history", False),
+    ],
+)
+def test_a_host_clones_an_entry_for_a_read_only_where_it_may(
+    monkeypatch, tmp_path, case, clones
+) -> None:
+    """`clones_here` says whether a read `history_dir` turns away can be retried: only
+    a host that will clone the entry's mirror for that read."""
+    from server.code.app.index import sandbox
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_history_clone_on_read", case != "clone_on_read_off")
+    monkeypatch.setattr(settings, "git_history", "none" if case == "no_history" else "local")
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    monkeypatch.setattr(sandbox, "_available", False)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "r.git"),
+        git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
+        # an entry added through the API reaches a network remote only in the sandbox
+        source="registry" if case == "network_refused" else "config",
+    )
+    assert mirrors.clones_here(cfg) is clones
+
+
+@pytest.mark.parametrize(
+    "case, fetches",
+    [
+        ("remote", True),
+        ("clone_on_read_off", True),
+        ("no_remote", False),
+        ("network_refused", False),
+    ],
+)
+def test_a_read_fetches_a_missing_commit_into_a_present_mirror_only_where_it_may(
+    monkeypatch, tmp_path, case, fetches
+) -> None:
+    """`bootstrap.fetches_into` says whether `holds` fetches a commit a present mirror
+    lacks, so a read it cannot answer yet can be retried: only from a remote this host
+    may reach, with clone-on-read or without it."""
+    from server.code.app.index import sandbox
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_history_clone_on_read", case != "clone_on_read_off")
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    monkeypatch.setattr(sandbox, "_available", False)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "r.git"),
+        git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
+        source="registry" if case == "network_refused" else "config",
+    )
+    assert bootstrap.fetches_into(cfg) is fetches
 
 
 @pytest.mark.asyncio
@@ -702,6 +823,62 @@ async def test_fix_blame_says_why_there_is_no_mirror_instead_of_a_git_error(
     monkeypatch.setattr(blame, "repo_siblings", lambda org, ns: (cfg, [cfg]))
     _out, summary = await bisect_fix._fix_blame_stage(_Repo(), "o", "code-r", [], 5)  # type: ignore[arg-type]
     assert summary["skipped"].startswith("no_git_mirror: o/code-r: clone failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", "code-r"), ("o", "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_bisect_reads_no_mirror_for_a_namespace_no_entry_indexes(
+    monkeypatch, tmp_path, org, ns
+) -> None:
+    """o/code-r is the scalar entry (`LOOM_CODE_*`), its mirror on this host. A namespace
+    no entry indexes reads none of it: the marks and the fix-blame say why, the merge
+    commits come from the ledger alone, and git never runs. The scalar entry's own
+    namespace still reads its mirror."""
+    from server.code.app import bisect, bisect_fix, blame
+    from server.tracker.domain import bisect as bi
+
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    os.makedirs(cfg.git_dir)
+    _repos(monkeypatch, [cfg])
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "code-r")
+    dirs: list[str] = []
+
+    async def _git(git_dir: str, *_a: Any, **_k: Any) -> Any:
+        dirs.append(git_dir)
+        raise gitrepo.GitError("not run here")
+
+    async def _diff_kind(git_dir: str, *_a: Any, **_k: Any) -> tuple[str, None, bool]:
+        dirs.append(git_dir)
+        return "", None, True
+
+    class _Repo:
+        async def pr_records_by_number(self, *_a: Any, **_k: Any) -> dict[int, Any]:
+            return {1: {"merge_commit_sha": "a" * 40}}
+
+        async def merge_commit_of(self, *_a: Any) -> str:
+            return "m" * 40
+
+        async def merge_commits_of(self, *_a: Any) -> dict[int, str]:
+            return {}
+
+        async def all_state(self, *_a: Any) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr(gitrepo, "run", _git)
+    monkeypatch.setattr(blame, "diff_kind", _diff_kind)
+    no_entry = "no_git_mirror: the namespace has no repository entry"
+    pool = [bi.Candidate(pr_number=1, title="a", author="", merged_at="", minor_version="")]
+    _out, stage = await bisect._mark_stage(_Repo(), org, ns, pool, frames=[], paths=["a.c"])  # type: ignore[arg-type]
+    assert stage.reason == no_entry and stage.status == "skipped"
+    _out, summary = await bisect_fix._fix_blame_stage(_Repo(), org, ns, [], 5)  # type: ignore[arg-type]
+    assert summary["skipped"] == no_entry
+    await bisect._attach_merge_shas(_Repo(), org, ns, pool)  # type: ignore[arg-type]
+    assert pool[0].merge_commit_sha == "" and dirs == []
+    _out, stage = await bisect._mark_stage(_Repo(), "o", "code-r", pool, frames=[], paths=["a.c"])  # type: ignore[arg-type]
+    assert stage.reason == "" and set(dirs) == {cfg.git_dir}
 
 
 def _mirror_with_56_packs(tmp_path):

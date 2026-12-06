@@ -131,10 +131,12 @@ async def test_the_token_and_revocation_calls_go_to_the_base(monkeypatch) -> Non
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
             return httpx.Response(200, json=_doc())
-        return httpx.Response(200, json={"access_token": "a", "token_type": "Bearer"})
+        return httpx.Response(
+            200, json={"access_token": "a", "token_type": "Bearer", "id_token": "idp-id"}
+        )
 
     seen = _serve(monkeypatch, respond)
-    assert await oidc.refresh("idp-refresh") == "idp-refresh"
+    assert await oidc.refresh("idp-refresh") == oidc.Refreshed("idp-refresh", "idp-id")
     await oidc.revoke("idp-refresh")
     calls = [(str(r.url), r.headers["host"]) for r in seen[1:]]
     assert calls == [
@@ -255,7 +257,7 @@ def test_a_bot_trusts_keys_never_go_through_the_base(monkeypatch) -> None:
     built: list[tuple[str, dict[str, str]]] = []
 
     class _Client:
-        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str]) -> None:
+        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str], **_: Any) -> None:
             built.append((uri, headers))
 
         def get_signing_key_from_jwt(self, token: str) -> Any:

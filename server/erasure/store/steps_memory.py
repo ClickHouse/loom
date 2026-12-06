@@ -15,6 +15,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import (
     count_then_mutate,
     delete_scoped,
@@ -145,7 +146,6 @@ ARGS_SCRUB_KEYS: tuple[str, ...] = (
     "entity",
     "subject",
 )
-ERASED = "<erased>"
 _ARGS_SCRUB_IN = ", ".join(f"'{k}'" for k in ARGS_SCRUB_KEYS)
 # One UPDATE: the identity column, the memory_key column (kept '' when it was
 # '' so "no key" stays distinguishable from "a scrubbed key"), and the

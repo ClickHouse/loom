@@ -201,6 +201,7 @@ async def _gather_legs(
                     work=work,
                     path_prefix=path_prefix,
                     scope=scope if constrained else None,
+                    leg_ms=leg_ms,
                 ),
                 [],
             ),

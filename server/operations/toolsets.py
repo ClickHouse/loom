@@ -120,6 +120,27 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # A copy rule feeds a namespace from another one under a person's name: a
+        # person saves and deletes it. memory.copy_rule.list stays callable.
+        "memory.copy_rule.set",
+        "memory.copy_rule.delete",
+        # A session must not remove a team's reviewed text: an administrator deletes a
+        # skill or a revision outside the chat.
+        "skill.delete",
+        # A session that read a draft must not publish it: a decision on a skill is an
+        # administrator's, made outside the chat.
+        "skill.decide",
+        # A regression suite holds the answers an agent is graded against: an agent on
+        # its developer's admin token must not pull them into its context.
+        "knowledge.suites.publish",
+        "knowledge.suites.get",
+        "knowledge.suites.list",
+        # Nor does it record how it did on them, or read which cases it failed.
+        "knowledge.suites.submit_results",
+        "knowledge.suites.results",
+        # It files a draft case (knowledge.suites.add_draft, called by name); whether
+        # a draft joins the suite is a maintainer's call, made outside the chat.
+        "knowledge.suites.dismiss_drafts",
     }
 )
 
@@ -214,6 +235,27 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
         "code.edit_context",
     }
 )
+
+
+# What a coding-agent plugin's connection leaves out of the `coding` roster: the ops
+# its hooks run for the session. The session-start and prompt hooks load the context
+# pack, and the Stop and PreCompact hooks write the working-memory note. A client that
+# defers schemas still sends every listed tool's name with a session's first request,
+# so the listing carries no call a hook has made. Each stays callable through
+# `loom_op`, and a roster joined to `coding` that names one still lists it.
+_MCP_PLUGIN_HOOK_OPS: frozenset[str] = frozenset({"context.pack", "working_memory.set"})
+# The issue-search redirect asks the tracker record for duplicates. It is a code-plane
+# hook that reads memory, so it runs only in a plugin that runs both planes.
+_MCP_PLUGIN_BOTH_PLANES_HOOK_OPS: frozenset[str] = frozenset({"tracker.duplicate_check"})
+
+
+def plugin_hook_ops(plane: str) -> frozenset[str]:
+    """The ops a coding-agent plugin's hooks run where its connection lists ``plane``
+    alone ('' for both planes): what its `coding` roster leaves out. A plugin installed
+    for memory alone runs no issue-search redirect, so it keeps the duplicate check."""
+    if plane == "memory":
+        return _MCP_PLUGIN_HOOK_OPS
+    return _MCP_PLUGIN_HOOK_OPS | _MCP_PLUGIN_BOTH_PLANES_HOOK_OPS
 
 
 # The "tasks" toolset (wake-up layer): the task inbox plane
@@ -327,6 +369,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "namespace.get",
         "namespace.summary",
         "namespace.inventory",
+        # What waits for a person's decision, by kind.
+        "namespace.worklist",
         "memory.inspect",
         "knowledge.inspect",
         "namespace.tune",
@@ -371,6 +415,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
     "memory.ask": {"reinforce": False, "precedents": False},
+    # Five rows of each kind with the kind's `total` stay under the built-in chat's default
+    # bound on one tool result (`assistant_max_tool_result_chars`, 20,000) and still say
+    # how many wait.
+    "namespace.worklist": {"limit": 5},
 }
 
 
@@ -449,6 +497,8 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "namespace.list_categories": ("categories",),
     "namespace.taxonomy": ("tags",),
     "namespace.summary": ("type_counts",),
+    # The kinds are listed with a total of 0 when nothing waits; the rows are the find.
+    "namespace.worklist": ("items",),
 }
 
 
@@ -504,16 +554,19 @@ def is_curated(toolset: str) -> bool:
     return bool(parts) and all(p in CURATED_TOOLSETS for p in parts)
 
 
-def curated_roster(toolset: str, *, code_tools: bool) -> frozenset[str] | None:
+def curated_roster(
+    toolset: str, *, code_tools: bool, hook_ops: frozenset[str] = frozenset()
+) -> frozenset[str] | None:
     """The op names a curated toolset lists, or ``None`` for ``all``.
 
     ``core`` gains the code tools with the deployment flag; ``coding`` always
     carries them; ``atomic`` never does. A `+` union lists the union of its
-    parts' rosters.
+    parts' rosters. ``hook_ops`` are the ops a coding-agent plugin's hooks run
+    (`plugin_hook_ops`), which its connection's ``coding`` roster leaves out.
     """
     parts = toolset_parts(toolset)
     if len(parts) > 1:
-        rosters = [curated_roster(p, code_tools=code_tools) for p in parts]
+        rosters = [curated_roster(p, code_tools=code_tools, hook_ops=hook_ops) for p in parts]
         if any(r is None for r in rosters):
             return None
         return frozenset().union(*[r for r in rosters if r is not None])
@@ -525,7 +578,7 @@ def curated_roster(toolset: str, *, code_tools: bool) -> frozenset[str] | None:
     if toolset == "tracker":
         return _MCP_TRACKER_OPS
     if toolset == "coding":
-        return _MCP_CODING_OPS | _MCP_CODE_CORE_OPS
+        return (_MCP_CODING_OPS - hook_ops) | _MCP_CODE_CORE_OPS
     if toolset == "core":
         return _MCP_CORE_OPS | _MCP_CODE_CORE_OPS if code_tools else _MCP_CORE_OPS
     return None

@@ -29,7 +29,7 @@ flowchart LR
 
 | Leg           | What runs                                                                                                                                                                                                                                                                                                                            | Kept when                                                                                |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                                          | The hit clears the precision floor (below).                                              |
+| Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                              |
 | Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30).                     |
 | Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).          |
 | Conversations | `conversation.search` over every author.                                                                                                                                                                                                                                                                                             | Cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                               |
@@ -97,13 +97,13 @@ block too. `explain=true` keeps everything.
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
    derives the floor from the embedder's calibration; 0 turns it off.
-2. **Home fact first** (`explain=true` keeps everything). When the lead memory hit is a home-namespace fact, or a home
-   fact is within 0.03 similarity of the lead, that fact goes first. The response then drops foreign memory hits more
-   than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign knowledge hits and the
-   conversation section. At most one transcript chunk stays as evidence. The comparison uses similarity, not rank,
-   because rank includes recency and reinforcement boosts. A fact the search ranks down because its code changed
-   (moved, or left in place with nothing below it to pass) never leads, even from the top, where another home fact
-   within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
+2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
+   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
+   drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
+   knowledge hits and the conversation section. At most one transcript chunk stays as evidence. The comparison uses
+   similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
+   its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
+   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -114,7 +114,12 @@ them. A decision from the scoped repository names its namespace beside its type,
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
 changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
-similar, and the hit's `code_changed_places` counts only the home rows.
+similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
+by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
+`[cut here: <its next> reads the whole record]`, in the block and in the plain hit lines of a later page. Its `next`
+is the `memory.get` that reads that row, naming its namespace, key and agent, and its user and session where they are
+not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, has none and ends
+with `[cut here]` alone.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).
@@ -156,13 +161,14 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 `search.query` (viewer, read-only, idempotent) is served at `POST /v1/search.query` and through the SDKs' generic
 call. It is the same search with the identity explicit:
 
-| Difference                    | MCP `loom_search`                                     | `search.query` over HTTP / SDK                                                                                                                        |
-| ----------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                        |
-| Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only |
-| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                         |
-| Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                              |
-| Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                    |
+| Difference                    | MCP `loom_search`                                     | `search.query` over HTTP / SDK                                                                                                                                                                                            |
+| ----------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity                      | `org` from the token; the server picks namespaces     | `org` and `namespace` required; `namespace` is never rewritten                                                                                                                                                            |
+| Scope                         | the fan-out above                                     | `namespace_scope` limits memory, knowledge, profile and conversations: `all_mine` adds readable memory-kind namespaces; `this` reads `namespace` only                                                                     |
+| Result                        | text summary plus the lean structured result          | `memory`, `knowledge`, `profile`, `conversations`, and `tracker` / `withheld` when they fired                                                                                                                             |
+| Tracker leg                   | general matches; duplicate verdict under a code scope | general matches; no code scope is needed                                                                                                                                                                                  |
+| Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                        |
+| Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block reads it first, then rank order ([kinds](./memory/search-and-ask.md#kinds)) |
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -201,7 +207,7 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp.                                                                                                                                                                                                                                    |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills` and `other_namespaces` sections are served on top of it: `rendered` is longer by them, at most 200 and 400 tokens and their tags.                                                                                     |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
@@ -209,10 +215,26 @@ plugins' session primer and per-prompt recall call it.
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
-Section order: `working_memory`, `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`,
-`memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent sections lead, so
-the start of `rendered` is the same bytes for every question until working memory, profile, pins or the namespace's
-guide change.
+Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
+`mentor`, `memory_stack`, `memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent
+sections lead, so the start of `rendered` is the same bytes for every question until working memory, profile, pins
+or a guide change.
+
+- `skills` lists the published skills of the pack's namespace and of the other namespaces the caller has taken
+  up, one line a skill: its namespace, its name and the first 96 characters of its description
+  ([what a session is listed](./skills.md#what-a-session-is-listed)). It is served on top of `token_budget` as
+  `other_namespaces` is, by at most its default budget of 200 tokens in every mode and its tags
+  (`section_meta.skills.added_chars`). A line is kept whole or left out: the last line counts the skills left out,
+  as does `section_meta.skills.left_out`, and `skill.list` lists them. The section is absent when no skill is
+  published and listed, and for a token narrowed to one user or session.
+- `other_namespaces` holds the guide and the pinned rows of up to three other namespaces the caller has taken up
+  ([what a session is given from other namespaces](./namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)).
+  It is served on top of `token_budget`: the pack is cut at `token_budget * 4` characters plus the section's
+  `section_meta.other_namespaces.added_chars`, so every other section is the same bytes with and without it. The
+  addition is the section's length with its tags, and never more than its default budget of 400 tokens:
+  `section_token_budgets` can raise the section, and what it holds past 400 tokens is spent from `token_budget`. A
+  `block_order` that puts a home section ahead of `skills` or `other_namespaces` gives the guarantee up: the
+  pack's cut can then fall inside the section.
 
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
@@ -221,10 +243,25 @@ guide change.
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
   synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
-- `tokens_estimate` and `fill_ratio` report budget pressure.
+- Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
+  ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it, and
+  the block charges and judges that summary by its head. Its line ends with
+  `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
+  key and agent, and its user and session where they are not `-`.
+- `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
+  `fill_ratio` is the tokens without the `skills` and `other_namespaces` sections over `token_budget`, so it is
+  the same figure with and without them.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
+- A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
+  carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
+  a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no
+  single recorded writer; a line with no `by=` is the caller's own write, which the pack's first line says of this
+  section alone. A line of the `decisions` section names its writer whoever wrote it, and a profile or knowledge
+  entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
+  printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
+  The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,
@@ -237,7 +274,9 @@ guide change.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and
   `namespace_guide` only when the namespace has a
-  [guide](./namespaces-and-sharing.md#a-namespaces-guide).
+  [guide](./namespaces-and-sharing.md#a-namespaces-guide). `other_namespaces` renders only when one of the
+  first nine other memory namespaces the caller has taken up has a guide or a pinned row, and never for a token
+  narrowed to one user or session.
 
 Section contents and limits: [working memory and profiles](./memory/working-memory-and-profiles.md),
 [procedures and learnings](./memory/procedures-and-learnings.md).
