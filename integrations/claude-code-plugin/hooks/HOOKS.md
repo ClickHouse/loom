@@ -1533,7 +1533,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     or a move by another spelling (`"cd"; pytest <file>`). A group ends
     before the run (`(cd pkg && git stash -q); pytest <file>`).
     Seventh, the text before the run holds the word `ssh`, `docker`,
-    `podman` or `kubectl`, in a set-up command's value too (`ranHere`):
+    `podman` or `kubectl` with a blank after it, in a set-up command's
+    value too (`ranHere`):
     what follows one may run elsewhere, so
     `docker compose up -d db; pytest <file>` is noted as nothing.
     A list that ended before the run decides nothing:

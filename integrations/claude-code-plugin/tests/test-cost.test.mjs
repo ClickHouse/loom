@@ -423,6 +423,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `cat /tmp/names.txt |\n# the names\npytest ${FILE}`,
     `cat /tmp/names.txt | pytest ${FILE}`,
     `sleep 600 & pytest ${FILE}`,
+    `sleep 600 &\npytest ${FILE}`,
     `git stash -q; ( pytest ${FILE})`,
     `git stash -q; (\npytest ${FILE})`,
     // A run put in the background after a command that is no set-up, alone or with what reads its

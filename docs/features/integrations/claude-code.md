@@ -1815,9 +1815,9 @@ session's private state, by the file:
     `(cd pkg && git stash -q); pytest tests/test_big.py` and
     `ls /media/cd; pytest tests/test_big.py` do not): further on the word may be the
     text of a heredoc or a move by another spelling;
-  - the text before the run holds the word `ssh`, `docker`, `podman` or `kubectl`, in
-    a set-up command's value too: what follows one may run elsewhere, so
-    `docker compose up -d db; pytest tests/test_big.py` counts as neither;
+  - the text before the run holds the word `ssh`, `docker`, `podman` or `kubectl` with
+    a blank after it, in a set-up command's value too: what follows one may run
+    elsewhere, so `docker compose up -d db; pytest tests/test_big.py` counts as neither;
 - a run after a `cd` with no folder counts as neither: `cd; pytest tests/test_big.py`
   runs in the home folder.
 
@@ -1975,7 +1975,10 @@ What it does not do:
   in a comment that starts after a quote on its line
   (`echo 'done' # then; pytest tests/test_big.py`), and a run in a quoted argument
   where a quote of the same kind stands inside a later one
-  (`git commit -m 'fix; pytest tests/test_big.py' && echo "it's in"`);
+  (`git commit -m 'fix; pytest tests/test_big.py' && echo "it's in"`). Where only
+  `cd`, `export`, `source` and `.` stand before the run, a run in a comment, after
+  `\;` or in a quoted argument is kept too
+  (`export NOTE="built; pytest tests/test_big.py"`);
 - the session keeps one run that outlives its call. A later one of another test file
   takes its place, and the earlier run is not counted. A later one of the same file and
   the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier
