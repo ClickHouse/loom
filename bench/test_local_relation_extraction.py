@@ -512,11 +512,14 @@ class _FakeLoom:
     """A Loom server over a mock transport. A stated relation comes back lemmatised, a
     revision replaces the relations, a delete keeps them and an erasure empties the
     namespace. The walk reaches an entity a live relation names at hop 1 and any other
-    stated entity at hop 2. `refuse` maps an op to the 503s it answers first."""
+    stated entity at hop 2. `refuse` maps an op to the 503s it answers first, and
+    `interrupt` names the namespace whose write stops the run as Ctrl-C does."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, object]]] = []
+        self.tokens: set[str | None] = set()
         self.refuse: dict[str, int] = {}
+        self.interrupt = ""
         self._rows: dict[str, list[dict[str, object]]] = {}
         self._entities: dict[str, list[str]] = {}
 
@@ -526,6 +529,9 @@ class _FakeLoom:
             return httpx.Response(200, json=HEALTH)
         body = json.loads(request.content)
         self.calls.append((op, body))
+        self.tokens.add(request.headers.get("authorization"))
+        if op == "memory.set_from_messages" and body["namespace"] == self.interrupt:
+            raise KeyboardInterrupt
         if self.refuse.get(op):
             self.refuse[op] -= 1
             return httpx.Response(503, json={"code": "ADMISSION_CONTENDED"})
@@ -566,7 +572,13 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
 
 
 def _loom_args(**over: object) -> argparse.Namespace:
-    args = {"loom_url": "http://loom.test", "loom_run": "run", "settle_s": 0.0}
+    args = {
+        "loom_url": "http://loom.test",
+        "loom_run": "run",
+        "loom_org": "default",
+        "keep_namespaces": False,
+        "settle_s": 0.0,
+    }
     return argparse.Namespace(**{**args, **over})
 
 
@@ -580,6 +592,14 @@ def test_the_retirement_check_records_each_step_s_verdict_and_the_walk_s_hops(
     (note,) = _multi(1)
     report = lre.check_retire([note], _loom_args())
     assert list(report) == ["settle_s", "instrument", "check_retire"]
+    # The namespace is registered as bench before its first write; the check's own last
+    # step erases it.
+    (first, registered), (second, wrote) = loom.calls[:2]
+    assert (first, second) == ("namespace.register", "memory.set")
+    assert registered["namespace"] == wrote["namespace"] == f"run-retire-{note.id}"
+    assert [body["scope_type"] for op, body in loom.calls if op == "erasure.request"] == [
+        "namespace"
+    ]
     (entry,) = report["check_retire"]
     assert list(entry)[:2] == ["note", "erasure"] and list(entry)[-1] == "reads"
     verdict = {step: entry[step] for step in lre.RETIRE_STEPS}
@@ -681,8 +701,14 @@ def test_the_chat_arm_sends_a_credential_only_when_one_is_named_for_its_endpoint
 
 def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() -> None:
     graph: dict[str, list[dict[str, object]]] = {}
+    sent: list[tuple[str, str]] = []
+    registered: list[dict[str, object]] = []
 
     def server(op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((op, str(body["namespace"])))
+        if op == "namespace.register":
+            registered.append(body)
+            return {}
         rows = graph.setdefault(str(body["namespace"]), [])
         if op == "facts.list":
             return {"rows": list(rows)}
@@ -702,6 +728,77 @@ def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() ->
         assert arm.extract(OWNED.text).relations == [depends]
     assert sorted(graph) == ["run-loom-extract-n", "run-loom-stated-n"]
     assert [len(rows) for rows in graph.values()] == [1, 1]
+    # Each namespace is registered as a bench namespace before the arm's first write to it.
+    assert sent == [
+        ("namespace.register", "run-loom-extract-n"),
+        ("memory.set_from_messages", "run-loom-extract-n"),
+        ("facts.list", "run-loom-extract-n"),
+        ("namespace.register", "run-loom-stated-n"),
+        ("memory.set", "run-loom-stated-n"),
+        ("facts.list", "run-loom-stated-n"),
+    ]
+    for body in registered:
+        assert (body["org"], body["kind"], body["traffic_class"]) == ("default", "bench", "bench")
+        assert "capture_generation_io" not in body, "the arm asks no question"
+
+
+def _erasures(server: _FakeLoom) -> list[dict[str, object]]:
+    return [body for op, body in server.calls if op == "erasure.request"]
+
+
+def test_a_loom_arm_erases_the_namespaces_it_registered_when_it_ends_or_is_interrupted(
+    loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOM_API_KEY", "bench-key")
+    notes = [GOLD, lre.Note("m", "plain", OWNED.text, OWNED.entities, ())]
+
+    result = lre.run_arm("loom-extract", notes, _loom_args(loom_run="ends", loom_org="acme"))
+    assert result["coverage"] == 1.0
+    assert loom.tokens == {"Bearer bench-key"}
+    assert {body["org"] for _, body in loom.calls} == {"acme"}
+    (erasure,) = _erasures(loom)
+    assert erasure["scope_type"] == "namespace_list" and erasure["external"] is False
+    assert json.loads(erasure["scope_value"]) == {
+        "namespaces": ["ends-loom-extract-n", "ends-loom-extract-m"],
+        "purge": True,
+    }
+    assert loom.calls[-1] == ("erasure.request", erasure), "after the last note"
+
+    loom.calls.clear()
+    loom.interrupt = "stops-loom-extract-m"
+    with pytest.raises(KeyboardInterrupt):
+        lre.run_arm("loom-extract", notes, _loom_args(loom_run="stops"))
+    (erasure,) = _erasures(loom)
+    assert json.loads(erasure["scope_value"])["namespaces"] == [
+        "stops-loom-extract-n",
+        "stops-loom-extract-m",
+    ]
+
+
+def test_keep_namespaces_registers_a_loom_arm_s_namespaces_to_stay_and_erases_none(
+    loom: _FakeLoom,
+) -> None:
+    lre.run_arm("loom-extract", [GOLD], _loom_args(loom_run="kept", keep_namespaces=True))
+    (registered,) = [body for op, body in loom.calls if op == "namespace.register"]
+    assert (registered["kind"], registered["traffic_class"]) == ("memory", "bench")
+    assert _erasures(loom) == []
+
+
+def test_each_arm_s_process_is_given_the_org_and_whether_to_keep_its_namespaces() -> None:
+    args = _loom_args(
+        dataset=lre.FIXTURE,
+        span_model="m",
+        threshold=0.5,
+        chat_base_url="http://model.test/v1",
+        chat_model="",
+        chat_timeout_s=1.0,
+        chat_token_env="",
+        loom_org="acme",
+    )
+    argv = lre._child_argv("loom-extract", "result.json", args)
+    assert argv[argv.index("--loom-org") + 1] == "acme" and "--keep-namespaces" not in argv
+    args.keep_namespaces = True
+    assert lre._child_argv("loom-extract", "result.json", args)[-1] == "--keep-namespaces"
 
 
 def _stored_chat_arm(notes: list[lre.Note], replies: list[str]) -> dict[str, object]:

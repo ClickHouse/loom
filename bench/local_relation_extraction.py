@@ -32,8 +32,11 @@ Arms (`--arms`, comma-separated):
           and `relations`, read back with `facts.list`; `round_trip_lost` lists
           each written relation that did not come back.
 
-The Loom arms write one namespace per arm and note under `--loom-run`; erase
-them after the run. The graph keeps no entity types and stores names normalised, so an
+The Loom arms write one namespace per arm and note under `--loom-run`, in the
+org `--loom-org`, with the token in `LOOM_API_KEY`. Each namespace is registered
+as a bench namespace before its first write and erased when the arm ends, fails
+or is interrupted, which needs an org-admin token; `--keep-namespaces` keeps
+them. The graph keeps no entity types and stores names normalised, so an
 endpoint read back takes the span and type of the entity it names among those the
 writer stated: the span model's for loom-stated, the labels for loom-extract,
 whose entity scores are therefore an upper bound. A Loom arm's entities are the
@@ -81,6 +84,7 @@ entities, which the file does not hold. `--out` writes the result.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -890,18 +894,31 @@ def server_instrument(health: dict[str, Any]) -> dict[str, Any]:
     return {"server_version": str(health.get("version") or ""), **run_metadata(health)}
 
 
+def _bench_namespaces() -> Any:
+    """`bench/bench_namespaces.py`, which holds the names this process registered."""
+    try:
+        from bench import bench_namespaces
+    except ImportError:  # run from bench/ without the repository root on the path
+        import bench_namespaces
+    return bench_namespaces
+
+
 class LoomExtractArm:
     """Each note through `memory.set_from_messages` in a namespace of its own (the
     extractor reads a namespace's memories, so notes sharing one leak into each other),
-    read back with `facts.list`."""
+    read back with `facts.list`. Each namespace is registered as a bench namespace before
+    its first write; `erasing` erases them when the arm ends."""
 
     in_process = False
     name = "loom-extract"
 
-    def __init__(self, notes: list[Note], base_url: str, run: str) -> None:
+    def __init__(
+        self, notes: list[Note], base_url: str, run: str, org: str = "default", keep: bool = False
+    ) -> None:
         self._by_text = {n.text: n for n in notes}
         self._url, self._run = base_url.rstrip("/"), run
-        self._token = os.environ.get("LOOM_TOKEN", "")
+        self._org, self._keep = org, keep
+        self._token = os.environ.get("LOOM_API_KEY", "")
         self._client: Any = None
         self.version = "loom"
         self.extra: dict[str, Any] = {
@@ -913,7 +930,7 @@ class LoomExtractArm:
     def _post(self, op: str, body: dict[str, Any], attempts: int = 1) -> Any:
         from _http import post_json
 
-        body = {"org": "default", "agent": "bench", **body}
+        body = {"org": self._org, "agent": "bench", **body}
         return post_json(
             self._client,
             f"{self._url}/v1/{op}",
@@ -921,6 +938,33 @@ class LoomExtractArm:
             token=self._token,
             timeout_s=900,
             attempts=attempts,
+        )
+
+    def _bookkeeping(self, path: str, body: dict[str, Any]) -> Any:
+        """The POST the namespace helpers send a registration or an erasure through."""
+        return self._post(path.removeprefix("/v1/"), body)
+
+    def register(self, namespace: str) -> None:
+        """A bench namespace, registered before its first write and remembered for the
+        erasure. Capture stays the server's default: the arm asks no question. A refused
+        registration is logged by the helper and the write goes on."""
+        names = _bench_namespaces()
+        names.remember_bench_namespace(self._org, namespace)
+        names.register_bench_namespace_sync(
+            self._bookkeeping,
+            org=self._org,
+            namespace=namespace,
+            description="local relation extraction: one service note",
+            capture=False,
+            keep=self._keep,
+        )
+
+    def erasing(self) -> Any:
+        """A block that erases, when it exits, the namespaces registered inside it: after
+        the last note, after an error and after an interrupt. `--keep-namespaces` keeps
+        them, registered so that the idle collector leaves them."""
+        return _bench_namespaces().erase_on_exit_sync(
+            self._bookkeeping, org=self._org, keep=self._keep
         )
 
     def load(self) -> None:
@@ -952,6 +996,7 @@ class LoomExtractArm:
         note = self._by_text[text]
         # Per arm too: arms run in one invocation must not read each other's triples.
         namespace = f"{self._run}-{self.name}-{note.id}"
+        self.register(namespace)
         try:
             stated = self._write(note, namespace)
             listed = self._post(
@@ -980,8 +1025,16 @@ class LoomStatedArm(LoomExtractArm):
 
     name = "loom-stated"
 
-    def __init__(self, notes: list[Note], base_url: str, run: str, spans: SpansArm) -> None:
-        super().__init__(notes, base_url, run)
+    def __init__(
+        self,
+        notes: list[Note],
+        base_url: str,
+        run: str,
+        spans: SpansArm,
+        org: str = "default",
+        keep: bool = False,
+    ) -> None:
+        super().__init__(notes, base_url, run, org, keep)
         self._spans = spans
         self.extra["round_trip_lost"] = []
         self.extra["untyped_endpoint_relations"] = 0
@@ -1112,8 +1165,9 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
     own, revises it to a value that states all but its first relation
     (`memory.update_by_id`), deletes it
     (`memory.delete`) and erases the namespace (`erasure.request`), reading the graph after
-    each step. The report: the settle time, the server, and one verdict per note and step."""
-    loom = LoomExtractArm(notes, args.loom_url, args.loom_run)
+    each step. The report: the settle time, the server, and one verdict per note and step.
+    Each namespace is registered as a bench namespace; the check's last step erases it."""
+    loom = LoomExtractArm(notes, args.loom_url, args.loom_run, args.loom_org)
     loom.load()
 
     def write(op: str, body: dict[str, Any]) -> Any:
@@ -1131,6 +1185,7 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
 
         entities = sorted({note.text[e.start : e.end] for e in note.entities})
         set_body = {"namespace": namespace, "memory_key": key, "value": note.text}
+        loom.register(namespace)
         wrote = write(
             "memory.set",
             {**set_body, "entities": entities, "relations": stated_facts(note.text, written)},
@@ -1218,10 +1273,14 @@ def build_arm(name: str, notes: list[Note], args: argparse.Namespace) -> Any:
             args.chat_base_url, args.chat_model, args.chat_timeout_s, args.chat_token_env
         )
     if name == "loom-extract":
-        return LoomExtractArm(notes, args.loom_url, args.loom_run)
+        return LoomExtractArm(
+            notes, args.loom_url, args.loom_run, args.loom_org, args.keep_namespaces
+        )
     if name == "loom-stated":
         spans = SpansArm(args.span_model, args.threshold)
-        return LoomStatedArm(notes, args.loom_url, args.loom_run, spans)
+        return LoomStatedArm(
+            notes, args.loom_url, args.loom_run, spans, args.loom_org, args.keep_namespaces
+        )
     raise SystemExit(f"unknown arm {name!r}; choose from {', '.join(ARMS)}")
 
 
@@ -1251,19 +1310,22 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
     cpu_started = time.process_time()
     answers: list[Extraction | None] = []
     skipped: list[str] = []
-    for i, note in enumerate(notes):
-        t0 = time.perf_counter()
-        try:
-            answers.append(arm.extract(note.text))
-        except NoteSkipped as e:
-            answers.append(None)
-            skipped.append(_skip_line(note, e))
-        took = time.perf_counter() - t0
-        wall_s += took
-        if i == 0:
-            first_s = took
-    quality = quality_fields(notes, answers)
-    cpu_s = time.process_time() - cpu_started
+    # A Loom arm erases the namespaces it registered when the block exits, after a
+    # failure or an interrupt too; the other arms have none.
+    with getattr(arm, "erasing", contextlib.nullcontext)():
+        for i, note in enumerate(notes):
+            t0 = time.perf_counter()
+            try:
+                answers.append(arm.extract(note.text))
+            except NoteSkipped as e:
+                answers.append(None)
+                skipped.append(_skip_line(note, e))
+            took = time.perf_counter() - t0
+            wall_s += took
+            if i == 0:
+                first_s = took
+        quality = quality_fields(notes, answers)
+        cpu_s = time.process_time() - cpu_started
     out: dict[str, Any] = {"arm": name, "available": True, "version": arm.version}
     out.update(quality)
     out["skipped"] = skipped
@@ -1277,6 +1339,7 @@ def run_arm(name: str, notes: list[Note], args: argparse.Namespace) -> dict[str,
 
 
 def _child_argv(name: str, result_path: str, args: argparse.Namespace) -> list[str]:
+    keep = ["--keep-namespaces"] if args.keep_namespaces else []
     return [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -1302,6 +1365,9 @@ def _child_argv(name: str, result_path: str, args: argparse.Namespace) -> list[s
         args.loom_url,
         "--loom-run",
         args.loom_run,
+        "--loom-org",
+        args.loom_org,
+        *keep,
     ]
 
 
@@ -1511,11 +1577,22 @@ def main() -> int:
         default="",
         help="variable holding a bearer token for --chat-base-url; none is sent by default",
     )
-    parser.add_argument("--loom-url", default="http://localhost:7777")
+    parser.add_argument(
+        "--loom-url",
+        default="http://localhost:7777",
+        help="the Loom server of a Loom arm; its token is read from LOOM_API_KEY",
+    )
+    parser.add_argument("--loom-org", default="default", help="org a Loom arm writes to")
     parser.add_argument(
         "--loom-run",
         default=f"bench-lre-{int(time.time())}",
-        help="namespace prefix of a Loom arm; one namespace per note, to erase after the run",
+        help="namespace prefix of a Loom arm; one registered bench namespace per note, "
+        "erased when the arm ends",
+    )
+    parser.add_argument(
+        "--keep-namespaces",
+        action="store_true",
+        help="keep a Loom arm's namespaces after the run; --check-retire erases its own",
     )
     parser.add_argument("--out", type=Path, help="write the results as JSON")
     parser.add_argument("--write-fixture", action="store_true", help="regenerate --dataset")
