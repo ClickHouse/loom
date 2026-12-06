@@ -382,8 +382,7 @@ export function ProposalsPanel() {
     wasSelecting.current = selecting;
   }, [selecting, barShown]);
   const openBatch = (decision: Batch["decision"]) => {
-    const listed = rows ?? [];
-    setBatch({ decision, proposals: listed.filter((p) => selected.has(p.memory_id)), listed });
+    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)), listed: rows ?? [] });
     setBatchNo((n) => n + 1);
   };
   const batchAnswered = (decided: string[]) => {
@@ -832,8 +831,9 @@ const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-m
 
 /** The plan of a batch and, once it is sent, its result. A rejection lists each row as the
  *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
- *  is bound to the hashes of those reads, and leaves out a text it could not read. A plan
- *  shows the key, the proposer and the text, and nothing else of the row. */
+ *  is bound to the hashes of those reads, and leaves out a text it could not read or whose
+ *  hash another listed row of its key lists. A plan shows the key, the proposer and the
+ *  text, and nothing else of the row. */
 function BatchDialog({
   batch,
   scope,
@@ -882,7 +882,7 @@ function BatchDialog({
 
   const loading = accept && proposals.some((p) => !reads[p.memory_id]);
   // What the button counts and the call sends: every row of a rejection, and of an
-  // acceptance every text but those that could not be read.
+  // acceptance every text but those left out.
   const sending = proposals.filter((p) => !(accept && reads[p.memory_id]?.error));
 
   const apply = async () => {
