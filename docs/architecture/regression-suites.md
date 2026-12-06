@@ -272,6 +272,15 @@ row does not serve. The listing and `knowledge.suites.results` call the one stat
 function over the same deciding set (`server/knowledge/app/suite_checks.py`), so they
 agree for one key and hash.
 
+The listing reads no whole value, so it has only the stored hash. A full read hashes the
+value it serves, and the two hashes differ for some values, such as an object with a
+null field, which the served value drops. A runner records under the hash of the full
+read, and [an acceptance](#a-required-suite) reads the state of that hash. For such a
+row the listing's state, and the advice made from it, are therefore for the stored hash:
+with results recorded the row lists `outdated`, and under a required suite the blocker
+`checks_required`, whatever the acceptance answers. Serving one state for both needs the
+listing to read each row's whole value.
+
 The checks are read after `only` and `limit`, for the page alone, in two statements:
 what each suite's current revision covers (no case kind, id or text), then, only when a
 listed key is covered, one aggregate over the sets of the covered keys, grouped by key,
@@ -291,7 +300,8 @@ null on every row and `checks_unread` in `degraded`: an unread state is never se
 A suite published with `required: true` makes its checks a condition of an acceptance.
 `memory.proposal_decide` with `accept` reads, for the rows it picked, the same two
 statements as the listing: what each suite's current revision covers, then the deciding
-sets of the covered keys, each for the SHA-256 of the row's stored value. A key a
+sets of the covered keys, each for the hash of the value the row serves, which is the
+hash a full read answers and an acceptance sends. A key a
 required suite covers is accepted only when that state is `satisfied` at the current
 revision. Otherwise it answers the code `checks_required` with a sentence that names the
 suite, the revision and what the results say, and stays pending; the other keys of the

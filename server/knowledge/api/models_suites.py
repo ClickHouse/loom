@@ -141,11 +141,11 @@ class KnowledgeSuitesPublishInput(BaseModel):
     # pending draft of the suite adds that draft, with the origin its drafter stored;
     # no other new case may take an id that starts with `draft-`.
     cases: list[SuiteCase] = Field(max_length=200)
-    # True: accepting a proposal on a key the suite covers needs satisfied checks for the
-    # proposal's exact content at this revision. False: it does not. Omitted: the suite
-    # keeps its requirement, and a new suite is not required. A change writes a revision,
-    # so results recorded before it read `outdated`. Check the answer's `required`: a
-    # server that does not hold the field ignores it.
+    # Whether accepting a proposal on a covered key needs satisfied checks for its exact
+    # content at this revision; omitted keeps the suite's value, and a new suite is not
+    # required. A change writes a revision, so results recorded before it read
+    # `outdated`. Check the answer's `required`: a server that does not hold the field
+    # ignores it.
     required: bool | None = None
 
 

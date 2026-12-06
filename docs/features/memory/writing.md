@@ -438,6 +438,7 @@ keys of the call are decided. The check is the last of an acceptance's refusals,
 rejection reads no checks, and an acceptance whose checks cannot be read fails with a
 5xx and decides nothing. It holds an acceptance and nothing else: a direct write to the
 key, a definition draft approved in the review queue and a promotion are not checked.
+Neither is a proposal under a key outside the suite's selection.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.

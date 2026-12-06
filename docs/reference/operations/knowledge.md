@@ -1331,7 +1331,7 @@ Publish one frozen revision of a namespace's regression suite: the memory keys a
 | `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
 | `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
 | `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
-| `required` | `bool \| None` | `None` | True: accepting a proposal on a key the suite covers needs satisfied checks for the proposal's exact content at this revision. |
+| `required` | `bool \| None` | `None` | Whether accepting a proposal on a covered key needs satisfied checks for its exact content at this revision; omitted keeps the suite's value, and a new suite is not required. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

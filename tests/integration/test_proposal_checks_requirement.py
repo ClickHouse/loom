@@ -280,7 +280,9 @@ def test_a_new_suite_revision_after_the_results_refuses_the_accept(queue: _Queue
 
 def test_turning_required_on_outdates_recorded_results(queue: _Queue) -> None:
     """Fails when results recorded before the suite was required satisfy it after: the
-    requirement is part of the revision."""
+    requirement is part of the revision. Fails too when a read of the suite, at its head,
+    at the revision before it or in the list, answers another requirement than that
+    revision's."""
     assert queue.publish()["required"] is False
     sha = queue.propose()
     queue.record(sha)
@@ -292,6 +294,13 @@ def test_turning_required_on_outdates_recorded_results(queue: _Queue) -> None:
     after = queue.results(sha)
     assert (after["state"], after["required"], after["revision"]) == ("outdated", True, 2)
     queue.refused(sha, _required(2, "its results are for other content or an earlier revision"))
+
+    head = queue.call("knowledge.suites.get", {"suite": SUITE}, "runner")
+    assert (head["revision"], head["required"]) == (2, True)
+    first = queue.call("knowledge.suites.get", {"suite": SUITE, "revision": 1}, "runner")
+    assert (first["revision"], first["required"]) == (1, False)
+    [listed] = queue.call("knowledge.suites.list", {}, "runner")["suites"]
+    assert (listed["suite"], listed["revision"], listed["required"]) == (SUITE, 2, True)
 
 
 def test_a_service_account_and_the_proposer_cannot_accept_with_satisfied_checks(
@@ -391,7 +400,12 @@ def test_turning_it_off_and_dropping_a_key_or_a_case_are_audited(queue: _Queue) 
 
 def test_listing_read_and_accept_give_one_state(queue: _Queue) -> None:
     """Fails when the list, the results read and the accept disagree on the state of one
-    content, or the list advises accepting a row the accept refuses."""
+    content, or the list advises accepting a row the accept refuses.
+
+    Every value proposed is a string, whose stored hash is the hash a full read serves.
+    Where the two differ, as for an object with a null field, the list's state and advice
+    are for the stored hash and the accept's for the served one: that case is a
+    documented limit and is not asserted here."""
     queue.publish(required=True)
     said = {
         "satisfied": "",

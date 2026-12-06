@@ -278,8 +278,9 @@ A runner is the evaluation job: a program outside Loom that runs a suite's cases
 [proposed fact](memory/writing.md#proposals) and records how each case went. One call of
 `knowledge.suites.submit_results` stores one result set: every case of the suite's
 current revision, for one memory key the suite covers and one exact content of it. Loom
-runs no case and calls no model. Nothing is enforced on a result: an accept does not
-read it.
+runs no case and calls no model. A result is enforced only where the suite is required
+([Require passing results](#require-passing-results)); otherwise an accept does not read
+it.
 
 1. Read the pending keys with `memory.proposals`, each proposal's full value and its
    `content_sha256` with `memory.get_by_id`, and the cases with `knowledge.suites.get`.
@@ -396,6 +397,14 @@ holds no case id or text; a token narrowed to one user or session gets no `check
 the checks cannot be read the listing still answers, with `checks` null on every row and
 `checks_unread` in `degraded`.
 
+The stored hash and the hash `memory.get_by_id` serves differ for some values, such as
+an object with a null field. For such a row the listing's state and advice are for the
+stored hash, and an acceptance reads the state of the served one, which is the hash a
+runner records under. Once the runner has recorded results, the row lists `outdated`,
+and under a required suite the blocker `checks_required`, while its acceptance goes
+through when those results are satisfied. `knowledge.suites.results` with the hash of
+the full read answers the state the acceptance reads.
+
 In the dashboard the **Proposals** tab of the
 [Review queue](dashboard.md#the-admin-drawer) shows it in a **Suite checks** column,
 beside **Graded runs**. The column is drawn when a listed proposal has checks:
@@ -469,16 +478,16 @@ without it. `knowledge.suites.get`, each row of `knowledge.suites.list`,
 `knowledge.suites.results` and each proposal's `checks` carry `required` too.
 
 While the suite is required, `memory.proposal_decide` accepts a covered key only when
-the state of the proposal's stored content is `satisfied` at the suite's current
-revision. Otherwise the key answers the code `checks_required` and stays pending, the
-other keys of the call are decided, and `reason` names the suite, its revision and what
-the results say:
+the state of the proposal's content, for the hash a full read serves, is `satisfied` at
+the suite's current revision. Otherwise the key answers the code `checks_required` and
+stays pending, the other keys of the call are decided, and `reason` names the suite, its
+revision and what the results say:
 
 | State                           | `reason` ends with                                         |
 | ------------------------------- | ---------------------------------------------------------- |
-| `failed`                        | `1 case(s) failed for this content`                        |
+| `failed`                        | `1 case failed for this content`, or `2 cases failed …`    |
 | `outdated`                      | `its results are for other content or an earlier revision` |
-| `missing`, a case could not run | `1 case(s) could not run for this content`                 |
+| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`    |
 | `missing`, no set               | `no results for this content`                              |
 
 The check comes after the other refusals of an acceptance, so a key answers
@@ -506,6 +515,9 @@ What a required suite does not hold:
 - A write that is not a proposal. `memory.set` without `proposed`, `memory.update` and
   `memory.update_by_id` by a writer of the namespace are not checked.
 - A definition draft approved in the review queue, and a promotion.
+- A proposal under a key outside the suite's selection. Select by a prefix that puts the
+  topic first in the key, such as `metric/net_revenue/`, so a new key for the topic is
+  covered.
 - A key the suite stops covering. Retiring the suite, or removing the key or its prefix,
   frees the key, and the audit row names what was removed.
 

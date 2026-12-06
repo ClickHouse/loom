@@ -1653,6 +1653,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `ignored_args`, and its answers carry no `required`, which a client reads as its
      signal that the requirement was not taken. After a rollback N-1 accepts unchecked
      and the stored requirement applies again once N serves; nothing is turned off first.
+     A publish N-1 serves writes no `knowledge.suites.requirement` row: a key, a prefix
+     or a case it removes from a required suite is recorded only in the counts of its
+     `knowledge.suites.publish` row, and the requirement holds less once N serves.
      `tests/unit/test_proposal_requirement.py` checks the gate, the constant against the
      migration's file name and the read of a row N-1 wrote, and the mixed-version gate
      does not check this rule.

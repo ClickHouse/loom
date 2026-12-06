@@ -340,7 +340,7 @@ def test_lowering_a_requirement_writes_its_audit_row_first(
     assert _publish(5, keys=("billing/refunds",), prefixes=(), cases=("refund-window",)).written
     assert _publish(
         6, keys=("billing/refunds", "billing/tax"), prefixes=(), cases=("refund-window",)
-    )
+    ).written
     assert audited[1:] == [
         row(3, True, True, keys_removed=["billing/fees"]),
         row(4, True, True, prefixes_removed=["billing/plans/"]),
