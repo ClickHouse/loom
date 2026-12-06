@@ -408,10 +408,6 @@ them runs in the agent host. In the example a script plays every part.
   row. A candidate that awaits review is such a revision, so an administrator can
   resolve a report before its correction is published. The example resolves after the
   promotion.
-- **Name the run when filing through the Python SDK.** `Agent.call` sends `-` for a
-  `run_id` the caller does not set, and `knowledge.reports.submit` reads it as a run:
-  the call answers 422 with `evidence 'run:-' was not found`. The example sends the
-  failed run's id.
 - **The report stage needs every replica on the reports migration.** While a live
   replica runs a schema below the migration that adds the reports table,
   `knowledge.reports.submit` and `knowledge.reports.update` answer 503. A run that

@@ -642,7 +642,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | `''` | The run that hit the problem. |
+| `run_id` | `str` | `''` | The run that hit the problem; '-' and the empty string both mean no run. |
 | `kind` | `Literal['missing', 'incorrect', 'outdated']` | required |  |
 | `target_kind` | `Literal['', 'memory', 'document']` | `''` | memory or document; empty for a missing-knowledge report. |
 | `target_key` | `str` | `''` | The memory key, or the document's source URI. |

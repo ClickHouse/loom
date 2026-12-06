@@ -1,7 +1,8 @@
 """Knowledge reports against a real ClickHouse: a report version stored and read back with
 every column, the latest version winning, the queue's filters, the handlers' submit,
 update and evidence under the per-report claim, and both erasure steps. The handlers run
-in-process with auth off, where the reporter is the identity's agent."""
+in-process with auth off, where the reporter is the identity's agent; one report is filed
+through the Python SDK against the server."""
 
 from __future__ import annotations
 
@@ -193,6 +194,41 @@ async def test_handlers_file_take_and_add_evidence_under_the_claim(
     # With auth off no person stands behind the maintainer: the identity's sentinel.
     assert (report.reporter, report.assignee, report.evidence) == ("cli", "-", ["run:r9"])
     assert report.problem == "No refund policy." and report.target_readable
+
+
+async def test_a_report_filed_through_the_sdk_without_a_run_is_stored(agent: Any) -> None:
+    """`Agent.call` sends `run_id` "-" when its caller names no run. Read as a run's id it
+    is looked up, not found, and the report is refused with a 422."""
+    from loom.errors import ValidationError
+
+    filed = await agent.call(
+        "knowledge.reports.submit", kind="missing", problem="No refund policy."
+    )
+    assert (filed["state"], filed["version"]) == ("open", 1)
+    row = await reports_store.latest(agent.org, agent.namespace, filed["report_id"])
+    assert row is not None and row["run_id"] == ""
+    got = await agent.call("knowledge.reports.get", report_id=filed["report_id"])
+    assert got["found"] and (got["report"]["run_id"], got["report"]["evidence"]) == ("", [])
+    # A run that is named and does not exist is still refused, and nothing is filed.
+    with pytest.raises(ValidationError, match="'run:no-such-run' was not found"):
+        await agent.call(
+            "knowledge.reports.submit",
+            run_id="no-such-run",
+            kind="missing",
+            problem="No returns policy.",
+        )
+    stored = await reports_store.list_reports(
+        agent.org,
+        agent.namespace,
+        states=[],
+        kinds=[],
+        target_kind="",
+        target_key="",
+        assignee="",
+        reporter="",
+        limit=50,
+    )
+    assert [r["report_id"] for r in stored] == [filed["report_id"]]
 
 
 async def test_a_memory_version_above_2_53_is_filed_and_read_back_exactly(

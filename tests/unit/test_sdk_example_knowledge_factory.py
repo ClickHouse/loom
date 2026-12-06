@@ -488,8 +488,9 @@ class ScriptedLoom:
             read = (int(body["target_version"]), body["target_sha256"])
             if read != (row["version"], row["content_sha256"]):
                 return 409, refusal("PRECONDITION_FAILED")
-            # The body's `run_id` is cited too, as sent: the SDK's "-" names no run.
-            refs = [*body["evidence"], "run:" + body["run_id"]]
+            # The body's `run_id` is cited too, unless it names no run: empty, or the SDK's "-".
+            named = [] if body["run_id"] in ("", "-") else ["run:" + body["run_id"]]
+            refs = [*body["evidence"], *named]
             if not all(self.cited(body["namespace"], ref) for ref in refs):
                 return 422, refusal("VALIDATION_FAILED")
             report = {"report_id": report_id, "version": 1, "state": "open", "kind": body["kind"]}
