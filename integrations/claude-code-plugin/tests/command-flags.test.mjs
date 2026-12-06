@@ -100,6 +100,12 @@ test("a run after a cd names the folder it changed to, and no other change of fo
     run("mypy", [FLAG, "t.py"], [FLAG], "pkg"),
     run("mypy", ["t.py"], [], "pkg/sub"),
   ]);
+  // A cd whose failure ends the list is one that ran, and a comment's backslash joins no line.
+  assert.deepEqual(runs("cd pkg || exit 1\nmytool b"), [
+    run("exit", ["1"], [], "pkg"),
+    run("mytool", ["b"], [], "pkg"),
+  ]);
+  assert.deepEqual(runs("# in pkg \\\ncd pkg\nmytool b"), [run("mytool", ["b"], [], "pkg")]);
   assert.deepEqual(runs("mytool a; cd /tmp/scratch && mytool b; cd .. && mytool c"), [
     run("mytool", ["a"]),
     run("mytool", ["b"], [], "/tmp/scratch"),
@@ -133,6 +139,11 @@ test("a run after a cd names the folder it changed to, and no other change of fo
     "builtin cd pkg",
     "command cd pkg",
     "! cd pkg",
+    "cd>log pkg",
+    "cd<in pkg",
+    "popd>&-",
+    // zsh's cd.
+    "chdir pkg",
   ]) {
     assert.deepEqual(runs(`mytool a; ${change}; mytool b`), [run("mytool", ["a"])], change);
   }
@@ -222,6 +233,13 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
+    // A cd that runs only where the command before it failed or passed: the walk follows one as run.
+    "cd pkg || cd web",
+    "true || cd pkg",
+    "true && cd pkg",
+    "cd pkg && true && pushd web",
+    // A line that ends in a backslash: the call holds a backslash outside quotes.
+    "mytool --pretty \\\n  b",
     // After a cd that ends the read, too, and behind a lone `&`.
     "cd $D; for f in b c; do mytool --pretty $f; done",
     "true & while read f & do true; mytool --pretty $f; wait & done",

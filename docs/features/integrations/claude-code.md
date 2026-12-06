@@ -2062,12 +2062,17 @@ command's text and notes its runs in the session's private state. No run of a ca
 read where the call holds one of these:
 
 - a backquote, `$(` or `$'` outside single quotes;
-- a backslash outside quotes, or before a double quote inside double quotes;
+- a backslash outside quotes, one that ends a line among them, or before a double quote
+  inside double quotes;
 - a quote left open;
 - a parenthesis or a brace outside quotes;
 - a `|` at a line's end. The pipeline goes on in the next line;
 - a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
-  `until`, `do`, `done`, `case`, `esac`, `select` or `function`;
+  `until`, `do`, `done`, `case`, `esac`, `select` or `function`. A command behind a
+  lone ampersand is one too;
+- a `cd`, `pushd`, `popd` or `chdir` that runs only where the command before it failed
+  or passed: one behind a `||`, or behind a `&&` after a command that is none of the
+  four (`make || cd pkg`, `make && cd pkg`). The reader follows a `cd` as one that ran;
 - a here-document whose word is not a plain word, alone or in one pair of quotes,
   whose body has no end line, or whose `<<` stands after a `#` that starts a word on
   its line: it may be a comment's text.
@@ -2083,10 +2088,11 @@ In a call that is read:
 - a simple command of more than 24 words is no run;
 - a run is noted where its folder is in the checkout of the row the session read. Its
   folder is the command's, or the one a `cd` of the call to one plain path changed to.
-  After a simple command that holds any other `cd`, a `pushd` or a `popd` as a word, the
-  rest of the call is not read, wherever the word stands: after another word
-  (`builtin cd pkg`), in quotes, behind a `&` (`sleep 9 & cd pkg`) or in a pipeline,
-  where it may change no folder;
+  A simple command that holds any other `cd`, a `pushd`, a `popd` or a `chdir` as a
+  word is not read, and neither are its pipeline and the rest of the call, wherever the
+  word stands: after another word (`builtin cd pkg`), in quotes, behind a `&`
+  (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline, where it may
+  change no folder;
 - a run in another checkout under that one is not noted. A folder that holds a `.git`,
   and every folder below it, is a submodule's, a worktree's or another clone's.
 
