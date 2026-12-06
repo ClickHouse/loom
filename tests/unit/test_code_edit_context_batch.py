@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -94,6 +95,7 @@ def _edit(repo: _Repo, after: Any = None, **fields: Any) -> Any:
         return f"<body {sym['symbol_id']}>"
 
     async def go():
+        degradations.begin()
         with (
             patch.object(h, "CodeRepo", return_value=repo),
             patch.object(h, "symbol_body", new=body),
@@ -461,10 +463,7 @@ def test_two_spellings_of_one_definition_keep_each_its_own_disclosure():
 def test_a_dropped_test_link_read_leaves_no_degradation(owner_has_examples):
     """The links read runs beside the owning type's; when the owner's example drops the
     links, the note their read recorded (a timeout) goes with them."""
-    from server.code.api.models_symbol import CodeEditContextInput
-    from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
-    from server.observability import degradations
 
     example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
     noted = asyncio.Event()
@@ -478,25 +477,14 @@ def test_a_dropped_test_link_read_leaves_no_degradation(owner_has_examples):
         noted.set()
         return {}
 
-    async def body(r, org, ns, sym):
-        return "<body>"
-
-    async def go() -> list[str]:
-        degradations.begin()
-        with (
-            patch.object(h, "CodeRepo", return_value=_Repo([_row("o", "pkg.a::f", "pkg/a/x.py")])),
-            patch.object(h, "symbol_body", new=body),
-            patch.object(outline, "symbol_body", new=body),
-            patch.object(h, "schedule_code_trace", new=lambda **k: None),
-            patch.object(h, "_owner_context", new=owner),
-            patch.object(h, "_test_links", new=links),
-        ):
-            await h.handle_code_edit_context(
-                CodeEditContextInput(names=["f"], include_lessons=False)
-            )
-        return degradations.current()
-
-    notes = asyncio.run(go())
+    notes: list[Any] = []
+    with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
+        _edit(
+            _Repo([_row("o", "pkg.a::f", "pkg/a/x.py")]),
+            after=lambda: notes.extend(degradations.current()),
+            names=["f"],
+        )
+    # the fake repo has no hash or neighbour reads: those legs note an AttributeError
     timed_out = [n for n in notes if "(TimeoutError)" in n]
     expected = [] if owner_has_examples else ["code_index: enrichment_skipped (TimeoutError)"]
     assert timed_out == expected
