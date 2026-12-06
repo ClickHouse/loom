@@ -80,15 +80,12 @@ from server.workers.cost_event import emit_worker_cost_event_for
 
 # What the step's calls are recorded under: the spend the cap share is read against.
 OPERATION = gates.OPERATION
-STAGE = "curator_answer"
 
 # The refusal codes of `memory.set` a dry run can meet, each with the question's code.
 # Any other refusal of the write path is `write_refused`.
 _REFUSALS = {
     "BLACKLISTED": codes.QUESTION_BLACKLISTED,
     "PRECONDITION_FAILED": codes.QUESTION_KEY_HOLDS_FACT,
-    "KEY_HOLDS_FACT": codes.QUESTION_KEY_HOLDS_FACT,
-    "PINNED_CONFLICT": codes.QUESTION_PINNED_CONFLICT,
 }
 # What ends the step and leaves the questions it did not reach as `draftable`.
 _LEFT = "left"
@@ -176,12 +173,12 @@ async def _ask(
     spend = cost_accumulator.begin_op()
     work.llm_calls += 1
     try:
-        with genai.llm_stage(STAGE), customer.for_org(org, namespace=namespace):
+        with genai.llm_stage("curator_answer"), customer.for_org(org, namespace=namespace):
             out = await asyncio.wait_for(
                 llm_client.get_llm_client().complete(
                     DRAFT_SYSTEM,
                     draft_user(question, texts, new_nonce(question, *texts)),
-                    max_tokens=llm_max_tokens(STAGE),
+                    max_tokens=llm_max_tokens("curator_answer"),
                     response_format={"type": "json_object"},
                 ),
                 timeout=codes.DRAFT_CALL_SECONDS,

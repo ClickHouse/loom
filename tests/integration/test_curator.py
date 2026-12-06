@@ -257,7 +257,7 @@ async def test_nothing_else_changed(
     team = await org.namespace("assist")
     await _document(org, team, DOC, ANSWERS)
     gap = await _asked(org, team, monkeypatch)
-    # Facts the pass reads: a pinned one, a plain one and one that restates the answer.
+    # Facts the pass reads: a pinned one and a plain one.
     await org.call("memory.set", namespace=team, agent="desk", memory_key="pinned", value="Ship on Tuesdays.", pinned=True)  # fmt: skip
     await org.call("memory.set", namespace=team, agent="desk", memory_key="plain", value="The office closes at six.")  # fmt: skip
     scope = {"org": org.org, "ns": team}

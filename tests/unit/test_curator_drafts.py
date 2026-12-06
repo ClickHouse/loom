@@ -47,8 +47,12 @@ PASSAGE = (
     "Returns are accepted within thirty days of delivery. Send the parcel back with the "
     "prepaid label from https://returns.example/label and keep the receipt."
 )
+# The passage with more after it, so that it holds a quote over the upper length bound.
+LONG_PASSAGE = PASSAGE + " Each parcel is weighed, photographed and logged on arrival." * 4
 QUOTE = "Returns are accepted within thirty days of delivery."
 VALUE = "A customer may return an order within thirty days of delivery."
+# The store's count of open drafts, kept here because `world` replaces it on its module.
+_open_drafts = learnings_store.open_curator_drafts
 
 
 def _gap(n: int = 1) -> BuiltGap:
@@ -288,6 +292,11 @@ BAD_OUTPUTS = {
     "no quote": (_answer(quotes=[]), "invalid_output"),
     "six quotes": (_answer(quotes=[{"passage": 1, "text": QUOTE}] * 6), "invalid_output"),
     "a short quote": (_answer(quotes=[{"passage": 1, "text": "thirty days"}]), "invalid_output"),
+    # 301 characters copied from the passage: only the upper bound refuses them.
+    "a long quote": (
+        _answer(quotes=[{"passage": 1, "text": LONG_PASSAGE[:301]}]),
+        "invalid_output",
+    ),
     "a quote of a passage not shown": (
         _answer(quotes=[{"passage": 2, "text": QUOTE}]),
         "invalid_output",
@@ -306,7 +315,7 @@ async def test_each_bad_output_writes_nothing_and_records_its_code(
     reaches the write path, or records another code."""
     answer, code = BAD_OUTPUTS[case]
     world.answers = [answer]
-    walked = world.walk((_gap(), [_hit()]))
+    walked = world.walk((_gap(), [_hit(LONG_PASSAGE)]))
     await world.step(walked)
     assert _codes(walked) == [code]
     assert world.queue == {} and world.dry_runs == []
@@ -489,15 +498,15 @@ async def test_decided_drafts_do_not_count_toward_the_cap(world: _World) -> None
     decided = [row(n, "rejected") for n in range(20)] + [row(n, "promoted") for n in range(20, 25)]
     others = [row(30, "pending", value=""), row(31, "pending", kind="knowledge_gap")]
     ch = LocalCH(ddl("learnings_queue"), *decided, *others)
-    assert await learnings_store.open_curator_drafts(ORG, NS, limit=21, ch=ch) == 0
+    assert await _open_drafts(ORG, NS, limit=21, ch=ch) == 0
     # A pending draft is open, and the read stops at its limit.
     ch = LocalCH(ddl("learnings_queue"), *decided, *[row(n, "pending") for n in range(40, 65)])
-    assert await learnings_store.open_curator_drafts(ORG, NS, limit=21, ch=ch) == 21
+    assert await _open_drafts(ORG, NS, limit=21, ch=ch) == 21
     # A candidate rejected after it was pending is read at its newest version.
     ch = LocalCH(
         ddl("learnings_queue"), row(1, "pending"), row(1, "rejected").replace(", 2)", ", 9)")
     )
-    assert await learnings_store.open_curator_drafts(ORG, NS, limit=21, ch=ch) == 0
+    assert await _open_drafts(ORG, NS, limit=21, ch=ch) == 0
 
     # With none open the step is not stopped.
     world.open_drafts = 0
