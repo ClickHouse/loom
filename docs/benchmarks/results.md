@@ -1653,7 +1653,8 @@ file names its server under `instrument`.
 Each model arm ran on one x86_64 machine without a GPU, capped at 8 CPUs: the span
 models in a 7 GB container, the chat model's server in a 5 GB one, restarted before each
 run so its cold start includes loading the model. A run file's `hardware.cpus` is the
-host's CPU count; the cap is the container's and is not recorded there. Each of the three
+host's CPU count; the CPU cap and the memory limits are the containers' and are not
+recorded there. Each of the three
 model arms ran three times; quality was identical in every run, as the models are
 deterministic on CPU, so only the timings vary. The chat row is a fourth run, with the
 current reply parser; it stores each reply in its run file. Its relation scores match the
@@ -1735,8 +1736,9 @@ ClickHouse and server containers; its time is GLiNER2 large's plus a `memory.set
 
 **Loom extract** ran on the first 10 notes of each category (60 notes; at 0.018 notes a
 second the 240 take about 3.7 hours): recall 0.138, no denied relation, 0.018 notes a second
-and a 188 s cold start. 46 of the 60 notes gave no triple at all (their memories were
-written, with the right entities). It wrote 16 triples of a declared relation; the harness
+and a 188 s cold start. 46 of the 60 notes gave no triple at all; none is listed under
+`skipped` (coverage 1.000), so every write and read answered. It wrote 16 triples of a
+declared relation; the harness
 accepts 8, all correct, so its precision of 1.000 is over accepted triples only. It
 rejects the other 8. Seven fit no declared signature: they are `own_by` triples that name
 the owner, a team or a person, as the subject, which read the other way round are the
@@ -1786,6 +1788,12 @@ seed in every note. The two reads are judged apart, so a change that closes a de
 row's relations and one that ends its edges each show in a row of their own. An erasure
 removes both.
 
+The run file holds the dropped endpoint's hop as a field for the settled read after the
+revision only (`revise_walk_hop`). Its hop after the write and at the read at once, that it
+is the only node at hop 2, and the 50 relations still listed after the delete are counted
+from the reads each note stores under `reads` (`traverse` and `triples`): no field and no
+printed line holds them.
+
 **Limits.**
 
 - The corpus is synthetic and templated, and the thresholds were chosen on it: there is
@@ -1809,12 +1817,13 @@ as many notes a second as the 3B chat model asked directly (0.77 against 0.123) 
 forty times as many as Loom's own extraction on that model (0.018, on 60 notes and a machine
 shared with its server), and it finds more relations than either (recall 0.661 against 0.511
 and 0.138). It does not make the quality case: its precision is below the chat model's
-(0.733 against 0.815), it states 12 relations in the wrong direction, and it states 13 of
-the 47 relations the notes deny, 8 of them at every threshold from 0.3 to 0.8, where the
-chat model states 1. Each of those is a graph edge that says the opposite of its source. It
-costs 4.2 GB of memory and 10.7 CPU seconds a note. Loom therefore ships no span extractor
-as a provider: a client runs one beside the writer and passes its candidates on
-`memory.set`, and every candidate comes back from the graph (0.767 / 0.691, none lost).
+(0.733 against 0.815), it states 12 relations in the wrong direction against the chat
+model's 6, and it states at least 13 of the 47 relations the notes deny, 8 of them at every
+threshold from 0.3 to 0.8, where the chat model states 1. Each of those is a graph edge that
+says the opposite of its source. It costs 4.2 GB of memory and 10.7 CPU seconds a note. Loom
+therefore ships no span extractor as a provider: a client runs one beside the writer and
+passes its candidates on `memory.set`, and every relation it writes comes back from the
+graph (0.767 / 0.691, none lost).
 `qwen2.5:3b` is research-licensed, so it is an instrument here and cannot be a recommended
 default. A rule that removes the denied and wrong-direction relations at a small cost in
 recall, measured on notes the templates did not make, is what would change this.
@@ -1865,7 +1874,9 @@ for line in open("bench/fixtures/service_notes.jsonl"):
 SAMPLE
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms loom-extract \
     --dataset bench/out/sample60.jsonl --loom-url http://localhost:7777
-# retirement check, against a server on the fake LLM provider
+# retirement check, against a server on the fake LLM provider. A note's last step erases its
+# namespace, and every namespace the check registered is erased when it ends, fails or is
+# interrupted, which needs an org-admin token
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --check-retire \
     --loom-url http://localhost:7777 --out bench/results/local_relation_extraction_retire.json
 ```
