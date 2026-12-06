@@ -354,9 +354,7 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    # every file whose rows are read, as one the request names and the diff does not
-    # change still lends its rows to a prototype, and every changed file the diff keeps:
-    # a file it deletes with no rows left lends none
+    # held: the files whose rows are read and the changed files the diff does not delete
     gone = deleted_paths(in_diff) if in_diff else set()
     lent = {str(r["path"]) for r in [*definitions, *parsed]}
     held_paths = _held(stage, [*lent, *(p for p in changes if p not in gone)], org, ns)

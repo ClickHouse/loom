@@ -854,14 +854,25 @@ def place_lines(
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
     row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
-    off no line is placed this way; no line of a file in `held` is placed, and no line is
-    placed on a held file's rows or where they would leave it unplaced."""
+    off no line is placed this way; no line of a file in `held` is placed, and while any
+    file is held no prototype is placed: a held file may lack a row the running parser
+    writes, which would keep the prototype unplaced."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         into = structs if str(r.get("kind")) == "struct" else by_path
         into.setdefault(str(r["path"]), []).append(r)
-    functions = _placers(by_path, structs, added_functions or [], signatures or {}, held)
+    # a held file may lack a row the running parser writes (a nested type's method of a
+    # prototype's name), so while one is held no prototype is placed
+    functions = (
+        None
+        if held
+        else _Functions(
+            [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
+            [r for rs in structs.values() for r in rs],
+            signatures or {},
+        )
+    )
     out: dict[str, list[tuple[int, int, Side]]] = {}
     # by (path, symbol_id): an id names no file, so two files' rows of one name share it
     placed: dict[tuple[str, str], dict[str, Any]] = {}
@@ -932,7 +943,7 @@ def place_lines(
         for item in loose:
             first, last, side = item.lines
             rows = (
-                _place_checked(first, item.holder, p, functions, context[side])
+                _place_member(first, item.holder, p, functions, context[side])
                 if placing and p not in held and item.placeable and first == last
                 else []
             )
@@ -943,50 +954,6 @@ def place_lines(
         if missed:
             out[p] = missed
     return Placement(out, list(placed.values()))
-
-
-def _placers(
-    by_path: dict[str, list[dict[str, Any]]],
-    structs: dict[str, list[dict[str, Any]]],
-    added: list[dict[str, Any]],
-    signatures: dict[str, str],
-    held: Collection[str],
-) -> tuple[_Functions, _Functions]:
-    """(the rows of the files not in `held`, every row) as `_Functions`, one object when
-    nothing is held. A held file's rows place no line, of its own or of another file, and
-    still refuse one they make ambiguous, so a line is placed only where both place it on
-    the same rows (`_place_checked`)."""
-    current = _Functions(
-        [*(r for p, rs in by_path.items() if p not in held for r in rs), *added],
-        [r for p, rs in structs.items() if p not in held for r in rs],
-        signatures,
-    )
-    if not held:
-        return current, current
-    every = _Functions(
-        [*(r for rs in by_path.values() for r in rs), *added],
-        [r for rs in structs.values() for r in rs],
-        signatures,
-    )
-    return current, every
-
-
-def _place_checked(
-    n: int,
-    holder: dict[str, Any] | None,
-    path: str,
-    functions: tuple[_Functions, _Functions],
-    side: _SideText,
-) -> list[dict[str, Any]]:
-    """`_place_member` on the rows of the files not held, none unless every row places the
-    line on the same rows (`_placers`)."""
-    current, every = functions
-    rows = _place_member(n, holder, path, current, side)
-    if not rows or every is current:
-        return rows
-    keys = {(str(r["path"]), str(r["symbol_id"])) for r in rows}
-    again = _place_member(n, holder, path, every, side)
-    return rows if {(str(r["path"]), str(r["symbol_id"])) for r in again} == keys else []
 
 
 def _outside_structs(
@@ -1021,7 +988,7 @@ def _place_member(
     n: int,
     holder: dict[str, Any] | None,
     path: str,
-    functions: _Functions,
+    functions: _Functions | None,
     side: _SideText,
 ) -> list[dict[str, Any]]:
     """The definition rows changed line `n` of one side outside every function is placed
@@ -1056,13 +1023,14 @@ def _place_member(
 
 
 def _place_in_class(
-    text: str, cls: dict[str, Any], functions: _Functions, replaced: dict[str, list[str]]
+    text: str, cls: dict[str, Any], functions: _Functions | None, replaced: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
     """A C++ member line of a class body (`cpp_members.member_line`) is placed on the
     class, and a prototype there also on the function it declares
     (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
     name is the class's and the prototype's, of its parameter types (`_signatures`). A
-    prototype of a function they do not hold stays a change."""
+    prototype of a function they do not hold stays a change, and so does any prototype
+    with no rows to read (`functions` None)."""
     owner = _parts(str(cls["qualified_name"]))
     if not member_line(text, owner=owner[-1]):
         return []
@@ -1071,6 +1039,8 @@ def _place_in_class(
         # a line naming a function it is not read as the prototype of (a default written
         # with braces) may declare one: the class's claim alone does not decide it
         return [] if names_call(text) else [cls]
+    if functions is None:
+        return []
     # a prototype changes what calls of its function do (a default, a parameter): the
     # class's claim decides it only with the function's
     declared = [
@@ -1082,7 +1052,7 @@ def _place_in_class(
 
 
 def _place_at_file_scope(
-    text: str, path: str, functions: _Functions, replaced: dict[str, list[str]]
+    text: str, path: str, functions: _Functions | None, replaced: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
     """A C++ prototype at file scope is placed on the free function of its name
     (`_Functions.free_rows`) in the diff's files that sits in the same file or one of the
@@ -1091,8 +1061,9 @@ def _place_at_file_scope(
     share one qualified name: a prototype outside a class declares no method. A test
     file's definitions are never one: a test does not define what the code under test
     declares. It is placed on the definitions of its parameter types (`_signatures`).
-    Any other file-scope line stays a change."""
-    if not member_line(text):
+    Any other file-scope line stays a change, as every one does with no rows to read
+    (`functions` None)."""
+    if functions is None or not member_line(text):
         return []
     name = declared_name(text, in_class=False)
     if not name:

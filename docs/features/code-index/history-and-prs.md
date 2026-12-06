@@ -550,25 +550,26 @@ uncovered one answers `gaps`.
   heals, in sorted path order, the files of the language families whose extractor moved, and
   records the last path it healed, so a file up to that path, or of a family it does not
   heal, is placed as soon as the state says so, while the rest of the namespace is still
-  re-extracted. A held file's rows place no line of another file either (a prototype is not
-  placed on a definition in a held source, nor on another one when the held source defines a
-  function of its name too), whether the diff changes that file or the request only reads
-  it; a file the diff deletes that has no rows left holds nothing. A file a commit changed
-  during the heal is extracted by the running parser too, and is still held until the heal
-  passes it. With a file the request reads held, a line placed on nothing names
-  `placement_pending` beside `unmapped_changes`, and a review brief built then is served and
-  not stored, so a read after the heal builds it again; a brief of an older payload version
-  is not rebuilt then (`placement pending`, above). A file whose heal failed keeps its rows,
-  as it does once the namespace converges. An older build serving beside this one during an
-  upgrade is a known gap: the rows it writes before it records a re-extraction, those of the
-  commits it ingests, and those of a heal it starts again onto its own stamp over files this
-  build's progress already records as healed, are its parser's under this build's stamp, so
-  in those files a line of a nested type's body may be placed on the class around it until
-  the file is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction
-  runs: a namespace places the lines of a file only while its recorded symbol stage stamp is
-  the running one, or a re-extraction onto the running stamps recorded before the switch
-  healed the file or leaves its family alone (a bootstrap or a full `loom code backfill`
-  writes the stage stamps when the namespace records no extractor stamp), and names no
+  re-extracted. While any file the request reads is held, whether the diff changes it or the
+  request only reads it, no prototype is placed: a held file may lack a row the running
+  parser writes (a nested type's method of the prototype's name) or hold one that makes the
+  name ambiguous. A member line that declares no function is still placed on its class; a
+  file the diff deletes that has no rows left holds nothing. A file a commit changed during
+  the heal is extracted by the running parser too, and is still held until the heal passes
+  it. With a file the request reads held, a line placed on nothing names `placement_pending`
+  beside `unmapped_changes`, and a review brief built then is served and not stored, so a
+  read after the heal builds it again; a brief of an older payload version is not rebuilt
+  then (`placement pending`, above). A file whose heal failed keeps its rows, as it does
+  once the namespace converges. An older build serving beside this one during an upgrade is
+  a known gap: the rows it writes before it records a re-extraction, those of the commits it
+  ingests, and those of a heal it starts again onto its own stamp over files this build's
+  progress already records as healed, are its parser's under this build's stamp, so in those
+  files a line of a nested type's body may be placed on the class around it until the file
+  is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction runs: a
+  namespace places the lines of a file only while its recorded symbol stage stamp is the
+  running one, or a re-extraction onto the running stamps recorded before the switch healed
+  the file or leaves its family alone (a bootstrap or a full `loom code backfill` writes the
+  stage stamps when the namespace records no extractor stamp), and names no
   `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),

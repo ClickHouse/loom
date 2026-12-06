@@ -1263,7 +1263,7 @@ async def test_a_rebuild_waits_for_the_heal_to_pass_the_files_of_the_pr(
     the heal passed the files it lists, whatever the rest of the namespace holds; before
     that it is served with no build and no marker. A build that finds a file it does not
     list held back (`placement_pending`) is not stored and marks nothing either, and the
-    brief is not built again for the five minutes a stage read is kept."""
+    brief is not built again for five minutes."""
     from server.code.app.symbol import impact
 
     repo = demo["repo"]
@@ -1293,7 +1293,7 @@ async def test_a_rebuild_waits_for_the_heal_to_pass_the_files_of_the_pr(
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
     assert notes[0] == f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"
     assert repo.inserted == [] and len(demo["mirror"]) > builds
-    # the next read within the stage read's lateness builds nothing; one after it does
+    # the next read within five minutes builds nothing; one after it does
     builds = len(demo["mirror"])
     out, notes = await _read()
     assert notes == [f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"]
