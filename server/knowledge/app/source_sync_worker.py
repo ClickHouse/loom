@@ -87,9 +87,8 @@ from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import set_worker_identity
 
-# The mirror sync state keys (beside `WORKER_COPIES`: per resource digest, the copy's
-# digest and times or, with no copy, when to try again): the confirmation time the last
-# recorded listing carries.
+# The mirror sync state key for the confirmation time the last recorded listing carries
+# (each resource's copy state is under `WORKER_COPIES`).
 _LISTED = "worker_listed_at"
 # On a resource's entry: when the store last refused the worker's text for its stored
 # copy. The older copy stays; it is read again at its refresh interval from then, not on
