@@ -1374,14 +1374,13 @@ It refuses, before any write, naming each:
   window plus a stopping pod's drain and retirement): a live process with `LOOM_CELL`
   unset or another cell, one without the heartbeat's keys, `marked` false, `router` false
   where `serves` is true, a fingerprint on neither `loom.cell_self` value, a process
-  reporting a `partial` cell state, its router null or not (prepare writes the full set in
-  one transaction, so the process reads other rows, or still holds a view from before a
-  prepare rerun wrote the missing rows back, and attach rerun once it rereads them
-  passes), several `keys_fp` values, or none live; a booting process (no cell row yet, no
-  mode or `open` from a read before prepare, `marked` null, or `router` null where
-  `serves` is true outside a `partial` state) is waited on within `--wait`; in
-  `recording` a stopped process with `LOOM_CELL` unset or another cell, or stopped before
-  reporting one, refuses too;
+  reporting a `partial` cell state, its router null or not (it reads other rows, or a view
+  from before a `loom cell prepare` rerun wrote the missing rows back, which an attach
+  rerun passes once the process rereads them), several `keys_fp` values, or none live; a
+  booting process (no cell row yet, no mode or `open` from a read before prepare, `marked`
+  null, or `router` null where `serves` is true in `recording` or `enforced`) is waited on
+  within `--wait`; in `recording` a stopped process with `LOOM_CELL` unset or another
+  cell, or stopped before reporting one, refuses too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
   `server/cli/cell_scan.py`), and a settings profile or quota that caps what attach's user
   reads.
@@ -1448,8 +1447,11 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   can leave a refresh family, which the last SCIM check reads), and a new org's first
   request, which a `recording` process records only while the directory answers
   `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live
-  server process to read `enforced` before the last SCIM check and `attach/serving`; a
-  workers child serves no request and writes no instance row, so attach does not judge it.
+  server process to read `enforced` before the last SCIM check and `attach/serving`. A
+  workers child writes no instance row, so attach cannot judge it, yet it runs SCIM's
+  provisioning check on connector owners (`connected_accounts.worker_owner_standing`)
+  from its cached mode, which it rereads within one `LOOM_TENANCY_MODE_CACHE_S` of the
+  mode commit, a window that can outlast `attach/serving`.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
@@ -1880,6 +1882,7 @@ expiry cannot prove that every process is stopped.
 | `LOOM_SERVES_TRAFFIC=false` on a pod a load balancer routes to                                                                                                               | attach does not require its router answer; its new orgs answer 503                                                                                                                                                                                                                                                                                                                                                                   |
 | A process that changes between attach's last check and the mode commit, or an HA manager that empties `synchronous_standby_names` between the checks around the durable read | not seen by attach: a window of seconds                                                                                                                                                                                                                                                                                                                                                                                              |
 | A cell process with a longer `LOOM_INSTANCE_HEARTBEAT_SECONDS` or `LOOM_TENANCY_MODE_CACHE_S` than attach's                                                                  | it can fall outside attach's live window while live, or read `enforced` after the final checks' floor, which then refuses it and leaves the cell `enforced` and `attaching`; the runbook requires one value of each                                                                                                                                                                                                                  |
+| A cell's workers child still on its cached `recording` after the mode commit                                                                                                 | for up to one `LOOM_TENANCY_MODE_CACHE_S` it checks a connector owner for SCIM deactivation only, not provisioning; attach cannot see it, since the child writes no instance row                                                                                                                                                                                                                                                     |
 
 ## Rolling upgrades
 
