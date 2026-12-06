@@ -334,7 +334,7 @@ export function MembersDialog({
     setErr(null);
     try {
       // A person by handle or email goes through grants.invite, which grants at once or
-      // answers a link. A service account, a group or everyone is granted as typed.
+      // answers a link. Any other principal is granted as typed.
       if (isPersonSpelling(subj)) {
         const out = await invite({ org, namespace }, subj, newRole);
         if (out.outcome === "invited") {

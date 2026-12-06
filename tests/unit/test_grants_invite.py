@@ -1,6 +1,6 @@
 """grants.invite gives a person a role by their handle or email: a grant when an account
-signs in under it, an invitation link for an email no account holds, and a refusal for
-a handle no account holds. grants.accept_invite spends a link once, for the signed-in
+or a live grant holds it, an invitation link for an email no account holds, and a refusal
+for a handle neither holds. grants.accept_invite spends a link once, for the signed-in
 person, stamped as granted by the invitation's maker; a failed grant leaves it open."""
 
 from __future__ import annotations

@@ -220,8 +220,9 @@ secret's SHA-256 is stored, as the row's `invite_id`, and the link works once, f
 days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`,
 `mail_from` and `public_base_url` are set; otherwise, or when the send fails, the answer
 carries the link for the admin to pass on. An invitation is made only on an active
-namespace, where its link can be accepted. A handle no account holds is refused with
-404, so a typo is never kept as a grant for whoever signs up under that handle later.
+namespace, where its link can be accepted. With a token, a handle no account or live
+grant holds is refused with 404, so a typo is never kept as a grant for whoever signs up
+under that handle later.
 
 Where sign-in is single sign-on only (`oauth_login_provider = "oidc"`), the identity
 provider verifies every account's email, so an email no account holds is granted as typed
