@@ -1915,6 +1915,7 @@ export interface CodeSymbolHistoryOutput {
   review_comments?: Array<Record<string, unknown>>;
   open_issues_naming?: Array<Record<string, unknown>>;
   summary?: Record<string, unknown>;
+  regression_prs?: Array<Record<string, unknown>>;
   tracker_namespace?: string;
   tracker_unavailable?: boolean;
   trace_run_id?: string;
@@ -6634,6 +6635,7 @@ export interface MemoryConsolidateInput {
   similarity_threshold?: number;
   /** Skip memories newer than this — protects in-flight writes from being consolidated away before retrieval can use them. */
   min_age_seconds?: number;
+  /** True previews: one model call per cluster, no memory written and no consolidation run recorded; a merging call asks the model again, so its merges can differ. */
   dry_run?: boolean;
 }
 
