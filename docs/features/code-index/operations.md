@@ -792,12 +792,13 @@ whose only use of the change is a teardown: a destructor (`~Name` in C++), Pytho
 with case aside: `teardown` or `tear_down`, with or without an `async` or `oneTime` prefix
 and a `Class`, `Module`, `Test`, `TestSuite`, `TestCase`, `Suite`, `SubTest` or `AfterClass`
 suffix (`tearDown`, `TearDownTestSuite`, shunit2's `oneTimeTearDown`), or `teardown_` and
-`method`, `function`, `class`, `module` or `file` (pytest's and bats' hooks). A teardown
-runs after every test of its class to clean up: its use of the change is cleanup no test
-checks (a setup's use builds what the tests check) and points at no one test to run first.
-The other `stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too.
-Those rows may not run the changed code, and a caller with a budget can leave them out. A
-coverage run or a changed test file makes a row `true` whatever the call chains say.
+`method`, `function`, `class`, `module`, `file` or `suite` (pytest's and bats' hooks), or a
+JavaScript test runner's `after`, `afterEach` or `afterAll`. A teardown runs after every
+test of its class to clean up: its use of the change is cleanup no test checks (a setup's
+use builds what the tests check) and points at no one test to run first. The other
+`stem_partner` rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those
+rows may not run the changed code, and a caller with a budget can leave them out. A coverage
+run or a changed test file makes a row `true` whatever the call chains say.
 
 The compiler tier gives a C++ call to the nearest definition before its line, so a test
 macro that declares a class, its destructor and its test body on one line, as GoogleTest's

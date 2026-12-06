@@ -38,6 +38,12 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
         ("CacheSuite.TearDownSuite", True),
         ("CacheSuite.TearDownSubTest", True),
         ("CacheSuite.TearDownTestsFlush", False),
+        ("teardown_suite", True),
+        ("cache::afterEach", True),
+        ("cache::afterAll", True),
+        ("cache::after", True),
+        ("cache::test_after_close_flushes", False),
+        ("cache::afterwards", False),
         ("oneTimeTearDown", True),
         ("teardown_file", True),
         ("Repo::~Repo", True),
@@ -366,3 +372,16 @@ async def test_a_teardown_named_node_with_a_use_no_parser_row_holds_stays_a_test
     [row] = out.tests
     assert row["must_run"] is True
     assert row["evidence"] == "Mixed_x_Test::~Mixed_x_Test reaches the change in 1 hop(s)"
+
+
+async def test_a_teardown_named_nodes_use_in_a_plain_function_is_that_functions(intel) -> None:
+    """A use the parser tier holds in a function that is neither a test nor a teardown (a
+    file-level helper the compiler tier gave to the destructor before it) is that
+    function's: the row says `must_run` and names it."""
+    repo = _TeardownRepo()
+    path = "src/tests/gtest_plain.cpp"
+    repo.callers = {"sA": [_at(_edge("d1", "sA", "Plain_x_Test::~Plain_x_Test", path), 22)]}
+    repo.parser = [_parser("p1", "makeFixture", path, 20, 25, "function")]
+    [row] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
+    assert row["must_run"] is True
+    assert row["evidence"] == "makeFixture reaches the change in 1 hop(s)"

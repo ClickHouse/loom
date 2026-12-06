@@ -119,7 +119,8 @@ def is_test_named(path: str) -> bool:
 _TEARDOWN_RE = re.compile(
     r"~.+|__del__"
     r"|(async|onetime)?tear_?down(class|module|test|testsuite|testcase|suite|subtest|afterclass)?"
-    r"|teardown_(method|function|class|module|file)",
+    r"|teardown_(method|function|class|module|file|suite)"
+    r"|after(each|all)?",
     re.IGNORECASE,
 )
 
@@ -131,7 +132,9 @@ def is_teardown(qualified_name: str) -> bool:
     `tear_down`, prefixed `async` or `oneTime` or not, and suffixed `Class`, `Module`,
     `Test`, `TestSuite`, `TestCase`, `Suite`, `SubTest` or `AfterClass` or not (`tearDown`,
     `TearDownTestSuite`, `oneTimeTearDown`), or `teardown_` and `method`, `function`,
-    `class`, `module` or `file` (pytest's and bats' hooks)."""
+    `class`, `module`, `file` or `suite` (pytest's and bats' hooks), and the JavaScript
+    test runners' `after`, `afterEach` and `afterAll`, which the extractor names a hook's
+    definition after."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
     return bool(_TEARDOWN_RE.fullmatch(name))
 
