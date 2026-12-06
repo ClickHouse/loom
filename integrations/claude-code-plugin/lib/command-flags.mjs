@@ -263,7 +263,7 @@ function simpleCommands(text) {
   if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;
   return splitOutsideQuotes(text, LIST_SEPARATORS).map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
-    return { words: shellWords(stage), read: !/[&<>]/.test(unquotedText(stage) ?? "<") };
+    return { words: shellWords(stage), read: !/[&<>]/.test(unquotedText(stage)) };
   });
 }
 

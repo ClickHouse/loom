@@ -1744,10 +1744,12 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   its prompts are told, with LOOM_TEST_REPORT not off, in Claude Code on a
   POSIX host (`conventionsOn`), and where its end can store them: with the
   memory plane on, LOOM_SESSION_MEMORY not off and a credential. Any other
-  session writes no state. The session needs no test report. The reader
-  refuses a shape it does not know: a missed convention costs nothing, and
-  a wrong line is read by every later session. The lists named here are
-  written out in the feature page
+  session notes no run, and its start writes no state. One whose prompts
+  are told still reads the row at a bug report and keeps its copy. The
+  session needs no test report. The reader refuses a shape it does not
+  know: a missed convention costs nothing, and a wrong line is read by
+  every later session. The lists named here are written out in the feature
+  page
   ([command conventions](../../../docs/features/integrations/claude-code.md#command-conventions)).
   - **A call that is not read.** No run of a call is read where it holds a
     backquote, `$(` or `$'` outside single quotes, a backslash outside
@@ -1873,7 +1875,7 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     counts one more session that ran it, and one more that converged or had
     the flag on its first run (`revised`). The row names a flag by its word
     only for a pair it hands (`handed`). Any other pair holds
-    `flag:<hash>`, a hash of the program and the word, which a session
+    `flag:<hash>`, a hash of the program's name and the word, which a session
     matches against its own flags. So recall of the row, and the primer's
     list of the newest memories, tell no session a flag that the line would
     not. A session that was handed a pair's line adds nothing to that

@@ -99,11 +99,11 @@ end of this section are the exceptions. The plugin sends:
   ([what a whole run costs](#what-a-whole-run-costs); `LOOM_TEST_REPORT=off` stops both,
   `LOOM_SESSION_MEMORY=off` the write; Claude Code only);
 - for a flag a session added to a command it had already run, the program's name, three
-  counts of sessions and the flag's word or a hash of it, to `memory.set` at the
-  session's end, as one memory row a repository; a session reads that row with one
-  `memory.get` at a bug report, unless it keeps the row it read in that checkout
-  ([command conventions](#command-conventions); the same switches; Claude Code on a
-  POSIX host only);
+  counts of sessions and the flag's word or a hash of the program's name and the word,
+  to `memory.set` at the session's end, as one memory row a repository; a session reads
+  that row with one `memory.get` at a bug report, unless it keeps the row it read in
+  that checkout ([command conventions](#command-conventions); the same switches;
+  Claude Code on a POSIX host only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary
@@ -2255,9 +2255,9 @@ In the repository tagged repo:<id>, flags that sessions added to a command they 
 - for a pair the row holds, a session that ran the program counts one more session that
   ran it, and one more that converged or had the flag on its first run;
 - the row names a flag by its word only for a pair it hands. Any other pair holds a hash
-  of the word, which a session matches against its own flags. So recall of the row, and
-  the session primer's list of the newest memories, tell no session a flag that the line
-  would not;
+  of the program's name and the word, which a session matches against its own flags. So
+  recall of the row, and the session primer's list of the newest memories, tell no
+  session a flag that the line would not;
 - a session that was handed a pair's line adds nothing to that pair's counts: it starts
   with the flag because it was told to. The counts of a pair stay as they are while the
   row hands it. A pair that a third pair overtakes is handed no more: the row names it
