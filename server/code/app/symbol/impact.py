@@ -248,10 +248,12 @@ async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | N
     may: one of them is a source file the index reads whose rows may not be the running
     parser's (`SymbolStage.current`), or with `paths` unknown (None) the namespace has
     not converged, and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
+    if not settings.code_extractor_rechunk_enabled:
+        return False  # no re-extraction runs: no later call places more
     stage = await _symbol_stage(repo, org, ns)
     if paths is None:
-        return not stage.converged and settings.code_extractor_rechunk_enabled
-    return bool(_held(stage, paths, org, ns)) and settings.code_extractor_rechunk_enabled
+        return not stage.converged
+    return bool(_held(stage, paths, org, ns))
 
 
 def _held(stage: SymbolStage, paths: Iterable[str], org: str, ns: str) -> set[str]:

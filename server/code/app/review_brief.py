@@ -37,6 +37,7 @@ from server.code.app.index import pr_overlay as po
 from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
 from server.code.store.index import CodeRepo
@@ -319,6 +320,11 @@ REBUILD_FAILED = "rebuild failed"
 # is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
+# The stored briefs (by key and version) whose last build found a file it read held back,
+# though the files the brief lists were not: they are served stale, unbuilt, until the
+# entry expires, at the stage read's own lateness, so such a brief builds at most once
+# per five minutes on a replica
+_HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(300.0)
 
 
 async def _rebuild(
@@ -350,7 +356,8 @@ async def _rebuild(
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
         return _stale_served(stale, gap)
     # nor here, until placement runs on the PR's files
-    if await placement_held(repo, org, ns, _brief_paths(stale)):
+    held_key = (org, ns, pr_number, sha, int(stale.get("v") or 0))
+    if _HELD_REBUILDS.get(held_key) or await placement_held(repo, org, ns, _brief_paths(stale)):
         return _stale_served(stale, PLACEMENT_PENDING)
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
@@ -376,6 +383,7 @@ async def _rebuild(
         return fresh, source
     if fresh is not None and _HELD_BUILD in _symbols_failed(fresh):
         # a file the stored brief does not list was held: no marker, as above
+        _HELD_REBUILDS.put(held_key, True)
         return _stale_served(stale, PLACEMENT_PENDING)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)

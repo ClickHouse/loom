@@ -565,9 +565,9 @@ uncovered one answers `gaps`.
   the file is extracted again. With `code_extractor_rechunk_enabled` off no re-extraction
   runs: a namespace places the lines of a file only while its recorded symbol stage stamp
   is the running one, or a re-extraction onto the running stamps recorded before the
-  switch healed the file or leaves its family alone (a bootstrap or a full `loom code
-backfill` writes the stage stamps when the namespace records no extractor stamp), and
-  names no `placement_pending`.
+  switch healed the file or leaves its family alone (a bootstrap or a full
+  `loom code backfill` writes the stage stamps when the namespace records no extractor
+  stamp), and names no `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
