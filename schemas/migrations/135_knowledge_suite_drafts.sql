@@ -4,7 +4,7 @@
 -- loom.knowledge_suite_drafts: one row per draft a writer filed for the suite that covers
 -- a memory key, and one more per dismissal. A row is only inserted. `content` holds the
 -- draft as one case in canonical JSON; a row with an empty `content` dismisses the draft
--- of its `case_id`. A draft is pending while its newest row is not a dismissal and no
+-- of its `case_id`. A draft is pending while no row of its id is a dismissal and no
 -- revision of its suite holds its id, so a read joins `loom.knowledge_suites` and no
 -- row is written when a maintainer publishes the case. A read names one namespace, the
 -- head of the sort key. Rows leave with their namespace's erasure. A build that predates

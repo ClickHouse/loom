@@ -31,6 +31,8 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesGetInput,
     KnowledgeSuitesListInput,
     KnowledgeSuitesPublishInput,
+    SuiteCase,
+    SuiteCaseDraft,
 )
 from server.knowledge.app import suite_drafts as drafts_app
 from server.knowledge.app import suites as suites_app
@@ -89,12 +91,10 @@ class _Tables:
             self.drafts.append({**row, "drafted_at": at})
 
     def _pending(self, suite: str) -> list[dict[str, Any]]:
-        taken = {i for r in self.revisions if r["suite"] == suite for i in r["case_ids"]}
-        newest: dict[str, dict[str, Any]] = {}
-        for row in self.drafts:
-            if row["suite"] == suite:
-                newest[row["case_id"]] = row
-        return [r for r in newest.values() if r["content"] and r["case_id"] not in taken]
+        rows = [r for r in self.drafts if r["suite"] == suite]
+        gone = {i for r in self.revisions if r["suite"] == suite for i in r["case_ids"]}
+        gone |= {r["case_id"] for r in rows if not r["content"]}  # dismissed
+        return [r for r in rows if r["content"] and r["case_id"] not in gone]
 
     async def pending(
         self, org: str, namespace: str, suite: str, case_ids: Any = None
@@ -253,6 +253,17 @@ def test_a_draft_is_checked_as_a_case(tables: _Tables, case: dict[str, Any], nam
     ]
 
 
+def test_a_draft_holds_the_fields_of_a_case_without_its_id() -> None:
+    """A bound changed on one model alone stores drafts a publish refuses, or drafts
+    `get` cannot serve as cases."""
+    case, draft = SuiteCase.model_json_schema(), SuiteCaseDraft.model_json_schema()
+    del case["properties"]["case_id"]
+    case["required"].remove("case_id")
+    for part in ("properties", "required", "$defs"):
+        assert draft[part] == case[part], part
+    assert list(draft["properties"]) == ["kind", "prompt", "expectation", "withdrawn", "origin"]
+
+
 def test_a_key_no_suite_covers_is_not_found(tables: _Tables) -> None:
     for key in ("billing/refunds", "anything"):  # a namespace with no suite
         with pytest.raises(NotFoundError, match="no regression suite covers this key"):
@@ -301,9 +312,12 @@ def test_a_draft_is_pending_until_taken_or_dismissed() -> None:
         _row("draft-aaaaaaaaaaa3", day.format(3)),
         _row("draft-aaaaaaaaaaa4", day.format(4)),
         _row("draft-aaaaaaaaaaa5", day.format(5)),
-        # 2: dismissed later. 3: dismissed in the millisecond it was filed.
+        _row("draft-aaaaaaaaaaa6", day.format(6)),
+        # 2: dismissed later. 3: dismissed in the millisecond it was filed. 6: dismissed
+        # through a replica whose clock is behind the one that filed it.
         _row("draft-aaaaaaaaaaa2", day.format(8), content=""),
         _row("draft-aaaaaaaaaaa3", day.format(3), content=""),
+        _row("draft-aaaaaaaaaaa6", day.format(0), content=""),
         # 4: taken by revision 1 and removed by revision 2. 5: held by the head.
         _revision(1, ["draft-aaaaaaaaaaa4", "refund-window"]),
         _revision(2, ["draft-aaaaaaaaaaa5", "refund-window"]),
@@ -319,7 +333,7 @@ def test_a_draft_is_pending_until_taken_or_dismissed() -> None:
     assert pending[0]["drafted_at"].startswith("2026-10-22 09:01:00")
     assert asyncio.run(store.pending_counts("o", "ns", ch=local)) == {"billing": 1, "shipping": 1}
     assert asyncio.run(store.pending_counts("o", "ns", "shipping", ch=local)) == {"shipping": 1}
-    every = [f"draft-aaaaaaaaaaa{n}" for n in range(1, 6)] + ["draft-bbbbbbbbbbb1", "unknown"]
+    every = [f"draft-aaaaaaaaaaa{n}" for n in range(1, 7)] + ["draft-bbbbbbbbbbb1", "unknown"]
     assert asyncio.run(store.pending_ids("o", "ns", "billing", every, ch=local)) == [
         "draft-aaaaaaaaaaa1"
     ]

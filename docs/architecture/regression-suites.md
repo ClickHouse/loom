@@ -138,13 +138,14 @@ TTL, at `index_granularity = 256`.
 | `content`                   | The case as canonical JSON, origin included. Empty for a dismissal. |
 | `drafted_by`, `drafted_at`  | The actor of the token and the time, of the draft or the dismissal. |
 
-A draft's state is not stored. A draft is pending when the newest row of its id is not a
-dismissal and no revision of the suite holds the id, and each read derives that in one
-statement: the newest row per id by `(drafted_at, empty(content))`, less the ids in
-`arrayJoin(case_ids)` of the suite's revisions. A publish that takes a draft therefore
-writes nothing to this table, and a dismissal is one more row. A dismissal written in the
-same millisecond as its draft wins. The statements that count pending drafts, or test
-ids, read `empty(content)`, which reads the column's sizes and not its text; only
+A draft's state is not stored. A draft is pending when no row of its id is a dismissal
+and no revision of the suite holds the id, and each read derives that in one statement:
+the ids whose `max(empty(content))` is 0, less the ids in `arrayJoin(case_ids)` of the
+suite's revisions. A publish that takes a draft therefore writes nothing to this table,
+and a dismissal is one more row. The rule reads no `drafted_at`: a draft and its
+dismissal may be written through replicas whose clocks differ, and a dismissal stamped
+earlier than its draft still dismisses it. The statements that count pending drafts, or
+test ids, read `empty(content)`, which reads the column's sizes and not its text; only
 `knowledge.suites.get` and a publish that names a new `draft-` id select `content`.
 
 `knowledge.suites.dismiss_drafts` writes a dismissal for each named id that is pending

@@ -550,8 +550,14 @@ def test_a_read_of_one_revision_filters_on_it() -> None:
 
 
 def test_suite_modules_import_no_model_client() -> None:
-    """A suite's cases are never sent to a model or an embedder."""
-    for layer in ("api/models_suites", "api/ops_suites", "app/suites", "domain/suites"):
+    """A suite's cases and its drafts are never sent to a model or an embedder."""
+    for layer in (
+        "api/models_suites",
+        "api/ops_suites",
+        "app/suites",
+        "app/suite_drafts",
+        "domain/suites",
+    ):
         tree = ast.parse((ROOT / f"server/knowledge/{layer}.py").read_text())
         imported = {
             node.module if isinstance(node, ast.ImportFrom) else alias.name
@@ -561,14 +567,12 @@ def test_suite_modules_import_no_model_client() -> None:
         }
         banned = ("server.llm", "server.embedding", "server.clients", "server.memory.app.write")
         assert not [name for name in imported if name and name.startswith(banned)], layer
-    tree = ast.parse((ROOT / "server/knowledge/store/suites.py").read_text())
-    names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert names <= {
-        "__future__",
-        "typing",
-        "server.core.repo_base",
-        "server.knowledge.domain.suites",
-    }
+    allowed = {"__future__", "typing", "server.core.repo_base", "server.knowledge.domain.suites"}
+    stores = {"suites": set[str](), "suite_drafts": {"collections.abc"}}
+    for store, more in stores.items():
+        tree = ast.parse((ROOT / f"server/knowledge/store/{store}.py").read_text())
+        names = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        assert names <= allowed | more, store
 
 
 def test_a_personal_collection_has_no_suite(stored: _Suites) -> None:

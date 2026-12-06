@@ -1,12 +1,13 @@
 """Repository for loom.knowledge_suite_drafts: one row per draft case a writer filed for
 a regression suite, and one more per dismissal (docs/architecture/regression-suites.md).
 
-A row is only inserted. A draft is pending while its newest row is not a dismissal (a
-row whose `content` is empty) and no revision of its suite holds its id: each read
-derives that from the draft's rows and the `case_ids` of `loom.knowledge_suites`, so a
-publish that takes a draft writes no row here. Only `pending` selects `content`, the
-column that holds the draft's text; `pending_counts` and `pending_ids` test whether it
-is empty, which reads the column's sizes and not its text."""
+A row is only inserted. A draft is pending while no row of its id is a dismissal (a row
+whose `content` is empty) and no revision of its suite holds its id: each read derives
+that from the draft's rows and the `case_ids` of `loom.knowledge_suites`, so a publish
+that takes a draft writes no row here. No stamp decides the state: a draft and its
+dismissal may be written through replicas whose clocks differ. Only `pending` selects
+`content`, the column that holds the draft's text; `pending_counts` and `pending_ids`
+test whether it is empty, which reads the column's sizes and not its text."""
 
 from __future__ import annotations
 
@@ -18,9 +19,6 @@ from server.knowledge.domain.suites import MAX_PENDING_DRAFTS
 
 _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _ONE_SUITE = _SCOPE + " AND suite = {suite:String}"
-# The row that decides a draft's state: its newest, and of two written in one
-# millisecond the dismissal, so a dismissed draft never reads as pending.
-_DECIDES = "(drafted_at, empty(content))"
 # Pending drafts one read serves: the ceiling, and the drafts filed at once that passed
 # it. A suite never holds more pending drafts than a few above the ceiling.
 _MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
@@ -28,12 +26,12 @@ _MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
 
 def _pending(where: str, *, columns: str = "", text: str = "", narrowed: str = "") -> str:
     """The pending drafts of the suites under `where`, as `suite, case_id` and
-    `columns`: each draft whose deciding row is not a dismissal, less the ids any
-    revision of its suite holds. `text` adds aggregates over the draft's rows, and
-    `narrowed` a filter on them."""
+    `columns`: each draft none of whose rows is a dismissal, less the ids any revision
+    of its suite holds. `text` adds aggregates over the draft's rows, and `narrowed` a
+    filter on them."""
     return (
         f"SELECT suite, case_id{columns} FROM ("
-        f"SELECT suite, case_id, argMax(empty(content), {_DECIDES}) AS dismissed{text} "
+        f"SELECT suite, case_id, max(empty(content)) AS dismissed{text} "
         f"FROM loom.knowledge_suite_drafts WHERE {where}{narrowed} GROUP BY suite, case_id) "
         "WHERE NOT dismissed AND (suite, case_id) NOT IN ("
         f"SELECT suite, arrayJoin(case_ids) FROM loom.knowledge_suites WHERE {where})"
@@ -71,7 +69,8 @@ async def pending(
         _pending(
             _ONE_SUITE,
             columns=", draft.1 AS content, draft.2 AS drafted_by, draft.3 AS drafted_at",
-            text=f", argMax((content, drafted_by, drafted_at), {_DECIDES}) AS draft",
+            # The draft's own row: the one row of its id that holds content.
+            text=", argMin((content, drafted_by, drafted_at), empty(content)) AS draft",
             narrowed=narrowed,
         )
         + " ORDER BY drafted_at, case_id LIMIT {lim:UInt32}",
