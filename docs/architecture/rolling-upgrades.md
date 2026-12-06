@@ -1766,6 +1766,28 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      against the migration's file name, `tests/unit/test_definition_disputes.py` the read
      of a pair without hashes, and the mixed-version gate does not check this rule.
 
+106. **A document's source link and source date** (`source_link` and
+     `source_modified_at` on `knowledge.add`, `knowledge.upsert`, a `knowledge.bulk_add`
+     entry and `knowledge.ingest`; migration `142_document_source_columns.sql`): N
+     stores the two fields in the document's `metadata` under the same two names and
+     refuses a link or a date it cannot store. N-1 does not know the fields: it names
+     them in `ignored_args` and writes the document without them. So a write holds its
+     link and its date only once every replica runs N, and a client that needs them
+     during a rollout reads `ignored_args`. A `metadata` that names the two keys is
+     stored as it is by both builds. The migration adds three `MATERIALIZED` columns,
+     `loom.chunks.dated_at`, `loom.documents.source_link` and
+     `loom.documents.dated_at`, computed from the metadata and the row's write time.
+     Neither build names them in an insert, so ClickHouse computes them for N-1's rows
+     as for N's, the carry of rule 2 leaves them out, and a move's `SELECT *` does not
+     read them. A part written before the migration computes the columns on read until
+     a merge writes them. An operator of a large deployment may write them once, with
+     `ALTER TABLE loom.chunks MATERIALIZE COLUMN dated_at` and
+     `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
+     each is a mutation that rewrites the column in every part, and nothing requires
+     it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
+     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     written before and after them; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
