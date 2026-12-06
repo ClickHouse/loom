@@ -6501,6 +6501,7 @@ export interface MemoryConsolidateInput {
   similarity_threshold?: number;
   /** Skip memories newer than this — protects in-flight writes from being consolidated away before retrieval can use them. */
   min_age_seconds?: number;
+  /** True previews: one model call per cluster, no memory written and no consolidation run recorded. A merging call asks the model again, so its merges can differ. */
   dry_run?: boolean;
 }
 
