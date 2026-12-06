@@ -435,7 +435,6 @@ class _ClassRepo(_Repo):
             "end_line": 10,
         }
         rows += [area] if "src/W.cpp" in paths else []
-
         return rows + [_sym(f"ui::f{k}", f"f{k}", "src/F.cpp") for k in range(self.filler)]
 
 
@@ -581,23 +580,22 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     # a held file whose lines are all in functions holds nothing back
     assert await causes(member + inside, through="src/W.h", **cpp) == []
     assert await causes(member + inside, through="src/V.h", **cpp) == pending
-    # a file the request reads and the diff does not change lends its rows to no line
-    # while it is held
-    seen: list[Any] = []
+    # a line placed on nothing names the hold of a file the request only reads too, whose
+    # rows a prototype may be placed on, but not of one outside the indexed prefixes
+    loose = "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
+    loose += "@@ -40,1 +40,1 @@\n-int area(int x);\n+int area(int x = 0);\n"
 
-    def touched(*a: Any, **k: Any) -> Any:
-        seen.append(set(k["held"]))
-        return real(*a, **k)
-
-    real = impact.touched_by_diff
-    with patch.object(impact, "touched_by_diff", touched):
+    async def named(files: list[str]) -> list[str]:
         impact._SYMBOL_STAGE_CACHE.clear()
         heal = {"target": extractor_stamp(), "stages": ["symbol"], "through": "src/W.h", **cpp}
         repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
-        await _impact(
-            impact, repo, diff=member, files=["src/W.h", "src/Y.cpp"], new_side_sha="c" * 40
-        )
-    assert seen == [{"src/Y.cpp"}]
+        out = await _impact(impact, repo, diff=loose, files=files, new_side_sha="c" * 40)
+        return [c for c in out.causes if c in ("unmapped_changes", "placement_pending")]
+
+    monkeypatch.setattr(impact, "_indexed_prefixes", lambda org, ns: ("src/",))
+    assert await named(["src/W.h"]) == ["unmapped_changes"]
+    assert await named(["src/W.h", "src/Y.cpp"]) == pending
+    assert await named(["src/W.h", "utils/y.cpp"]) == ["unmapped_changes"]
     for detail in (
         {"through": "", **cpp},
         {"through": "src/W.h"},

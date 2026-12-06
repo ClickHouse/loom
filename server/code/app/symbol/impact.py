@@ -243,23 +243,30 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
     return SymbolStage(False, through, frozenset(str(x) for x in languages))
 
 
-async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str]) -> bool:
+async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | None) -> bool:
     """Whether `code.impact` may place no line of a change to `paths` now and a later call
     may: one of them is a source file the index reads whose rows may not be the running
-    parser's (`SymbolStage.current`), or with no path the namespace has not converged,
-    and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
+    parser's (`SymbolStage.current`), or with `paths` unknown (None) the namespace has
+    not converged, and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
     stage = await _symbol_stage(repo, org, ns)
-    if not paths:
+    if paths is None:
         return not stage.converged and settings.code_extractor_rechunk_enabled
+    return bool(_held(stage, paths, org, ns)) and settings.code_extractor_rechunk_enabled
+
+
+def _held(stage: SymbolStage, paths: Iterable[str], org: str, ns: str) -> set[str]:
+    """The source files of `paths` whose rows no placement reads now: they may not be the
+    running parser's. A test file, one outside the call graph and one outside the indexed
+    prefixes (no row of it is read) hold nothing."""
     prefixes = _indexed_prefixes(org, ns)
-    read = [p for p in paths if not prefixes or p.startswith(prefixes)]
-    return bool(_held(stage, read)) and settings.code_extractor_rechunk_enabled
-
-
-def _held(stage: SymbolStage, paths: Iterable[str]) -> set[str]:
-    """The source files of `paths` whose lines no placement reads now: their rows may not
-    be the running parser's. A test file or one outside the call graph is never placed."""
-    return {p for p in paths if is_graphed_path(p) and not is_test_path(p) and not stage.current(p)}
+    return {
+        p
+        for p in paths
+        if is_graphed_path(p)
+        and not is_test_path(p)
+        and (not prefixes or p.startswith(prefixes))
+        and not stage.current(p)
+    }
 
 
 async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
@@ -342,7 +349,7 @@ async def _diff_seeds(
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
     # every file whose rows are read: one the request names and the diff does not change
     # still lends its rows to a prototype
-    held_paths = _held(stage, [*seed_paths, *changes])
+    held_paths = _held(stage, [*seed_paths, *changes], org, ns)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")
