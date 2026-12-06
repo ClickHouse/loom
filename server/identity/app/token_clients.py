@@ -54,6 +54,14 @@ CONFIG_PATHS = {
         "linux": "~/.codeium/windsurf/mcp_config.json",
         "win32": "%USERPROFILE%\\.codeium\\windsurf\\mcp_config.json",
     },
+    # Windsurf is now Devin Desktop; its user MCP file is ~/.config/devin/mcp_config.json
+    # (docs.devin.ai/desktop/cascade/mcp, scope "User"). The Devin CLI reads the same file.
+    # The Windows location is inferred from the CLI's %APPDATA%\devin config directory.
+    "devin": {
+        "darwin": "~/.config/devin/mcp_config.json",
+        "linux": "~/.config/devin/mcp_config.json",
+        "win32": "%APPDATA%\\devin\\mcp_config.json",
+    },
     "zed": {
         "darwin": "~/.config/zed/settings.json",
         "linux": "~/.config/zed/settings.json",
