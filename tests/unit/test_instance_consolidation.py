@@ -1009,14 +1009,14 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         "('t', 'shared', 'memory', 1, 'MALLORY', ''), "
         "('t', 'bob', 'memory', 0, 'bob', 'h'), ('t', 'team', 'memory', 1, 'dave', ''), "
         "('t', 'old', 'memory', 0, 'carol', ''), ('t', 'proj', 'memory', 1, 'bob', ''), "
-        "('t', 'Fred', 'memory', 0, 'Fred', 'h'), "  # deleted, however its row spells it
+        "('t', 'Émile', 'memory', 0, 'Émile', 'h'), "  # deleted, however its row spells it
         "('u', 'zed', 'memory', 1, 'zed', 'h')"
     )
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, version) "
         "VALUES ('t', 'team', 'bob', 'viewer', 'active', 1), "
         "('t', 'team', 'Bob', 'viewer', 'active', 1), "  # the gate folds it onto bob
-        "('t', 'team', 'fred', 'viewer', 'active', 1), "
+        "('t', 'team', 'émile', 'viewer', 'active', 1), "  # the gate admits Émile by it
         "('t', 'team', 'eve@x', 'viewer', 'active', 1), "
         "('t', 'team', 'dan@x', 'viewer', 'active', 1), "  # SCIM deactivated, no account
         "('t', 'team', 'cy@x', 'viewer', 'active', 1), "  # the contact of a revoked account

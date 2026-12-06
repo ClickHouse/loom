@@ -151,10 +151,9 @@ async def load_target(
     for org in orgs:
         mine = [r for r in rows if r["org"] == org]
         # A deleted account signs no one in, whatever grants and namespaces it keeps, under
-        # any spelling the gate folds onto its handle.
-        deleted = {
-            gate_fold(str(r["namespace"])) for r in mine if not r["active"] and is_account(r)
-        }
+        # any spelling the gate folds onto its handle: one whose `gate_fold` is the handle as
+        # a person's spelling is lowered (`str.lower()`).
+        deleted = {str(r["namespace"]).lower() for r in mine if not r["active"] and is_account(r)}
         names: dict[str, Mapping[str, Any]] = {str(r["namespace"]): r for r in mine}
         for r in mine:  # a released alias still redirects to its account
             for alias in r.get("released_aliases") or []:
