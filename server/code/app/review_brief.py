@@ -323,9 +323,9 @@ PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
 
 
-# Stored briefs, by PR, merge commit and payload version, whose last build reported
-# `placement_pending`: served stale, unbuilt, on this replica for as long as a stage read is
-# kept (`impact.STAGE_READ_TTL_S`)
+# Stored briefs, by namespace, PR, the row's commit (an open PR's head or the merge commit)
+# and payload version, whose last build reported `placement_pending`: served stale, unbuilt,
+# on this replica for as long as a stage read is kept (`impact.STAGE_READ_TTL_S`)
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(STAGE_READ_TTL_S)
 
 

@@ -1023,12 +1023,12 @@ def _place_member(
 def _place_in_class(
     text: str, cls: dict[str, Any], functions: _Functions | None, replaced: dict[str, list[str]]
 ) -> list[dict[str, Any]]:
-    """A C++ member line of a class body (`cpp_members.member_line`) is placed on the
-    class, and a prototype there also on the function it declares
-    (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
-    name is the class's and the prototype's, of its parameter types (`_signatures`). A
-    prototype of a function they do not hold stays a change, and so does any prototype
-    with no rows to read (`functions` None)."""
+    """A C++ member line of a class body (`cpp_members.member_line`) is placed on the class,
+    and a prototype there also on the function it declares (`cpp_members.declared_name`):
+    the definitions of the diff's files whose qualified name is the class's and the
+    prototype's, of its parameter types (`_signatures`). A prototype of a function they do
+    not hold stays a change, and so does every prototype while a file is held (`functions`
+    None)."""
     owner = _parts(str(cls["qualified_name"]))
     if not member_line(text, owner=owner[-1]):
         return []
@@ -1055,12 +1055,12 @@ def _place_at_file_scope(
     """A C++ prototype at file scope is placed on the free function of its name
     (`_Functions.free_rows`) in the diff's files that sits in the same file or one of the
     same stem (`widget.h` and `widget.cpp`), or that is a registration function
-    (`is_registration_caller`, often declared beside the call that runs it), when they
-    share one qualified name: a prototype outside a class declares no method. A test
-    file's definitions are never one: a test does not define what the code under test
-    declares. It is placed on the definitions of its parameter types (`_signatures`).
-    Any other file-scope line stays a change, as every one does with no rows to read
-    (`functions` None)."""
+    (`is_registration_caller`, often declared beside the call that runs it), when they share
+    one qualified name: a prototype outside a class declares no method. A test file's
+    definitions are never one: a test does not define what the code under test declares. It
+    is placed on the definitions of its parameter types (`_signatures`). Any other
+    file-scope line stays a change, as every one does while a file is held (`functions`
+    None)."""
     if functions is None or not member_line(text):
         return []
     name = declared_name(text, in_class=False)

@@ -172,8 +172,8 @@ _ROWS_LIMIT = 2000
 
 
 class SymbolStage(NamedTuple):
-    """Which files' rows the namespace's state says come from the running symbol
-    extraction (`current`), and the error that kept the state from being read."""
+    """Which files' rows the namespace's state says come from the running symbol extraction
+    (`current`), and the error that kept the state from being read."""
 
     # every file's rows are the running parser's
     converged: bool
@@ -185,10 +185,10 @@ class SymbolStage(NamedTuple):
     error: str = ""
 
     def current(self, path: str) -> bool:
-        """Whether the rows of `path` are the running parser's: the namespace converged,
-        or a re-extraction onto the running stamps healed the file or leaves its family
-        alone. A file a commit changed during the heal is the running parser's too, and
-        still reads as held until the heal passes it."""
+        """Whether the rows of `path` are the running parser's: the namespace converged, or
+        a re-extraction onto the running stamps healed the file or leaves its family alone.
+        A file a commit changed during the heal is the running parser's too, and still reads
+        as held until the heal passes it."""
         if self.converged:
             return True
         if not self.through:
@@ -197,6 +197,7 @@ class SymbolStage(NamedTuple):
 
 
 # How long a namespace's stage read is kept.
+# not a setting: the five minutes the docs promise a stage read and a held rebuild
 STAGE_READ_TTL_S = 300.0
 # Per namespace, what its state says of its rows' symbol extraction.
 _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(STAGE_READ_TTL_S)
@@ -252,8 +253,8 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
 async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | None) -> bool:
     """Whether `code.impact` may place no line of a change to `paths` now and a later call
     may: one of them is a source file the index reads whose rows may not be the running
-    parser's (`SymbolStage.current`), or with `paths` unknown (None) the namespace has
-    not converged, and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
+    parser's (`SymbolStage.current`), or with `paths` unknown (None) the namespace has not
+    converged, and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
     if not settings.code_extractor_rechunk_enabled:
         return False  # no re-extraction runs: no later call places more
     stage = await _symbol_stage(repo, org, ns)
@@ -279,13 +280,12 @@ def _held(
 
 
 async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
-    """What the namespace's state says of its rows' symbol extraction (`SymbolStage`).
-    While the ingest re-extracts after a parser change, a file's rows are the old
-    parser's until the heal passes it: a type or a method it gave no row reads as part of
-    the class around it, so a line is placed only on rows of the running parser. One state
-    read per namespace per five minutes; an unreadable state places nothing, and that
-    answer is kept only `PROBE_ERROR_TTL_S`, so one transient error does not hold the
-    namespace."""
+    """What the namespace's state says of its rows' symbol extraction (`SymbolStage`). While
+    the ingest re-extracts after a parser change, a file's rows are the old parser's until
+    the heal passes it: a type or a method it gave no row reads as part of the class around
+    it, so a line is placed only on rows of the running parser. One state read per namespace
+    per five minutes; an unreadable state places nothing, and that answer is kept only
+    `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
     hit = _SYMBOL_STAGE_CACHE.get((org, ns))
     if hit is None:
         ttl: float | None = None
