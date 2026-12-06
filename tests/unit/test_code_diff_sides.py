@@ -596,7 +596,8 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
 def test_a_line_alone_is_inert_only_when_blank_or_an_exempt_cpp_comment(
     text: str, path: str, inert: bool
 ) -> None:
-    assert inert_lines({3: text}, path) == ({3} if inert else set())
+    none: frozenset[int] = frozenset()
+    assert inert_lines({3: text}, path, continued=none, unseen=none) == ({3} if inert else set())
 
 
 def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
@@ -643,7 +644,7 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
         assert unmapped_lines([], changes) == {}, top
 
 
-def test_a_comment_removed_from_a_class_body() -> None:
+def test_a_line_comment_removed_from_a_class_body_is_no_change_and_a_block_one_is() -> None:
     """A `//` line taken out of a class body changes nothing; a `/* */` one can end a
     block comment the diff leaves as it was, so it stays a change."""
     for comment, want in (

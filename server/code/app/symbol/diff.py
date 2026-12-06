@@ -45,7 +45,7 @@ _COMMENT_BODY = re.compile(
 )
 # A line end that continues the line onto the next: a backslash, or the trigraph for one.
 _CONTINUES = ("\\", "??/")
-_OPERATOR_WORDS = frozenset(
+_EXPRESSION_WORDS = frozenset(
     "and bitand bitor compl not or xor sizeof alignof new delete const volatile restrict".split()
 )
 
@@ -69,14 +69,15 @@ def _comment_line(line: str) -> bool:
     words = {w.strip(".,:;!?") for w in line[2:].split()}
     if any("_" in w or (len(w) > 1 and w.isupper()) for w in words):
         return False  # a macro, as in `* NONNULL p` or `* p MAYBE_UNUSED` of a declarator
-    return not words & _OPERATOR_WORDS
+    return not words & _EXPRESSION_WORDS
 
 
 def inert_lines(
     lines: dict[int, str],
     path: str,
-    continued: frozenset[int] = frozenset(),
-    unseen: frozenset[int] = frozenset(),
+    *,
+    continued: frozenset[int],
+    unseen: frozenset[int],
 ) -> set[int]:
     """The lines of one side of `path` the diff changes (`lines`, by line) that change
     nothing a program does: blank lines (`is_blank`), and in C++ a `//`, prose or
