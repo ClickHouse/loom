@@ -5645,23 +5645,24 @@ type KnowledgeGetInput struct {
 
 // KnowledgeGetOutput is the response from knowledge.get.
 type KnowledgeGetOutput struct {
-	IgnoredArgs *[]string                            `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string                   `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                                `json:"mirrored,omitempty"`
-	Degraded    *[]string                            `json:"degraded,omitempty"`
-	Found       bool                                 `json:"found"`
-	SourceURI   string                               `json:"source_uri"`
-	Title       Optional[string]                     `json:"title,omitempty"`
-	Content     Optional[string]                     `json:"content,omitempty"`
-	Tags        Optional[[]string]                   `json:"tags,omitempty"`
-	Metadata    Optional[map[string]json.RawMessage] `json:"metadata,omitempty"`
-	IngestedAt  Optional[string]                     `json:"ingested_at,omitempty"`
-	Superseded  Optional[bool]                       `json:"superseded,omitempty"`
-	DocID       Optional[string]                     `json:"doc_id,omitempty"`
-	Revision    Optional[int64]                      `json:"revision,omitempty"`
-	Format      Optional[string]                     `json:"format,omitempty"`
-	Parser      Optional[string]                     `json:"parser,omitempty"`
-	Coverage    Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
+	IgnoredArgs   *[]string                            `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string                   `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                                `json:"mirrored,omitempty"`
+	Degraded      *[]string                            `json:"degraded,omitempty"`
+	Found         bool                                 `json:"found"`
+	SourceURI     string                               `json:"source_uri"`
+	Title         Optional[string]                     `json:"title,omitempty"`
+	Content       Optional[string]                     `json:"content,omitempty"`
+	Tags          Optional[[]string]                   `json:"tags,omitempty"`
+	Metadata      Optional[map[string]json.RawMessage] `json:"metadata,omitempty"`
+	IngestedAt    Optional[string]                     `json:"ingested_at,omitempty"`
+	Superseded    Optional[bool]                       `json:"superseded,omitempty"`
+	DocID         Optional[string]                     `json:"doc_id,omitempty"`
+	Revision      Optional[int64]                      `json:"revision,omitempty"`
+	Format        Optional[string]                     `json:"format,omitempty"`
+	Parser        Optional[string]                     `json:"parser,omitempty"`
+	Coverage      Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
+	ContentSHA256 Optional[string]                     `json:"content_sha256,omitempty"`
 }
 
 // KnowledgeIngestCancelInput is the request to knowledge.ingest_cancel.

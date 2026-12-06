@@ -784,7 +784,7 @@ Fields for every `stewardship` op: [operations/stewardship.md](operations/stewar
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`stewardship.assign`](operations/stewardship.md#stewardshipassign) | Name who answers for a shared memory and how often it is reviewed, or the namespace's fallback steward. | admin | idempotent | no | yes |
+| [`stewardship.assign`](operations/stewardship.md#stewardshipassign) | Name who answers for a shared memory or a document and how often it is reviewed, or the namespace's fallback steward. | admin | idempotent | no | yes |
 | [`stewardship.get`](operations/stewardship.md#stewardshipget) | One target's assignment, state and newest reviews. | viewer | read | no |  |
 | [`stewardship.list`](operations/stewardship.md#stewardshiplist) | The namespace's items under stewardship: who maintains what, and what needs attention. | viewer | read | no |  |
 | [`stewardship.review`](operations/stewardship.md#stewardshipreview) | Record a person's review of the content they read: that it is still right, that it needs a correction, or that it needs evidence. | writer | idempotent | no | yes |

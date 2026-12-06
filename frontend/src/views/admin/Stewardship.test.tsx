@@ -294,7 +294,9 @@ describe("the Stewardship tab", () => {
     resetNamespaceRoleCache();
     seed("viewer");
     render(<StewardshipPanel />);
-    expect(await screen.findByText("A namespace admin names a steward for a shared memory.")).toBeVisible();
+    expect(
+      await screen.findByText("A namespace admin names a steward for a shared memory or a document."),
+    ).toBeVisible();
   });
 
   // Fails when a build without the op shows an error banner, or a real failure shows no Retry.

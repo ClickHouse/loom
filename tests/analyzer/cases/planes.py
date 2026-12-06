@@ -674,6 +674,24 @@ async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_documents.head_revisions = real  # type: ignore[assignment]
 
 
+async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Stewardship's read of a document target's head. Under the Postgres authority it
+    reads deleted rows too and then asks Postgres for the heads, which this drive
+    answers with none."""
+    from server.knowledge.store import documents as D
+    from server.knowledge.store import pg_documents
+
+    async def _no_heads(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    real = pg_documents.head_hashes
+    pg_documents.head_hashes = _no_heads  # type: ignore[assignment]
+    try:
+        await D.document_heads(ORG, NS, ["doc://a"], ch=ch)
+    finally:
+        pg_documents.head_hashes = real  # type: ignore[assignment]
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -1549,6 +1567,12 @@ def cases() -> list[Case]:
             "knowledge_revision_heads",
             "server.knowledge.store.documents",
             _revision_heads,
+            {"storage_authority": ("clickhouse", "postgres")},
+        ),
+        Case(
+            "knowledge_document_heads",
+            "server.knowledge.store.documents",
+            _document_heads,
             {"storage_authority": ("clickhouse", "postgres")},
         ),
         Case(

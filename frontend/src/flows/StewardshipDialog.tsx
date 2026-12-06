@@ -23,6 +23,7 @@ import {
   problemLabel,
   stateLabel,
   stewardName,
+  targetName,
 } from "../lib/stewardship";
 import { useOpReason } from "../lib/useOpReason";
 
@@ -32,8 +33,8 @@ const DEFAULT_DAYS = 90;
 const PICKER_HINT = "People with a writer or admin grant on this namespace. Add one under Members.";
 
 /**
- * Who answers for one shared memory and how often it is reviewed, or the namespace's
- * fallback steward. It reads the target when it opens. An admin of the namespace changes the
+ * Who answers for one shared memory or one document and how often it is reviewed, or the
+ * namespace's fallback steward. It reads the target when it opens. An admin of the namespace changes the
  * steward and the interval; every other role sees the same facts and the role a change needs.
  * A refused change is said beside the field it is about.
  *
@@ -55,7 +56,9 @@ export function StewardshipDialog({
   const mounted = useMounted();
   const me = useStore((s) => s.whoami?.subject ?? "");
   const assignReason = useOpReason("stewardship.assign", namespace);
-  const forMemory = target.kind === "memory";
+  // An item (a memory or a document) takes an interval and a group; the namespace neither.
+  const forItem = target.kind !== "namespace";
+  const noun = target.kind === "document" ? "document" : "memory";
   const [read, setRead] = useState<StewardshipRead | null>(null);
   const [readError, setReadError] = useState<unknown>(null);
   // People a steward can be picked from: suggestions only, the field takes any account.
@@ -66,7 +69,7 @@ export function StewardshipDialog({
   const [daysError, setDaysError] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const key = forMemory ? `${target.agent}/${target.key}` : "";
+  const key = target.kind === "memory" ? `${target.agent}/${target.key}` : target.kind === "document" ? target.uri : "";
 
   useAbortableEffect(
     (signal, live) => {
@@ -79,7 +82,7 @@ export function StewardshipDialog({
         })
         .catch((e: unknown) => live() && setReadError(e));
     },
-    [org, namespace, key],
+    [org, namespace, target.kind, key],
   );
   useAbortableEffect(
     (signal, live) => {
@@ -104,18 +107,18 @@ export function StewardshipDialog({
 
   const item = read?.item ?? null;
   // An item whose stewardship was ended keeps its row and reads as not assigned.
-  const assigned = !!item && (!forMemory || (item.review_every_days ?? 0) > 0);
+  const assigned = !!item && (!forItem || (item.review_every_days ?? 0) > 0);
   const submit = async () => {
     if (!read || busy || assignReason) return;
     const named = steward.trim();
     const interval = Number(days);
-    if (forMemory && !(Number.isInteger(interval) && interval >= MIN_DAYS && interval <= MAX_DAYS)) {
+    if (forItem && !(Number.isInteger(interval) && interval >= MIN_DAYS && interval <= MAX_DAYS)) {
       setDaysError(DAYS_RANGE);
       return;
     }
     const change: { steward?: string; review_every_days?: number } = {};
     if (named.toLowerCase() !== (item?.steward ?? "")) change.steward = named;
-    if (forMemory && interval !== (item?.review_every_days ?? 0)) change.review_every_days = interval;
+    if (forItem && interval !== (item?.review_every_days ?? 0)) change.review_every_days = interval;
     if (!Object.keys(change).length) {
       onClose();
       return;
@@ -126,13 +129,13 @@ export function StewardshipDialog({
       await assignStewardship({ org, namespace }, target, change);
       onChanged?.();
       if (!mounted.current) return;
-      toast(forMemory ? "Stewardship saved" : "Fallback steward saved", "ok");
+      toast(forItem ? "Stewardship saved" : "Fallback steward saved", "ok");
       onClose();
     } catch (e) {
       if (!mounted.current) return;
-      const refusal = assignRefusal(e, forMemory);
+      const refusal = assignRefusal(e, forItem, target.kind === "document");
       if (refusal.field === "steward") setStewardError(refusal.text);
-      else if (refusal.field === "interval" && forMemory) setDaysError(refusal.text);
+      else if (refusal.field === "interval" && forItem) setDaysError(refusal.text);
       else setFailure(refusal.text);
     } finally {
       if (mounted.current) setBusy(false);
@@ -144,10 +147,10 @@ export function StewardshipDialog({
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onClose()}
-      title={forMemory ? `Stewardship · ${target.key}` : "Fallback steward"}
+      title={target.kind === "namespace" ? "Fallback steward" : `Stewardship · ${targetName(target)}`}
       description={
-        forMemory
-          ? "Who answers for this memory, and how often it is reviewed."
+        forItem
+          ? `Who answers for this ${noun}, and how often it is reviewed.`
           : "Who acts on an item whose own steward cannot."
       }
       className="w-full max-w-[480px]"
@@ -183,7 +186,7 @@ export function StewardshipDialog({
                       <span className="text-text-muted">falls to {stewardName(item.responsible)}</span>
                     )}
                   </dd>
-                  {forMemory && (
+                  {forItem && (
                     <>
                       <dt className="text-text-muted">Review</dt>
                       <dd className="m-0 flex flex-wrap items-center gap-2">
@@ -208,7 +211,7 @@ export function StewardshipDialog({
                 </dl>
               ) : (
                 <p className="m-0 text-sm">
-                  {forMemory
+                  {forItem
                     ? "No steward is assigned. A namespace admin can assign one."
                     : "No fallback steward is named. A namespace admin can name one."}
                 </p>
@@ -240,10 +243,10 @@ export function StewardshipDialog({
                     </datalist>
                     <p id={hintId} className="mt-1.5 text-xs text-text-muted">
                       {PICKER_HINT}
-                      {forMemory ? " Or a group, written group:<id>. Leave it empty to name nobody." : ""}
+                      {forItem ? " Or a group, written group:<id>. Leave it empty to name nobody." : ""}
                     </p>
                   </div>
-                  {forMemory && (
+                  {forItem && (
                     <div>
                       <NumberField
                         id="steward-days"

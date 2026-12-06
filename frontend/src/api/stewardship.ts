@@ -3,13 +3,21 @@
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
-/** What an assignment addresses: a shared memory by its key and agent, or the namespace,
- *  whose steward is the fallback for items with nobody to act. */
-export type StewardTarget = { kind: "memory"; key: string; agent: string } | { kind: "namespace" };
+/** What an assignment addresses: a shared memory by its key and agent, a document of the
+ *  namespace by its address, or the namespace, whose steward is the fallback for items with
+ *  nobody to act. */
+export type StewardTarget =
+  | { kind: "memory"; key: string; agent: string }
+  | { kind: "document"; uri: string }
+  | { kind: "namespace" };
+
+/** A target that is an item: it takes a review interval and a review. */
+export type ItemTarget = Exclude<StewardTarget, { kind: "namespace" }>;
 
 /** One target as the server reads it now. `state` and `problem` are derived on every read. */
 export interface StewardshipItem {
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
+  /** A memory's key, or a document's `source_uri`. */
   target_key: string;
   agent?: string;
   /** An account's subject or `group:<id>`; "" when nobody is named. */
@@ -69,9 +77,9 @@ type Scope = Pick<Identity, "org" | "namespace">;
 
 function address(id: Scope, target: StewardTarget) {
   const scope = { org: id.org, namespace: id.namespace };
-  return target.kind === "namespace"
-    ? { ...scope, target_kind: "namespace" }
-    : { ...scope, target_kind: "memory", target_key: target.key, agent: target.agent };
+  if (target.kind === "namespace") return { ...scope, target_kind: "namespace" };
+  if (target.kind === "document") return { ...scope, target_kind: "document", target_key: target.uri };
+  return { ...scope, target_kind: "memory", target_key: target.key, agent: target.agent };
 }
 
 /** The item fields the register draws; the target is always returned. */
@@ -116,11 +124,11 @@ export async function assignStewardship(
 }
 
 /** POST /v1/stewardship.review (writer, a signed-in person): record a review of the content
- *  whose hash `sha` is, as `memory.get` served it. Other live content answers 409 with the
- *  current hash and records nothing. */
+ *  whose hash `sha` is, as `memory.get` served it for a memory and `knowledge.get` for a
+ *  document. Other live content answers 409 with the current hash and records nothing. */
 export async function reviewStewardship(
   id: Scope,
-  target: Extract<StewardTarget, { kind: "memory" }>,
+  target: ItemTarget,
   result: ReviewResult,
   sha: string,
 ): Promise<{ item: StewardshipItem }> {

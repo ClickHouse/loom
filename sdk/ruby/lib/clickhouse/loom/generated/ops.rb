@@ -2958,7 +2958,7 @@ module ClickHouse
       # The `stewardship.*` operations.
       class StewardshipOps < OpGroup
         # `stewardship.assign` (admin, writes, Idempotency-Key, experimental).
-        # Name who answers for a shared memory and how often it is reviewed, or the
+        # Name who answers for a shared memory or a document and how often it is reviewed,
         # Required: org, namespace, target_kind.
         def assign(body = nil, request_options: nil, **fields)
           call_op("stewardship.assign", body, fields, request_options)
