@@ -623,7 +623,7 @@ Before editing, read source, tests and notes.
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`: the names of its changed lines past the eight it read, in the diff's order and at most 256, to send as `names`, eight per call, with the same `at_commit`. |
-| `names_not_listed` | `int` | code.edit_context with a `diff`: how many changed lines past `names_not_read` the answer does not list; send a smaller diff for them. |
+| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` (one per run of changed lines) the answer does not list; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.enclosing`
@@ -1706,7 +1706,7 @@ Find an exact definition by name or path:line.
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`: the names of its changed lines past the eight it read, in the diff's order and at most 256, to send as `names`, eight per call, with the same `at_commit`. |
-| `names_not_listed` | `int` | code.edit_context with a `diff`: how many changed lines past `names_not_read` the answer does not list; send a smaller diff for them. |
+| `names_not_listed` | `int` | code.edit_context with a `diff`: how many names past `names_not_read` (one per run of changed lines) the answer does not list; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
 
 ## `code.symbol_history`

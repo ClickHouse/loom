@@ -406,8 +406,9 @@ class CodeSymbolOutput(BaseModel):
     # read, in the diff's order and at most 256, to send as `names`, eight per call, with
     # the same `at_commit`. Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
-    # code.edit_context with a `diff`: how many changed lines past `names_not_read` the
-    # answer does not list; send a smaller diff for them. Off the wire when 0.
+    # code.edit_context with a `diff`: how many names past `names_not_read` (one per run
+    # of changed lines) the answer does not list; send a smaller diff for them. Off the
+    # wire when 0.
     names_not_listed: int = 0
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None

@@ -822,9 +822,10 @@ async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> 
     """The `path:line` names in files the index reads definitions from (`is_lane`): by the
     language the index recorded for the file, or, for a file the index does not hold, by
     its path where the namespace's repository entry takes it (`takes_path`: its path
-    prefixes and the denylist of its config, without the ignore and attributes files),
-    as the review brief judges a path. Docs, plain config and paths the repository entry
-    leaves out take none of the reads a diff's names get."""
+    prefixes and the denylist of its config, without the ignore and attributes files, a
+    generated file kept since the ingest still declares its definitions). Docs, plain
+    config and paths the repository entry leaves out take none of the reads a diff's
+    names get."""
     from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
     from server.code.app.index.ingest_parse import detect_lang, is_lane
     from server.code.domain.index.repos import repo_for_namespace
