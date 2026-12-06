@@ -197,18 +197,18 @@ an admin ends it. Loom deletes only what its writer asked to delete.
 
 ## What fails closed
 
-| Condition                                                   | Answer                                                                                                                    |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                          |
-| A review by a service account, or with no principal         | 403, nothing written.                                                                                                     |
-| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                 |
-| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                 |
-| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                 |
-| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                       |
-| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing. |
-| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                     |
-| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. A parked delivery answers it until it lands.     |
-| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                             |
+| Condition                                                   | Answer                                                                                                                                                                                                             |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                   |
+| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                              |
+| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                          |
+| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                          |
+| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                          |
+| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                |
+| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                          |
+| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                              |
+| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)). |
+| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                      |
 
 ## Rolling upgrades
 
