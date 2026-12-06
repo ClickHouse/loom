@@ -58,6 +58,22 @@ async def test_a_narrowed_caller_gets_recheck_source_for_a_readable_changed_sour
     assert guidance.next_step == "recheck_source"
 
 
+@pytest.mark.asyncio
+async def test_a_source_read_that_fails_is_named_in_degraded(monkeypatch):
+    """The change marker of a source that cannot be read stays unshown, and the answer
+    names that its guidance is less certain."""
+    from server.observability import degradations
+
+    monkeypatch.setattr(
+        documents, "ordinary_live_source_uris", AsyncMock(side_effect=OSError("store down"))
+    )
+    monkeypatch.setattr(source, "row_in_scope", AsyncMock(return_value=True))
+    row = {"tags": ["source-changed"], "source_resource_id": "knowledge:team/doc#intro"}
+    degradations.begin()
+    assert await source.guidance_source_states("org", [row]) == ["unknown"]
+    assert degradations.current() == ["use_guidance: source_state_unknown (OSError)"]
+
+
 def test_noncanonical_procedure_keeps_unknown_status():
     row = {"memory_type": "procedural", "value": '{"run_stats": "invalid"}'}
     assert source.procedure_status_for_row(row) == "unknown"

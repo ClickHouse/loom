@@ -13,6 +13,7 @@ from server.core.hashing import served_row_value
 from server.knowledge.app.document_reads import ordinary_source_uris
 from server.memory.api.models_procedure import ProcedureStatus
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ async def _readable_documents(org: str, namespace: str, uris: set[str]) -> set[t
             return set()
         return {(namespace, uri) for uri in await ordinary_source_uris(org, namespace, uris)}
     except Exception as exc:  # noqa: BLE001 — optional source evidence cannot fail a memory read
+        degradations.partial("use_guidance", "source_state_unknown", exc)
         log.debug("Guidance source read unavailable: %s", type(exc).__name__)
         return set()
 

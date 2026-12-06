@@ -11,6 +11,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.search_types import TIER_COMPONENTS
+from server.observability import degradations
 
 if TYPE_CHECKING:
     from server.memory.domain.retrieval_calibration import RetrievalCalibration
@@ -220,7 +221,11 @@ async def _verdict_after_guidance(
     served_ids = {id(hit) for hit in final_hits}
     retained = [hit for hit in verdict_hits if id(hit) in served_ids]
     if evidence_support_count and len(retained) < len(verdict_hits):
-        evidence_support_count = await _evidence_support_count(ctx.input, retained)
+        try:
+            evidence_support_count = await _evidence_support_count(ctx.input, retained)
+        except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop
+            degradations.partial("memory.search", "evidence_support_unread", e)
+            evidence_support_count = 0
     if not retained:
         retained = [hit for hit in final_hits if not hit.governed]
     ctx.actual_work.pop("below_threshold_hits", None)

@@ -602,3 +602,50 @@ async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from
     monkeypatch.setattr(shared, "_default_client", lambda: None)
     heads = await shared.guidance_heads("o", [("n", "k")])
     assert heads[("n", "k")]["content_sha256"] == sha256_value(value)
+
+
+@pytest.mark.parametrize(
+    ("parked", "note"),
+    [
+        (False, "memory.search: guidance_heads_unread (OSError)"),
+        (True, "memory.search: parked_hits_dropped (OSError)"),
+    ],
+)
+async def test_a_head_read_that_fails_is_named_in_degraded(monkeypatch, parked, note):
+    """Without its head a fresh hit keeps guidance from its own row and a parked hit is
+    dropped; the answer names either."""
+    from server.observability import degradations
+
+    async def heads(keys):
+        raise OSError("store unreachable")
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    degradations.begin()
+    kept = await guidance.attach_search_guidance(_INPUT, [hit], parked=parked)
+    assert kept == ([] if parked else [hit])
+    assert degradations.current() == [note]
+
+
+@pytest.mark.parametrize("kind", ["code", "source"])
+async def test_an_evidence_state_read_that_fails_is_named_in_degraded(monkeypatch, kind):
+    from server.observability import degradations
+
+    async def heads(keys):
+        return {_KEY: _head(source_class="external", source_resource_id="doc")}
+
+    async def down(org, rows):
+        raise TimeoutError
+
+    async def known(org, rows):
+        return ["unknown"]
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "guidance_code_states", down if kind == "code" else known)
+    monkeypatch.setattr(guidance, "guidance_source_states", down if kind == "source" else known)
+    hit = _hit()
+    degradations.begin()
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    assert hit.use_guidance is not None
+    assert getattr(hit.use_guidance.freshness, kind) == "unknown"
+    assert degradations.current() == [f"use_guidance: {kind}_state_unknown (TimeoutError)"]

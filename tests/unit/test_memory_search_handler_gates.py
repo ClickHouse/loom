@@ -287,6 +287,41 @@ async def test_verdict_describes_survivors_outside_the_original_verdict_pool(gov
         assert "top_similarity=0.75" in calibration.explanation
 
 
+async def test_a_support_recount_that_fails_after_guidance_dropped_a_hit_is_named(monkeypatch):
+    """Guidance dropped a hit, so the support of the rest is counted again; a count that
+    cannot be read calibrates on none and the answer names it."""
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search import verdict
+    from server.observability import degradations
+
+    async def down(input, hits):
+        raise TimeoutError("support read timed out")
+
+    counted = []
+
+    def calibrate(ctx, run, retained, support):
+        counted.append(support)
+        return "calibration", (False, "", "")
+
+    monkeypatch.setattr(verdict, "_evidence_support_count", down)
+    monkeypatch.setattr(verdict, "_calibrate_final_hits", calibrate)
+    dropped, kept = (
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=key,
+            distance=0.1,
+            similarity=0.9,
+        )
+        for key in ("dropped", "kept")
+    )
+    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[])
+    degradations.begin()
+    await verdict._verdict_after_guidance(ctx, SimpleNamespace(), [dropped, kept], [kept], 3)
+    assert counted == [0]
+    assert degradations.current() == ["memory.search: evidence_support_unread (TimeoutError)"]
+
+
 async def test_weak_top_hit_makes_no_hyde_call(search_env) -> None:
     # A weak top hit on the default path makes no HyDE call: the read path
     # stays LLM-free.

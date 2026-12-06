@@ -174,6 +174,7 @@ async def _guidance_indexed_heads(org: str, namespaces: list[str]) -> dict[str, 
     try:
         return await code.caught_up_heads(org, namespaces)
     except Exception as error:  # noqa: BLE001 — unavailable coverage leaves guidance uncertain
+        degradations.partial("use_guidance", "code_state_unknown", error)
         log.debug("Guidance code heads unavailable: %s", type(error).__name__)
         return {}
 
@@ -222,13 +223,15 @@ async def _on_history(
             try:
                 kept[cns, commit] = await code.descends(org, cns, commit, coverage[cns][0])
             except Exception as e:  # noqa: BLE001 — a failed git read must not fail the search
+                degradations.partial("use_guidance", "code_state_unknown", e)
                 log.debug("Guidance link history unavailable: %s", type(e).__name__)
 
     try:
         async with asyncio.timeout(_HISTORY_DEADLINE), asyncio.TaskGroup() as group:
             for pair in pairs[:_HISTORY_PAIRS]:
                 group.create_task(one(*pair))
-    except TimeoutError:
+    except TimeoutError as late:
+        degradations.partial("use_guidance", "code_state_unknown", late)
         log.debug("Guidance link history past its deadline")
     return kept
 
@@ -284,8 +287,12 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
                 for cns, proof in zip(namespaces, checked, strict=True)
                 if isinstance(proof, tuple)
             }
+            for unread in checked:
+                if isinstance(unread, BaseException):  # its links read unknown
+                    degradations.partial("use_guidance", "code_state_unknown", unread)
             links = await store.for_memories(org, mids)
     except Exception as error:  # noqa: BLE001 — unavailable links leave guidance uncertain
+        degradations.partial("use_guidance", "code_state_unknown", error)
         log.debug("Guidance code links unavailable: %s", type(error).__name__)
         return states
     by_revision: dict[tuple[str, str, str, str], list[LinkRow]] = defaultdict(list)

@@ -103,10 +103,11 @@ async def _read_heads[K](
 ) -> dict[K, dict[str, Any]] | None:
     try:
         return await asyncio.wait_for(query, timeout_s)
-    except Exception as exc:  # noqa: BLE001 ? unavailable evidence confers no approval
+    except Exception as exc:  # noqa: BLE001 — unavailable evidence confers no approval
         log.debug("Search guidance heads unavailable: %s", type(exc).__name__)
-        if parked:
-            degradations.note("memory", "parked page verification unavailable", health=False)
+        # a parked hit is served only on its head; a fresh one keeps guidance from its own row
+        effect = "parked_hits_dropped" if parked else "guidance_heads_unread"
+        degradations.partial("memory.search", effect, exc)
         return None
 
 
@@ -246,7 +247,8 @@ async def _evidence_states(
     try:
         states = await asyncio.wait_for(query, timeout_s)
         return dict(zip(evidence, states, strict=True))
-    except Exception as exc:  # noqa: BLE001 ? missing evidence is reported as unknown
+    except Exception as exc:  # noqa: BLE001 — missing evidence is reported as unknown
+        degradations.partial("use_guidance", f"{kind}_state_unknown", exc)
         log.debug("Search guidance %s state unavailable: %s", kind, type(exc).__name__)
         return {}
 

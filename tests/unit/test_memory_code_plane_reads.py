@@ -1111,3 +1111,54 @@ async def test_history_reads_past_the_deadline_read_unknown(monkeypatch) -> None
     assert time.monotonic() - started < 1
     assert len(out) == 3 and not any(out.values())
     assert cancelled == 3
+
+
+@pytest.mark.parametrize("failing", ["links", "indexed_heads", "history"])
+async def test_a_guidance_code_read_that_fails_is_named_in_degraded(monkeypatch, failing) -> None:
+    """Guidance reads `unknown` when the links, the indexed heads or a history read
+    cannot be read, and the answer names that it is less certain."""
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    async def down(*args, **kwargs):
+        raise OSError("store unreachable")
+
+    _two_memories(monkeypatch, [_link("m1", checked="c" * 40, covered=1)])
+    if failing == "links":
+        monkeypatch.setattr(code_link_reads.store, "for_memories", down)
+    elif failing == "indexed_heads":
+        monkeypatch.setattr(code_link_reads.code, "caught_up_heads", down)
+    else:
+        monkeypatch.setattr(code_link_reads.code, "descends", down)
+    degradations.begin()
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["unknown"]
+    assert degradations.current() == ["use_guidance: code_state_unknown (OSError)"]
+
+
+async def test_a_guidance_code_read_that_answers_names_nothing(monkeypatch) -> None:
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    _two_memories(monkeypatch, [_link("m1", checked="c" * 40, covered=1)])
+    degradations.begin()
+    assert await code_link_reads.guidance_code_states("o", [_excerpt("m1", "one")]) == ["fresh"]
+    assert degradations.current() == []
+
+
+async def test_history_reads_past_the_deadline_are_named_in_degraded(monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import code_link_reads
+    from server.observability import degradations
+
+    async def slow(org, ns, ancestor, descendant):
+        await asyncio.sleep(30)
+        return True
+
+    monkeypatch.setattr(code_link_reads.code, "descends", slow)
+    monkeypatch.setattr(code_link_reads, "_HISTORY_DEADLINE", 0.05)
+    degradations.begin()
+    links = [_link("m1", checked="c" * 40, covered=1)]
+    out = await code_link_reads._on_history("o", {"code-a": ("h" * 40, set())}, links)
+    assert not any(out.values())
+    assert degradations.current() == ["use_guidance: code_state_unknown (TimeoutError)"]
