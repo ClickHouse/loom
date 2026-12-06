@@ -438,23 +438,28 @@ uncovered one answers `gaps`.
   whose parentheses start with a literal (`static const std::regex re("a+");`), a
   constant built by a constructor. A registration statement inside a registration
   function's body is that function's line already.
-- The rules read the changed line, the line above it and the index's rows, and they
-  are as good as those rows. A line of a method the parser did not read as one (a head
+- The rules read the changed line, the line above it and the index's rows, and they are
+  as good as those rows. A line of a method the parser did not read as one (a head
   spelled with a macro it cannot expand) sits in the class body by the rows, so a
   declaration in its body (`size_t n = rows.size();`) reads as a member line and is
-  placed on the class that holds the method: a claim on the class then decides it. A
-  C++ `struct` is no definition the brief claims, and `code.impact` reads its rows for
-  placement alone: a line of the body of a struct the index holds a row of stays a
-  change. The parser holds no row of a struct nested in a class, so a data member of
-  one reads as a member of the class around it.
+  placed on the class that holds the method: a claim on the class then decides it. The
+  parser holds a row of each named class or struct, a nested one and one defined in a
+  variable declaration included, and of each method under `#if`, `#elif` and `#else`; an
+  unnamed one (`struct { int a; } pair;`) has none, so its body reads as the scope
+  around it, a statement in an inline method of it too. A C++ `struct` is no definition
+  the brief claims, and `code.impact` reads its rows for placement alone: a line of the
+  body of a struct the index holds a row of stays a change.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
 
-A constant or a static at file scope stays a change: the index links a C++ or Python
-variable to none of its readers, so no claim could decide it. So do an `#include`, a
-`using` line, a namespace line and a brace. Shell scripts have no class and no
-prototype, and the other languages' lines in no function stay changes as before.
+A constant or a static at file scope stays a change: the index links no C++ variable to
+its readers, and a Python `reads` edge records an attribute read (`config.LIMIT`, a
+typed receiver's field) but not a bare name read in its module or after `from config
+import LIMIT`, so the readers it holds are not all of them and no claim on them could
+decide the line. So do an `#include`, a `using` line, a namespace line and a brace.
+Shell scripts have no class and no prototype, and the other languages' lines in no
+function stay changes as before.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

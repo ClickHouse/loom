@@ -298,6 +298,47 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
 
     pf.includes = _INCLUDE_RE.findall(source.decode("utf-8", "replace"))
 
+    def walk_class(child: Any, scope: tuple[str, ...]) -> None:
+        t = child.type
+        name_node = child.child_by_field_name("name")
+        body = child.child_by_field_name("body")
+        # Body-less = forward declaration (`class Field;`). NEVER
+        # index it: it shares the RMT key with the real definition
+        # (same qualified_name, empty signature), so whichever row
+        # lands last would clobber the other — a forward decl in an
+        # unrelated header would hide the real class.
+        if name_node is not None and body is not None:
+            cls_name = node_text(name_node, source)
+            qname = "::".join(scope + (cls_name,))
+            kind = "class" if t == "class_specifier" else "struct"
+            pf.symbols.append(
+                Symbol(
+                    qualified_name=qname,
+                    name=cls_name.split("::")[-1],
+                    kind=kind,
+                    signature="",
+                    path=path,
+                    start_line=child.start_point[0] + 1,
+                    end_line=child.end_point[0] + 1,
+                    doc_comment=_doc_comment(child, source),
+                )
+            )
+            bases = next(
+                (c for c in child.named_children if c.type == "base_class_clause"),
+                None,
+            )
+            if bases is not None:
+                for b in bases.named_children:
+                    if b.type in {
+                        "type_identifier", "qualified_identifier", "template_type",
+                    }:
+                        base = node_text(b, source)
+                        base = re.sub(r"<.*", "", base).strip()
+                        if base:
+                            pf.inherits.append((qname, base))
+            if body is not None:
+                walk(body, scope + (cls_name,))
+
     def walk(node: Any, scope: tuple[str, ...]) -> None:
         for child in node.named_children:
             t = child.type
@@ -308,45 +349,18 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                 if body is not None:
                     walk(body, scope + tuple(ns.split("::")) if ns else scope)
                 continue
+            if t in {"field_declaration", "declaration"}:
+                # A class or struct defined in a member or a variable declaration
+                # (`struct Options { ... };` in a class body, `struct S { ... } s;`) is
+                # the declaration's type: its body holds members and methods of its own.
+                type_node = child.child_by_field_name("type")
+                if type_node is not None and type_node.type in {
+                    "class_specifier", "struct_specifier",
+                }:
+                    walk_class(type_node, scope)
+                    continue
             if t in {"class_specifier", "struct_specifier"}:
-                name_node = child.child_by_field_name("name")
-                body = child.child_by_field_name("body")
-                # Body-less = forward declaration (`class Field;`). NEVER
-                # index it: it shares the RMT key with the real definition
-                # (same qualified_name, empty signature), so whichever row
-                # lands last would clobber the other — a forward decl in an
-                # unrelated header would hide the real class.
-                if name_node is not None and body is not None:
-                    cls_name = node_text(name_node, source)
-                    qname = "::".join(scope + (cls_name,))
-                    kind = "class" if t == "class_specifier" else "struct"
-                    pf.symbols.append(
-                        Symbol(
-                            qualified_name=qname,
-                            name=cls_name.split("::")[-1],
-                            kind=kind,
-                            signature="",
-                            path=path,
-                            start_line=child.start_point[0] + 1,
-                            end_line=child.end_point[0] + 1,
-                            doc_comment=_doc_comment(child, source),
-                        )
-                    )
-                    bases = next(
-                        (c for c in child.named_children if c.type == "base_class_clause"),
-                        None,
-                    )
-                    if bases is not None:
-                        for b in bases.named_children:
-                            if b.type in {
-                                "type_identifier", "qualified_identifier", "template_type",
-                            }:
-                                base = node_text(b, source)
-                                base = re.sub(r"<.*", "", base).strip()
-                                if base:
-                                    pf.inherits.append((qname, base))
-                    if body is not None:
-                        walk(body, scope + (cls_name,))
+                walk_class(child, scope)
                 continue
             if t == "enum_specifier":
                 name_node = child.child_by_field_name("name")
@@ -436,7 +450,8 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                 continue
             if t in {
                 "linkage_specification", "declaration_list",
-                "preproc_ifdef", "preproc_if", "preproc_else",
+                "preproc_ifdef", "preproc_if", "preproc_else", "preproc_elif",
+                "preproc_elifdef",
             }:
                 walk(child, scope)
                 continue

@@ -1047,14 +1047,14 @@ def test_a_prototype_an_open_pr_adds_is_placed_on_the_function_it_adds(tmp_path:
 
 def test_a_line_of_a_struct_body_stays_unmapped(tmp_path: Path) -> None:
     """A struct is a scope no claim is read for: a member or a prototype of a struct the
-    index holds a row of stays a change. The parser holds none for a struct nested in a
-    class, whose body reads as the class's: a prototype there is no member line of the
-    class when a function of its name sits in a scope inside the class, which it may
-    declare; a data member there is the class's (the documented limit)."""
+    index holds a row of stays a change, a struct nested in a class too. A statement in an
+    inline method of a nested type is that method's line, never the outer class's."""
     path = "src/ui/pool.h"
     header = (
         "namespace ui\n{\nclass Pool\n{\npublic:\n    struct Options\n    {\n"
-        "        int size = 0;\n        void reset();\n    };\n    void reset();\n};\n\n"
+        "        int size = 0;\n        void reset();\n    };\n    void reset();\n"
+        "    class Inner\n    {\n        void go()\n        {\n"
+        "            int n = 0;\n        }\n    };\n};\n\n"
         "struct Stats\n{\n    int hits = 0;\n    void reset();\n};\n}\n"
     )
     source = (
@@ -1063,25 +1063,24 @@ def test_a_line_of_a_struct_body_stays_unmapped(tmp_path: Path) -> None:
     )
     rows = [*_rows(path, header), *_rows("src/ui/pool.cpp", source)]
     structs = _structs(path, header)
-    assert {r["qualified_name"] for r in structs} == {"ui::Stats"}
-    for sub, (old, new, line, placed) in enumerate(
+    assert {r["qualified_name"] for r in structs} == {"ui::Pool::Options", "ui::Stats"}
+    for sub, (old, new, line) in enumerate(
         (
-            ("        void reset();", "        void reset(bool hard = true);", 9, None),
-            ("    void reset();\n};\n}", "    void reset(bool hard = true);\n};\n}", 17, None),
-            ("    int hits = 0;", "    int hits = 1;", 16, None),
-            ("        int size = 0;", "        int size = 4;", 8, ["ui::Pool"]),
+            ("        void reset();", "        void reset(bool hard = true);", 9),
+            ("    void reset();\n};\n}", "    void reset(bool hard = true);\n};\n}", 24),
+            ("    int hits = 0;", "    int hits = 1;", 23),
+            ("        int size = 0;", "        int size = 4;", 8),
         )
     ):
         (tmp_path / str(sub)).mkdir()
         after = header.replace(old, new)
         assert after != header
         got = _place_header(tmp_path / str(sub), path, header, after, [*rows, *structs])
-        want = (
-            ([(line, line, "removed"), (line, line, "added")], [])
-            if placed is None
-            else (None, placed)
-        )
-        assert got == want, old
+        assert got == ([(line, line, "removed"), (line, line, "added")], []), old
+    (tmp_path / "stmt").mkdir()
+    after = header.replace("int n = 0;", "int n = 1;")
+    got = _place_header(tmp_path / "stmt", path, header, after, [*rows, *structs])
+    assert got == (None, []), "a line the method ui::Pool::Inner::go holds"
 
 
 def test_a_member_below_a_line_it_continues_stays_unmapped(tmp_path: Path) -> None:

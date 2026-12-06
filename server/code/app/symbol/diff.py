@@ -756,6 +756,15 @@ class Placement(NamedTuple):
     rows: list[dict[str, Any]]
 
 
+class _Loose(NamedTuple):
+    """A changed line range outside every function, the class that holds it (None at file
+    scope) and whether `_place_member` may place it."""
+
+    lines: tuple[int, int, Side]
+    holder: dict[str, Any] | None
+    placeable: bool
+
+
 def place_lines(
     definitions: list[dict[str, Any]],
     changes: dict[str, list[Hunk]],
@@ -835,15 +844,13 @@ def place_lines(
             missed += _added(hunk, seeds, inert_new)
         removed = cr.merge_ranges(r for h in by_lines for r in h.removed)
         inside = _clip(removed, spans.covered)
-        # A changed line outside every function, with the class that holds it or None at
-        # file scope, and whether `_place_member` may place it
-        loose: list[tuple[tuple[int, int, Side], dict[str, Any] | None, bool]] = [
-            (m, None, True) for m in _changed(_outside(removed, inside), keys, inert_old)
+        loose = [
+            _Loose(m, None, True) for m in _changed(_outside(removed, inside), keys, inert_old)
         ]
         lines = [n for a, b in inside for n in range(a, b + 1)]
         owners = spans.owners(lines)
         loose += [
-            ((n, n, "removed"), owners[n], True)
+            _Loose((n, n, "removed"), owners[n], True)
             for n in lines
             if str(owners[n].get("kind")) == "class" and n not in inert_old
         ]
@@ -854,9 +861,9 @@ def place_lines(
         run_of = {b.new + k: b.new for h in by_lines for b in h.blocks for k in range(len(b.added))}
         for hunk in by_lines:
             loose += [
-                (m, around[run_of[m[0]]], True)
+                _Loose(m, around[run_of[m[0]]], True)
                 if seeds is not None and hunk.blocks and m[0] not in seeds
-                else (m, None, False)
+                else _Loose(m, None, False)
                 for m in _added(hunk, seeds, inert_new)
             ]
         if p in structs:
@@ -865,44 +872,49 @@ def place_lines(
             "removed": (text, cont_old, unseen_old, above_old),
             "added": (added, cont_new, unseen_new, above_new),
         }
-        for m, holder, placeable in loose:
-            lines_of, cont, unseen, above = context.get(m[2], ({}, frozenset(), frozenset(), {}))
+        for item in loose:
+            first, last, side = item.lines
+            lines_of, cont, unseen, above = context.get(side, ({}, frozenset(), frozenset(), {}))
             rows = (
-                _place_member(m[0], holder, p, functions, (lines_of, above), cont, unseen)
-                if placeable and m[0] == m[1]
+                _place_member(first, item.holder, p, functions, (lines_of, above), cont, unseen)
+                if item.placeable and first == last
                 else []
             )
             if rows:
                 placed.update((str(r["symbol_id"]), r) for r in rows)
             else:
-                missed.append(m)
+                missed.append(item.lines)
         if missed:
             out[p] = missed
     return Placement(out, list(placed.values()))
 
 
 def _outside_structs(
-    loose: list[tuple[tuple[int, int, Side], dict[str, Any] | None, bool]],
+    loose: list[_Loose],
     structs: list[dict[str, Any]],
     hunks: list[Hunk],
     by_lines: list[Hunk],
     run_of: dict[int, int],
-) -> list[tuple[tuple[int, int, Side], dict[str, Any] | None, bool]]:
+) -> list[_Loose]:
     """`loose` with each line a struct's body holds inside its holder (or at file scope)
     made unplaceable: the struct is the scope it declares in, and no row of it is read.
     A removed line is held by the struct whose old extent holds it, an added one by the
     struct that holds its run's old lines on both sides (`_FileSpans.around`)."""
     spans = _FileSpans(structs, hunks, indented=False)
-    old = spans.owners(sorted({m[0] for m, _, ok in loose if ok and m[2] == "removed"}))
+    old = spans.owners(
+        sorted({x.lines[0] for x in loose if x.placeable and x.lines[2] == "removed"})
+    )
     new = spans.around([b for h in by_lines for b in h.blocks if b.added])
 
-    def in_struct(m: tuple[int, int, Side], holder: dict[str, Any] | None) -> bool:
-        s = old.get(m[0]) if m[2] == "removed" else new.get(run_of.get(m[0], -1))
+    def in_struct(x: _Loose) -> bool:
+        first, _, side = x.lines
+        s = old.get(first) if side == "removed" else new.get(run_of.get(first, -1))
         if s is None:
             return False
-        return holder is None or _span(holder)[0] <= _span(s)[0] <= _span(s)[1] <= _span(holder)[1]
+        h = x.holder
+        return h is None or _span(h)[0] <= _span(s)[0] <= _span(s)[1] <= _span(h)[1]
 
-    return [(m, h, ok and not in_struct(m, h)) for m, h, ok in loose]
+    return [x._replace(placeable=x.placeable and not in_struct(x)) for x in loose]
 
 
 def _place_member(
@@ -925,12 +937,12 @@ def _place_member(
     class (`holder`), and a prototype there also on the function it declares
     (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
     name is the class's and the prototype's. A prototype of a function they do not hold
-    stays a change. A prototype at file scope (`holder` None) is
-    placed on the function of its name in the diff's files that sits in the same file or
-    one of the same stem (`widget.h` and `widget.cpp`), or that is a registration
-    function (`is_registration_caller`, often declared beside the call that runs it):
-    only when they name one definition, and not a method of a class the diff's files
-    hold: a prototype outside a class declares no method. A test file's definitions are
+    stays a change. A prototype at file scope (`holder` None) is placed on the free
+    function of its name (`_Functions.free_rows`) in the diff's files that sits in the
+    same file or one of the same stem (`widget.h` and `widget.cpp`), or that is a
+    registration function (`is_registration_caller`, often declared beside the call that
+    runs it), when they share one qualified name: a prototype outside a class declares
+    no method. A test file's definitions are
     never one: a test does not define what the code under test declares. In Python a
     class body is one scope its indentation keeps, and an attribute or docstring line of
     it outside every method is placed on the class (`_python_member_line`); a module line
