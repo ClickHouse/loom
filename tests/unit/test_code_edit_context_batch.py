@@ -6,6 +6,7 @@ definition."""
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -401,7 +402,8 @@ def test_changed_lines_of_one_definition_read_it_once():
 @pytest.mark.parametrize("owner_has_examples", [True, False])
 def test_the_owning_type_and_the_test_links_are_read_together(owner_has_examples):
     """The test links stand in only when the owning type has no example either, but
-    both reads start before either answers."""
+    their read starts beside the owning type's: with the owner's example the two meet
+    before either answers."""
     from server.code.app.symbol import symbol as h
 
     started: dict[str, asyncio.Event] = {}
@@ -518,3 +520,35 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
         ("jobs/publish.py:22", "resolved"),
         ("callback", "ambiguous"),
     ]
+
+
+def test_a_test_link_walk_the_owner_drops_is_not_waited_for(monkeypatch):
+    """With the owning type's example the links read is cancelled, not awaited: under a
+    bound longer than the walk, the call still returns at once."""
+    from server.code.app.symbol import symbol as h
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 60.0)
+
+    example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+    cancelled = []
+    walking = asyncio.Event()
+
+    async def owner(*_a, **_k):
+        await walking.wait()
+        return {"examples": [example]}
+
+    async def links(*_a, **_k):
+        walking.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return {}
+
+    repo = _Repo([_row("open", "pkg.a::open_reader", "pkg/a/x.py")])
+    started = time.monotonic()
+    with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
+        (unit,) = _edit(repo, names=["open_reader"]).definitions
+    assert time.monotonic() - started < 5 and unit.examples == [example]
+    assert cancelled == [True]

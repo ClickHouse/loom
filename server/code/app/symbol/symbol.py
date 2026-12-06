@@ -459,10 +459,6 @@ async def _with_own_notes(coro: Awaitable[Any]) -> tuple[Any, list[Any]]:
     return result, notes
 
 
-async def _no_notes() -> tuple[None, list[Any]]:
-    return None, []
-
-
 def _member_lessons(
     names: list[str], groups: list[list[dict[str, Any]] | None], unread: list[str]
 ) -> list[dict[str, Any]]:
@@ -489,6 +485,49 @@ def _member_lessons(
             if more := [m for m in note.get("code_moved", []) if m not in listed]:
                 linked["code_moved"] = [*listed, *more]
     return list(notes.values())
+
+
+async def _owner_or_test_links(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    input: CodeSymbolInput,
+    row: dict[str, Any],
+    out: dict[str, Any],
+    *,
+    owner: bool,
+    links: bool,
+) -> None:
+    """Add the owning type's context and, when no test example turned up, the test links
+    to `out`. The links read starts beside the owner's and is cancelled once the owner
+    supplies an example."""
+    from server.code.app import enrich as code_enrich
+
+    links_read = (
+        asyncio.ensure_future(
+            _with_own_notes(
+                _staged(
+                    "enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, row), {})
+                )
+            )
+        )
+        if links
+        else None
+    )
+    try:
+        if owner:
+            with code_span("enrich.owner_context"):
+                owned = await code_enrich.bounded(
+                    _owner_context(repo, org, ns, input, row, out), {}
+                )
+            out.update(owned or {})
+        if links_read is not None and not out["examples"]:
+            test_links, link_notes = await links_read
+            out.update(test_links)
+            degradations.restore(link_notes)
+    finally:
+        if links_read is not None and not links_read.done():
+            links_read.cancel()
 
 
 async def _enrichment(
@@ -615,29 +654,12 @@ async def _enrichment(
     if input.include_lessons and (lessons_out is None or unread):
         out["lessons_unread"] = True  # cut off or failed: not "no lessons"
     # The test links stand in when neither the definition nor its owning type has a test
-    # example; both reads start together, and the links are dropped if the owner has one,
-    # with the notes their read recorded (a timeout of a read not used is no degradation).
+    # example. Their read starts beside the owning type's; when the owner supplies an
+    # example it is cancelled, not waited for, and the notes it recorded go with it.
     owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
     links = for_edit and input.test_examples_only and examples is not None and not examples
-    owner_context, (test_links, link_notes) = await asyncio.gather(
-        _staged(
-            "enrich.owner_context",
-            code_enrich.bounded(_owner_context(repo, org, ns, input, head[0], out), {}),
-        )
-        if owner
-        else _no_enrichment(),
-        _with_own_notes(
-            _staged(
-                "enrich.test_links", code_enrich.bounded(_test_links(repo, org, ns, head[0]), {})
-            )
-        )
-        if links
-        else _no_notes(),
-    )
-    out.update(owner_context or {})
-    if test_links is not None and not out["examples"]:
-        out.update(test_links)
-        degradations.restore(link_notes)
+    if owner or links:
+        await _owner_or_test_links(repo, org, ns, input, head[0], out, owner=owner, links=links)
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
