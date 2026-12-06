@@ -25,8 +25,8 @@ _TOKEN_SHAPES_RE = re.compile(
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)([\w.-]{0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
     r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?(?:[^\S\r\n]|\ufeff)*[=:](?:[^\S\r\n]|\ufeff)*)"""
-    r"""("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'"""
-    r"""|"(?:\\[^\r\n]|[^"\\\r\n])*(?=\r|\n|$)|'(?:\\[^\r\n]|[^'\\\r\n])*(?=\r|\n|$)"""
+    r"""("(?:\\[^\r\n]|[^"\\\r\n])*(?:"|(?=\r|\n|$))"""
+    r"""|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|(?=\r|\n|$))"""
     r"""|(?:\\[^\r\n]|[^\s\ufeff"'\\,;}])+)""",
     re.IGNORECASE,
 )
@@ -68,6 +68,68 @@ def _quoted(value: str, replacement: str) -> str:
     return f"{q}{replacement}{q}"
 
 
+def _has_closing_unescaped_quote(val: str, q: str) -> bool:
+    if len(val) < 2 or val[-1] != q:
+        return False
+    backslashes = 0
+    i = len(val) - 2
+    while i >= 1 and val[i] == "\\":
+        backslashes += 1
+        i -= 1
+    return backslashes % 2 == 0
+
+
+def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
+    """If an unclosed quoted secret continues onto the immediately following non-blank
+    line and closes cleanly with `q` before a delimiter/EOL, return the end index."""
+    i = newline_pos
+    if i < len(s) and s[i] == "\r":
+        i += 1
+    if i >= len(s) or s[i] != "\n":
+        return None
+    line_start = i + 1
+    line_end = s.find("\n", line_start)
+    if line_end == -1:
+        line_end = len(s)
+    line = s[line_start:line_end].rstrip("\r")
+    if not line.strip():
+        return None
+    idx = 0
+    while idx < len(line):
+        ch = line[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == q:
+            after = line[idx + 1 : idx + 2]
+            if after and after not in (" ", "\t", ",", ";", "}", "]", ")"):
+                return None
+            return line_start + idx + 1
+        idx += 1
+    return None
+
+
+def _redact_secret_assignments(s: str) -> str:
+    out: list[str] = []
+    pos = 0
+    for m in _SECRET_ASSIGNMENT_RE.finditer(s):
+        if m.start() < pos:
+            continue
+        val = m.group(2)
+        end = m.end()
+        if val and val[0] in ('"', "'"):
+            q = val[0]
+            if not _has_closing_unescaped_quote(val, q) and end < len(s) and s[end] in ("\r", "\n"):
+                cont_end = _multiline_quote_close(s, end, q)
+                if cont_end is not None:
+                    end = cont_end
+        out.append(s[pos : m.start()])
+        out.append(f"{m.group(1)}{_quoted(val, '[redacted]')}")
+        pos = end
+    out.append(s[pos:])
+    return "".join(out)
+
+
 def redact_secrets(text: str, token: str | None = None) -> str:
     """Port of the JS plugins' `redactSecrets`: private keys, common provider
     tokens, secret assignments, JWTs, bearer/basic auth, URL credentials, and
@@ -77,7 +139,7 @@ def redact_secrets(text: str, token: str | None = None) -> str:
         s = s.replace(token, "[redacted]")
     s = _PRIVATE_KEY_RE.sub("[redacted private key]", s)
     s = _TOKEN_SHAPES_RE.sub("[redacted]", s)
-    s = _SECRET_ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{_quoted(m.group(2), '[redacted]')}", s)
+    s = _redact_secret_assignments(s)
     s = _JWT_RE.sub("[redacted]", s)
     s = _BEARER_RE.sub(r"\1 [redacted]", s)
     s = _BASIC_AUTH_RE.sub(r"\1 [redacted]", s)

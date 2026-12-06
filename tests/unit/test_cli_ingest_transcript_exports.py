@@ -1426,6 +1426,14 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     assert "remaining-secret" not in s13
     assert "next=ok" in s13
 
+    s14 = redact_secrets('password="unclosed\nHere is normal prose with "a quote" inside')
+    assert "unclosed" not in s14
+    assert 'Here is normal prose with "a quote" inside' in s14
+
+    s15 = redact_secrets("password='unclosed\ndon't swallow this line")
+    assert "unclosed" not in s15
+    assert "don't swallow this line" in s15
+
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
     tmp_path: Path,
