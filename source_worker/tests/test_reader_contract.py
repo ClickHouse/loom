@@ -1,5 +1,5 @@
 """What every source reader keeps, whatever its protocol. A case is one reader kind over
-a scripted upstream; the mapped reader is the first."""
+a scripted upstream: the mapped reader and the sitemap reader."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from loom_source_worker.sync_types import (
     ToolDefinition,
     ToolResult,
 )
+from site_fakes import Site, index, profile, urlset
+from site_fakes import page as html_page
 
 _LIST = ToolDefinition("list", {"type": "object"}, {"type": "object"}, True)
 _GET = ToolDefinition("get", {"type": "object"}, {"type": "object"}, True)
@@ -151,7 +153,55 @@ class _MappedCase:
         self.upstream.readable = False
 
 
-@pytest.fixture(params=[_MappedCase])
+class _SitemapCase:
+    """The sitemap reader over a scripted origin: five pages, which a sitemap index
+    names in three files of two, two and one."""
+
+    missing, present = "/guide/page-9", "/guide/page-1"
+
+    def __init__(self) -> None:
+        self.texts = [f"The whole text of page {n}." for n in range(1, 6)] + ["Title of page-1"]
+        self.site = Site(self._files())
+
+    def _files(self) -> dict[str, bytes]:
+        paths = [f"/guide/page-{n}" for n in range(1, 6)]
+        files = {
+            path: html_page("Title of " + path.rsplit("/", 1)[-1], f"<p>{text}</p>")
+            for path, text in zip(paths, self.texts, strict=False)
+        }
+        files["/sitemap.xml"] = index("/sitemaps/1.xml", "/sitemaps/2.xml", "/sitemaps/3.xml")
+        for number, start in ((1, 0), (2, 2), (3, 4)):
+            files[f"/sitemaps/{number}.xml"] = urlset(*paths[start : start + 2])
+        return files
+
+    def reader(self) -> SourceReader:
+        return self.site.reader()
+
+    def bounded_reader(self) -> SourceReader:
+        """A reader whose call stops after two of the sitemap's three files."""
+        return self.site.reader(files_per_call=2)
+
+    def partial_readers(self) -> list[SourceReader]:
+        """Each way this reader's listing falls short of naming every page."""
+        missing, ended_early, elsewhere = (Site(self._files()) for _ in range(3))
+        del missing.files["/sitemaps/2.xml"]
+        ended_early.files["/sitemaps/3.xml"] = ended_early.files["/sitemaps/3.xml"][:-20]
+        elsewhere.files["/sitemap.xml"] = index(
+            "/sitemaps/1.xml", "https://other.example.com/sitemaps/2.xml"
+        )
+        return [
+            self.bounded_reader(),
+            self.site.reader(profile(max_pages=5)),
+            missing.reader(),
+            ended_early.reader(),
+            elsewhere.reader(),
+        ]
+
+    def lose_scope(self) -> None:
+        self.site.lost = True
+
+
+@pytest.fixture(params=[_MappedCase, _SitemapCase])
 def case(request: pytest.FixtureRequest) -> Any:
     return request.param()
 
