@@ -1080,9 +1080,10 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces, the `delete` rows and last deciding acts a pack's listing folds, one
     skill's acts, and the text of one revision; and what `skill.delete` issues: the
     check for its unfinished removal and the removal of one revision's rows and of a
-    whole skill's."""
+    whole skill's; and the acts of one namespace's skills that `skill.usage` folds."""
     from server.identity.store import skills as skills_repo
 
+    await skills_repo.usage_acts(ORG, NS, ch=ch)
     await skills_repo.namespace_acts(ORG, [NS, "n2"], ch=ch)
     await skills_repo.last_acts_but(
         ORG, [NS, "n2"], ("save", "reject", "delete"), every=("delete",), ch=ch
@@ -1094,6 +1095,18 @@ async def _skill_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, "deploy-notes", 4, revision=2, acts=("save", "publish", "reject"), ch=ch
     )
     await skills_repo.remove_below(ORG, NS, "deploy-notes", 4, ch=ch)
+
+
+async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The request ledger's answered `skill.get` rows of one published hash, which
+    `skill.usage` counts."""
+    from datetime import datetime
+
+    from server.identity.store import skill_fetches
+
+    await skill_fetches.fetch_groups(
+        ORG, NS, datetime(2030, 1, 1), {"0" * 64: datetime(2030, 1, 2)}, 10_001, ch=ch
+    )
 
 
 async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1458,6 +1471,7 @@ def cases() -> list[Case]:
         Case("namespace_in_use", "server.identity.store.namespace_census", _namespace_in_use, {})
     )
     out.append(Case("skills", "server.identity.store.skills", _skill_reads, {}))
+    out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
     out.append(
