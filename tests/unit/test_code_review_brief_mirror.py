@@ -786,6 +786,77 @@ async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
 
 
 @pytest.mark.asyncio
+async def test_an_older_build_reads_a_newer_builds_marker_without_building(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row below both builds' versions that the newer build marked: the older build,
+    whose version is lower than the marker's, builds nothing either."""
+    repo = demo["repo"]
+    marked = {h.REBUILT_FOR: rb.PAYLOAD_VERSION, h.REBUILD_CAUSE: "git_mirror: diff_unread"}
+    repo.stored = await _stale_row(demo, v=rb.PAYLOAD_VERSION - 2, **marked)
+    monkeypatch.setattr(rb, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION - 1)
+    monkeypatch.setattr(review_brief_build, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION)
+    out, notes = await _read()
+    assert out.source == "precomputed" and demo["mirror"] == [] and repo.inserted == []
+    assert notes == ["code.review_brief: stale_brief_served (git_mirror: diff_unread)"]
+
+
+DEMO_HEAD = "c3" * 20
+
+
+async def _open_stale_row(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """An open PR's brief of payload version 2, stored under (PR, head): its payload names
+    no merge commit."""
+    stale = await _stale_row(demo)
+    payload = {**json.loads(stale["payload"]), "overlay": True, "merge_sha": ""}
+    payload["head_sha"] = DEMO_HEAD
+    demo["repo"].stored = {**stale, "merge_sha": DEMO_HEAD, "payload": json.dumps(payload)}
+
+    async def _head(repo: Any, org: str, ns: str, pr_number: int) -> tuple[str, str]:
+        return DEMO_HEAD, ""
+
+    monkeypatch.setattr(h, "_open_head", _head)
+    return payload
+
+
+@pytest.mark.asyncio
+async def test_an_open_prs_brief_of_an_older_version_is_rebuilt_at_its_head(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = demo["repo"]
+    payload = await _open_stale_row(demo, monkeypatch)
+    heads: list[str] = []
+
+    async def _build_open(repo: Any, org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        heads.append(kw["head_sha"])
+        return {**payload, "v": rb.PAYLOAD_VERSION}
+
+    monkeypatch.setattr(h, "_build_open", _build_open)
+    out, notes = await _read(open=True)
+    assert out.source == "built" and heads == [DEMO_HEAD] and notes == []
+    assert not any(c.startswith("brief:") for c in out.verdict_causes)
+
+    # the same build left unstored: the marker keeps the row's key and build time
+    async def _unbuilt(repo: Any, org: str, ns: str, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(h, "_build_open", _unbuilt)
+    out, notes = await _read(open=True)
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes == ["code.review_brief: stale_brief_served (missing)"]
+    [(_table, [row])] = repo.inserted
+    assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_HEAD)
+    assert row["built_at"] == repo.stored["built_at"]
+    assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
+
+    # read by its number as merged, an open PR's brief is not built as a merged one
+    repo.inserted.clear()
+    out, notes = await _read()
+    assert out.source == "precomputed" and repo.inserted == [] and demo["mirror"] == []
+    assert notes == ["code.review_brief: stale_brief_served (an open PR's brief read as merged)"]
+
+
+@pytest.mark.asyncio
 async def test_a_brief_stored_by_a_newer_build_is_served_as_it_is(demo: dict[str, Any]) -> None:
     """During a rolling upgrade the older build never rebuilds what the newer one stored."""
     repo = demo["repo"]

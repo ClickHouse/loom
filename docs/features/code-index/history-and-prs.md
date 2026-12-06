@@ -243,7 +243,7 @@ values are tried in this order:
     limits, or that parsed another head than the one the brief's diff is read at (a push
     between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
-    have changed since and served without a rebuild (see below).
+    have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
   index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
@@ -289,18 +289,25 @@ a changed file unreached when its parse time was spent or its parse could not ru
 or parsed another head. A parse of a file that raised or ran past its limits does the
 same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
-the file, and an open PR's `overlay_note` counts it. A change to what a brief stores or
-how its verdict reads it raises the payload version (`v` in the payload). A stored brief
-of the current version is served as it was built. A read of a merged PR's brief of an
-older version builds it again from its merge commit and stores the new brief in its
-place (`source` names the build); a read after that serves it as stored. The old brief is
-served, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degraded` names
-`code.review_brief: stale_brief_served` with why, when the read does not store
-(`store: false` or a measurement consumer), when the host has no mirror of the
-repository (a host with one rebuilds it), or when the build raised, found nothing or was
-not stored. In the last case the stored row records the version that tried and the
-cause, and a later read of that version serves it without a build. A brief stored at a
-newer version than the serving build's, during a rolling upgrade, is served as it is.
+the file, and an open PR's `overlay_note` counts it.
+
+A change to what a brief stores or how its verdict reads it raises the payload version
+(`v` in the payload). A stored brief of the current version is served as it was built.
+A read of a brief of an older version builds it again, a merged PR's from its merge
+commit and an open PR's at the same head, and stores the new brief in its place
+(`source` names the build); a read after that serves it as stored. The old brief is
+served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degraded`
+names `code.review_brief: stale_brief_served` with the reason. That happens when:
+
+- the read does not store (`store: false`, a measurement consumer, a posted diff);
+- the host has no mirror of the repository;
+- an open PR's brief is found by its number on a merged read;
+- the build raised, found nothing or was not stored. The stored row then records the
+  version that tried and the cause, and a later read by a build of the same version
+  serves it without a build.
+
+A brief stored at a newer version than the serving build's, during a rolling upgrade,
+is served as it is.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves
