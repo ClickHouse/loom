@@ -11,9 +11,10 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
 - then booting: a live instance with no cell row yet, no tenancy mode yet or `open` (a
-  read from before prepare), `marked` null, or `router` null where `serves` is true in
-  `recording` or `enforced`, is waited on; `marked` false, or `router` false where `serves` is
-  true, refuses, naming the process and the router's cause;
+  read from before prepare, named so in its refusal at the deadline), `marked` null, or
+  `router` null where `serves` is true in `recording` or `enforced`, is waited on;
+  `marked` false, or `router` false where `serves` is true, refuses, naming the process
+  and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
 - and the cell state: one reporting `partial` refuses in every check, before the commit
   included; in the final checks a live process still reporting `recording` is waited on.
@@ -94,17 +95,27 @@ def _decoded(text: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+BOOTING = "still booting at the end of {until}"
+STALE_OPEN = (
+    "still reports cell state 'open', a read from before prepare, at the end of {until}: "
+    "check its log for 'cell state: read failed' and that its LOOM_PG_DSN is this cell's "
+    "Postgres"
+)
+
+
 @dataclass
 class Verdict:
-    """What one read found: the refusals; the processes waited on (`booting`; `recording`,
-    still reporting `recording` after the commit; and `aging`, a stopped process that ran
-    with `LOOM_CELL` unset or another cell, or stopped before reporting it); the live
-    processes judged, their `keys_fp` values, and whether one reports SCIM on."""
+    """What one read found: the refusals; the processes waited on (`booting`, each with
+    its refusal at the deadline, a template on `until`; `recording`, still reporting
+    `recording` after the commit; and `aging`, a stopped process that ran with
+    `LOOM_CELL` unset or another cell, or stopped before reporting it, each with what it
+    did); the live processes judged, their `keys_fp` values, and whether one reports SCIM
+    on."""
 
     refusals: list[Refusal] = field(default_factory=list)
-    booting: list[str] = field(default_factory=list)
+    booting: dict[str, str] = field(default_factory=dict)
     recording: list[str] = field(default_factory=list)
-    aging: list[str] = field(default_factory=list)
+    aging: dict[str, str] = field(default_factory=dict)
     live: int = 0
     keys_fps: set[str] = field(default_factory=set)
     scim: bool = False
@@ -128,7 +139,7 @@ def judge(
         who = f"process {b.instance_id}"
         if b.cell is None:
             if b.live:
-                out.booting.append(b.instance_id)
+                out.booting[b.instance_id] = BOOTING
             else:
                 _stopped(out, b, "stopped before reporting its LOOM_CELL", stopped_unset)
             continue
@@ -161,13 +172,15 @@ def judge(
             why = value.get("router_why") or "no cause reported"
             out.refusals.append(Refusal(who, f"cannot read its router: {why}"))
             continue
-        # `open`: a read from before prepare.
+        if b.mode == "open":
+            out.booting[b.instance_id] = STALE_OPEN
+            continue
         if (
             value["marked"] is None
             or (serves and value["router"] is None and b.mode in cell.MODES)
-            or b.mode in ("", "open")
+            or b.mode == ""
         ):
-            out.booting.append(b.instance_id)
+            out.booting[b.instance_id] = BOOTING
             continue
         fields = value.get("fields")
         if not isinstance(fields, dict) or not any(cell.matches(fields, v) for v in values):
@@ -199,7 +212,7 @@ def judge(
 
 def _stopped(out: Verdict, b: Beat, what: str, stopped_unset: StoppedUnset) -> None:
     if stopped_unset == "wait":
-        out.aging.append(b.instance_id)
+        out.aging[b.instance_id] = what
         return
     out.refusals.append(
         Refusal(
@@ -268,10 +281,7 @@ async def _settle(
             if await wait.pause():
                 continue
         raise Refused(
-            [
-                Refusal(f"process {i}", f"still booting at the end of {until}")
-                for i in verdict.booting
-            ]
+            [Refusal(f"process {i}", why.format(until=until)) for i, why in verdict.booting.items()]
             + [
                 Refusal(
                     f"process {i}",
@@ -282,12 +292,8 @@ async def _settle(
                 for i in verdict.recording
             ]
             + [
-                Refusal(
-                    f"process {i}",
-                    "stopped with LOOM_CELL unset or another cell, or before reporting it, and "
-                    f"not aged out within {until}",
-                )
-                for i in verdict.aging
+                Refusal(f"process {i}", f"{what}, and not aged out within {until}")
+                for i, what in verdict.aging.items()
             ]
         )
 

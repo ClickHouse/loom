@@ -13,7 +13,7 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -635,7 +635,7 @@ _TIMED_OUT = frozenset({"55P03", "57014"})
 async def commit_enforced(
     owner: Owner,
     confirm_lock: Callable[[], Any],
-    ready: Callable[[], Awaitable[list[str]]],
+    ready: Callable[[], Awaitable[Mapping[str, str]]],
     wait: Wait,
     log: Callable[[str], None],
     mark: Callable[[str], None],
@@ -659,8 +659,8 @@ async def commit_enforced(
                 if booting:
                     raise Refused(
                         [
-                            Refusal(f"process {p}", "still booting at the end of --wait")
-                            for p in booting
+                            Refusal(f"process {p}", why.format(until="--wait"))
+                            for p, why in booting.items()
                         ]
                     )
                 raise Refused(

@@ -75,7 +75,12 @@ def _reasons(verdict: beats.Verdict) -> list[str]:
 def test_a_healthy_cell_passes_and_reports_its_keys() -> None:
     nxt = {**_value(), **NEXT}
     verdict = _judge([_beat("a"), _beat("b", value=nxt)])
-    assert (verdict.refusals, verdict.booting, verdict.live, verdict.keys_fps) == ([], [], 2, {"k"})
+    assert (verdict.refusals, list(verdict.booting), verdict.live, verdict.keys_fps) == (
+        [],
+        [],
+        2,
+        {"k"},
+    )
 
 
 def test_a_live_process_with_loom_cell_unset_or_another_cell_refuses_at_once() -> None:
@@ -95,12 +100,18 @@ def test_a_stopped_unset_process_refuses_or_is_waited_on_as_asked() -> None:
     assert [r.subject for r in refused.refusals] == ["process a", "process b"]
     assert "may still be writing" in refused.refusals[0].reason
     waited = _judge(stopped, "wait")
-    assert (waited.refusals, waited.aging) == ([], ["a", "b"])
+    assert (waited.refusals, waited.aging) == (
+        [],
+        {
+            "a": "runs with LOOM_CELL unset and stopped",
+            "b": "stopped before reporting its LOOM_CELL",
+        },
+    )
 
 
 def test_a_live_instance_with_no_cell_row_is_booting() -> None:
     verdict = _judge([_beat("a", cell_name=None)])
-    assert (verdict.refusals, verdict.booting) == ([], ["a"])
+    assert (verdict.refusals, list(verdict.booting)) == ([], ["a"])
 
 
 def test_a_cell_row_without_the_current_keys_refuses_even_while_booting() -> None:
@@ -127,14 +138,14 @@ def test_marked_and_router_refuse_or_wait(
     keys: dict[str, Any], booting: list[str], refused: str
 ) -> None:
     verdict = _judge([_beat("a", value=_value(**keys))])
-    assert verdict.booting == booting
+    assert list(verdict.booting) == booting
     assert (refused in " ".join(_reasons(verdict))) and bool(verdict.refusals) == bool(refused)
 
 
 def test_no_tenancy_mode_yet_is_booting() -> None:
     # A pod whose first cell-state read failed: mode '', marked and router null.
     verdict = _judge([_beat("a", mode="", value=_value(marked=None, router=None))])
-    assert (verdict.refusals, verdict.booting) == ([], ["a"])
+    assert (verdict.refusals, list(verdict.booting)) == ([], ["a"])
 
 
 def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_on() -> None:
@@ -167,15 +178,19 @@ def test_a_partial_state_refuses_at_once_before_and_after_the_commit(enforced: b
         f"process c: {refused}",
         f"process d: {refused}",
     ]
-    assert verdict.booting == []
+    assert list(verdict.booting) == []
 
 
 @pytest.mark.parametrize("enforced", [False, True])
 def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
     # Its read is from before prepare: a workers-only pod's null router does not count.
-    found = [_beat("a", mode="open", value=_value(serves=False, router=None))]
+    found = [
+        _beat("a", mode="open", value=_value(serves=False, router=None)),
+        _beat("b", mode="open", value=_value(router=None)),
+    ]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
-    assert (verdict.refusals, verdict.booting, verdict.live) == ([], ["a"], 0)
+    assert (verdict.refusals, verdict.live) == ([], 0)
+    assert verdict.booting == {"a": beats.STALE_OPEN, "b": beats.STALE_OPEN}
 
 
 @pytest.mark.asyncio
@@ -258,20 +273,22 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
         await beats.settle(read, lambda f: _judge(f, "wait"), apg.Wait(3, clock))
     assert [str(r) for r in e.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: stopped with LOOM_CELL unset or another cell, or before reporting it, and "
-        "not aged out within --wait",
+        "process b: runs with LOOM_CELL unset and stopped, and not aged out within --wait",
     ]
 
 
 @pytest.mark.asyncio
 async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> None:
     async def read() -> list[beats.Beat]:
-        return [_beat("a", cell_name=None)]
+        return [_beat("a", cell_name=None), _beat("b", mode="open")]
 
     with pytest.raises(Refused) as e:
         await beats.settle(read, _judge, apg.Wait(0, clock), until="the final checks")
     assert [str(r) for r in e.value.refusals] == [
-        "process a: still booting at the end of the final checks"
+        "process a: still booting at the end of the final checks",
+        "process b: still reports cell state 'open', a read from before prepare, at the end "
+        "of the final checks: check its log for 'cell state: read failed' and that its "
+        "LOOM_PG_DSN is this cell's Postgres",
     ]
 
 
@@ -1156,7 +1173,7 @@ async def test_the_checks_before_the_commit_accept_a_process_reading_recording(
         return [_beat("a", mode="recording")]
 
     monkeypatch.setattr(beats, "read_beats", read)
-    assert await run.ready_for_commit() == []
+    assert await run.ready_for_commit() == {}
     assert (await run.check_beats("refuse")).live == 1
 
 

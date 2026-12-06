@@ -1451,7 +1451,9 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   workers child writes no instance row, so attach cannot judge it, yet it runs SCIM's
   provisioning check on connector owners (`connected_accounts.worker_owner_standing`)
   from its cached mode, which it rereads within one `LOOM_TENANCY_MODE_CACHE_S` of the
-  mode commit, a window that can outlast `attach/serving`.
+  mode commit while its reads land, and keeps for up to
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail; either window can outlast
+  `attach/serving`.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
@@ -1882,7 +1884,7 @@ expiry cannot prove that every process is stopped.
 | `LOOM_SERVES_TRAFFIC=false` on a pod a load balancer routes to                                                                                                               | attach does not require its router answer; its new orgs answer 503                                                                                                                                                                                                                                                                                                                                                                   |
 | A process that changes between attach's last check and the mode commit, or an HA manager that empties `synchronous_standby_names` between the checks around the durable read | not seen by attach: a window of seconds                                                                                                                                                                                                                                                                                                                                                                                              |
 | A cell process with a longer `LOOM_INSTANCE_HEARTBEAT_SECONDS` or `LOOM_TENANCY_MODE_CACHE_S` than attach's                                                                  | it can fall outside attach's live window while live, or read `enforced` after the final checks' floor, which then refuses it and leaves the cell `enforced` and `attaching`; the runbook requires one value of each                                                                                                                                                                                                                  |
-| A cell's workers child still on its cached `recording` after the mode commit                                                                                                 | for up to one `LOOM_TENANCY_MODE_CACHE_S` it checks a connector owner for SCIM deactivation only, not provisioning; attach cannot see it, since the child writes no instance row                                                                                                                                                                                                                                                     |
+| A cell's workers child still on its cached `recording` after the mode commit                                                                                                 | it checks a connector owner for SCIM deactivation only, not provisioning, for up to one `LOOM_TENANCY_MODE_CACHE_S` while its reads land and up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail; attach cannot see it, since the child writes no instance row                                                                                                                                                             |
 
 ## Rolling upgrades
 
