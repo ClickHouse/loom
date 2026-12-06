@@ -222,6 +222,17 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
 
 # ---------------------------------------------------------------- the gate
 
+# A pair of arms is in one of three states, and a harness prints by the state:
+#   not judged  judging is off, or the item has no reference to judge against.
+#               No accuracy comparison and no gate; the harness leaves such
+#               items out of `expected` and prints how many there are.
+#   withheld    `WithheldResult`: the run-health lines and the reason. No
+#               accuracy of either arm, delta, bound, win/tie/loss count or band.
+#   published   `GateResult`: the harness's own report computed over `keys`,
+#               the items left after exclusion, beside the excluded count.
+# An item that was to be judged and whose judge call failed is a broken run of
+# its arm: the harness passes a receipt for it.
+
 
 @dataclass(frozen=True)
 class RunHealth:
@@ -241,15 +252,19 @@ class RunHealth:
 def _run_health(
     labels: Mapping[Any, Sequence[str]], keys: Sequence[Any], broken: Mapping[Any, str]
 ) -> tuple[RunHealth, set[Any]]:
+    """One arm's health over the inventory, and the items it cannot pair. An
+    item with a failure receipt is broken, with or without labels: the receipt
+    says the item ran and why it has no usable result. An item with neither
+    labels nor a receipt is unfinished: nothing says it ran."""
     reasons: Counter[str] = Counter()
     excluded: set[Any] = set()
     unfinished = 0
     for key in keys:
-        if key not in labels or not labels[key] or not any(str(x).strip() for x in labels[key]):
+        if broken.get(key):
+            reason = broken[key]
+        elif key not in labels or not any(str(x).strip() for x in labels[key]):
             unfinished += 1
             reason = "no_output"
-        elif broken.get(key):
-            reason = broken[key]
         elif majority_label(labels[key]) == "ERROR":
             reason = "all_repeats_errored"
         else:
@@ -317,6 +332,10 @@ class GateResult:
     health_a: RunHealth
     health_b: RunHealth
     failure_limit: float
+    # The items of the validated pair, in arm A's order: the `n` items neither
+    # arm left unusable. A harness computes its own report over them, so the
+    # report and the verdict read the same rows. Left out of `as_dict`.
+    keys: tuple[Any, ...]
     calibration: dict[str, Any] | None = None
     # Items unstable WITHIN either arm's repeats (their labels disagreed), and
     # the same pair over the remaining stable items. Half of the
@@ -343,8 +362,10 @@ class GateResult:
         return round((self.wins + self.losses) / self.n, 4) if self.n else None
 
     def as_dict(self) -> dict[str, Any]:
+        record = asdict(self)
+        del record["keys"]
         return {
-            **asdict(self),
+            **record,
             "discordance": self.discordance,
             "health_a": self.health_a.as_dict(),
             "health_b": self.health_b.as_dict(),
@@ -426,8 +447,10 @@ def paired_gate(
     `expected` names the planned items, including any absent from both arms.
     Without it, completeness can only be checked against the union of keys.
     `broken_a` / `broken_b` carry item-level reasons from harness receipts,
-    not correctness labels or recall scores. Unusable items leave both
-    denominators. Judged repeats still outvote errors. `clusters[key]` groups
+    not correctness labels or recall scores. An item with a receipt is broken
+    in that arm, with or without labels; an item with neither is unfinished.
+    Unusable items leave both denominators, and the result's `keys` name the
+    items that stay. Judged repeats still outvote errors. `clusters[key]` groups
     correlated items for resampling. The default failure limit is a provisional
     policy grounded in stored outputs; see the methodology's run-health section."""
     if not 0 <= failure_limit <= 1:
@@ -453,10 +476,8 @@ def paired_gate(
     ca_total = 0.0
     cb_total = 0.0
     for k in keys:
-        ma, mb = majority_label(list(a[k])), majority_label(list(b[k]))
-        if ma == "ERROR" or mb == "ERROR":
-            continue
-        ca, cb = float(ma == "CORRECT"), float(mb == "CORRECT")
+        ca = float(majority_label(list(a[k])) == "CORRECT")
+        cb = float(majority_label(list(b[k])) == "CORRECT")
         ca_total += ca
         cb_total += cb
         deltas.append(cb - ca)
@@ -503,6 +524,7 @@ def paired_gate(
         health_a=health_a,
         health_b=health_b,
         failure_limit=failure_limit,
+        keys=tuple(keys),
         n=n,
         clusters=boot.clusters,
         repeats_a=max((len(v) for v in a.values()), default=0),

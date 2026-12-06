@@ -279,6 +279,35 @@ def test_same_broken_item_in_both_arms_is_excluded_once() -> None:
     assert result.health_a.broken == result.health_b.broken == 1
 
 
+def test_a_receipt_without_labels_is_broken_and_no_labels_without_a_receipt_is_unfinished() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    missing = {k: v for k, v in labels.items() if k != "0"}
+    # The harness left the errored item out of arm B and named why it has no label.
+    broken = paired_gate(labels, missing, broken_b={"0": "request_error"})
+    assert broken.verdict == "unresolved" and (broken.n, broken.excluded) == (19, 1)
+    assert broken.health_b.unfinished == 0
+    assert broken.health_b.reasons == {"request_error": 1}
+    # The same gap with no receipt: nothing says the item ran.
+    unfinished = paired_gate(labels, missing)
+    assert unfinished.verdict == "withheld" and unfinished.health_b.unfinished == 1
+    assert unfinished.health_b.reasons == {"no_output": 1}
+    # A receipt names the failure of an item that also carries a label.
+    labelled = paired_gate(labels, {**labels, "0": ["WRONG"]}, broken_b={"0": "request_error"})
+    assert labelled.health_b == broken.health_b and labelled.n == 19
+
+
+def test_gate_names_the_items_of_the_validated_pair() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    result = paired_gate(
+        labels, {**labels, "7": ["ERROR"]}, expected=list(labels), broken_a={"3": "failed_ingest"}
+    )
+    assert result.excluded == 2 and result.n == 18
+    assert result.keys == tuple(k for k in labels if k not in ("3", "7"))
+    # The record carries the count; the keys are for the harness's own report.
+    assert "keys" not in result.as_dict()
+    assert not hasattr(paired_gate(labels, {}), "keys")
+
+
 def test_majority_voting_narrows_the_null_band_on_synthetic_reader_noise() -> None:
     """The mechanism the gate rests on: a reader that flips each label with
     probability p per trial gives a same-config pair a band that shrinks
