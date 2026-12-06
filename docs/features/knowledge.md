@@ -592,12 +592,15 @@ loom knowledge source assign --namespace team-docs --name handbook \
 - Every reader of the namespace reads every copy. Assign a source there only when all
   of them may read all of its upstream; otherwise keep it a source a person owns.
 - Give the service account's token the `writer` role on each namespace it syncs: the
-  turn's `put`, `stored` and `commit` name the namespace.
+  turn's `put`, `stored` and `commit` name the namespace. A claim offers no source in a
+  namespace the token does not write, so a source assigned there is never synced: its
+  row shows no turn.
 - Name a service account. Only a service account calling as itself is answered a turn,
   and `worker_assign` cannot tell what a subject string names, so a source that names a
   person is stored and never synced.
-- One claim offers the service account its sources in every namespace of the org, 2,000
-  at most. Run a second worker under another subject for more.
+- One claim offers the service account its sources in every namespace of the org that
+  its token writes, of 2,000 at most that name it. Run a second worker under another
+  subject for more.
 - The subject that assigned the source removes it, with `loom knowledge source remove`
   or the dashboard's Retire, and its copies go with it.
 

@@ -25,7 +25,8 @@ from typing import Any
 
 import pytest
 
-from server.core import ratelimit, shielded
+from server.auth import authz, service_accounts
+from server.core import grant_cache, ratelimit, shielded
 from server.core.errors import LoomServerError
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -252,6 +253,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         held = await fake.turn_holder(name)
         return held is not None and not held.stale and held.holder == holder
 
+    async def no_creator(org: str, subject: str, **_: Any) -> None:
+        """No service account here reads through its creator's grants."""
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -397,6 +402,86 @@ def test_a_service_worker_claims_across_namespaces(world: _World) -> None:
     theirs = _claim(_service("sa:wiki-sync"))
     assert (theirs.source.namespace, theirs.source.name) == (DOCS, "theirs")
     assert _claim(_service("sa:wiki-sync")).status == "none"
+
+
+def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim starts a turn, or takes a turn lease, on a source in a
+    namespace where the calling token does not hold the writer role, when such a source
+    hides the caller's next due one, or when the role costs a read for each source."""
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    for name in ("manual", "runbook"):
+        world.assign(name, namespace=OPS, worker_subject=SERVICE)
+    world.assign("handbook", namespace="team-hr", worker_subject=SERVICE)
+    # Only `guide` ran a turn, so every other source has been due longer.
+    world.states["guide"] = {
+        "state_value": "",
+        "detail": json.dumps({"turn_ended_at": "2026-02-28T09:00:00+00:00"}),
+    }
+    rows: list[str] = []
+    grant_reads: list[str] = []
+    read_row = world.get_source
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        rows.append(name)
+        return await read_row(org, namespace, name)
+
+    async def grants_of(org: str, subject: str) -> grant_cache.GrantMap:
+        grant_reads.append("every namespace")
+        return grant_cache.GrantMap(ranks={})
+
+    async def grant_on(org: str, namespace: str, subject: str) -> None:
+        grant_reads.append(namespace)
+
+    monkeypatch.setattr(world, "get_source", get_source)
+    monkeypatch.setattr(grant_cache, "_read", grants_of)
+    monkeypatch.setattr(authz, "grant_role_for", grant_on)
+    at = {"namespace": DOCS, "name": "guide"}
+    # A writer of one namespace, and one that only reads the others.
+    writes_docs = principal("writer", subject=SERVICE, namespaces=(DOCS,))
+    reads_the_rest = principal(
+        subject=SERVICE,
+        namespaces=(DOCS, OPS, "team-hr"),
+        ns_roles=((DOCS, "writer"), (OPS, "viewer"), ("team-hr", "viewer")),
+    )
+    for token in (writes_docs, reads_the_rest):
+        grant_cache.clear()
+        turn = _claim(token)
+        assert (turn.source.namespace, turn.source.name) == (DOCS, "guide")
+        # No lease and no row read where the turn could not be committed, and the
+        # caller's grants read once for the three sources passed over.
+        assert list(world.leases) == [domain.turn_lease_name(ORG, DOCS, "guide")]
+        assert (rows, grant_reads) == (["guide"], ["every namespace"])
+        assert _done(turn.claim, auth=token, **at).next_due_s == INTERVAL
+        # A later poll is answered the same: nothing until `guide` is due again.
+        waiting = _claim(token)
+        assert (waiting.status, waiting.retry_after_s, world.leases) == ("none", INTERVAL, {})
+        world.tick(INTERVAL)
+        rows.clear()
+        grant_reads.clear()
+    # The sentinel: a token that writes every namespace is offered the others first.
+    everywhere = principal("writer", subject=SERVICE, namespaces=(DOCS, OPS, "team-hr"))
+    assert [_claim(everywhere).source.name for _ in range(3)] == ["handbook", "manual", "runbook"]
+
+
+def test_a_claim_offers_nothing_while_the_callers_role_cannot_be_resolved(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim across the org starts a turn or keeps a lease although the
+    caller's grants could not be read, or when an agent's claim, which reads its own
+    namespace, starts to depend on that read."""
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("notes")
+
+    async def unread(org: str, subject: str) -> grant_cache.GrantMap:
+        raise ConnectionError("no grant row was read")
+
+    monkeypatch.setattr(grant_cache, "_read", unread)
+    with pytest.raises(LoomServerError) as refused:
+        _claim(_service())
+    assert refused.value.status_code == 503 and world.leases == {}
+    assert _claim().source.name == "notes"
 
 
 def test_a_source_rewritten_since_the_poll_read_it_starts_no_turn(

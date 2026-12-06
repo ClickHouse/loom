@@ -8,7 +8,8 @@ source's turn lease, the one a native sync turn of the name would hold, for the 
 whole bound; `commit` records progress and, with `done`, the outcome that schedules the
 next turn (`domain.source_worker_schedule`). An agent's subject is offered the sources of
 its own namespace and no other; a subject that is no agent's has no namespace of its
-own and is offered the sources that name it across its org (`_offers_across`).
+own and is offered the sources that name it across its org (`_offers_across`), in the
+namespaces where its token holds the writer role (`_row_of`).
 
 Inside the turn `stored` lists the source's copies (ids, revisions and hashes, never
 text), `put` writes one document as the source's copy at the source's own address
@@ -19,8 +20,10 @@ metadata names the calling subject.
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
-not exist: `none` by claim, CLAIM_LOST by the others. A claim needs nothing more; the
-others name their namespace, so the transport requires the writer role there first.
+not exist: `none` by claim, CLAIM_LOST by the others. The others name their namespace,
+so the transport requires the writer role there first. A claim names none: across the
+org it starts a turn only where the caller holds that role, so it hands out no turn
+its caller cannot commit.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -40,11 +43,11 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import agents
+from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
 from server.core import leases
 from server.core.ch import sequential_reads
@@ -98,6 +101,7 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
 from server.observability.budget_shape import note_budget_shape
 from server.observability.traffic_class import current_traffic_class
+from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -225,9 +229,33 @@ async def _offers_across(org: str, subject: str) -> list[_Offer]:
     return offers
 
 
-async def _row_of(org: str, subject: str, offer: _Offer) -> _Due | None:
-    """The whole row of a due `offer`, read fresh; None when it is no longer the
-    assignment the poll read: rewritten, removed, or handed to another subject."""
+def _writer_gate(org: str) -> Callable[[str], Awaitable[bool]]:
+    """Whether the calling token holds the writer role on a namespace of `org`, the role
+    the transport requires of a turn's commit there. One gate answers for a claim
+    (`authz.CachedGate`): it reads the caller's grants once, and each namespace is
+    decided once, however many of the caller's sources it holds. A role the gate cannot
+    confirm is not held, and grants that cannot be read refuse the claim (503)."""
+    auth = current_auth()
+    gate = authz.CachedGate(auth, org) if auth is not None else None
+    verdicts: dict[str, bool] = {}
+
+    async def writes(namespace: str) -> bool:
+        if namespace not in verdicts:
+            verdicts[namespace] = gate is not None and await gate.admits(namespace, Role.WRITER)
+        return verdicts[namespace]
+
+    return writes
+
+
+async def _row_of(
+    org: str, subject: str, offer: _Offer, writes: Callable[[str], Awaitable[bool]]
+) -> _Due | None:
+    """The whole row of a due `offer`, read fresh; None where the caller could not
+    commit the turn (`writes`), so no claim starts one it cannot end, and when the row
+    is no longer the assignment the poll read: rewritten, removed, or handed to another
+    subject."""
+    if not await writes(offer.namespace):
+        return None
     with sequential_reads():
         src = await store.get_source(org, offer.namespace, offer.name)
     if src is None or src.version != offer.version or src.worker_subject != subject:
@@ -301,10 +329,11 @@ async def handle_knowledge_source_worker_claim(
         and offer.config.profile_digest in input.profile_digests
         and claimable(offer)
     ]
+    writes = _writer_gate(input.org)
     # The turn that ended longest ago first, so a busy source hides no other.
     for offer in sorted(due, key=lambda o: o.state.turn_ended_at):
         key = (offer.namespace, offer.name)
-        found = rows.get(key) or await _row_of(input.org, subject, offer)
+        found = rows.get(key) or await _row_of(input.org, subject, offer, writes)
         if found is None:
             continue
         src = found.src

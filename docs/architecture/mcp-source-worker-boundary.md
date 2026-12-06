@@ -218,7 +218,7 @@ agent's
 ([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)).
 An agent's claim reads the agent's own namespace alone. The claim of a service account
 that is no agent's reads the org's rows that name it, in whichever shared namespace each
-was assigned.
+was assigned, and offers a source only in a namespace its token writes.
 
 ### The host backend
 
@@ -260,7 +260,8 @@ channel's request cap: a `put` whose arguments are longer than the cap less 4,09
 is counted `too_large` and not sent.
 
 The backend refuses a claimed source before a tool is listed or called, and the refusal
-is the turn's last commit:
+is the turn's last commit. A claim offers a source only in a namespace the caller's token
+writes, so the server takes that commit. The refusal is one of:
 
 - `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
   letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter
@@ -275,14 +276,17 @@ registrant removes the source or the
 [copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes.
 
 The trust of a host connection: anything that holds the host identity's token can upload
-a copy under a source assigned to that identity. Four things bound it. The backend syncs
-the home namespace alone: an agent's claim reads no other, and a source that the claim
-of a service account that is no agent's answers from another shared namespace is
-refused `tool_not_allowed`, so such an account run beside a host is assigned sources in
-that one namespace. Only the subject that assigned a source changes its registration,
-and the worker subject never assigns one to itself. A turn writes inside its source's
-key range (`source-doc:<source id>:`) and nowhere else. Every hit of a copy names the
-uploader as `uploaded_by` in its `synced_from`.
+a copy under a source assigned to that identity. Four things bound it. A claim answers
+only the sources an administrator assigned to the caller: an agent's in its own
+namespace alone, and those of a service account that is no agent's in every shared
+namespace that names it and that its token writes. Only the subject that assigned a
+source changes its registration, and the worker subject never assigns one to itself. A
+turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
+Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
+
+The backend itself syncs the home namespace alone: a source of another namespace is
+refused `tool_not_allowed`, so a service account run beside a host is assigned sources
+in that one namespace.
 
 The host never puts a server its platform runs for itself in the allow-list: the list
 holds what a person turned on for indexing. The worker drops its own route to Loom, the

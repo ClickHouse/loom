@@ -210,7 +210,10 @@ shared namespace: it stays a source a person owns.
 
 The assignment does not prove what a subject string names. Only a service account
 calling as itself is answered a turn ([who is answered](#a-worker-subjects-turn)), so a
-source that names a person is stored, shown, and never synced. No row names a subject
+source that names a person is stored, shown, and never synced. So is a source assigned to
+a service account whose token does not hold the writer role on the source's namespace:
+its row shows no turn, and a copy it holds is served until the
+[copy age bound](#copies-of-a-connection-nobody-verified) passes. No row names a subject
 that is no agent's in an agent's namespace: the assignment refuses it, and a trust
 never makes an agent's namespace over a name that holds an active source, which counts
 as a namespace in use.
@@ -233,8 +236,9 @@ ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one do
 and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
 Loom runs no reader and holds no credential: the worker lists and fetches.
 
-**Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
-commit needs the writer role on the source's namespace and then the assignment. The
+**Who is answered.** A claim is answered by assignment, and across the org only where
+the caller's token holds the writer role on the source's namespace; a commit needs the
+writer role on the source's namespace and then the assignment. The
 caller is a worker subject when its verified token is a service account's own token,
 carries no impersonation and no read narrowing, and belongs to the body's `org`. An
 agent's claim reads only the agent's own namespace, with one bounded statement over the
@@ -246,7 +250,14 @@ registry on the sorting key prefix `org` that answers only the active rows whose
 `worker_subject` is the caller, by namespace and name, 2,000 at most and without their
 items, and one statement over the sync states of those rows. Neither is repeated per
 namespace. Before a turn starts, that claim reads the due source's whole row and offers
-it only at the version the first read answered and while it still names the caller. A
+it only at the version the first read answered and while it still names the caller. It
+starts no turn its caller could not commit: a due source in a namespace where the
+caller's token does not hold the writer role is passed over before its row is read, with
+no lease taken, and the claim goes on to the caller's next due source. The gate that
+admits a commit decides the role, from the caller's grants read once a claim and not
+once a source, and grants that cannot be read refuse the claim with 503. An agent's
+claim is not checked so: it reads the agent's own namespace, where the agent holds its
+role. A
 worker subject is offered at most 2,000 sources: a team with more runs another worker
 under another subject. A caller that is no
 worker subject, or one with no source, is answered `status: none` exactly as a worker
@@ -2417,9 +2428,11 @@ Each implementing pull request lists its own; these pin the model:
   and `tests/integration/test_cross_principal_leakage.py`: a subject that is no agent's
   is assigned a source only outside agents' namespaces and an agent's subject only in
   its own; a service account claims its sources in two namespaces with one registry
-  read and one state read, and never another subject's; a person named as worker
-  subject claims nothing; a reader of the shared namespace finds the copy, and a
-  principal of another namespace or org sees neither the source nor the copy.
+  read and one state read, and never another subject's; it is offered no source in a
+  namespace its token cannot write, takes no lease there and is offered its next due
+  source; a person named as worker subject claims nothing; a reader of the shared
+  namespace finds the copy, and a principal of another namespace or org sees neither
+  the source nor the copy.
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse

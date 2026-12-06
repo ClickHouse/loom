@@ -3075,13 +3075,96 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
                 assert r.status_code == 200, f"{who} {op}: {r.text[:200]}"
                 assert not any(s in r.text for s in secrets), f"{who} {op}"
     # A writer of namespace A who is not the worker subject is offered nothing either:
-    # the assignment is the grant, never the role.
+    # the role offers nothing without the assignment.
     r = _post(control_plane_url, tokens["a_writer"], "knowledge.source.worker.claim", poll)
     assert (r.status_code, r.json()) == (none.status_code, none.json())
     # The source and its copy are as they were.
     after = _post(control_plane_url, reader, "knowledge.source.inspect", named)
     assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
     assert after.json()["sync"]["status"] == "ok"
+
+
+def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
+    control_plane_url, mint_test_token, worker_source_org
+) -> None:
+    """A service account's claim starts a turn only in a namespace where its token holds
+    the writer role, the role the turn's commit is gated on. A source an administrator
+    of another namespace assigned to the subject is not offered and takes no turn lease,
+    and it hides no other: the claim offers the source the token can sync, and a later
+    claim offers it again."""
+    org = worker_source_org(unique_org("leak-claim"))
+    tag = uuid.uuid4().hex[:6]
+    service = f"sa:leak-sync-{tag}"
+    # The namespace the token cannot write sorts first, so its source is due first.
+    closed, written = f"a-ops-{tag}", f"b-docs-{tag}"
+    host = mint_test_token(
+        org=org, namespaces=[closed, written], roles=["admin"], subject=f"host-{tag}"
+    )
+    for namespace, name in ((closed, "manual"), (written, "guide")):
+        made = _post(
+            control_plane_url,
+            host,
+            "knowledge.source.worker_assign",
+            {
+                "org": org,
+                "namespace": namespace,
+                "name": name,
+                "worker_subject": service,
+                "reader": "pages",
+                "ref": "docs-1",
+                "generation": 1,
+                "profile_digest": "ab" * 32,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            },
+        )
+        assert made.status_code == 200, made.text[:300]
+    worker = mint_test_token(org=org, namespaces=[written], roles=["writer"], subject=service)
+    poll = {"org": org, "readers": ["pages"], "profile_digests": ["ab" * 32]}
+    guide = {"org": org, "namespace": written, "name": "guide"}
+
+    def offered(token: str) -> dict[str, Any]:
+        r = _post(control_plane_url, token, "knowledge.source.worker.claim", poll)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    def ended(turn: dict[str, Any]) -> None:
+        body = {**guide, "claim": turn["claim"], "seq": 1, "done": True, "listing": "complete"}
+        done = _post(control_plane_url, worker, "knowledge.source.worker.commit", body)
+        assert done.status_code == 200, done.text[:300]
+
+    first = offered(worker)
+    assert first["status"] == "claimed", first
+    assert (first["source"]["namespace"], first["source"]["name"]) == (written, "guide")
+    # While that turn runs the caller has nothing else to sync, and is told of no other.
+    waits = offered(worker)
+    assert (waits["status"], waits["attention"]) == ("none", [])
+    ended(first)
+    # A request makes `guide` due again: the later claim offers it, not the other source.
+    asked = _post(control_plane_url, host, "knowledge.source.sync_now", guide)
+    assert asked.status_code == 200, asked.text[:300]
+    again = offered(worker)
+    assert (again["status"], again["source"]["name"]) == ("claimed", "guide"), again
+    ended(again)
+    # The commit that would end a turn of the other source is the gate's refusal, and
+    # the source ran no turn.
+    manual = {"org": org, "namespace": closed, "name": "manual"}
+    refused = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {**manual, "claim": first["claim"], "seq": 1, "done": True},
+    )
+    assert refused.status_code == 403, refused.text[:300]
+    shown = _post(control_plane_url, host, "knowledge.source.inspect", manual)
+    assert shown.status_code == 200, shown.text[:300]
+    assert (shown.json()["sync"]["status"], shown.json()["sync"]["last_synced_at"]) == ("", "")
+    # Positive control: the subject's token that writes both namespaces is offered the
+    # other source at once, so the role alone withheld it and no claim took its lease.
+    both = mint_test_token(org=org, namespaces=[closed, written], roles=["writer"], subject=service)
+    control = offered(both)
+    assert control["status"] == "claimed", control
+    assert (control["source"]["namespace"], control["source"]["name"]) == (closed, "manual")
 
 
 def test_a_draft_skill_is_read_only_by_the_writers_of_its_namespace(

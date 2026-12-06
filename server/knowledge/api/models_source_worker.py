@@ -22,10 +22,11 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
     Only a service account calling as itself is answered with a turn; any other caller,
     and a subject no source is assigned to, is answered `none`. An agent's subject is
     offered the sources of its own namespace; any other subject is offered the sources
-    that name it in every namespace of the org, 2,000 at most. The answer names the
-    source due longest whose reader and profile digest the call lists, with a `claim`
-    that proves the turn to `knowledge.source.worker.commit` until the turn ends: by its
-    last commit, by its age, or by any rewrite of the source's registration."""
+    that name it across the org, 2,000 at most, in the namespaces where its token holds
+    the writer role. The answer names the source due longest whose reader and profile
+    digest the call lists, with a `claim` that proves the turn to
+    `knowledge.source.worker.commit` until the turn ends: by its last commit, by its age,
+    or by any rewrite of the source's registration."""
 
     model_config = _PRIVATE
 
