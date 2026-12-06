@@ -1493,9 +1493,22 @@ def _strip_prefix(path: str, prefix: str) -> str:
 
 
 def _path_list(path: str | None) -> list[str]:
-    if not path:
-        return []
-    return [ln.strip() for ln in Path(path).read_text().splitlines() if ln.strip()]
+    """The paths a list file names, one per line. A name that is not UTF-8 is dropped
+    with a warning: an index document's path is a `string`, so no tier holds a row under
+    such a name, and one of them must not fail the pass."""
+    names: list[str] = []
+    for raw in Path(path).read_bytes().splitlines() if path else []:
+        try:
+            name = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            print(
+                f"scip_to_delta: warning: skipping a path that is not UTF-8: {raw!r}",
+                file=sys.stderr,
+            )
+            continue
+        if name:
+            names.append(name)
+    return names
 
 
 def _summary(counts: dict) -> str:
