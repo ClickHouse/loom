@@ -301,35 +301,6 @@ def _scoped(sid: str, qualified: str, tier: str, start: int, end: int, commit: s
     }
 
 
-def test_tiers_that_scope_a_name_apart_join_by_the_name_below_the_scope():
-    """An index written by an older converter scopes a Go name by its module path; what no
-    qualified name matched pairs by the name below its first scope within the file, one
-    row in each tier."""
-    path = "svc/internal/store/store.go"
-    rows = [
-        _scoped("p1", "svc.internal.store.store::DB::Get", "treesitter", 10, 30, "new"),
-        _scoped("c1", "example.com/svc/internal/store::DB::Get", "scip", 10, 25, "old"),
-        _scoped("p2", "svc.internal.store.store::DB::Put", "treesitter", 40, 50, "new"),
-        _scoped("p3", "svc.internal.store.store::Cache::Put", "treesitter", 60, 70, "new"),
-        _scoped("c2", "example.com/svc/internal/store::DB::Put", "scip", 40, 48, "old"),
-    ]
-    for r in rows:
-        r["path"] = path
-
-    class _Rows:
-        async def functions_for_paths(self, org, ns, paths, **_kw):
-            return [dict(r) for r in rows if r["path"] in paths]
-
-    from server.code.app.symbol.resolve import _symbols_at_location
-
-    (get,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 20))
-    assert (get["symbol_id"], get["tier_ids"], get["end_line"]) == ("c1", ["c1", "p1"], 30)
-    (put,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 45))
-    assert (put["symbol_id"], put["tier_ids"]) == ("c2", ["c2", "p2"])
-    (cache_put,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 65))
-    assert cache_put["symbol_id"] == "p3" and not cache_put.get("tier_ids")
-
-
 @pytest.mark.parametrize(
     ("new", "stale"),
     [
@@ -771,3 +742,21 @@ def test_a_twin_whose_compiler_line_moved_keeps_its_live_extent(monkeypatch):
             73,
         )
         assert set(touched["tier_ids"]) == {"c1", "p1"}
+
+
+def test_a_static_functions_compiler_row_scoped_by_its_file_joins_its_parser_twin():
+    """The converter scopes an internal-linkage name by its file's path
+    (`src/jobs.cc::DB::flush`); the parser names it `DB::flush`."""
+    rows = [
+        {**_scoped("p1", "DB::flush", "treesitter", 10, 20, "new"), "path": "src/jobs.cc"},
+        {**_scoped("c1", "src/jobs.cc::DB::flush", "scip", 10, 18, "old"), "path": "src/jobs.cc"},
+    ]
+
+    class _Rows:
+        async def functions_for_paths(self, org, ns, paths, **_kw):
+            return [dict(r) for r in rows if r["path"] in paths]
+
+    from server.code.app.symbol.resolve import _symbols_at_location
+
+    (flush,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", "src/jobs.cc", 15))
+    assert (flush["symbol_id"], flush["tier_ids"], flush["end_line"]) == ("c1", ["c1", "p1"], 20)

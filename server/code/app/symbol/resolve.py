@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
 from difflib import get_close_matches
 from typing import Any
 
@@ -174,37 +173,7 @@ def _lent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             finished[id(named[0])] = _twin(named[0], lenders[0])
         elif lenders:
             finished.update((id(row), _with_ids(row, lenders)) for row in named)
-    # A name the tiers scope apart (an index written by an older converter scopes a Go
-    # name by its module path): the rows no key matched pair by the name below their
-    # module scope and their kind, in the file, one row in each tier.
-    unpaired_parsers = _by_scoped_name(
-        named for key, named in parsers.items() if key not in compilers
-    )
-    unpaired_compilers = _by_scoped_name(
-        named for key, named in compilers.items() if key not in parsers
-    )
-    for scoped, named in unpaired_parsers.items():
-        lenders = unpaired_compilers.get(scoped, [])
-        if len(named) == len(lenders) == 1:
-            finished[id(named[0])] = _twin(named[0], lenders[0])
     return [finished.get(id(row)) or dict(row) for row in rows]
-
-
-def _by_scoped_name(
-    groups: Iterable[list[dict[str, Any]]],
-) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
-    """The rows of `groups` whose name starts with a module scope, by (path, kind, the
-    name below it): `svc.store::DB::Get` and `example.com/svc/store::DB::Get` are both
-    `DB::Get`. A first scope with no `.` or `/` (a C++ class or namespace, `A::size`)
-    names part of the definition, so that row is left out."""
-    out: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for named in groups:
-        for row in named:
-            scope, sep, scoped = str(row.get("qualified_name") or "").partition("::")
-            if sep and ("." in scope or "/" in scope):
-                key = (str(row["path"]), str(row.get("kind") or ""), scoped)
-                out.setdefault(key, []).append(row)
-    return out
 
 
 # One template argument list with no list inside it; `<=>` names an operator.
@@ -212,12 +181,15 @@ _TEMPLATE_ARGUMENTS = re.compile(r"<(?!=>)[^<>]*>")
 
 
 def _definition_key(row: dict[str, Any]) -> str:
-    """The qualified name both tiers spell alike: anonymous namespaces and template
-    argument lists dropped (the compiler tier scopes a file-local name under
-    `$anonymous_namespace_<path>` and names a member of a template without its
-    arguments)."""
+    """The qualified name both tiers spell alike: anonymous namespaces, the file's own
+    path and template argument lists dropped (the compiler tier scopes a file-local name
+    under `$anonymous_namespace_<path>` or, for a `static` one, under the path itself,
+    and names a member of a template without its arguments)."""
+    path = str(row.get("path") or "")
     segments = str(row.get("qualified_name") or "").split("::")
-    name = "::".join(part for part in segments if not symbol_forms.is_anonymous(part))
+    name = "::".join(
+        part for part in segments if not symbol_forms.is_anonymous(part) and part != path
+    )
     dropped = 1
     while dropped:  # innermost first: `A<B<int>>` takes two passes
         name, dropped = _TEMPLATE_ARGUMENTS.subn("", name)
