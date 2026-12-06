@@ -665,7 +665,7 @@ def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[
     the extent is not known. `functions_for_paths` gives one row per definition: where both
     tiers hold it, the compiler row carries `tier_ids` and the parser's start, and its end
     too when the compiler spans one line (`symbol_rank._prefer_scip`); a compiler line
-    above the parser's span leaves the parser row. A row only the compiler tier holds (a
+    outside the parser's span leaves the parser row. A row only the compiler tier holds (a
     file the parser does not read, a function a macro expands to) spans its first line
     alone, so its extent is not known. Of several rows of the name (C++ overloads) the one
     whose extent holds the touched line."""

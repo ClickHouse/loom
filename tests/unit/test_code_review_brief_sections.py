@@ -4019,10 +4019,11 @@ def test_a_one_line_definition_both_tiers_name_by_one_id_has_a_known_extent() ->
     assert review_brief_build._definition_row(touched, [fn("scip")]) is None
 
 
-def test_a_compiler_line_above_the_body_of_one_id_leaves_the_parser_row() -> None:
+def test_a_compiler_line_outside_the_body_of_one_id_leaves_the_parser_row() -> None:
     """Read without revisions, the tiers' rows of one id meet across commits: lines added
-    above the function since the compiler ran leave its line outside the parser's span, so
-    the parser row stands and the brief reads its extent, not a one-line definition."""
+    or removed above the function since the compiler ran leave its line outside the
+    parser's span, so the parser row stands and the brief reads its extent, not a one-line
+    definition."""
     from server.code.store.index.symbol_rank import _prefer_scip
 
     def fn(tier: str, start: int, end: int) -> dict[str, Any]:

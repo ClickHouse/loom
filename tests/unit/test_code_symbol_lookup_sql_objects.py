@@ -131,7 +131,7 @@ def _method(tier: str, start: int, end: int) -> dict[str, Any]:
 async def test_a_name_lookup_of_one_id_in_both_tiers_reads_the_parsers_start() -> None:
     # the parser's span starts at the decorator above the method; the compiler's at its name
     ch = _TwoTierCH([_method("scip", 10, 30), _method("treesitter", 9, 30)])
-    (row,) = await CodeRepo(ch).symbols_by_name("o", "n", "findAll")  # type: ignore[arg-type]
+    (row,) = await CodeRepo(ch).symbols_by_name("o", "n", "findAll")
     assert (row["tier"], row["start_line"], row["end_line"]) == ("scip", 9, 30)
     assert row["tier_ids"] == ["m"]
 
@@ -142,6 +142,6 @@ async def test_a_name_lookup_whose_compiler_line_left_the_parsers_span_reads_the
 ):
     # lines added above the method since the compiler ran: its line is outside the span
     ch = _TwoTierCH([_method("scip", 4, 4), _method("treesitter", 9, 30)])
-    (row,) = await CodeRepo(ch).symbols_by_name("o", "n", "findAll")  # type: ignore[arg-type]
+    (row,) = await CodeRepo(ch).symbols_by_name("o", "n", "findAll")
     assert (row["tier"], row["start_line"], row["end_line"]) == ("treesitter", 9, 30)
     assert row["symbol_id"] == "m"
