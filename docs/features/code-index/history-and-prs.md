@@ -289,17 +289,17 @@ a changed file unreached when its parse time was spent or its parse could not ru
 or parsed another head. A parse of a file that raised or ran past its limits does the
 same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
-the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
-built, unless it is of an older payload version (`v` in the payload), which a change
-to what a brief stores or how its verdict reads it raises. A read of a merged PR's brief
-of an older version builds it again from its merge commit and stores the new brief in
-its place (`source` names the build), once per stored row and version. The old brief is
-served, its verdict `gaps` or `unsettled` with `brief:v<n>`, and `degraded` names
+the file, and an open PR's `overlay_note` counts it. A change to what a brief stores or
+how its verdict reads it raises the payload version (`v` in the payload). A stored brief
+of the current version is served as it was built. A read of a merged PR's brief of an
+older version builds it again from its merge commit and stores the new brief in its
+place (`source` names the build); a read after that serves it as stored. The old brief is
+served, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degraded` names
 `code.review_brief: stale_brief_served` with why, when the read does not store
 (`store: false` or a measurement consumer), when the host has no mirror of the
 repository (a host with one rebuilds it), or when the build raised, found nothing or was
 not stored. In the last case the stored row records the version that tried and the
-cause, and later reads of that version serve it without a build. A brief stored at a
+cause, and a later read of that version serves it without a build. A brief stored at a
 newer version than the serving build's, during a rolling upgrade, is served as it is.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
