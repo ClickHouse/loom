@@ -1879,16 +1879,19 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     the copy is written once: a session that lost either stores nothing.
     With no credential no hand-off runs at SessionEnd, and the launcher
     removes the state (`endFlags`).
-  - **The state's lines.** The state is a file of lines. The session's
-    start writes the first. Each shell command that changes the state adds
-    one line after the others and rewrites none (`noteRuns`). So two shell
+  - **The state's lines.** The state is a file of lines. The session's start
+    writes the first. Each shell command that changes the state adds one
+    line after the others and rewrites none (`noteRuns`). So two shell
     commands whose hooks run at the same time are both noted, in the order
-    their lines were written. A command that changes nothing adds no line.
-    The state is read as the first line with every later one folded in
-    (`stateOf`). A last line with no line end is being written, and is not
-    read. A file whose first line is not the start's is no state: a hook
-    that read the state before another removed it adds its line to a new
-    file.
+    their lines were written. One run can be lost there: a run whose call
+    names its program a second time (`mytool --pretty x; ls mytool`) is left
+    out of its line where the hook read a state with no run of that program,
+    and stays out when the other command's line starts the program. A
+    command that changes nothing adds no line. The state is read as the
+    first line with every later one folded in (`stateOf`). A last line with
+    no line end is being written, and is not read. A file whose first line
+    is not the start's is no state: a hook that read the state before
+    another removed it adds its line to a new file.
   - **The row.** At SessionEnd `loom-session-memory` hands one
     `memory.set` to the flusher with the turns' hand-off, whether or not
     the turns are sent (`flagsPost`). The key is
@@ -1941,7 +1944,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   - **What it does not do.** The line names no time: the hooks hold no
     duration of a shell call. A command behind a `&&` or a `||` is noted as
     a run whether or not the shell ran it: the reader has the call's text,
-    and no command's result. A change of folder or a program that the call's
+    and no command's result. A `cd` that starts a call and fails before a
+    `;` or a line end is followed all the same: the runs after it are noted
+    in the folder it named. A change of folder or a program that the call's
     text does not spell as its own word (an alias, a shell function, an
     `eval`, a variable that expands to one) is not seen, and a run after
     such a change is noted in the command's folder. A session none of whose

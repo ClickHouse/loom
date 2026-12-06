@@ -531,9 +531,10 @@ const close = (sessionId) => removeFile(runsPath(sessionId));
  * rewrites none, so two commands whose hooks run at the same time are both
  * noted. The line holds what the state its hook read takes of the command
  * (`taken`), and a command it takes nothing of adds none. A later state
- * takes no run and no name that an earlier one refused, so what a line
- * leaves out would change nothing after the line of a command whose hook
- * ran at the same time.
+ * takes no name that an earlier one refused, and no run but one: a run that
+ * the call's own second name of its program closed, which a state that
+ * another command's line started would take. That run is lost where the two
+ * hooks ran at the same time.
  */
 export function noteRuns(sessionId, command, cwd) {
   try {
