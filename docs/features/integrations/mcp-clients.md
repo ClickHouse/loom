@@ -343,18 +343,18 @@ with `type: "streamable-http"`; use its
 assuming a hand-written entry is accepted by every version. `enabled` in Muse's output
 means configured, not connected.
 
-Devin CLI's [native configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
-and the Devin Desktop [MCP page](https://docs.devin.ai/desktop/cascade/mcp) both name the
-user file in the table, so `loom install --client devin` writes that file. `loom install --client windsurf` writes the
-legacy Windsurf editor's `~/.codeium/windsurf/mcp_config.json`, which the CLI still imports by
-default through its [Windsurf import](https://docs.devin.ai/cli/reference/configuration/read-config-from),
+The `devin` target, `~/.config/devin/mcp_config.json`, is the user file that Devin CLI and
+Devin Local read. Devin CLI's [native configuration](https://docs.devin.ai/cli/extensibility/mcp/configuration)
+and the [Devin Local customizations](https://docs.devin.ai/desktop/devin-local/customizations)
+both name it, so `loom install --client devin` writes that file. `loom install --client windsurf`
+writes the legacy Windsurf editor's `~/.codeium/windsurf/mcp_config.json`, which the CLI still
+imports by default through its [Windsurf import](https://docs.devin.ai/cli/reference/configuration/read-config-from),
 so an entry written there stays until it is removed or `read_config_from.windsurf` is set to `false`.
-Devin Desktop's [FAQ](https://docs.devin.ai/desktop/devin-desktop-faq) lists
-`~/.codeium/mcp_config.json` as the MCP config instead; Desktop itself was not run, so the
-Desktop path rests on the MCP page. The CLI check wrote a native
-entry and listed distinct disabled entries from both files; it did not connect to Loom.
-Current [Devin Local documentation](https://docs.devin.ai/desktop/devin-local/customizations)
-describes shared CLI configuration discovery; Desktop itself was not run.
+Devin Desktop's [editor FAQ](https://docs.devin.ai/desktop/devin-desktop-faq#per-user-configuration-directory)
+lists a different file, `~/.codeium/mcp_config.json`, for its per-user configuration. Do not write
+the token there when following the Desktop editor configuration. Desktop itself was not run, so
+that path rests on the FAQ alone. The CLI check wrote a native entry and listed distinct disabled
+entries from both files; it did not connect to Loom.
 
 Kimi's `/mcp` and `/mcp-config` are TUI commands. Kimi's
 `doctor` does not validate its MCP file, and the tested MiniMax binary has no
