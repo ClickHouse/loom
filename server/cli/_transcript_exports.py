@@ -85,8 +85,8 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
 
     Only that one line is taken: a value over three or more lines keeps its later
     lines, so an unclosed quote never swallows the rest of a turn. A `'` that follows
-    whitespace on that line reads as a prose apostrophe (`the dogs' bowls`), not a
-    close."""
+    whitespace after the line's indentation reads as a prose apostrophe
+    (`the dogs' bowls`), not a close."""
     i = newline_pos
     if i < len(s) and s[i] == "\r":
         i += 1
@@ -106,7 +106,6 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
             idx += 2
             continue
         if ch == q:
-            # Indentation is a wrapped value's (a YAML scalar's), not prose spacing.
             if q == "'" and any(c.isspace() for c in line[:idx].lstrip()):
                 return None
             after = line[idx + 1 : idx + 2]
