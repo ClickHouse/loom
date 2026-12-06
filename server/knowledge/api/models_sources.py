@@ -72,6 +72,11 @@ class KnowledgeSourceSync(BaseModel):
     # When an assigned source's worker last completed a turn without an error, ISO UTC;
     # '' = never, and for every other source.
     verified_at: str = ""
+    copies_expired_at: str = Field(
+        default="",
+        description="When the source's copies were last retired because its connection had "
+        "not been verified within the bound, ISO UTC; empty when never.",
+    )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
     next_due_at: str = ""

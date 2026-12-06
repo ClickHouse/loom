@@ -31,6 +31,8 @@ _CREATE = {
     "memory.import_curated",
     "memory.copy_to",
     "memory.copy_rule.set",
+    # A run proposes each new match; its default is a preview that writes no memory.
+    "memory.copy_rule.run",
     "memory.demonstrate",
     "context.offload",
 }
@@ -75,8 +77,6 @@ _READ = {
     # The facts on trial and their graded counts
     "memory.proposals",
     "memory.copy_rule.list",
-    # A preview of what a rule would propose: it writes no memory.
-    "memory.copy_rule.run",
 }
 _UPDATE = {
     "memory.update",

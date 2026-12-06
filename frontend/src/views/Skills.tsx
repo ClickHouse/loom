@@ -68,6 +68,7 @@ import { ChangesTab } from "./skills/ChangesTab";
 import { CheckFolder } from "./skills/CheckFolder";
 import { ChecksTab } from "./skills/ChecksTab";
 import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import { DownloadFile, GetItTab } from "./skills/GetIt";
 import { HistoryTab } from "./skills/HistoryTab";
 import { ImportFolder } from "./skills/ImportFolder";
 import { NotServed } from "./skills/NotServed";
@@ -520,13 +521,14 @@ interface SkillRead {
   error: unknown;
 }
 
-const SKILL_TABS = ["files", "changes", "checks", "history"] as const;
+const SKILL_TABS = ["files", "changes", "checks", "history", "get"] as const;
 type SkillTab = (typeof SKILL_TABS)[number];
 const TAB_LABEL: Record<SkillTab, string> = {
   files: "Files",
   changes: "Changes",
   checks: "Checks",
   history: "History",
+  get: "Get it",
 };
 
 function SkillPage({ address }: { address: string }) {
@@ -606,7 +608,10 @@ function SkillPage({ address }: { address: string }) {
       : team && detail.revision_state === "superseded" && detail.state === "published"
         ? { from: revision, to: 0 }
         : null;
-  const offered = (t: SkillTab) => t === "files" || (t === "changes" ? sides !== null : reviewable);
+  // The routes to a skill are those to its published revision: a skill that serves none has no tab for them.
+  const served = team && detail?.state === "published";
+  const offered = (t: SkillTab) =>
+    t === "files" || (t === "changes" ? sides !== null : t === "get" ? served : reviewable);
   const shown = offered(tab) ? tab : "files";
   const selectTab = (t: SkillTab) => {
     setTab(t);
@@ -717,6 +722,9 @@ function SkillPage({ address }: { address: string }) {
                     Waits for an administrator other than its author, signed in as a person.
                   </span>
                 )}
+                {detail.state === "archived" && (
+                  <span className="block text-xs text-text-muted">Pulled copies stay where they are.</span>
+                )}
               </MetaRow>
               <MetaRow label="Revision">
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -768,7 +776,7 @@ function SkillPage({ address }: { address: string }) {
           )}
           <section aria-labelledby="skill-text">
             <SectionHeading id="skill-text" level={2} label="SKILL.md" />
-            <div className="mb-2">
+            <div className="mb-2 flex flex-wrap items-center gap-x-3">
               <ButtonGroup
                 aria-label="Show the text"
                 options={[
@@ -777,6 +785,14 @@ function SkillPage({ address }: { address: string }) {
                 ]}
                 selected={view}
                 onClick={(v) => setView(v === "rendered" ? "rendered" : "raw")}
+              />
+              <DownloadFile
+                namespace={namespace}
+                name={detail.name}
+                kind={team ? "team" : "builtin"}
+                revision={revision}
+                path="SKILL.md"
+                text={text.content}
               />
             </div>
             {/* The rendered view draws emphasis, lists, tables and code as text nodes: a link
@@ -795,6 +811,7 @@ function SkillPage({ address }: { address: string }) {
               {sides && <TabTrigger value="changes">{TAB_LABEL.changes}</TabTrigger>}
               {reviewable && <TabTrigger value="checks">{TAB_LABEL.checks}</TabTrigger>}
               {reviewable && <TabTrigger value="history">{TAB_LABEL.history}</TabTrigger>}
+              {served && <TabTrigger value="get">{TAB_LABEL.get}</TabTrigger>}
             </Tabs.TriggersList>
             <Tabs.Content value="files">
               <SkillFiles
@@ -826,6 +843,11 @@ function SkillPage({ address }: { address: string }) {
                     selectTab("changes");
                   }}
                 />
+              </Tabs.Content>
+            )}
+            {served && (
+              <Tabs.Content value="get">
+                <GetItTab namespace={namespace} name={detail.name} />
               </Tabs.Content>
             )}
           </Tabs>
@@ -961,6 +983,7 @@ function SkillFiles({
                 <span className="min-w-0 break-all">{f.path}</span>
               </button>
               <span className="text-xs tabular-nums text-text-muted">{formatBytesShort(f.bytes)}</span>
+              <DownloadFile namespace={namespace} name={name} kind={kind} revision={revision} path={f.path} />
             </div>
             {open && (
               <div id={panel} className="mt-1">

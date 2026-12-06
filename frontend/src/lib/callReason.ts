@@ -150,10 +150,16 @@ export const PAGE_OP_MIN_ROLE = {
   "skill.delete": "admin",
   "skill.decide": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
-  // an admin assigns from it.
+  // an admin assigns from it; the review dialog records a writer's review.
   "stewardship.list": "viewer",
   "stewardship.get": "viewer",
   "stewardship.assign": "admin",
+  "stewardship.review": "writer",
+  // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
+  // server also lets an admin delete any rule.
+  "memory.copy_rule.list": "viewer",
+  "memory.copy_rule.set": "writer",
+  "memory.copy_rule.delete": "writer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

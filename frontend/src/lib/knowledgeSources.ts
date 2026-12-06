@@ -5,7 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle } from "./format";
+import { listTimeTitle, parseChTime } from "./format";
 import type { AppState } from "./state";
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
@@ -22,6 +22,9 @@ export interface KnowledgeSourceSync {
   reason?: string;
   /** Only on an assigned source: when its worker subject last read it without an error. */
   verified_at?: string;
+  /** Only on an assigned source: when its copies were last removed because its connection
+   *  had not been verified within the deployment's bound; "" = never. */
+  copies_expired_at?: string;
   /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
   next_due_at?: string;
   documents_seen: number;
@@ -335,6 +338,22 @@ export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string
   if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
   if (overBudget) lines.push(`${docs(overBudget)}: the namespace's document budget is spent.`);
   return lines;
+}
+
+/** What an assigned source's row says while its copies are gone because nobody verified
+ *  its connection within the deployment's bound: from their removal until a turn ends
+ *  after it. The list carries no bound, so the line counts how long the connection went
+ *  unverified, from the source's creation when it never was; "" otherwise. */
+export function copiesExpired(sync: KnowledgeSourceSync, createdAt: string): string {
+  const expired = parseChTime(sync.copies_expired_at);
+  if (!expired) return "";
+  const synced = parseChTime(sync.last_synced_at);
+  if (synced && synced > expired) return "";
+  const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
+  const hours = since ? Math.floor((expired.getTime() - since.getTime()) / 3_600_000) : 0;
+  const days = Math.floor(hours / 24);
+  const unchecked = days >= 2 ? `${days} days` : hours >= 1 ? `${hours} ${hours === 1 ? "hour" : "hours"}` : "too long";
+  return `Copies removed: the connection was not checked for ${unchecked}. They are imported again at the next sync.`;
 }
 
 /** The last sync as one badge. A turn that ended `ok` with an `error` left a note: cut

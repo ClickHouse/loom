@@ -406,6 +406,7 @@ OpName = Literal[
     "stewardship.assign",
     "stewardship.get",
     "stewardship.list",
+    "stewardship.review",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -827,6 +828,7 @@ OP_NAMES: tuple[str, ...] = (
     "stewardship.assign",
     "stewardship.get",
     "stewardship.list",
+    "stewardship.review",
     "task.accept",
     "task.block",
     "task.cancel",
@@ -3409,7 +3411,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "experimental",
-        2000,
+        8000,
         True,
         False,
     ),
@@ -5284,6 +5286,18 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         True,
+    ),
+    "stewardship.review": OpSpec(
+        "stewardship.review",
+        "StewardshipReviewInput",
+        "StewardshipReviewBody",
+        "StewardshipReviewOutput",
+        True,
+        "writer",
+        "experimental",
+        1000,
+        True,
+        False,
     ),
     "task.accept": OpSpec(
         "task.accept",
@@ -12952,6 +12966,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     status: NotRequired[str]
     reason: NotRequired[str]
     verified_at: NotRequired[str]
+    copies_expired_at: NotRequired[str]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -15184,21 +15199,25 @@ class CopyRule(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
-    "Preview what a copy rule would propose, memory by memory; nothing is written."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
 
     org: Required[str]
     namespace: Required[str]
     rule_id: Required[str]
     limit: NotRequired[int]
+    dry_run: NotRequired[bool]
+    revision: NotRequired[Optional[int]]
 
 
 class MemoryCopyRuleRunBody(TypedDict, total=False):
-    "Preview what a copy rule would propose, memory by memory; nothing is written."
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     rule_id: Required[str]
     limit: NotRequired[int]
+    dry_run: NotRequired[bool]
+    revision: NotRequired[Optional[int]]
 
 
 class MemoryCopyRuleRunOutput(TypedDict, total=False):
@@ -15214,6 +15233,10 @@ class MemoryCopyRuleRunOutput(TypedDict, total=False):
     truncated: Required[bool]
     reasons: NotRequired[dict[str, int]]
     rows: NotRequired[list["CopyRuleRow"]]
+    dry_run: NotRequired[bool]
+    applied: NotRequired[int]
+    failed: NotRequired[int]
+    pending: NotRequired[int]
 
 
 class CopyRuleRow(TypedDict, total=False):
@@ -15222,7 +15245,7 @@ class CopyRuleRow(TypedDict, total=False):
     session_id: Required[str]
     memory_id: Required[str]
     content_sha256: Required[str]
-    status: Required[Literal["would_apply", "noop", "refused"]]
+    status: Required[Literal["would_apply", "applied", "noop", "refused", "failed"]]
     reason: NotRequired[str]
     target_memory_id: NotRequired[str]
 
@@ -17221,11 +17244,21 @@ class MemoryProposal(TypedDict, total=False):
     conflict_with: NotRequired[list[str]]
     advice: NotRequired[Literal["", "accept", "reject"]]
     advice_reasons: NotRequired[list["ProposalAdviceReason"]]
+    checks: NotRequired[Optional["ProposalChecks"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
     code: Required[str]
     title: Required[str]
+
+
+class ProposalChecks(TypedDict, total=False):
+    suite: Required[str]
+    revision: Required[int]
+    state: Required[Literal["satisfied", "failed", "missing", "outdated"]]
+    passed: Required[int]
+    failed: Required[int]
+    unavailable: Required[int]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -22298,6 +22331,34 @@ class StewardshipCounts(TypedDict, total=False):
     total: NotRequired[int]
     by_state: NotRequired[dict[str, int]]
     by_problem: NotRequired[dict[str, int]]
+
+
+class StewardshipReviewInput(TypedDict, total=False):
+    "Record a person's review of the content they read: that it is still right, that"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: NotRequired[str]
+    agent: NotRequired[str]
+    result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
+    if_match_sha256: Required[str]
+
+
+class StewardshipReviewBody(TypedDict, total=False):
+    "Record a person's review of the content they read: that it is still right, that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "namespace"]]
+    target_key: NotRequired[str]
+    agent: NotRequired[str]
+    result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
+    if_match_sha256: Required[str]
+
+
+class StewardshipReviewOutput(TypedDict, total=False):
+    item: Required["StewardshipItem"]
 
 
 class TaskAcceptInput(TypedDict, total=False):

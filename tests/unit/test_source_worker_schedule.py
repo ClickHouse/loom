@@ -220,6 +220,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "status": "failed",
         "reason": "rate_limited",
         "verified_at": "",
+        "copies_expired_at": "",
         "next_due_at": detail["not_before"],
         "documents_seen": 9,
         "changed": 4,

@@ -1192,6 +1192,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
         return json(suiteFixture(String(body.suite ?? "")));
+      case "/v1/memory.copy_rule.list":
+        return json({ rules: COPY_RULES });
       case "/v1/run.list":
         if (!options.runRows) break;
         return json(runListFixture(runRowsFixture(options.runRows, ns), body));
@@ -1925,10 +1927,38 @@ function suiteFixture(suite: string): Record<string, unknown> {
   };
 }
 
+/** `memory.copy_rule.list` as the server answers it, ordered by id: the signed-in person's
+ *  own rule, enabled, and another person's, paused. */
+export const COPY_RULES = [
+  {
+    rule_id: "decisions",
+    from_namespace: "platform",
+    conditions: { memory_type: "decision", updated_within_days: 30 },
+    enabled: false,
+    revision: 1,
+    owner: "alice@example.com",
+    created_at: "2026-09-10T08:00:00",
+    updated_at: "2026-09-10T08:00:00",
+    readable: true,
+  },
+  {
+    rule_id: "runbooks",
+    from_namespace: "ops",
+    conditions: { key_prefix: "runbooks/", tags_all: ["reviewed"], pinned: true },
+    enabled: true,
+    revision: 3,
+    owner: WHOAMI.subject,
+    created_at: "2026-09-12T09:30:00",
+    updated_at: "2026-09-18T09:30:00",
+    readable: true,
+  },
+];
+
 /** Every dashboard route, for the specs that sweep them all. */
 export const ROUTES = [
   "/memories",
   "/recall",
+  "/copy-rules",
   "/settings",
   "/settings/connected-accounts",
   "/repositories",

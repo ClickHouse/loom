@@ -242,6 +242,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
             .on("FROM loom.memory_usage_totals", _usage)
             .on("{pairs:Array(Tuple(UUID, UInt64))}", [])
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
+            # No regression suite covers a key.
+            .on("FROM loom.knowledge_suites ", [])
             .on("FROM loom.memory FINAL", rows)
         )
         monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)

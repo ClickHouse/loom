@@ -112,7 +112,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    `namespaces`) is new in N, and each build refuses the one the other wrote (rule 12).
    The `code_ingest` resume cursor names each cut as `org/namespace` in N; the other
    build finds no entry of that name and serves its entries in configured order for
-   that pass.
+   that pass. The `knowledge_source_retire` resume cursor carries the copy age scan's
+   position in N, after the org hash in its second string. N-1 reads that string whole
+   as the queue's position, where it sorts as the hash does, so its page is the same; it
+   writes the cursor back without the scan's position, and N's scan starts over
+   (rule 81).
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -195,6 +199,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     missing key, instead of storing an unconditional write. First creation may therefore
     answer 409 while such a build serves; clients must not retry without the condition.
     Ordinary content hashes still work across builds, and rollback needs no data change.
+    `memory.copy_rule.run`'s `dry_run` and `revision` do not hold on an N-1 replica, which
+    answers a preview and writes no memory: a run sent there proposes nothing, and its
+    answer names both fields in `ignored_args`.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -1282,6 +1289,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1's queue scan never reads it. A commit N-1 serves keeps the `retired` key of the
     sync state it read, so `sync.removed` can include an earlier turn's count until N
     serves the first commit of a turn.
+    N's retirement worker queues an entry with `reason` `expired` for an assigned source
+    nobody verified within the copy age bound
+    ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified))
+    and writes `copies_expired_at` into the source's sync state. N-1 has no such scan
+    and queues no such entry. The entry is filed as a removal's is, so N-1's queue scan
+    never reads it and it waits for a retirement pass of N, and `copies_expired_at` is a
+    key of the state row N-1 never reads for a worker row. The scan's position in the
+    worker's resume cursor is an exception to rule 4, described there.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
@@ -1360,8 +1375,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
     N-1's erasure saga has no step for the table. So while any live replica's schema
     version is below 132, or no heartbeat has been read, N refuses `stewardship.assign`
-    with a 503 and a 30-second retry; `stewardship.list` and `stewardship.get` are
-    served, and N-1 serves none of the three. No row exists before the fleet is on N,
+    and `stewardship.review` with a 503 and a 30-second retry; `stewardship.list` and
+    `stewardship.get` are served, and N-1 serves none of the four. A build with the
+    table and without `stewardship.review` answers 404 for it and reads the `review`
+    rows a newer replica wrote. No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone
@@ -1438,8 +1455,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     saga has no step for the table (rule 14), so `memory.copy_rule.set` stores nothing
     and answers 503 `OVERLOADED` with a 30-second retry until every live replica, in
     every deployment on the store, runs that migration: no rule exists while an N-1 saga
-    can run. `list`, `delete` and `run` are not gated, since none stores a rule. The gate
-    covers the roll forward only: after a rollback the rules stay stored, nothing reads
+    can run. `list`, `delete` and `run` are not gated, since none stores a rule. A run
+    with `dry_run: false` writes `proposed` copies to `loom.memory`, rows every build
+    reads and erases, under a `source_trace` starting with `copy_rule:`, which a build
+    that only previews does not refuse on a request (rule 12 covers that build's answer
+    to a run). The gate covers the roll forward only: after a rollback the rules stay stored, nothing reads
     them, and a namespace erasure N-1 runs leaves the rules stored in the erased
     namespace or reading from it (names, typed conditions and the owner's subject, no
     memory value) until the erasure is run again on N. A condition a later build adds

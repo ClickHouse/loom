@@ -371,7 +371,14 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   await expect(listing.getByTestId("skill-listing-line")).toHaveText(LINE);
   await expect(decision(viewer)).toHaveCount(0);
   const tabs = viewer.getByRole("tablist", { name: "Skill sections" });
-  await expect(tabs.getByRole("tab")).toHaveText(["Files"]);
+  await expect(tabs.getByRole("tab")).toHaveText(["Files", "Get it"]);
+  // The published skill's page says how a client that reads a folder gets it: the command
+  // names the server that served the page, and this skill.
+  await tabs.getByRole("tab", { name: "Get it" }).click();
+  const pull = viewer.getByTestId("skill-pull");
+  await expect(pull).toContainText(`python -m loom login --server ${new URL(viewer.url()).origin}`);
+  await expect(pull).toContainText(`python -m loom skill pull ${NAMESPACE}/deploy-notes --to <dir>`);
+  expect(await violations(viewer)).toEqual([]);
 
   for (const page of [author, second, viewer]) await page.context().close();
 });
