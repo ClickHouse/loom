@@ -354,10 +354,14 @@ async def _rebuild(
             degradations.partial("code.review_brief", "brief_missing", e)
             fresh = None
         span_attrs(sp, results=int(fresh is not None))
+        built_pr = int((fresh or {}).get("pr_number") or 0)
+        other = fresh is not None and built_pr != pr_number
+        if other:  # the commit names another PR: the stale row stays as it is, and is marked
+            degradations.partial("code.review_brief", "rebuilt_for_another_pr", built_pr)
         notes = degradations.current() or [
             "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
         ]
-    if fresh is not None and fresh.get("stored", True):
+    if fresh is not None and fresh.get("stored", True) and not other:
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
     try:

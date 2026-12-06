@@ -903,6 +903,31 @@ async def test_a_stored_rebuild_keeps_the_notes_its_lookup_recorded(
 
 
 @pytest.mark.asyncio
+async def test_a_merge_commit_that_names_another_pr_marks_the_stale_row(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebuild stored under another PR's key leaves the stale row unreplaced: it is marked,
+    so the next read builds nothing."""
+    repo = demo["repo"]
+    repo.stored = stale = await _stale_row(demo)
+
+    async def _names_43(git_dir: str, merge_sha: str, **kw: Any) -> Any:
+        demo["mirror"].append((git_dir, merge_sha))
+        return {**DEMO_FACTS, "pr_number": 43}
+
+    monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _names_43)
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes == [STALE, "code.review_brief: rebuilt_for_another_pr (43)"]
+    built, marker = (r for _t, [r] in repo.inserted)
+    assert (built["pr_number"], marker["pr_number"]) == (43, 42)
+    assert marker["version"] == stale["version"] + 1
+    repo.stored = marker
+    again, _ = await _read()
+    assert again.source == "precomputed" and len(repo.inserted) == 2 and len(demo["mirror"]) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_read_by_merge_commit_alone_rebuilds_the_row_at_its_merge_commit(
     demo: dict[str, Any],
 ) -> None:

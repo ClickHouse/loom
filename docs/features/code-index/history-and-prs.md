@@ -304,7 +304,8 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the host has no mirror of the repository, its mirror does not hold the merge commit
   or git cannot read it; a later read builds the brief once a mirror holds the merge;
 - an open PR's brief is found by its number on a merged read;
-- the build raised, found nothing or was not stored.
+- the build raised, found nothing, was not stored or was stored for another PR the
+  merge commit names.
 
 In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
 build's notes. The stored row records the version that tried and those notes, and a
