@@ -1824,7 +1824,8 @@ async def test_the_held_reads_run_on_the_production_tables(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On the production tables a key's latest version says whether it is a namespace
-    definition, and each read returns only what it is asked for, of its own namespace."""
+    definition, and each read answers only for the keys or the address asked about, in its
+    own namespace."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -1847,7 +1848,7 @@ async def test_the_held_reads_run_on_the_production_tables(
         memory("other", "-", "k-x", "definition", 1),
         ddl("documents"),
         "INSERT INTO loom.documents (org, namespace, source_uri) VALUES ('o', 'n', 'held.md'), "
-        "('o', 'n', 'held.md'), ('o', 'n', 'other.md'), ('o', 'other', 'new.md')",
+        "('o', 'other', 'new.md')",
     ]
 
     async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
@@ -2798,9 +2799,9 @@ async def test_gate_fold_matches_a_person_as_the_grant_map_does(
 async def test_a_landed_link_moves_its_org_grant_watermark(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A link verifies its account's email, which the gate's grant map reads: landing one
-    moves its target org's watermark, as the link writer does, even when the insert's
-    reply is lost."""
+    """A link verifies its account's email, which the gate's grant map reads: landing links
+    moves each target org's watermark, as the link writer does, even when the insert's
+    reply is lost and another org's move raises."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -2809,11 +2810,13 @@ async def test_a_landed_link_moves_its_org_grant_watermark(
     w = BundleWriter(tmp_path / "b")
     with w.section("sso_links") as sink:
         sink.write({"email": "a@x", "org": "a", "namespace": "alice", "linked": 1})
+        sink.write({"email": "b@x", "org": "a", "namespace": "bob", "linked": 1})
     _finish(w, {"source": {"deployment_id": SOURCE}})
     moved: list[str] = []
 
     async def changed(org: str, *_: Any, **__: Any) -> None:
         moved.append(org)
+        raise RuntimeError("the authority's policy bump failed")
 
     async def typed(run: Any, table: str, rows: list[dict[str, Any]]) -> Any:
         return rows
@@ -2826,19 +2829,21 @@ async def test_a_landed_link_moves_its_org_grant_watermark(
 
     monkeypatch.setattr(grant_cache, "changed", changed)
     monkeypatch.setattr(imp, "_typed", typed)
-    d = NsDecision("a", "alice", "t", "alice", "create", account="sso")
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),
         ch=SimpleNamespace(query_all=query_all, insert=insert),
-        by_source={("a", "alice"): d},
+        by_source={
+            ("a", "alice"): NsDecision("a", "alice", "t", "alice", "create", account="sso"),
+            ("a", "bob"): NsDecision("a", "bob", "u", "bob", "create", account="sso"),
+        },
         revoked=set(),
         actor="human:op",
         next_version=lambda: 1,
         count=lambda *_: None,
     )
-    with pytest.raises(ConnectionError):
+    with pytest.raises(RuntimeError):
         await imp._links(run)
-    assert moved == ["t"]
+    assert sorted(moved) == ["t", "u"]
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(

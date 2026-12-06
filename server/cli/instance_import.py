@@ -867,14 +867,14 @@ async def _links(run: _Run) -> None:
     if links:
         from server.core import grant_cache
 
-        try:
+        # A link verifies its account's email, which the gate's grant map reads: each
+        # org's watermark moves, as the link writer moves it, a lost reply's too, and
+        # every org's even when another's raises.
+        async with contextlib.AsyncExitStack() as announced:
+            for org in sorted({link["org"] for link in links}):
+                await announced.enter_async_context(grant_cache.announced(org))
             with _identity():
                 await run.ch.insert("loom.sso_links", await _typed(run, "sso_links", links))
-        finally:
-            # A link verifies its account's email, which the gate's grant map reads: each
-            # org's watermark moves, as the link writer moves it, a lost reply's too.
-            for org in sorted({link["org"] for link in links}):
-                await grant_cache.changed(org)
 
 
 async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
