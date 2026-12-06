@@ -160,7 +160,7 @@ bazel build //indexer:scip-clang --config=release
 cp bazel-bin/indexer/scip-clang <loom checkout>/var/bin/scip-clang
 ```
 
-ClickHouse checkout prerequisites for a full index: clang >= 22
+ClickHouse checkout prerequisites for a full index: clang 22
 (apt.llvm.org), then a configure-only cmake for compile_commands.json:
 `cmake -DCOMPILER_CACHE=disabled -DENABLE_RUST=0 ...` (no build needed).
 

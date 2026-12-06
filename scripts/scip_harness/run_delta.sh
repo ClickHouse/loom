@@ -9,7 +9,8 @@
 # Env: DELTA_OUT (write the JSON delta there instead of uploading; the
 # worker's mode), LOOM_API_KEY (WRITER token, upload mode), SCIP_CLANG (binary
 # path, default scip-clang on PATH), PYTHON (converter python), MAX_TUS
-# (default 200), JOBS (default nproc/2).
+# (default 200), JOBS (default nproc/2), CC and CXX (compilers, default the
+# first of clang-22, clang-21, clang-18 and clang on PATH).
 set -euo pipefail
 
 # shellcheck source=lib.sh
