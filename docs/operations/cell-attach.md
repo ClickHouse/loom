@@ -95,7 +95,8 @@ list is audited by the router. `--wait` (default 600 s) is the wall time the wai
 every lock try runs at least once, with a lock wait of at least 100 ms, so `--wait 0` runs
 one try of each wait with no retry. The final heartbeat checks get at least two heartbeats
 plus the router timeout, with one extension for a process first seen booting; this floor
-is not charged to `--wait`. `--scan-budget` (default 7200 s) bounds each full scan, and
+is not charged to `--wait`. They wait until every live process of the cell reports
+`enforced`, so attach returns only once the cell's processes serve from that read. `--scan-budget` (default 7200 s) bounds each full scan, and
 step 2 must take at most half of it, since step 4 reads the same tables again.
 Each Postgres mode or trigger try reserves cleanup time inside its client deadline.
 
