@@ -243,7 +243,7 @@ async def _newest(
     lean: bool,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `lean` a row holds its
-    source, version and `superseded_at` alone, and a head is never dropped."""
+    source and version alone, and a head is never dropped."""
     from server.core import pg
 
     if not source_uris:
@@ -301,7 +301,7 @@ async def _read(
     lean: bool = False,
 ) -> list[dict[str, Any]]:
     """The sources' latest loom.documents rows in ClickHouse (only live ones unless
-    `include_superseded`); with `lean`, their source, version and `superseded_at` alone."""
+    `include_superseded`); with `lean`, their source and version alone."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -311,7 +311,7 @@ async def _read(
     if not include_superseded:
         where.append("superseded_at IS NULL")
     columns = (
-        "source_uri, version, superseded_at"
+        "source_uri, version"
         if lean
         else """org, namespace, source_uri, doc_id, title, description, content,
                tags, metadata, version, superseded_at, ingested_at, blob_path, blob_size,
