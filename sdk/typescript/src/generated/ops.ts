@@ -11267,6 +11267,20 @@ export interface StewardshipListOutput {
   fallback_problem?: "unassigned" | "steward_revoked" | "steward_no_grant" | "group_inactive" | null;
 }
 
+export interface StewardshipReviewInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "namespace";
+  target_key?: string;
+  agent?: string;
+  result: "confirmed" | "correction_requested" | "needs_evidence";
+  if_match_sha256: string;
+}
+
+export interface StewardshipReviewOutput {
+  item: StewardshipItem;
+}
+
 export interface TaskAcceptInput {
   org: string;
   namespace: string;
@@ -12546,6 +12560,7 @@ export type OpName =
   | "stewardship.assign"
   | "stewardship.get"
   | "stewardship.list"
+  | "stewardship.review"
   | "task.accept"
   | "task.block"
   | "task.cancel"
@@ -12967,6 +12982,7 @@ export interface OpMap {
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
   "stewardship.get": { input: StewardshipGetInput; output: StewardshipGetOutput };
   "stewardship.list": { input: StewardshipListInput; output: StewardshipListOutput };
+  "stewardship.review": { input: StewardshipReviewInput; output: StewardshipReviewOutput };
   "task.accept": { input: TaskAcceptInput; output: TaskOutput };
   "task.block": { input: TaskBlockInput; output: TaskOutput };
   "task.cancel": { input: TaskReasonInput; output: TaskOutput };
@@ -13388,6 +13404,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "stewardship.review", group: "stewardship", method: "review", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -13445,4 +13462,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 418;
+export const GENERATED_OP_COUNT = 419;

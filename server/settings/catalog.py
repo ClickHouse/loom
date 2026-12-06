@@ -7090,6 +7090,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and one grant read. At 500 items (`MAX_ITEMS`) of 1 KiB the four statements took
     # about 100 ms in ClickHouse; a value may be 16 KiB.
     "stewardship.list": 1500,
+    # The fleet read, the target's rows, one head (two FINAL reads), one strong read of
+    # the memory, the verify handler's read and insert for a confirm or a revoke, one
+    # insert and the read back: about a dozen statements, as an assign.
+    "stewardship.review": 1000,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,

@@ -3,8 +3,9 @@ its review is current.
 
 A target is `target_kind`, `target_key` and `agent`. It addresses only a row the
 namespace shares: a target has no `user_id` or `session_id`, so one user's or one
-session's row is not found. No answer carries content or a content hash; a reviewer
-reads the hash from `memory.get`, the read that enforces and audits access to content.
+session's row is not found. No 2xx answer carries content or a content hash; a reviewer
+reads the hash from `memory.get`, the read that enforces and audits access to content,
+and sends it back as `if_match_sha256`.
 """
 
 from __future__ import annotations
@@ -148,3 +149,20 @@ class StewardshipGetOutput(BaseModel):
     item: StewardshipItem | None = None
     # The target's newest reviews, newest first, at most 20.
     reviews: list[StewardshipReviewRow] = Field(default_factory=list)
+
+
+class StewardshipReviewInput(_Target):
+    """Record a person's review of the content they read: that it is still right, that
+    it needs a correction, or that it needs evidence. A review changes no value."""
+
+    # 'confirmed' also attests the memory, as memory.verify does. The other two remove
+    # a live attestation of the reviewed content.
+    result: Result
+    # The `content_sha256` memory.get served with the text that was read. Other live
+    # content answers 409 with the current hash and records nothing.
+    if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class StewardshipReviewOutput(BaseModel):
+    # The target as it reads after the review.
+    item: StewardshipItem
