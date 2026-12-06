@@ -562,6 +562,11 @@ class KnowledgeGetOutput(BaseModel):
     parser: str | None = None
     # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
     coverage: dict[str, Any] | None = None
+    # The hash the document's row stores for its title and text, unchanged by an edit
+    # to spacing or line breaks alone. Opaque: send it back as `if_match_sha256` of
+    # stewardship.review and compare it with no other hash. None on a row stored
+    # without one.
+    content_sha256: str | None = None
 
 
 class KnowledgeListInput(BaseModel):

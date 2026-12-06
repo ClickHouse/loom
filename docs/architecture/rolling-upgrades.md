@@ -1367,10 +1367,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that
     erasure again once N serves
     ([regression suites](regression-suites.md#rolling-upgrades), the
-    [rollback note](../operations/upgrades.md#rollback)). The three case kinds ship
+    [rollback note](../operations/upgrades.md#rollback)). Draft cases
+    (`loom.knowledge_suite_drafts`, migration `135_knowledge_suite_drafts.sql`) are held
+    the same way at schema version 135: the `knowledge_suites.delete` step of a build
+    below it leaves the drafts, so `knowledge.suites.add_draft` and
+    `knowledge.suites.dismiss_drafts` answer 503 `OVERLOADED` with `retry_after_s: 30`
+    until every live replica is at it, and a rollback leaves the draft rows as it leaves
+    the suites. A build without draft cases refuses to publish a draft's id that the
+    suite's current revision does not hold, and publishes a suite that already holds
+    one: a draft is taken through a replica of N, and the suite it is in then publishes
+    on either build. N-1 answers `knowledge.suites.get` and `knowledge.suites.list`
+    without drafts. The three case kinds ship
     together: a later kind is a value N-1 would refuse to read back, so it takes two
-    releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
-    mixed-version gate does not.
+    releases under rule 3. `tests/unit/test_knowledge_suites.py` and
+    `tests/unit/test_knowledge_suite_drafts.py` check the gates; the mixed-version gate
+    does not.
 
 87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
     N-1's erasure saga has no step for the table. So while any live replica's schema
@@ -1378,7 +1389,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and `stewardship.review` with a 503 and a 30-second retry; `stewardship.list` and
     `stewardship.get` are served, and N-1 serves none of the four. A build with the
     table and without `stewardship.review` answers 404 for it and reads the `review`
-    rows a newer replica wrote. No row exists before the fleet is on N,
+    rows a newer replica wrote. A build that knows no `document` target (no migration:
+    `target_kind` is a plain string in the table) tolerates the rows a newer replica
+    writes for one. It compares the kind as a string before it builds an item, so its
+    `stewardship.list` leaves document items out of its rows and its counts, and it
+    answers 422 `VALIDATION_FAILED` for `target_kind=document` on `stewardship.get`,
+    `stewardship.assign` and `stewardship.review`; a retry that reaches a newer
+    replica is served. Its admission of a memory does not count document items, so
+    while both builds serve, a namespace can pass the 500-item ceiling, and a
+    namespace that reaches 1,000 items fails its list on both builds until an admin
+    ends items with `review_every_days=0`. A dashboard page loaded from the older
+    build draws a document item a newer replica lists as a memory row, whose actions
+    address a memory of that key and write nothing to the document's item; reload the
+    page once the roll ends. After a rollback the document items stay stored and
+    unlisted, and both erasure steps still cover them, since neither selects by kind.
+    No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone
