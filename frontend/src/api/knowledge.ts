@@ -319,6 +319,19 @@ export async function addKnowledge(
   return post<KnowledgeAddResponse>(path, body);
 }
 
+/** Where the copy a passage reads came from, for a document a source's worker uploaded. */
+export interface SyncedFrom {
+  /** The source's name in the passage's namespace. */
+  name: string;
+  title: string;
+  /** The https link to the document at the host; "" for none. */
+  link: string;
+  document_id: string;
+  /** When the source was last checked, ISO UTC; "" when no check has completed. */
+  synced_at: string;
+  uploaded_by: string;
+}
+
 /** A passage `knowledge.search` found: its document, where it sits (`locator`, read for
  *  its `format`), the revision it was read from, and the text. */
 export interface KnowledgeHit {
@@ -335,6 +348,8 @@ export interface KnowledgeHit {
   keys_matched?: string[];
   /** The namespace the passage is in, on a search of several. */
   namespace?: string;
+  /** Set for a passage of an imported copy; a server older than the field sends none. */
+  synced_from?: SyncedFrom | null;
 }
 
 /** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */

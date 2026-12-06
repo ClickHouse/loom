@@ -2831,6 +2831,23 @@ impl KnowledgeGetInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SyncedFrom {
+    #[serde(default = "default_synced_from_name")]
+    pub name: String,
+    #[serde(default = "default_synced_from_title")]
+    pub title: String,
+    #[serde(default = "default_synced_from_link")]
+    pub link: String,
+    #[serde(default = "default_synced_from_document_id")]
+    pub document_id: String,
+    #[serde(default = "default_synced_from_synced_at")]
+    pub synced_at: String,
+    #[serde(default = "default_synced_from_uploaded_by")]
+    pub uploaded_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSearchHit {
     pub source_uri: String,
     pub chunk_idx: Integer,
@@ -2880,6 +2897,8 @@ pub struct KnowledgeSearchHit {
     pub keys_matched: Vec<String>,
     #[serde(default = "default_knowledge_search_hit_noise")]
     pub noise: bool,
+    #[serde(default = "default_knowledge_search_hit_synced_from")]
+    pub synced_from: Option<SyncedFrom>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66741,6 +66760,27 @@ fn default_knowledge_search_hit_keys_matched() -> Vec<String> {
 }
 fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_synced_from_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_document_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_synced_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_uploaded_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_hit_synced_from() -> Option<SyncedFrom> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_reranked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")

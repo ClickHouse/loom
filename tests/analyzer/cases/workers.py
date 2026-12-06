@@ -462,6 +462,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The copies behind a page of search hits, by their addresses.
+    await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:

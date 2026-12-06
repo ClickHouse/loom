@@ -417,8 +417,11 @@ source's: it is not counted, listed or retired, and it never holds a name. The
 `source:*` tags of a document the worker wrote belong to the worker: a tag edit
 (`knowledge.update_metadata`) or a re-save of the same text (`knowledge.add`, `upsert`,
 `bulk_add`) by anyone else, which keeps the worker as the document's author, may change
-its other tags but not add or drop a `source:*` one (`SOURCE_TAGS_LOCKED`). A caller
-tags its own documents freely.
+its other tags but not add or drop a `source:*` one (`SOURCE_TAGS_LOCKED`). The
+`source_*` keys of its metadata belong to the worker in the same way: such a re-save
+sends them as they are stored and may change the other keys, and one that adds, drops or
+changes a `source_*` key is refused (`SOURCE_METADATA_LOCKED`). A caller tags its own
+documents freely and sets any metadata on them.
 
 A name is free for `add` only while no document of an earlier source of that name is
 live, since a new source of the name would take them over. A removed source whose
@@ -477,6 +480,7 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                           |
 | `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `SOURCE_TAGS_LOCKED`     | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
@@ -1114,6 +1118,39 @@ read: `revision` is the document revision the chunk was written as and `format` 
 document's format. A chunk of an [ingested file](#ingesting-files) also carries its
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
+
+**Imported copies.** A hit of a document the worker of an
+[assigned source](#a-source-assigned-to-a-worker-subject) uploaded also carries
+`synced_from`; every other hit carries `null`:
+
+| Field         | Meaning                                                                                                                                |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`        | The source's name in the hit's namespace.                                                                                              |
+| `title`       | The document's title.                                                                                                                  |
+| `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
+| `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
+| `synced_at`   | When the source's worker last completed a turn without an error; `""` when no turn has.                                                |
+| `uploaded_by` | The worker subject that uploaded the copy.                                                                                             |
+
+The copy is a snapshot: `synced_at` is the last time the source's connection was
+verified, so every copy of the source is at most that old, and `ingested_at` is when
+this copy was written. To read the document as it is now, open `link` or pass
+`document_id` to the host's own read tool. A removed source's copies keep the time of
+its last verified turn until they are retired. Only a document the sync wrote gets the
+object: a member's own document that carries the same metadata keys has `null`, and no
+other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
+object costs one read of the documents at the page's imported hits whose address is a
+copy's (`source-doc:<source id>:…`) and one read of the sources' sync state per
+namespace, and nothing when the page holds no such hit; when that state cannot be read,
+`synced_at` is `""` and the response's `degraded` lists `knowledge: synced_at_unread`.
+
+`loom_search` prints one line under such a hit in its knowledge section,
+`imported from <name>, checked <age>; current document: <link> (id <document_id>)`
+(`last check unknown` when `synced_at` is empty), and its structured hit keeps the
+object and `source_class` `imported`: the text is a copy of what the host holds, to be
+read as data. In the Library, a passage of an imported copy is headed by the document's
+title, says which source it is from and when that source was last checked, and links to
+the document at the host.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid

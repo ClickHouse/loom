@@ -326,8 +326,13 @@ no other op writes as that actor. Ownership, counts and retirement find a source
 copies by that actor inside the source's key range, and a document a member wrote at an
 address of that form keeps the member's actor, so one fixed actor is what keeps the two
 apart whichever worker subject the source is assigned to. The row still names who
-uploaded it: its metadata holds the worker subject as `source_worker_subject`. A copy
-is `imported`, so the mining workers, which read conversation content, never mine it.
+uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
+writer's re-save of a copy's own text keeps the sync's actor on the row, so it is held
+to the copy's `source:*` tags and to the `source_*` keys of its metadata
+(`SOURCE_TAGS_LOCKED`, `SOURCE_METADATA_LOCKED`): what a row of that actor says of its
+source is what the sync recorded, and a search hit's `synced_from` reads it from there.
+A copy is `imported`, so the mining workers, which read conversation content, never
+mine it.
 
 **When a source is due.** The schedule is pure
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
