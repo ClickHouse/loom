@@ -98,19 +98,16 @@ async def _deployment_id(ch: Any) -> str:
 
 
 async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
-    """Every erasure of `orgs`, completed ones too (they expire after 90 days), read with
-    sequential consistency so a replica that has not yet received one still serves it."""
-    with sequential_reads():
-        return list(
-            await ch.query_all(
-                """
-                SELECT toString(id) AS id, org, scope_type, toString(status) AS state
-                FROM loom.erasure_requests FINAL
-                WHERE org IN {orgs:Array(String)}
-                """,
-                params={"orgs": list(orgs)},
-            )
-        )
+    """Every erasure of `orgs`, completed ones too (they expire after 90 days)."""
+    rows: list[dict[str, Any]] = await ch.query_all(
+        """
+        SELECT toString(id) AS id, org, scope_type, toString(status) AS state
+        FROM loom.erasure_requests FINAL
+        WHERE org IN {orgs:Array(String)}
+        """,
+        params={"orgs": list(orgs)},
+    )
+    return rows
 
 
 def _listed(rows: list[dict[str, Any]]) -> str:
@@ -624,7 +621,15 @@ async def _left_behind(
 async def export(
     ch: Any, *, orgs: list[str], namespaces: list[str] | None, out: Path
 ) -> dict[str, Any]:
-    """Write the bundle; return its manifest."""
+    """Write the bundle; return its manifest. Every read sees the source's latest writes,
+    on whichever replica it lands: an erasure's, and the deletions of one that completed."""
+    with sequential_reads():
+        return await _export(ch, orgs=orgs, namespaces=namespaces, out=out)
+
+
+async def _export(
+    ch: Any, *, orgs: list[str], namespaces: list[str] | None, out: Path
+) -> dict[str, Any]:
     from server.core import pg
 
     erasures = await refuse_unfinished_erasures(ch, orgs)
@@ -665,9 +670,10 @@ async def export(
         # no password (`instance_import._grants`, `_land`).
         keys = _revocation_keys(rows, grants, users, actors | writers)
         _write(w, "revoked", await revocations(ch, keys))
-        # One requested while the sections were read may have deleted rows they hold.
-        await refuse_new_erasures(ch, orgs, erasures)
         left = await _left_behind(ch, orgs, None if namespaces is None else content)
+        # After the last read: one requested while the export read may have deleted rows
+        # the bundle holds.
+        await refuse_new_erasures(ch, orgs, erasures)
         return w.finish(
             {
                 "source": {

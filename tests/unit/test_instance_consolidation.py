@@ -1246,10 +1246,11 @@ async def test_the_export_refuses_before_it_writes(
     selects nothing, and under the Postgres authority a namespace whose document
     publications are owed each refuse the export before it writes a bundle; an export that
     fails after its first section, or that an erasure appearing while it read refuses at
-    its end, however early it was stamped, leaves `--out` empty."""
+    its end, however early it was stamped, leaves `--out` empty. Every read is
+    sequentially consistent."""
     from server.cli import instance_export as exp
     from server.core import pg
-    from server.core.ch import sequential_reads_active
+    from server.core.ch import sequential_reads, sequential_reads_active
     from server.knowledge.store import pg_documents
 
     # A literal id: clickhouse-local runs the setup again for every query. Each is
@@ -1275,13 +1276,15 @@ async def test_the_export_refuses_before_it_writes(
 
     class Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            assert "erasure_requests" not in sql or sequential_reads_active()
+            assert sequential_reads_active()
             return run(setup, sql, params)
 
         async def query_one(self, sql: str, params: Any = None) -> Any:
+            assert sequential_reads_active()
             return next(iter(run(setup, sql, params)), None)
 
     async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        assert sequential_reads_active()
         for r in run(setup, sql, params):
             yield r
 
@@ -1318,9 +1321,10 @@ async def test_the_export_refuses_before_it_writes(
     assert list(out.iterdir()) == []
     # An erasure that appears while the export reads refuses it at its end, which removes
     # the bundle: it may hold what the erasure deletes. One seen before it read does not.
-    seen = await exp.refuse_unfinished_erasures(Local(), ["acme"])
-    assert len(seen) == 1
-    await exp.refuse_new_erasures(Local(), ["acme"], seen)
+    with sequential_reads():
+        seen = await exp.refuse_unfinished_erasures(Local(), ["acme"])
+        assert len(seen) == 1
+        await exp.refuse_new_erasures(Local(), ["acme"], seen)
 
     async def erased_meanwhile(*_: Any) -> Any:
         setup.append(erasure("acme", "completed"))  # stamped before the export started
@@ -1338,6 +1342,7 @@ async def test_the_export_refuses_before_it_writes(
         ("_documents", nothing),
         ("_deletion_refusals", nothing),
         ("revocations", nothing),
+        ("_left_behind", nothing),
     ):
         monkeypatch.setattr(exp, name, fake)
     with pytest.raises(SystemExit, match="erasures requested while the export read"):
@@ -2143,8 +2148,10 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
 async def test_a_value_too_long_to_check_is_counted_apart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row the target's blacklist refuses is counted as refused; one too long for its
-    regex patterns to check, which no pattern matched, is counted apart and not written."""
+    """A row the target's blacklist or the source's refusals refuse is counted as refused,
+    one too long to check among them; one too long for the target's regex patterns to
+    check, which no pattern matched, is counted apart, not written, and leaves its landing
+    unfinished."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -2152,7 +2159,7 @@ async def test_a_value_too_long_to_check_is_counted_apart(
 
     w = BundleWriter(tmp_path / "b")
     with w.section("memories") as sink:
-        for k in ("long", "secret", "plain"):
+        for k in ("long", "long refused", "secret", "plain"):
             sink.write(_head("n", k, value=json.dumps(k)))
     _finish(w, {"source": {"deployment_id": SOURCE}})
     written: list[str] = []
@@ -2178,6 +2185,7 @@ async def test_a_value_too_long_to_check_is_counted_apart(
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
     monkeypatch.setattr(blacklist_guard, "find_match", find_match)
+    monkeypatch.setattr(blacklist_guard, "match_value", lambda _, value: "refused" in value)
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),
         ch=None,
@@ -2188,10 +2196,49 @@ async def test_a_value_too_long_to_check_is_counted_apart(
         by_source={("acme", "n"): NsDecision("acme", "n", "acme", "n", "create")},
         user_id=lambda o, u: u,
         count=lambda d, what, n=1: counted.append(what),
+        unchecked=set(),
     )
     await imp._memories(run)
     assert written == ["plain"]
-    assert counted == ["memories_too_long_to_check", "memories_refused"]
+    assert counted == ["memories_too_long_to_check", "memories_refused", "memories_refused"]
+    assert run.unchecked == {("acme", "n")}
+
+
+async def test_a_landing_that_left_a_row_unchecked_stays_unfinished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The apply writes no done row for a landing that left a row out as too long to
+    check, so a later run, once the operator removes the patterns or shortens the value,
+    brings it; the other landing finishes."""
+    from server.cli import instance_import as imp
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "notes", "x"))
+        sink.write(_ns("acme", "team", "x"))
+    content = {"acme": ["notes", "team"]}
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": content, "content": content})
+    bundle = Bundle.open(tmp_path / "b")
+    p = imp.build_plan(bundle, parse_map({"subjects": {"acme/x": "drop"}}), {"acme": EMPTY}, {})
+    assert p.problems == []
+    done: list[str] = []
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def memories(run: Any) -> None:
+        run.unchecked.add(("acme", "team"))
+
+    async def audit(run: Any, event: str, org: str, namespace: str, *_: Any, **__: Any) -> None:
+        if event == imp.DONE:
+            done.append(namespace)
+
+    for name in ("_land", "_carry", "_blacklist", "_grants", "_documents", "_deletion_refusals"):
+        monkeypatch.setattr(imp, name, nothing)
+    monkeypatch.setattr(imp, "_memories", memories)
+    monkeypatch.setattr(imp._Run, "audit", audit)
+    await imp.apply(None, bundle, p, {"acme": EMPTY})
+    assert done == ["notes"]
 
 
 async def test_two_merges_into_one_namespace_land_an_address_once(

@@ -538,6 +538,8 @@ class _Run:
         self.refusals: dict[tuple[str, str], list[Any]] = {}
         self.held: dict[tuple[str, str], dict[KeyInNamespace, bool]] = {}
         self.reach: dict[tuple[str, str], set[tuple[str | None, str]]] = {}
+        # The landings that left a row out as too long to check: they stay unfinished.
+        self.unchecked: set[tuple[str, str]] = set()
 
     def next_version(self) -> int:
         self.version += 1
@@ -973,7 +975,8 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     """The landing and row of source head `m`; None, counted, when the run leaves it out:
     a dropped user's, one a merge does not carry (`_live`), one whose key the target
     namespace holds or has held ("Held keys" in docs/operations/consolidation.md), one a
-    refusal refuses, one too long for the target's regex patterns to check."""
+    refusal refuses, one too long for the target's regex patterns to check, whose landing
+    then stays unfinished so a later run brings it."""
     from server.memory.app import blacklist_guard
 
     if (d := run.by_source.get((m["org"], m["namespace"]))) is None:
@@ -989,12 +992,13 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
         run.count(d, "memories_the_target_holds")
         return None
     hit = await blacklist_guard.find_match(org=d.target_org, namespace=d.target, value=row.value)
-    if hit is not None and not hit.pattern_id:  # no pattern matched: past the regex budget
-        run.count(d, "memories_too_long_to_check")
-        return None
     refusals = run.refusals.get((d.source_org, d.source), [])
-    if hit or blacklist_guard.match_value(refusals, row.value):
+    if (hit and hit.pattern_id) or blacklist_guard.match_value(refusals, row.value):
         run.count(d, "memories_refused")
+        return None
+    if hit:  # no pattern matched: the value is past the regex budget
+        run.count(d, "memories_too_long_to_check")
+        run.unchecked.add((d.source_org, d.source))
         return None
     return d, row
 
@@ -1418,8 +1422,10 @@ async def apply(
     await _documents(run)
     await _deletion_refusals(run)
     content = carried(bundle)
-    for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
-        if (d.source_org, d.source) in content:
+    # A row-only landing stays unfinished, so a later bundle brings its content, and so
+    # does one that left a row out as too long to check, so a later run brings that row.
+    for d in todo:
+        if (d.source_org, d.source) in content - run.unchecked:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
     return {
         **run.digests,
