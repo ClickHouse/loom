@@ -449,7 +449,8 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
                     "content": (
                         "use éghp_12345678901234567890123456é, éBearer supersecret, "
                         "Bearer\u00a0nbspsecret, Authorization: Basic\u00a0dXNlcjpwYXNz, "
-                        "and token=\u00a0assignsecret"
+                        'token=\u00a0assignsecret, password="abc\\"tail_secret", '
+                        "and secret='xyz\\'tail_single'"
                     ),
                 },
             }
@@ -464,6 +465,8 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
     assert "nbspsecret" not in sent
     assert "dXNlcjpwYXNz" not in sent
     assert "assignsecret" not in sent
+    assert "tail_secret" not in sent
+    assert "tail_single" not in sent
 
 
 def test_claude_jsonl_follows_active_branch_and_dedups_replayed_uuids(tmp_path: Path) -> None:

@@ -19,7 +19,8 @@ _TOKEN_SHAPES_RE = re.compile(
 )
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)((?a:[\w.-]){0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
-    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"'\\,;}]+)""",
+    r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?\s*[=:]\s*)"""
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\,;}]+)""",
     re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"(?a:\b)eyJ(?a:[\w-]){0,512}\.(?a:[\w-]){1,8192}\.(?a:[\w-]){0,1024}")
