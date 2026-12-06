@@ -578,6 +578,9 @@ records its progress and its outcome. Only the worker subject's own token is ans
 turn; any other caller is answered `status: none`, as a worker with nothing due. A
 commit whose turn ran past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or whose source
 was changed, paused or removed since the claim, answers `CLAIM_LOST` (409): claim again.
+The worker package runs these turns for an agent beside an account host, through the
+host's tool channel alone:
+[a document worker beside an account host](../guides/document-worker-beside-a-host.md).
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with

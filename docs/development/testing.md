@@ -158,6 +158,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `knowledge.inspect`, that the server has one configured, so give the server the same
   settings. CI starts the reference extractor before each part's server
   (`.github/workflows/ci.yml`; [running it](../../extractor/README.md)).
+- `tests/integration/test_assigned_source_turn.py` imports the source worker package and
+  fails at collection without it, so that a missing install is never a skip. Install it
+  beside the server as CI does:
+  `uv pip install --python .venv/bin/python --no-deps ./source_worker`.
 - `tests/integration/test_pg_authority.py` needs a server of the Postgres authority:
   start Postgres with `dev/ci_start_postgres.sh`, run `make migrate`, and set
   `LOOM_STORAGE_AUTHORITY=postgres` and

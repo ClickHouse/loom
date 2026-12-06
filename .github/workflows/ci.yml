@@ -847,6 +847,9 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: tests/integration/test_assigned_source_turn.py
+          # runs its turn against this job's server.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
