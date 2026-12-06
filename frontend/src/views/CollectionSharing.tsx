@@ -344,8 +344,9 @@ export function useAudience({
     words,
     /** The read answered for this collection, with grants or with a failure. */
     answered: answer !== null,
-    /** Its own read failed; `refused`: with a 403. */
+    /** Its own read failed, with `error`; `refused`: with a 403. */
     failed: !!answer && "error" in answer,
+    error: answer && "error" in answer ? answer.error : null,
     refused: refusedOwn,
     reading,
     signInOff,
