@@ -1376,7 +1376,8 @@ It refuses, before any write, naming each:
   where `serves` is true, a fingerprint on neither `loom.cell_self` value, several
   `keys_fp` values, or none live; a booting process (no cell row yet, no mode or `open`
   from a read before prepare, `marked` or `router` null) is waited on within `--wait`; in
-  `recording` a stopped process with `LOOM_CELL` unset refuses too;
+  `recording` a stopped process with `LOOM_CELL` unset or another cell, or stopped before
+  reporting one, refuses too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
   `server/cli/cell_scan.py`), and a settings profile or quota that caps what attach's user
   reads.
@@ -1439,31 +1440,33 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   `tenancy._RECORD`, which reads the mode `FOR SHARE`), so the mode commit waits out neither
   a cache lifetime nor a request deadline. Requests do use it: cell administration
   (`cell_admin_auth._live_cell`), SCIM's provisioning requirement
-  (`scim_people.requires_provisioning`; a sign-in it admits writes a code and refresh
-  family, which the last SCIM check reads), and a new org's first request, which a
-  `recording` process records only while the directory answers `attaching`
-  (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live server
-  process to read `enforced` before the last SCIM check and `attach/serving`; a workers
-  child serves no request and writes no instance row, so attach does not judge it.
+  (`scim_people.requires_provisioning`; a sign-in a process admits on a cached `recording`
+  writes a code and refresh family, which the last SCIM check reads), and a new org's
+  first request, which a `recording` process records only while the directory answers
+  `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live
+  server process to read `enforced` before the last SCIM check and `attach/serving`; a
+  workers child serves no request and writes no instance row, so attach does not judge it.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
   refuses, naming each, and each backend of another database holding the horizon. A prepared
   transaction, or a row of the cell's database whose state is hidden, refuses at once. Then
   the cheap checks (the writer check, `missing`, the Postgres checks, the heartbeats with
-  every stopped process with `LOOM_CELL` unset aged out, the standbys); the rescan of every
-  source in full, Postgres before ClickHouse (the outbox and delivery tables move rows to
-  ClickHouse), and the queue and drain tables and the tables a view reads before the others
-  (`cell_scan.MOVE_SOURCES`); the tenancy rows; the placements, in `attach/place` batches;
-  the writer, trigger, Postgres and standby checks again; and the final checks, under a
-  floor of their own (the largest of what `--wait` left, `instances.boot_allowance_s()`,
-  and one mode refresh plus one beat): the heartbeats, read through the rescan every half
+  every stopped process with `LOOM_CELL` unset or another cell, or stopped before reporting
+  one, aged out, the standbys); the rescan of every source in full, Postgres before
+  ClickHouse (the outbox and delivery tables move rows to ClickHouse), and the queue and
+  drain tables and the tables a view reads before the others (`cell_scan.MOVE_SOURCES`);
+  the tenancy rows; the placements, in `attach/place` batches; the writer, trigger,
+  Postgres and standby checks again; and the final checks, under a floor of their own (the
+  largest of what `--wait` left, `instances.boot_allowance_s()`, and one mode refresh plus
+  one beat): the heartbeats, read through the rescan every half
   of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any
-  process that ran with `LOOM_CELL` unset during it; every live server process reporting
-  `enforced` after its next mode refresh (`LOOM_TENANCY_MODE_CACHE_S`), where one still
-  reporting `recording` at the end of the floor, or `partial` at once, refuses;
-  `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to the one
-  `begin` wrote; the cell's mode `enforced`; then `attach/serving`.
+  process that ran with `LOOM_CELL` unset or another cell during it, or stopped during it
+  before reporting one; every live server process reporting `enforced` after its next mode
+  refresh (`LOOM_TENANCY_MODE_CACHE_S`), where one still reporting `recording` at the end
+  of the floor, or `partial` at once, refuses; `loom.cell_self` equal to the directory's
+  fingerprints; one `keys_fp` equal to the one `begin` wrote; the cell's mode `enforced`;
+  then `attach/serving`.
 
 `--wait` (default 10 minutes) is the wall time the bounded waits share, each lock try
 included and never longer than what is left, but for a floor of 100 ms: every try runs once

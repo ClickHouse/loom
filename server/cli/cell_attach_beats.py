@@ -279,8 +279,8 @@ async def _settle(
             + [
                 Refusal(
                     f"process {i}",
-                    "stopped with LOOM_CELL unset, another cell or none reported, not aged out "
-                    f"within {until}",
+                    "stopped with LOOM_CELL unset or another cell, or before reporting it, and "
+                    f"not aged out within {until}",
                 )
                 for i in verdict.aging
             ]

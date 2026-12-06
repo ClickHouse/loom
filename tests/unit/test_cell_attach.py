@@ -243,8 +243,20 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
         await beats.settle(read, lambda f: _judge(f, "wait"), apg.Wait(3, clock))
     assert [str(r) for r in e.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: stopped with LOOM_CELL unset, another cell or none reported, not aged out "
-        "within --wait",
+        "process b: stopped with LOOM_CELL unset or another cell, or before reporting it, and "
+        "not aged out within --wait",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> None:
+    async def read() -> list[beats.Beat]:
+        return [_beat("a", cell_name=None)]
+
+    with pytest.raises(Refused) as e:
+        await beats.settle(read, _judge, apg.Wait(0, clock), until="the final checks")
+    assert [str(r) for r in e.value.refusals] == [
+        "process a: still booting at the end of the final checks"
     ]
 
 
