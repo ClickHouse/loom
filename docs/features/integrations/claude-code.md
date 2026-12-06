@@ -2059,7 +2059,8 @@ line is read by every later session.
 
 **What is read.** After each shell command, failed or not, the launcher reads the
 command's text and notes its runs in the session's private state. No run of a call is
-read where the call holds one of these:
+read where the call holds one of these, outside its comments and the bodies of its
+here-documents:
 
 - a backquote, `$(` or `$'` outside single quotes;
 - a backslash outside quotes, before a double quote inside double quotes, or at a
@@ -2080,8 +2081,8 @@ read where the call holds one of these:
   list in the background runs in a shell of its own, and its `cd` with it. The `&` of a
   redirect between descriptors (`2>&1`) is passed over;
 - a here-document whose word is not a plain word, alone or in one pair of quotes,
-  whose body has no end line, or whose `<<` stands after a `#` that starts a word on
-  its line: it may be a comment's text.
+  whose body has no end line, or whose `<<` stands inside quotes or after a `#` that
+  starts a word on its line: there it opens no body.
 
 In a call that is read:
 
@@ -2339,6 +2340,9 @@ Command conventions in this repository (counted in earlier sessions, from the fi
 What it does not do:
 
 - the line names no time. The hooks hold no duration of a shell call;
+- a command behind a `&&` or a `||` is noted as a run whether or not the shell ran it:
+  the reader has the call's text, and no command's result. A session's first run of a
+  program can so be one that did not run;
 - a session none of whose prompts read the row stores nothing: one with no bug report,
   one in a checkout with no remote, and every session in `memory` mode, with the prompt
   pointers off or in a repository this Loom does not index;

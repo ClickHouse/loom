@@ -111,7 +111,9 @@ test("a run after the cd that starts a call names its folder, and no other chang
   assert.deepEqual(runs("cd pkg && mytool a 2>&1 | tail -3"), [run("mytool", ["a"], [], "pkg")]);
   // The digits that end a word are no descriptor's, and the ones that start a word name a file.
   assert.deepEqual(runs("cd v2>/dev/null; mytool b"), [run("mytool", ["b"], [], "v2")]);
-  assert.deepEqual(runs("mytool --pretty x >&2out"), []);
+  for (const file of [">&2out", '>&2"out"', ">/dev/null#y"]) assert.deepEqual(runs(`mytool --pretty x ${file}`), []);
+  // Only a blank, a tab or a line end stands before the cd that starts a call.
+  for (const lead of ["\u00a0", "\r"]) assert.deepEqual(runs(`${lead}cd pkg; mytool b`), [run("mytool", ["b"])]);
   // A quoted cd joined to the next piece is a program of that name.
   assert.deepEqual(runs('"cd"pkg; mytool b'), [run("cdpkg", []), run("mytool", ["b"])]);
   // A call with any other cd, a pushd, a popd or a chdir is not read: at its start or later.
@@ -179,8 +181,10 @@ test("the body of a here-document is not read", () => {
   assert.deepEqual(runs(`cat <<EOF\nmytool a\n  EOF\nmytool b\nEOF\nmytool c`), [run("mytool", ["c"])]);
   // A body with no end: the call is not read.
   assert.deepEqual(runs("mytool x\ncat <<EOF\nmytool y"), []);
-  // Nor is one whose opener may be a comment's text, on the opener's own line.
+  // Nor is one whose opener may be a comment's text, on the opener's own line, or a string's.
   for (const call of [
+    'echo "see <<EOF "\ncd pkg\nmytool a\nEOF\nmytool --pretty a',
+    'git commit -m "docs: show\ncat <<EOF usage"\ncd docs\ncat <<EOF > note.md\ntext\nEOF\nmytool --pretty a',
     "mytool x # see <<EOF\nmytool --pretty y\nEOF",
     "mytool x;# see <<EOF\nmytool --pretty y\nEOF",
     "mytool x &# see <<EOF\nmytool --pretty y\nEOF",
@@ -188,6 +192,11 @@ test("the body of a here-document is not read", () => {
   ]) {
     assert.deepEqual(runs(call), [], call);
   }
+  // A quote in a comment or in a body opens no string.
+  assert.deepEqual(runs("mytool a # it's (here)\ncat <<EOF\ndon't\nEOF\nmytool c"), [
+    run("mytool", ["a"]),
+    run("mytool", ["c"]),
+  ]);
   // Nor is one whose word is not a plain word, alone or in one pair of quotes.
   for (const word of ["123", "$X", "!", "\\EOF", "'a b'", "E'O'F", '"EOF']) {
     assert.deepEqual(runs(`mytool x\ncat <<${word}\nmytool --pretty a\n${word}\nmytool y`), [], word);

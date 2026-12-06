@@ -1772,8 +1772,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     list in the background runs in a shell of its own, and its `cd` with
     it. Nor is one with a here-document whose
     word is not a plain word, alone or in one pair of quotes, whose body
-    has no end line, or whose `<<` stands after a `#` that starts a word on
-    its line.
+    has no end line, or whose `<<` stands inside quotes or after a `#` that
+    starts a word on its line. But for the backslash at a line's end, these
+    shapes are looked for outside the call's comments and the bodies of its
+    here-documents.
   - **A run.** The lines of a here-document's body and comments are left
     out. A run is a simple command of the call, which is cut at `;`, `&&`,
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a
@@ -1934,7 +1936,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     flags against it and find the word. A value the secret redaction would
     change is not sent.
   - **What it does not do.** The line names no time: the hooks hold no
-    duration of a shell call. A session none of whose prompts read the row
+    duration of a shell call. A command behind a `&&` or a `||` is noted as
+    a run whether or not the shell ran it: the reader has the call's text,
+    and no command's result. A session none of whose prompts read the row
     stores nothing. It is Claude Code only: the launcher that reads the
     shell commands is Claude Code's, and a Codex session reads no row and
     notes no run. It does nothing on Windows, where a `cd` can name a

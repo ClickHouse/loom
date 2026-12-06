@@ -28,8 +28,9 @@
 // outside quotes, a `|` at a line's end, a simple command that starts with a
 // shell keyword (behind a lone `&` too), or a here-document whose word is not
 // a plain one, whose body has no end line or whose opener stands after a `#`
-// that starts a word on its line. A here-document's body and a comment are
-// left out.
+// that starts a word on its line or inside quotes. A here-document's body
+// and a comment are left out before the other shapes are looked for, but for
+// the backslash at a line's end.
 //
 // Only the `cd` that starts a call is followed: `cd` and one plain path,
 // ended by `&&`, `;` or a line end. Its runs are that folder's (`dir`). A
@@ -181,7 +182,7 @@ const BODY_WORD = /^[A-Za-z_][\w.-]*$/;
 // The option letters a module can follow in one word: `-mmypy`, `-Bmmypy`.
 const MODULE_OPTION = /^-[A-Za-z]*?m/;
 // The `cd` that starts a call, to one plain path, with what ends it.
-const LEAD = /^\s*cd[ \t]+([\w./][\w./+@-]*)[ \t]*(?:&&|;|\n|$)/;
+const LEAD = /^[ \t\n]*cd[ \t]+([\w./][\w./+@-]*)[ \t]*(?:&&|;|\n|$)/;
 // A word that changes the folder: after `builtin`, behind a `&`, a `|` or a
 // redirect, or in quotes it is no first word. `chdir` is zsh's `cd`.
 const MOVES = new Set(["cd", "pushd", "popd", "chdir"]);
@@ -240,23 +241,37 @@ const bare = (word) => !word.startsWith("-") && !word.includes(".") && !word.inc
 /** `text` without the lines of its here-document bodies, up to the line that
  *  is the body's word (after its leading tabs for `<<-`); null where a word
  *  is not a plain one, alone or in one pair of quotes, a body has no such
- *  line, or a `#` that starts a word stands before the opener on its line:
- *  a comment's `<<` opens no body. Quotes around an opener are not read. */
+ *  line, or the opener stands inside quotes or after a `#` that starts a
+ *  word on its line: a `<<` in a string or a comment opens no body. */
 function withoutBodies(text) {
   const lines = text.split("\n");
   const kept = [];
+  let quote = "";
+  /** Read `piece` of a kept line into `quote`; true where a comment starts in it. */
+  const comment = (piece) => {
+    for (let k = 0; k < piece.length; k++) {
+      const ch = piece[k];
+      if (quote) quote = ch === quote ? "" : quote;
+      else if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === "#" && (!k || " \t;&|".includes(piece[k - 1]))) return true;
+    }
+    return false;
+  };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     kept.push(line);
+    let at = 0;
     for (const found of line.matchAll(OPENER)) {
       const raw = found[2];
       const quoted = raw.length > 2 && raw[0] === raw.at(-1) && (raw[0] === "'" || raw[0] === '"');
       const word = quoted ? raw.slice(1, -1) : raw;
-      if (!BODY_WORD.test(word) || /(?:^|[\s;&|])#/.test(line.slice(0, found.index))) return null;
+      if (comment(line.slice(at, found.index)) || quote || !BODY_WORD.test(word)) return null;
+      at = found.index;
       do i += 1;
       while (i < lines.length && (found[1] ? lines[i].replace(/^\t+/, "") : lines[i]) !== word);
       if (i === lines.length) return null;
     }
+    comment(line.slice(at));
   }
   return kept.join("\n");
 }

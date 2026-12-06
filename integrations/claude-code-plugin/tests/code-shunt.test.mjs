@@ -1162,6 +1162,7 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     "echo x > f.py",
     // The digits after `>&` name a file where they do not end the word.
     "cat f.py >&2out",
+    'cat f.py >&2"out"',
     "echo x >> f.py",
     "cat f.py 2>err.log",
     "cat > f.py <<EOF\nx = 1\nEOF",

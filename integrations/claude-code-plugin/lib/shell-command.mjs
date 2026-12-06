@@ -559,7 +559,7 @@ const READS_WITH = {
 // they start a word: `v2>/dev/null` redirects the output of a command given
 // `v2`. The digits after `>&` are one only where they end the word: `>&2out`
 // writes a file.
-export const NO_FILE_REDIRECT = /(?:(?<![^\s;&|])\d+)?(?:>>?\s*\/dev\/null|>&\d+)(?![\w./-])/g;
+export const NO_FILE_REDIRECT = /(?:(?<![^\s;&|])\d+)?(?:>>?\s*\/dev\/null|>&\d+)(?=[\s;&|<>)]|$)/g;
 
 /** `command` without its quoted text, or null where it holds what the shell
  *  runs or what the quote rules here do not read: a substitution or an escape
