@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.calibration_probes import (
     Unit,
     probe_query,
@@ -16,6 +17,7 @@ from server.code.domain.calibration_probes import (
     stratum,
     without_doc,
 )
+from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 
 
@@ -123,6 +125,116 @@ def test_without_doc_ignores_comment_lines_without_words() -> None:
     stripped = without_doc(text, doc)
     assert "Determine" not in stripped
     assert "# keep" in stripped
+
+
+def _chunked(path: str, source: str, name: str = "total") -> tuple[str, str]:
+    """The text a function's chunk is embedded from, and its parsed doc comment."""
+    parsed, error = parse_for_ingest(path, source.encode())
+    assert parsed is not None and not error
+    symbol = next(s for s in parsed.symbols if s.name == name and s.kind == "function")
+    chunk = next(c for c in chunk_file(parsed) if symbol.id in c.symbol_ids)
+    return f"{path} · x\n{name}()\n---\n{chunk.content}", symbol.doc_comment
+
+
+_SUM = "Return the sum of both page counts."
+_Q3 = "'" * 3
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "kept"),
+    [
+        # the doc shares its source line with the declaration and the body
+        ("a.py", f'def total(): """{_SUM}"""; return 123 + 456\n', "def total(): return 123 + 456"),
+        (
+            "a.py",
+            f'def total():\n    """{_SUM}"""; return 123 + 456\n',
+            "def total():\n    return 123 + 456",
+        ),
+        (
+            "a.py",
+            'def total():\n    """Return the sum of\n    both page counts."""; return 1\n',
+            "def total():\n    return 1",
+        ),
+        (
+            "a.py",
+            f"def total():\n    {_Q3}{_SUM}{_Q3} ; x = 1\n    return x\n",
+            "def total():\n    x = 1\n    return x",
+        ),
+        (
+            "a.cpp",
+            f"/* {_SUM} */ int total() {{ return 123 + 456; }}\n",
+            "int total() { return 123 + 456; }",
+        ),
+        (
+            "a.cpp",
+            f"/// {_SUM}\nint total() {{ return 123 + 456; }}\n",
+            "int total() { return 123 + 456; }",
+        ),
+        (
+            "a.cpp",
+            f"// {_SUM}\nint total() {{ return 123 + 456; }}\n",
+            "int total() { return 123 + 456; }",
+        ),
+        (
+            "a.cpp",
+            f"/**\n * {_SUM}\n */\nint total() {{ return 123 + 456; }}\n",
+            "int total() { return 123 + 456; }",
+        ),
+        (
+            "a.ts",
+            f"/** {_SUM} */ function total() {{ return 123 + 456; }}\n",
+            "function total() { return 123 + 456; }",
+        ),
+        (
+            "a.ts",
+            f"/** {_SUM} */\nfunction total() {{ return 123 + 456; }}\n",
+            "function total() { return 123 + 456; }",
+        ),
+        (
+            "a.go",
+            "// total returns the sum of both page counts.\nfunc total() int { return 123 + 456 }\n",
+            "func total() int { return 123 + 456 }",
+        ),
+        (
+            "a.rs",
+            f"/// {_SUM}\nfn total() -> u32 {{ 123 + 456 }}\n",
+            "fn total() -> u32 { 123 + 456 }",
+        ),
+    ],
+    ids=[
+        "py-one-line",
+        "py-docstring-line",
+        "py-two-line-docstring",
+        "py-single-quotes",
+        "cpp-block-one-line",
+        "cpp-triple-slash",
+        "cpp-double-slash",
+        "cpp-javadoc-block",
+        "ts-jsdoc-one-line",
+        "ts-jsdoc-above",
+        "go",
+        "rust",
+    ],
+)
+def test_without_doc_keeps_the_code_a_one_line_function_shares_with_its_doc(
+    path: str, source: str, kept: str
+) -> None:
+    # A chunk's text goes through the parser and the chunker, which prepend the doc to
+    # the body: only the doc text, never a source line that holds more, comes out.
+    text, doc = _chunked(path, source)
+    assert without_doc(text, doc) == f"{path} · x\ntotal()\n---\n{kept}"
+
+
+def test_without_doc_keeps_a_multi_line_docstring_apart_from_the_code_around_it() -> None:
+    source = (
+        "def total(a, b):\n"
+        '    """Return the sum of both page counts.\n\n'
+        "    Args:\n        a: pages of the first.\n        b: pages of the second.\n"
+        '    """\n'
+        "    return a + b\n"
+    )
+    text, doc = _chunked("a.py", source)
+    assert without_doc(text, doc) == "a.py · x\ntotal()\n---\ndef total(a, b):\n    return a + b"
 
 
 def _unit(path: str, n: int) -> Unit:
