@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 205 tables + 5 views + 19 materialized views.
+-- Counts: 208 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (205)
+-- Tables (208)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2103,6 +2103,60 @@ ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key
 TTL expires_at
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
+-- loom.instance_transfer_orgs
+CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
+(
+    `org` LowCardinality(String),
+    `transfer_id` String,
+    `expires_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (org, transfer_id)
+TTL toDateTime(expires_at)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.instance_transfer_parts
+CREATE TABLE IF NOT EXISTS loom.instance_transfer_parts
+(
+    `transfer_id` String,
+    `seq` UInt32,
+    `data` String,
+    `expires_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (transfer_id, seq)
+TTL toDateTime(expires_at)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.instance_transfers
+CREATE TABLE IF NOT EXISTS loom.instance_transfers
+(
+    `id` String,
+    `version` UInt64,
+    `kind` LowCardinality(String),
+    `status` LowCardinality(String),
+    `requested_by` String,
+    `orgs` Array(String) DEFAULT [],
+    `namespaces` Array(String) DEFAULT [],
+    `bundle_id` String DEFAULT '',
+    `map_yaml` String DEFAULT '',
+    `apply` Bool DEFAULT false,
+    `expect_plan` String DEFAULT '',
+    `parts` UInt32 DEFAULT 0,
+    `size` UInt64 DEFAULT 0,
+    `sha256` String DEFAULT '',
+    `result` String DEFAULT '',
+    `error` String DEFAULT '',
+    `attempts` UInt8 DEFAULT 0,
+    `created_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC'),
+    `expires_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY id
+TTL toDateTime(expires_at) + toIntervalDay(30)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.instances
 CREATE TABLE IF NOT EXISTS loom.instances

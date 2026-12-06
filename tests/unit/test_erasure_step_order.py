@@ -190,6 +190,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
     ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
+    (
+        "instance_transfers.drop",
+        (
+            (D, "loom.instance_transfer_parts"),
+            (D, "loom.instance_transfers"),
+            (D, "loom.instance_transfer_orgs"),
+        ),
+    ),
 ]
 
 NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
@@ -327,6 +335,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
     ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
+    (
+        "instance_transfers.drop",
+        (
+            (D, "loom.instance_transfer_parts"),
+            (D, "loom.instance_transfers"),
+            (D, "loom.instance_transfer_orgs"),
+        ),
+    ),
     ("code_index.purge", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
@@ -469,6 +485,14 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),
     ("idempotency.delete", ((D, "loom.idempotency"), (L, "loom.embedding_cache"))),
+    (
+        "instance_transfers.drop",
+        (
+            (D, "loom.instance_transfer_parts"),
+            (D, "loom.instance_transfers"),
+            (D, "loom.instance_transfer_orgs"),
+        ),
+    ),
     ("code_index.purge", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
@@ -662,6 +686,14 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             (D, "loom.idempotency"),
             (L, "loom.embedding_cache"),
+        ),
+    ),
+    (
+        "instance_transfers.drop",
+        (
+            (D, "loom.instance_transfer_parts"),
+            (D, "loom.instance_transfers"),
+            (D, "loom.instance_transfer_orgs"),
         ),
     ),
 ]

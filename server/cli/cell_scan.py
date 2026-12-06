@@ -58,6 +58,9 @@ LOG_TABLES = frozenset(
         "loom.agent_events_private",
         # A request refused at validation writes its row with the org it named.
         "loom.code_search_trace",
+        # An uploaded bundle's orgs are the source deployment's, which no check here
+        # placed: names, not this deployment's orgs.
+        "loom.instance_transfer_orgs",
         # Refreshable views reading loom.agent_events.
         "loom.agent_cost_rollup_daily",
         "loom.subject_last_seen",

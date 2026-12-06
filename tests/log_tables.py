@@ -7,9 +7,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-# The tables a request writes with the org it named, before any check: `LOG_TABLES` holds
-# them and every table a view fills from one of them.
-LOGGED = frozenset({"loom.agent_events", "loom.agent_events_private", "loom.code_search_trace"})
+# The tables a request writes with the org it named, before any check, and the one that
+# names an uploaded bundle's orgs, the source deployment's, which no check here placed:
+# `LOG_TABLES` holds them and every table a view fills from one of them.
+LOGGED = frozenset(
+    {
+        "loom.agent_events",
+        "loom.agent_events_private",
+        "loom.code_search_trace",
+        "loom.instance_transfer_orgs",
+    }
+)
 
 
 def closure(roots: Iterable[str], views: Iterable[tuple[set[str], str]]) -> set[str]:
