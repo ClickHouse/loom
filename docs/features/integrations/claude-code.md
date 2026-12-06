@@ -2077,7 +2077,8 @@ read where the call holds one of these:
   (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline, where it may
   change no folder;
 - a `&` outside quotes that is no half of a `&&`, after a `cd` that starts the call. A
-  list in the background runs in a shell of its own, and its `cd` with it;
+  list in the background runs in a shell of its own, and its `cd` with it. The `&` of a
+  redirect between descriptors (`2>&1`) is passed over;
 - a here-document whose word is not a plain word, alone or in one pair of quotes,
   whose body has no end line, or whose `<<` stands after a `#` that starts a word on
   its line: it may be a comment's text.

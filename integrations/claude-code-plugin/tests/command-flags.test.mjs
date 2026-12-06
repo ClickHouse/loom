@@ -107,8 +107,11 @@ test("a run after the cd that starts a call names its folder, and no other chang
   assert.deepEqual(runs("# first\n  cd /tmp/v2 2>/dev/null && mytool a | tail -3"), [
     run("mytool", ["a"], [], "/tmp/v2"),
   ]);
-  // The digits that end a word are no descriptor's.
+  // The `&` of a redirect between descriptors puts nothing in the background.
+  assert.deepEqual(runs("cd pkg && mytool a 2>&1 | tail -3"), [run("mytool", ["a"], [], "pkg")]);
+  // The digits that end a word are no descriptor's, and the ones that start a word name a file.
   assert.deepEqual(runs("cd v2>/dev/null; mytool b"), [run("mytool", ["b"], [], "v2")]);
+  assert.deepEqual(runs("mytool --pretty x >&2out"), []);
   // A quoted cd joined to the next piece is a program of that name.
   assert.deepEqual(runs('"cd"pkg; mytool b'), [run("cdpkg", []), run("mytool", ["b"])]);
   // A call with any other cd, a pushd, a popd or a chdir is not read: at its start or later.
@@ -250,8 +253,12 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
-    // A line that ends in a backslash: the call holds a backslash outside quotes.
+    // A line that ends in a backslash, wherever it stands: the shell joins the next line to it in a
+    // here-document's body, and the reader joins none.
     "mytool --pretty \\\n  b",
+    "mytool 'b \\\nc'",
+    "# in pkg \\\ncd pkg",
+    "cat <<EOF\nb \\\nEOF\nmytool --pretty c\nEOF",
     // Behind a lone `&`.
     "true & while read f & do true; mytool --pretty $f; wait & done",
   ]) {
