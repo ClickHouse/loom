@@ -1772,47 +1772,50 @@ session's private state, by the file:
   (`make test || pytest tests/test_big.py`, `make build && pytest tests/test_big.py`,
   `sleep 600 & pytest tests/test_big.py`): the result file and the summary line may
   then be that command's. What may stand before the run is `cd`, `export`, `source` and
-  `.`, or the commands of a session that edits and then checks in one shell call, such as
-  `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`: they name
-  no test runner, their text holds no `pytest` or `py.test` (`.pytest_cache` and
-  `pytest.ini` hold it) and nothing that ends the shell where a command fails
-  (`exit`, `errexit`, a `set` with `-e` among its flags, as `set -e` and `set -u -e`),
-  and `;` or a line's end stands before the run's own command, not `&&`, `||`, `&`, a
-  pipe or a parenthesis. A build tool with `test` after no letter further on in its
-  command counts as a test runner there, inside a word too and whatever stands before
-  it: `make install test` runs the tests, and a package, a target or a path of such a
-  name counts too (`npm install test-utils`, `make run-testsuite`,
-  `go build ./internal/testutil/...`). Nor does the text before the run hold the word
-  `ssh`, `docker`, `podman` or `kubectl`, in a set-up command's value too: what follows
-  one may run elsewhere, so `docker compose up -d db; pytest tests/test_big.py` counts
-  as neither.
-  After `&&` or `||` the run waits on what the command before it returned. After `&` or
-  a pipe the run always starts, and that command runs beside it: what it prints and
-  writes may come after the run's. The `;` is one the shell reads: a run after `\;`, or
-  after a `#` that starts a word on its line ahead of the line's first quote, counts as
-  neither
-  (`git diff --stat # then; pytest tests/test_big.py` holds a comment and no run). A
-  `#` after a quote may be an argument's, as in `sed -i '5a\  # note' src/parser.py`,
-  and decides nothing. One of `&&`, `||`, `&` or a pipe at the end of the line above the
-  run counts as one before the run on its line, with or without a comment between them
-  (`git diff --stat &&` on the line above the run), and so does one at the end of a line
-  that holds `<<`: under `git apply <<'P' &&`, the run after the patch waits on
-  `git apply`. Where a heredoc ends is not read, so a line of an inline script's text
-  that holds `<<` and ends in one of them counts too. A list that ended before the run
-  decides nothing: `git stash pop || true; pytest tests/test_big.py` counts. The run and what follows it
-  close no parenthesis and no quote opened before them: a run in a group that waits on an
-  earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
-  the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
-  as neither. So does a run that a `&` puts in the background after such commands, alone
-  or with what reads its output
-  (`tail -5 out.txt; pytest tests/test_big.py > out2.txt 2>&1 &`): the call does not wait
-  for the run, and a summary line its output shows may be an earlier run's. The `&` of
-  `&&`, `&>` and `|&` puts nothing in the background. After such commands a `cd` is
-  followed only where it starts the command
-  (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py`): further on it
-  may be the text of a heredoc or of a quoted argument, as a `cd pkg` line under
-  `cat > run.sh <<'E'`, and the run counts as neither. So does a run after a `cd` that
-  starts the command in a group (`(cd pkg && git stash -q); pytest tests/test_big.py`);
+  `.`, or the commands of a session that edits and then checks in one shell call, such
+  as `sed -i 's/a/b/' src/parser.py; git diff --stat; pytest tests/test_big.py`. After
+  such commands the run counts as neither where:
+  - the text before the run names a test runner, holds `pytest` or `py.test`
+    (`.pytest_cache` and `pytest.ini` hold it), or holds something that ends the shell
+    where a command fails: `exit`, `errexit`, or a `set` with `-e` among its flags, as
+    `set -e` and `set -u -e`. A build tool with `test` after no letter further on in
+    its command counts as a test runner there, inside a word too and whatever stands
+    before it: `make install test` runs the tests, and a package, a target or a path
+    of such a name counts too (`npm install test-utils`, `make run-testsuite`,
+    `go build ./internal/testutil/...`);
+  - `&&`, `||`, `&`, a pipe or a parenthesis stands before the run's own command, not
+    `;` or a line's end. After `&&` or `||` the run waits on what the command before
+    it returned. After `&` or a pipe the run always starts, and that command runs
+    beside it: what it prints and writes may come after the run's. One of `&&`, `||`,
+    `&` or a pipe at the end of the line above the run counts as one before the run on
+    its line, with or without a comment between them (`git diff --stat &&` on the line
+    above the run). So does one at the end of a line that holds `<<`: under
+    `git apply <<'P' &&`, the run after the patch waits on `git apply`. Where a
+    heredoc ends is not read, so a line of an inline script's text that holds `<<` and
+    ends in one of them counts too. A list that ended before the run decides nothing:
+    `git stash pop || true; pytest tests/test_big.py` counts;
+  - the shell does not read the `;` before the run: a backslash stands before it, or a
+    `#` that starts a word stands before the run on its line, ahead of the line's
+    first quote (`git diff --stat # then; pytest tests/test_big.py` holds a comment
+    and no run). A `#` after a quote may be an argument's, as in
+    `sed -i '5a\  # note' src/parser.py`, and decides nothing;
+  - the run and what follows it close a parenthesis or a quote opened before them: the
+    run is in a group that waits on an earlier command
+    (`python edit.py && (git diff --stat; pytest tests/test_big.py)`), or it is the
+    text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`);
+  - a `&` puts the run in the background, alone or with what reads its output
+    (`tail -5 out.txt; pytest tests/test_big.py > out2.txt 2>&1 &`): the call does not
+    wait for the run, and a summary line its output shows may be an earlier run's. The
+    `&` of `&&`, `&>` and `|&` puts nothing in the background;
+  - a `cd` stands before the run that does not start the command, or that starts it in
+    a group (`(cd pkg && git stash -q); pytest tests/test_big.py`). A `cd` is followed
+    where it starts the command
+    (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py`): further on
+    it may be the text of a heredoc or of a quoted argument, as a `cd pkg` line under
+    `cat > run.sh <<'E'`;
+  - the text before the run holds the word `ssh`, `docker`, `podman` or `kubectl`, in
+    a set-up command's value too: what follows one may run elsewhere, so
+    `docker compose up -d db; pytest tests/test_big.py` counts as neither;
 - a run after a `cd` with no folder counts as neither: `cd; pytest tests/test_big.py`
   runs in the home folder.
 
@@ -1826,18 +1829,19 @@ printed it: `tail -5 out.txt; pytest tests/test_big.py` shows the summary of the
 that wrote `out.txt`, and where its own run outlives the call, the result file read with
 it is that earlier run's. That file was written before the command's own run began,
 and a run that ended in its call wrote the file when it ended (`pytest_sessionfinish`),
-before pytest printed the summary. So where other
-commands than `cd`, `export`, `source` and `.` stand before the run (a comment line
-counts as one), the result file is the command's only when it was written no more than
-10 s before the hook read it. A command that is the run alone prints no summary line but
-its own, and its result file has no such bound. Neither has the result file of a run
-with only `cd`, `export`, `source` and `.` before it, which is taken as the command's
-own.
+before pytest printed the summary. So where other commands than `cd`, `export`,
+`source` and `.` stand before the run (a comment line counts as one), the result file is
+the command's only when it was written no more than 10 s before the hook read it. A
+command that is the run alone prints no summary line but its own, and its result file
+has no such bound. Neither has the result file of a run with only `cd`, `export`,
+`source` and `.` before it, which is taken as the command's own.
 
 A case that a data-driven suite reads from a data file names that file in the result
 file, not the test file that collected it. Such a case is in the command's test file
 when its class is under that file's module (`tests.test_big.Suite` for
-`tests/test_big.py`).
+`tests/test_big.py`). A case pytest collected from a data file itself has that file's
+path as its class, so a data file under a folder or a name with the test file's stem
+(`tests/test_big/cases.yaml`, `tests/test_big.yaml`) is not in the test file.
 
 A run that outlives its shell call writes the file after the hook ran: it is read after
 the next shell command that names a test runner, or when the session ends. That file is
@@ -1937,6 +1941,14 @@ What it does not do:
 - a run that other commands stand before is not counted where its result file was
   written more than 10 s before the hook read it, as by a pytest that takes that long
   to print its summary and end after it wrote the file;
+- a run that outlives its shell call is not counted where a command before it printed
+  the summary line of an earlier run
+  (`tail -5 out.txt; pytest tests/test_big.py | tail -5`): its output shows a summary
+  line, so it is not kept as a run that outlives its call, and the result file it
+  writes later is not read as its own;
+- a data-driven suite whose data files are under a folder named after its test file
+  (`tests/test_big/` for `tests/test_big.py`) is not counted: its cases are not told
+  apart from the ones pytest collects from such a file itself;
 - a command before the run that starts pytest under no runner's name, such as a script
   of the repository, is not told apart from an edit. Its result file and summary line
   are counted as the run's where the script ended within 10 s of the call's return and

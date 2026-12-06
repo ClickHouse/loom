@@ -1480,13 +1480,12 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     line. So is a run that a command stands before which may start pytest
     too, after which the run may not start, or beside which it runs
     (`make test || pytest <file>`, `python edit.py && pytest <file>`,
-    `sleep 600 & pytest <file>`): the result file and the last line may
-    then be that command's. What may stand
-    before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
-    the commands of a session that edits and then checks in one shell call
-    (an inline script, `git diff --stat`, `sed`). After such commands the
-    run is noted as nothing in the seven cases that follow; `startsNoRun`
-    reads the first five.
+    `sleep 600 & pytest <file>`): the result file and the last line may then
+    be that command's. What may stand before the run is `cd`, `export`,
+    `source` and `.` (`onlySetsUp`), or the commands of a session that edits
+    and then checks in one shell call (an inline script, `git diff --stat`,
+    `sed`). After such commands the run is noted as nothing in the seven
+    cases that follow; `startsNoRun` reads the first five.
     First, the text before the run names a test runner (`startsRunner`),
     holds `pytest` or `py.test` in any word (`.pytest_cache`,
     `pytest.ini`), or holds something that ends the shell where a command
@@ -1534,22 +1533,19 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     `podman` or `kubectl`, in a set-up command's value too (`ranHere`):
     what follows one may run elsewhere, so
     `docker compose up -d db; pytest <file>` is noted as nothing.
-    A list that ended before the run decides
-    nothing: `git stash pop || true; pytest <file>` is a run. The text
-    before the run is not read for an open
-    quote or parenthesis: an inline script holds its own. A script that
-    starts pytest under another name is not told apart, nor is a command
-    put in the background earlier in the call
-    (`./check.sh & sleep 1; pytest <file>`), nor a shell
-    that ends another way (`exec`). Quotes are not read,
-    so a `|`, `;`, `&`, `<`, backquote or
+    A list that ended before the run decides nothing:
+    `git stash pop || true; pytest <file>` is a run. The text before the run
+    is not read for an open quote or parenthesis: an inline script holds its
+    own. A script that starts pytest under another name is not told apart,
+    nor is a command put in the background earlier in the call
+    (`./check.sh & sleep 1; pytest <file>`), nor a shell that ends another
+    way (`exec`). Quotes are not read, so a `|`, `;`, `&`, `<`, backquote or
     parenthesis inside one counts as if unquoted: a run piped into
     `grep -E "passed|failed"` and one with
     `-k "parse and (empty or nested)"` are noted as nothing. So is a run
-    with no `-k` among its words whose last line counts deselected cases:
-    a selection the words do not show left cases out, one in
-    `PYTEST_ADDOPTS` or the settings file. A run that outlived its shell
-    call shows no last
+    with no `-k` among its words whose last line counts deselected cases: a
+    selection the words do not show left cases out, one in `PYTEST_ADDOPTS`
+    or the settings file. A run that outlived its shell call shows no last
     line, and such a run is counted as a whole run with the cases it ran. A
     whole run started with xdist workers (`-n`) counts with the seconds it
     took: the row does not say how its run was started, so a session that
@@ -1558,65 +1554,69 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`--no-header tests`), so a run with such a word that names a Python
     file or a folder is noted as nothing too. The file is the one the
     command names, from the payload's folder and the command's one `cd`,
-    where it is there. A run after a move the hook does not follow is
-    noted as nothing: a second `cd`, `pushd`, a `cd` with no folder
-    (`cd; pytest <file>` runs in the home folder), a `cd` in a subshell
-    that closed, or a `cd` to a folder written with anything but letters,
-    digits and `._/-` (a quoted or escaped name, an option, `$`, `~`).
+    where it is there. A run after a move the hook does not follow is noted
+    as nothing: a second `cd`, `pushd`, a `cd` with no folder
+    (`cd; pytest <file>` runs in the home folder), a `cd` in a subshell that
+    closed, or a `cd` to a folder written with anything but letters, digits
+    and `._/-` (a quoted or escaped name, an option, `$`, `~`).
     The report is the command's when the command's visible output shows
-    pytest's summary line with the cases, the failures and the seconds
-    the report holds, the seconds within a second or a twentieth of them,
-    and the report's first case is in the file the command names: a run
-    the option did not reach writes no report, and the one read after it
-    is an earlier run's, which the seconds of two short runs do not tell
-    apart. Nor does the line where a command before the run printed it:
+    pytest's summary line with the cases, the failures and the seconds the
+    report holds, the seconds within a second or a twentieth of them, and
+    the report's first case is in the file the command names: a run the
+    option did not reach writes no report, and the one read after it is an
+    earlier run's, which the seconds of two short runs do not tell apart.
+    Nor does the line where a command before the run printed it:
     `tail -5 out.txt; pytest <file>` shows the last line of the run that
     wrote `out.txt`, and where its own run outlives the call, the report
-    read with it is that earlier run's too. That report was written
-    before the command's own run began, and a run that ended in its call
-    wrote the report when it ended (`pytest_sessionfinish`), before
-    pytest printed the summary. So for a run that a command
-    which is no set-up stands before, or a comment line, which is read
-    as one, the report is the command's only when it was written no more
-    than 10 s before the hook read it (`OWN_REPORT_MS` in
-    lib/test-cost.mjs). A command that is the run alone prints no line
-    but its own, and its report has no such bound. Neither has the
-    report of a run with only `cd`, `export`, `source` and `.` before it:
-    it is taken as the command's own, whatever a file that `source` or
-    `.` read printed. The first case
-    is in the file where its `file`
-    attribute names it from pytest's root. A case that a data-driven suite
-    reads from a data file names that file, which is no Python file: it is
-    in the file where its `classname` is under the file's module (`ofFile`
-    in lib/test-cost.mjs). The summary is pytest's last line, whatever it counts
-    (`8000 deselected in 1.20s` and `no tests ran in 0.01s` too), read
-    without the colours of a pytest told to colour its output. A run
-    whose output shows no such line may not have ended: one that outlives
-    its shell call writes the file after the hook ran. It is kept as the
-    session's pending run, with the time its command returned. Any other
-    report the hook reads is the pending run's when its first case is in
-    the pending run's file and the run that wrote it began by that time,
-    and no run's otherwise: pytest began it at the time the file was
-    written less the seconds of its `testsuite`, and a run that a later
-    command started, by any launcher and whether or not a hook ran for that
-    command, began after it. A run of the file that something else started
-    while the pending run was in its call, such as a script in the
+    read with it is that earlier run's too. That report was written before
+    the command's own run began, and a run that ended in its call wrote the
+    report when it ended (`pytest_sessionfinish`), before pytest printed the
+    summary. So for a run that a command which is no set-up stands before,
+    or a comment line, which is read as one, the report is the command's
+    only when it was written no more than 10 s before the hook read it
+    (`OWN_REPORT_MS` in lib/test-cost.mjs). A command that is the run alone
+    prints no line but its own, and its report has no such bound. Neither
+    has the report of a run with only `cd`, `export`, `source` and `.`
+    before it: it is taken as the command's own, whatever a file that
+    `source` or `.` read printed. The first case is in the file where its
+    `file` attribute names it from pytest's root. A case that a data-driven
+    suite reads from a data file names that file, which is no Python file:
+    it is in the file where its `classname` is under the file's module
+    (`ofFile` in lib/test-cost.mjs). A case pytest collected from a data
+    file itself has that file's path as its `classname`, so a data file
+    under a folder or a name with the test file's stem
+    (`tests/test_big/cases.yaml` and `tests/test_big.yaml` for
+    `tests/test_big.py`) is not in the file. The summary is pytest's last
+    line, whatever it counts (`8000 deselected in 1.20s` and
+    `no tests ran in 0.01s` too), read without the colours of a pytest told
+    to colour its output. A run whose output shows no such line may not have
+    ended: one that outlives its shell call writes the file after the hook
+    ran. It is kept as the session's pending run, with the time its command
+    returned. Any other report the hook reads is the pending run's when its
+    first case is in the pending run's file and the run that wrote it began
+    by that time, and no run's otherwise: pytest began it at the time the
+    file was written less the seconds of its `testsuite`, and a run that a
+    later command started, by any launcher and whether or not a hook ran for
+    that command, began after it. A run of the file that something else
+    started while the pending run was in its call, such as a script in the
     background, began before that time too: its report, read with a command
-    that is not that run, is counted as the pending run's. So is the
-    report of a pytest that a command before the pending run started in
-    the same call and that ended after the call returned
-    (`./check.sh; pytest <file>`, where the call times out while the
-    script runs): the 10 s bound is on a report read with its command, and
-    this one is read later. So is the report of a run that an earlier
-    call left going, in the background or past its timeout, and that is
-    no file run (two paths, a node id, a mark): it left no state and
-    began before that time, and where its first case is in the pending
-    run's file and a hook reads it before the pending run's own, the
-    pending run is counted with the cases and seconds of what it ran.
-    The launcher
-    reads the report once more at SessionEnd, before it removes the file,
-    without reading a token. A run put in the background at once returns
-    before pytest began, and is not counted.
+    that is not that run, is counted as the pending run's. So is the report
+    of a pytest that a command before the pending run started in the same
+    call and that ended after the call returned
+    (`./check.sh; pytest <file>`, where the call times out while the script
+    runs): the 10 s bound is on a report read with its command, and this one
+    is read later. So is the report of a run that an earlier call left
+    going, in the background or past its timeout, and that is no file run
+    (two paths, a node id, a mark): it left no state and began before that
+    time, and where its first case is in the pending run's file and a hook
+    reads it before the pending run's own, the pending run is counted with
+    the cases and seconds of what it ran. The launcher reads the report once
+    more at SessionEnd, before it removes the file, without reading a token.
+    A run put in the background at once returns before pytest began, and is
+    not counted. Nor is a run that outlives its call after a command that
+    printed an earlier run's last line
+    (`tail -5 out.txt; pytest <file> | tail -5`): its output shows a last
+    line, so the run is not kept as pending.
     A run with no last line in sight is not kept where the report read
     with its command is of its file and no pending run's: the run wrote it
     in its call, and the command cut the line (`| head -30`,

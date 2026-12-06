@@ -103,13 +103,21 @@ function located(run, cwd) {
  *  root, a folder at or above the file's. A case that a data-driven suite
  *  reads from a data file names that file, which is no Python file: the
  *  report is then the file's when the case's class is under the file's
- *  module, which pytest names from its root too. */
+ *  module, which pytest names from its root too. A case pytest collected
+ *  from a data file itself has that file's path as its class, with `/`
+ *  turned into `.`: a data file under a folder or a name with the test
+ *  file's stem (`tests/test_big/cases.yaml`, `tests/test_big.yaml`) is not
+ *  taken for one the test file read. */
 function ofFile(run, cost) {
   const file = run.file.split(path.sep).join("/");
   if (!cost.file) return false;
   if (cost.file.endsWith(".py")) return file.endsWith(`/${cost.file}`);
   const parts = file.replace(/\.py$/, "").split("/");
-  return parts.some((_, at) => `${cost.classname}.`.startsWith(`${parts.slice(at).join(".")}.`));
+  return parts.some((_, at) => {
+    const stem = parts.slice(at);
+    const under = `${cost.classname}.`.startsWith(`${stem.join(".")}.`);
+    return under && ![".", "/"].some((next) => cost.file.startsWith(`${stem.join("/")}${next}`));
+  });
 }
 
 /** Add what `run` cost to `state`: `cost` is `runCost` of the head of the
