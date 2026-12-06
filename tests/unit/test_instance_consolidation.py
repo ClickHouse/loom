@@ -221,6 +221,10 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         (out / "manifest.json").write_text(json.dumps({**shaped, "sections": sections}))
         with pytest.raises(BundleError, match="^section 'bots' names a file an export does"):
             Bundle.open(out)
+    extra = {**shaped["sections"], "revoked": revoked, "extra": {**revoked, "file": "../x"}}
+    (out / "manifest.json").write_text(json.dumps({**shaped, "sections": extra}))
+    with pytest.raises(BundleError, match="^the bundle holds sections no export writes: extra$"):
+        Bundle.open(out)
     (out / "manifest.json").unlink()
     with pytest.raises(BundleError, match="^the bundle has no manifest.json: the export did not"):
         Bundle.open(out)

@@ -310,10 +310,11 @@ class Bundle:
             )
         if missing := sorted(SECTIONS - set(manifest["sections"])):
             raise BundleError(f"the bundle lacks sections an export writes: {', '.join(missing)}")
-        for name in sorted(SECTIONS):  # a section of another name is never read
-            s = manifest["sections"][name]
-            file = Path(s["file"])
-            if s["file"] != f"{name}.jsonl.gz":
+        if other := sorted(set(manifest["sections"]) - SECTIONS):
+            raise BundleError(f"the bundle holds sections no export writes: {', '.join(other)}")
+        for name, s in manifest["sections"].items():
+            file = f"{name}.jsonl.gz"
+            if s["file"] != file:
                 raise BundleError(f"section {name!r} names a file an export does not write")
             try:
                 sha, size = _sha256_file(path / file)
