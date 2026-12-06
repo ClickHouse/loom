@@ -1265,6 +1265,8 @@ test("a run's paths are read from the directory its command moved to", () => {
     answered([edit(), bash("pytest tests -q", "3 passed in 0.10s", { cwd: ROOT })], RUN_GATE, "/r/sub"),
     true,
   );
+  // The word `cd` at the end of an argument is no move.
+  assert.equal(answered([edit(), bash("ls /media/cd; pytest tests -q", "3 passed in 0.10s")]), true);
   // A move this reader does not follow, and a run outside the checkout.
   const inPython = {
     ...RUN_GATE,
