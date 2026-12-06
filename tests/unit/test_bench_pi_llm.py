@@ -280,6 +280,41 @@ def test_a_kind_asked_without_its_twin_is_not_an_item_of_the_gate() -> None:
     assert pi_llm.planned_pairs(20, (1, 2), ("current", "asof")) == []
 
 
+async def test_the_per_kind_table_of_a_withheld_run_reads_each_kinds_answered_questions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    flags = ["--kinds", "current,current_2hop", "--depths", "1,2", "--episodes", "20", "--gate"]
+    args = pi_llm._parse(flags)
+
+    async def episode(ep: int, depth: int) -> list[dict[str, Any]]:
+        rows = []
+        for q in pi_llm.questions(ep, depth, args.kinds):
+            # Three two-fact questions at depth 1 get no answer: their requests failed.
+            failed = (q.kind, depth) == ("current_2hop", 1) and ep < 3
+            reply = {"_err": 500} if failed else {"answer": f"The assigned module is {q.gold}."}
+            rows.append(pi_llm._item("ns", ep, depth, q, [pi_llm._repeat(reply, q)]))
+        return rows
+
+    items, table = await pi_llm._run_depths(args, [1, 2], episode)
+    assert pi_llm._finish(args, [1, 2], "run", {}, items, table) == 0
+    printed = capsys.readouterr().out
+    # Three broken runs of forty are above the limit: the comparison is withheld.
+    assert "broken=3 share=0.0750" in printed and "VERDICT WITHHELD" in printed
+    assert "gate: n=" not in printed and "delta" not in printed
+    # The table is each kind's own report and prints as each depth finishes, before
+    # the gate: a failed question is in `errs` and out of the kind's denominator.
+    lines = [line.split() for line in printed.splitlines() if "errs=" in line]
+    assert [(depth, kind, n, errs) for depth, kind, n, *_, errs in lines] == [
+        ("1", "current", "20", "errs=0"),
+        ("1", "current_2hop", "17", "errs=3"),
+        ("2", "current", "20", "errs=0"),
+        ("2", "current_2hop", "20", "errs=0"),
+    ]
+    assert {(accuracy, clean) for _, _, _, accuracy, _, _, clean, *_ in lines} == {
+        ("100.0%", "100.0%")
+    }
+
+
 def test_the_planned_run_is_wide_enough() -> None:
     # The run `make bench-revision` starts, read from its target.
     makefile = (ROOT / "Makefile").read_text()

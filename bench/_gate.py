@@ -233,14 +233,20 @@ def parse_calibration(spec: str) -> JudgeCalibration | None:
 #   not judged  judging is off, or the item has no reference to judge against.
 #               No accuracy comparison and no gate; the harness leaves such
 #               items out of `expected` and prints how many there are.
-#   withheld    `WithheldResult`: the run-health lines and the reason. No
-#               accuracy of either arm, delta, bound, win/tie/loss count or band.
+#   withheld    `WithheldResult`: the run-health lines and the reason. The
+#               comparison's table and record hold no accuracy of either arm,
+#               delta, bound, win/tie/loss count or band.
 #   published   `GateResult`: the harness's own report computed over `keys`,
 #               the items left after exclusion, beside the run-health lines
 #               with the excluded count. `--gate` adds the statistical verdict
 #               block (`printed_lines`).
 # An item that was to be judged and whose judge call failed is a broken run of
 # its arm: the harness passes a receipt for it.
+# The states are the comparison's. A table a harness prints of one run, with
+# or without a second arm, prints in every state: the rows of `pi_llm` per
+# depth and kind, over the questions that were answered, and the tables of
+# `longmemeval` around its arm table, which count an item that raised or a
+# failed judge call as WRONG.
 
 
 @dataclass(frozen=True)

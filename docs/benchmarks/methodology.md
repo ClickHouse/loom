@@ -147,16 +147,25 @@ Run health is checked before the paired verdict, on every comparison the gate re
 and whatever the flags. A pair of arms is in one of three states, and a harness
 prints by the state:
 
-| State      | When                                                                             | What the harness prints and writes                                                                                      |
-| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Not judged | Judging is off, or the item has no reference to judge against                    | No accuracy comparison and no gate. Such items are outside the inventory, and their count is printed                    |
-| Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm, delta, bound, win/tie/loss count or calibrated headline |
-| Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count           |
+| State      | When                                                                             | What the harness prints and writes                                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Not judged | Judging is off, or the item has no reference to judge against                    | No accuracy comparison and no gate. Such items are outside the inventory, and their count is printed                                                               |
+| Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm in the comparison's table or record, and no delta, bound, win/tie/loss count or calibrated headline |
+| Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count                                                      |
 
 `--gate` adds the statistical verdict block to a published pair. The gate's
-record is part of the report a harness writes, with or without the flag. A
-withheld record holds the health counts and reasons and no numeric comparison
-field.
+record is part of the report a harness writes, with or without the flag, in
+every harness but the two below. A withheld record holds the health counts and
+reasons and no numeric comparison field.
+
+Two harnesses print a report of one run beside the comparison, in every state.
+`pi_llm.py` prints its table per depth and kind as each depth finishes, before
+the gate runs: each kind's rates over the questions that were answered, with the
+failed ones counted in `errs`. It runs the gate, and records it, only under
+`--gate`. `longmemeval.py --ask-arms` prints the by-type tables and the overall
+lines of its first arm, and under `--top-k-sweep` a table per k over every arm.
+They count an item that raised or a failed judge call as WRONG, as a run with
+one arm does, and the harness writes the gate's record to no file.
 
 #### Run health
 
@@ -273,8 +282,8 @@ PY
 
 #### Statistical verdict
 
-For a pair that passes run health, `paired_gate` runs the bootstrap over the arms'
-majority labels:
+`paired_gate` returns one of four verdicts. For a pair that passes run health it runs
+the bootstrap over the arms' majority labels:
 
 | Verdict      | Condition                                                                                                                                                        |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |

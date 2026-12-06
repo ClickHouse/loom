@@ -668,7 +668,13 @@ def arm_summary(
     bound — the number the paired gate reads. An arm's accuracy and delta
     read the items the gate paired, and are `withheld` when its pair is. The
     first arm's accuracy reads its own usable items, the judged ones with no
-    failure receipt; it is `withheld` when every pair it is in is."""
+    failure receipt; it is `withheld` when every pair it is in is.
+
+    The tables `main` prints around this one are the run's own report, as a
+    run with one arm prints them, and not the comparison's: the by-type tables
+    and the overall lines read the first arm's rows, the per-k table every
+    arm's, and each counts an item that raised or a failed judge call as
+    WRONG, whatever the state of a pair."""
     by_arm: dict[str, dict[tuple[str, int], ItemResult]] = defaultdict(dict)
     order: list[str] = []
     for r in results:

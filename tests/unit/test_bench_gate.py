@@ -383,6 +383,16 @@ def test_stable_only_pair_removes_coin_flip_items() -> None:
     assert g.stable["wins"] == 1 and g.stable["losses"] == 0
 
 
+def test_a_pair_whose_items_are_all_unstable_has_a_withheld_stable_block_and_no_line() -> None:
+    g = paired_gate({"q": ["CORRECT", "WRONG"]}, {"q": ["CORRECT", "CORRECT"]})
+    assert (g.n, g.n_unstable) == (1, 1)
+    # The stable-only pair has no item left, so it holds no number to print.
+    assert g.stable is not None and g.stable["verdict"] == "withheld"
+    assert not {"n", "delta_pp", "lb_pp"} & set(g.stable)
+    lines = "\n".join(g.lines())
+    assert "stable items only" not in lines and "VERDICT" in lines
+
+
 # ------------------------------------------------------------------ calibration
 
 

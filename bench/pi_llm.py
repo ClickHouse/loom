@@ -37,10 +37,13 @@ and time (arm B) and prints the paired bootstrap verdict of `bench/_gate.py`,
 resampling whole episodes. A question whose requests failed is a broken run of
 its arm and leaves the pair; the verdict is `withheld`, with no accuracy or
 delta, when a planned question has no row or an arm's broken share is above
-`--gate-failure-limit`. `--out` writes JSONL: a header (flags, the server's
-instrument, the gate), then one line per namespace and question with every
-repeat's answer and label and the reply fields that show the second hop and the
-supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
+`--gate-failure-limit`. The table per depth and kind is each kind's own report,
+not the comparison's: it prints as each depth finishes, whatever the verdict,
+over the questions that were answered (`errs` counts the rest). `--out` writes
+JSONL: a header (flags, the server's instrument, and the gate's record under
+`--gate`), then one line per namespace and question with every repeat's answer
+and label and the reply fields that show the second hop and the supersession
+filter ran. `--audit-out` runs `supersession_audit.audit` over the
 run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
 audit's judge and the server's `.env` for ClickHouse, and the run exits 2 before
 its first write without either. `--dry` contacts no server: two scripted readers
