@@ -71,11 +71,15 @@ export function InvitationCard() {
       setLink((shown) => (shown?.secret === current.secret ? null : shown));
       toast(`Joined ${out.namespace} as ${out.role}`, "ok");
       invalidateShared("mine:");
-      // A collection opens in the Library; a namespace becomes the one in use.
+      // Opened where the invitation's email links it: a collection in the Library, a
+      // repository among repositories, a tracker on its board. Only a memory namespace is
+      // saved as the pick, so a reference one never becomes the memory views' default.
       if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });
+      else if (out.kind === "code") navigate("code", { query: { repo: out.namespace } });
       else if (identity && identity.org === current.org) {
         setIdentity({ ...identity, namespace: out.namespace });
-        setSavedNamespace(out.namespace);
+        if (out.kind === "tracker") navigate("graph", { query: { mode: "patterns" } });
+        else setSavedNamespace(out.namespace);
       }
     } catch (e) {
       // Only the server's refusal of the link drops it: an ended session, a rate limit or a

@@ -178,7 +178,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     # lagging read takes it for a memory one and stores a writer link no accept can grant.
     with own_write_reads():
         await enforce_code_ceiling(input.org, input.namespace, input.role)
-    if not await namespaces_repo.is_active(input.org, input.namespace):
+    if await namespaces_repo.active_kind(input.org, input.namespace) is None:
         raise NotFoundError(
             f"{input.org}/{input.namespace} is not an active namespace: register or restore it "
             "before inviting anyone"
@@ -208,15 +208,19 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
     if not invite_mail.can_send():
         return False
     try:
+        # Read before a mail limit counts this email, so a failed read spends none; a
+        # collection's path needs no kind.
+        kind = None
+        if not is_collection(input.namespace):
+            kind = await namespaces_repo.active_kind(input.org, input.namespace)
         if not await _may_mail(input.org, maker, to):
             return False
-        row = await namespaces_repo.fetch_row(input.org, input.namespace)
         return await invite_mail.send_notice(
             to,
             inviter=_inviter(maker),
             namespace=input.namespace,
             role=input.role,
-            url=invite_mail.link_base() + _opens(input.namespace, (row or {}).get("kind")),
+            url=invite_mail.link_base() + _opens(input.namespace, kind),
         )
     except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
         log.warning("invite notice: not sent: %s", type(e).__name__)
@@ -231,7 +235,7 @@ def _opens(namespace: str, kind: str | None) -> str:
         return f"/library?collection={name}"
     if kind == "code":
         return f"/repositories?repo={name}"
-    if kind in ("tracker", "qa"):  # the tracker registry writes "qa"
+    if kind == "tracker":
         return f"/graph?mode=patterns&namespace={name}"
     return f"/memories?namespace={name}"
 
@@ -425,10 +429,14 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
                 current = await _grant_now(invite, subject)
                 if current is None or grant_rank(current.role) < grant_rank(role):
                     raise NotFoundError(_GONE)
-                return GrantsAcceptInviteOutput(namespace=input.namespace, role=current.role)
+                kind = await namespaces_repo.active_kind(input.org, input.namespace)
+                return GrantsAcceptInviteOutput(
+                    namespace=input.namespace, role=current.role, kind=kind or "memory"
+                )
             if not invite.is_open(int(time.time())):
                 raise NotFoundError(_GONE)
-            if not await namespaces_repo.is_active(input.org, input.namespace):
+            kind = await namespaces_repo.active_kind(input.org, input.namespace)
+            if kind is None:
                 raise NotFoundError(_GONE)
             made_at = int(invite.created_at.timestamp())
             if not await _maker_stands(invite.org, invite.namespace, invite.created_by, made_at):
@@ -442,7 +450,7 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
         if spent is not None:
             await _reopen_after_failure(spent, subject)
         raise
-    return GrantsAcceptInviteOutput(namespace=input.namespace, role=held)
+    return GrantsAcceptInviteOutput(namespace=input.namespace, role=held, kind=kind)
 
 
 async def _reopen_after_failure(invite: domain.Invite, subject: str) -> None:

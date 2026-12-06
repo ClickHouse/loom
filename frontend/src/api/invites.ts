@@ -51,7 +51,7 @@ export function cancelInvite(id: Scope, inviteId: string): Promise<{ cancelled: 
   return post("/v1/grants.cancel_invite", { org: id.org, namespace: id.namespace, invite_id: inviteId });
 }
 
-export function acceptInvite(id: Scope, secret: string): Promise<{ namespace: string; role: GrantRole }> {
+export function acceptInvite(id: Scope, secret: string): Promise<{ namespace: string; role: GrantRole; kind: string }> {
   return post("/v1/grants.accept_invite", { org: id.org, namespace: id.namespace, secret });
 }
 

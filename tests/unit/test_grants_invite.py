@@ -85,6 +85,8 @@ class World:
         self.may_mail = True
         self.mail_asked: list[tuple[Any, ...]] = []
         self.mail_error: BaseException | None = None
+        # Raised by the read of a namespace's kind.
+        self.kind_error: BaseException | None = None
         # Raised by the write that spends a link, after it lands (a lost reply).
         self.put_error: BaseException | None = None
         # Cancelled from inside the grant, as a client gone mid-request cancels it.
@@ -122,11 +124,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def made_by(org: str, maker: str, **_: Any) -> list[domain.Invite]:
         return [i for i in w.invites.values() if (i.org, i.created_by) == (org, maker)]
 
-    async def is_active(org: str, namespace: str, **_: Any) -> bool:
-        return w.active
-
-    async def fetch_row(org: str, namespace: str, **_: Any) -> dict[str, Any]:
-        return {"kind": w.kinds.get(namespace, "memory")}
+    async def active_kind(org: str, namespace: str, **_: Any) -> str | None:
+        if w.kind_error is not None:
+            raise w.kind_error
+        return w.kinds.get(namespace, "memory") if w.active else None
 
     def canonical_of(subject: str) -> str:
         # As canonical_subject: an email moves only onto a handle that is no email.
@@ -210,8 +211,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.invites_repo, "made_by", made_by)
     monkeypatch.setattr(mod.namespaces_repo, "account_handle", account_handle)
     monkeypatch.setattr(mod.grants_repo, "granted_spelling", granted_spelling)
-    monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
-    monkeypatch.setattr(mod.namespaces_repo, "fetch_row", fetch_row)
+    monkeypatch.setattr(mod.namespaces_repo, "active_kind", active_kind)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "store_grant", store_grant)
@@ -487,6 +487,14 @@ async def test_a_grant_stands_when_its_notice_cannot_be_sent(
 
 
 @pytest.mark.asyncio
+async def test_a_notice_whose_namespace_cannot_be_read_counts_no_mail_limit(world: World) -> None:
+    world.kind_error = BackendUnavailableError("down")
+    out = await invite("sso@example.com")
+    assert (out.outcome, out.emailed) == ("granted", False)
+    assert world.mail_asked == [] and world.notices == []
+
+
+@pytest.mark.asyncio
 async def test_a_server_that_sends_no_mail_reads_no_membership(world: World) -> None:
     """Nor counts a mail limit, for a link or for a grant's notice."""
     world.can_send = False
@@ -526,7 +534,6 @@ def test_a_notice_opens_each_kind_of_namespace_where_the_dashboard_shows_it() ->
     assert mod._opens("col-q3", "memory") == "/library?collection=col-q3"
     assert mod._opens("code-acme-api", "code") == "/repositories?repo=code-acme-api"
     assert mod._opens("bugs", "tracker") == "/graph?mode=patterns&namespace=bugs"
-    assert mod._opens("qa-old", "qa") == "/graph?mode=patterns&namespace=qa-old"
     assert mod._opens("team", "memory") == "/memories?namespace=team"
     assert mod._opens("team", None) == "/memories?namespace=team"
     assert mod._opens("a b/c", "memory") == "/memories?namespace=a%20b%2Fc"
@@ -664,11 +671,23 @@ async def test_a_secret_no_invitation_holds_takes_no_claim(
 
 
 @pytest.mark.asyncio
+async def test_an_accept_answers_the_kind_so_a_repository_opens_among_repositories(
+    world: World,
+) -> None:
+    world.kinds["ns"] = "code"
+    secret = secret_of((await invite("robin@example.com", "viewer")).link_path)
+    signed_in("robin")
+    assert (await accept(secret)).kind == "code"
+    # The accepter again, after a lost reply.
+    assert (await accept(secret)).kind == "code"
+
+
+@pytest.mark.asyncio
 async def test_the_link_lets_one_person_in_once_as_granted_by_its_maker(world: World) -> None:
     secret = secret_of((await invite("robin@example.com")).link_path)
     signed_in("robin")
     out = await accept(secret)
-    assert (out.namespace, out.role) == ("ns", "writer")
+    assert (out.namespace, out.role, out.kind) == ("ns", "writer", "memory")
     assert [(g.subject, g.role, issuer) for g, issuer in world.grants] == [
         ("robin", "writer", "admin-ann")
     ]
@@ -992,8 +1011,9 @@ async def test_the_held_handle_reads_see_another_replicas_write() -> None:
     await mod.namespaces_repo.account_handle("acme", "robin", ch=_CH())  # type: ignore[arg-type]
     await mod.grants_repo.granted_spelling("acme", "robin", ch=_CH())  # type: ignore[arg-type]
     await mod.namespaces_repo.is_active("acme", "team", ch=_CH())  # type: ignore[arg-type]
+    await mod.namespaces_repo.active_kind("acme", "team", ch=_CH())  # type: ignore[arg-type]
     await aliases.verified_owner("acme", "robin@corp.example", ch=_CH())
-    assert seen == [True, True, True, True]
+    assert seen == [True, True, True, True, True]
 
 
 @pytest.mark.asyncio

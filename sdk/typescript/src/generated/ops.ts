@@ -3428,6 +3428,7 @@ export interface GrantsAcceptInviteInput {
 export interface GrantsAcceptInviteOutput {
   namespace: string;
   role: "viewer" | "writer" | "admin";
+  kind?: string;
 }
 
 export interface GrantsApproveInput {

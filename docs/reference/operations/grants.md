@@ -24,6 +24,7 @@ Accept an invitation link as the signed-in person.
 | --- | --- | --- |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The caller's role on the namespace now: the invitation's or a higher one they held; to its accepter opening the link again, the role they hold. |
+| `kind` | `str` | The namespace's kind (`memory`, `code`, `tracker`, `collection`, ...), so a client opens it where it is shown: a repository among repositories, a tracker on its board. |
 
 ## `grants.approve`
 

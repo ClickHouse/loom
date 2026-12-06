@@ -176,7 +176,8 @@ cancelled or expires. Where sign-in is single sign-on only, the email is granted
 and reaches that person at their first sign-in. With auth off, any other handle, or an
 email no account has verified, is granted as typed instead. Whoever opens the link
 signed in accepts it on Namespaces in your org, which then switches to the namespace; a
-collection opens in the Library. With sign-in on, **Settings** › **Tokens** links to
+collection opens in the Library, a repository in Repositories and a tracker namespace on
+its bug board, none of them saved as the namespace a visit starts in. With sign-in on, **Settings** › **Tokens** links to
 Namespaces in your org for giving a person access: a token is for a tool, agent or
 script.
 

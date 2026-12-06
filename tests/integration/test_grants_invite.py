@@ -59,7 +59,7 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
     body = {"org": org, "namespace": ns, "secret": secret}
     r = _post(control_plane_url, person, "grants.accept_invite", body)
     assert r.status_code == 200, r.text
-    assert r.json() == {"namespace": ns, "role": "writer"}
+    assert r.json() == {"namespace": ns, "role": "writer", "kind": "memory"}
 
     grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
     mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]
@@ -67,7 +67,10 @@ def test_an_invited_email_is_accepted_once_under_the_accepters_handle(
 
     # Its accepter opening it again (a lost reply) is answered the role held.
     r = _post(control_plane_url, person, "grants.accept_invite", body)
-    assert (r.status_code, r.json()) == (200, {"namespace": ns, "role": "writer"}), r.text
+    assert (r.status_code, r.json()) == (
+        200,
+        {"namespace": ns, "role": "writer", "kind": "memory"},
+    ), r.text
 
     # Spent: a second open of the link admits nobody, and it is no longer listed.
     other = mint_test_token(
@@ -270,7 +273,7 @@ def test_a_repository_invitation_gives_a_reader_and_a_writer_link_is_refused(
     r = _post(control_plane_url, admin, "grants.invite", {**ask, "role": "viewer"})
     assert r.status_code == 200, r.text
     accepted = _accept_as_robin(control_plane_url, mint_test_token, org, ns, r.json())
-    assert accepted == {"namespace": ns, "role": "viewer"}
+    assert accepted == {"namespace": ns, "role": "viewer", "kind": "code"}
 
     grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
     mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]
@@ -292,7 +295,7 @@ def test_a_collection_invitation_is_accepted_as_granted_by_its_maker(
     r = _post(control_plane_url, admin, "grants.invite", ask)
     assert r.status_code == 200, r.text
     accepted = _accept_as_robin(control_plane_url, mint_test_token, org, ns, r.json())
-    assert accepted == {"namespace": ns, "role": "writer"}
+    assert accepted == {"namespace": ns, "role": "writer", "kind": "collection"}
 
     grants = _post(control_plane_url, admin, "grants.list", {"org": org, "namespace": ns})
     mine = [g for g in grants.json()["rows"] if g["subject"] == "robin"]

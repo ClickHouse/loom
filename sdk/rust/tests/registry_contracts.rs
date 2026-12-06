@@ -7624,6 +7624,11 @@ fn grants_accept_invite() {
         serde_json::from_str("{\"namespace\":\"sample\",\"role\":\"viewer\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["kind"],
+        serde_json::from_str::<serde_json::Value>("\"memory\"").unwrap(),
+        "grants.accept_invite:kind"
+    );
 }
 #[test]
 fn collection_budget_set() {

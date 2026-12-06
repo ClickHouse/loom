@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listMine } from "../api";
+import { getSavedNamespace, listMine } from "../api";
 import { acceptInvite } from "../api/invites";
 import { dropInviteLink, INVITE_LINK, keptInviteLink, takeInviteLink } from "../lib/inviteLink";
 import { ApiError } from "../lib/errors";
@@ -20,6 +20,7 @@ vi.mock("../api", async (importOriginal) => ({
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.clear();
   vi.mocked(acceptInvite).mockReset();
   vi.mocked(listMine).mockClear();
   invalidateShared();
@@ -91,7 +92,7 @@ describe("InvitationCard", () => {
   });
 
   it("accepts as the signed-in person and switches to the namespace", async () => {
-    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer", kind: "memory" });
     await sharedMine("dev");
     const user = userEvent.setup();
     opened();
@@ -107,7 +108,7 @@ describe("InvitationCard", () => {
   });
 
   it("opens an accepted collection in the Library, keeping the namespace in use", async () => {
-    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "col-runbooks", role: "viewer" });
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "col-runbooks", role: "viewer", kind: "memory" });
     const real = useStore.getState().navigate;
     const navigate = vi.fn();
     useStore.setState({ navigate });
@@ -116,6 +117,34 @@ describe("InvitationCard", () => {
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
     expect(navigate).toHaveBeenCalledWith("knowledge", { query: { collection: "col-runbooks" } });
     expect(useStore.getState().identity?.namespace).toBe("home");
+    useStore.setState({ navigate: real });
+  });
+
+  it("opens an accepted repository among repositories, keeping the namespace in use", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "code-acme-api", role: "viewer", kind: "code" });
+    const real = useStore.getState().navigate;
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(navigate).toHaveBeenCalledWith("code", { query: { repo: "code-acme-api" } });
+    expect(useStore.getState().identity?.namespace).toBe("home");
+    expect(getSavedNamespace()).toBeNull();
+    useStore.setState({ navigate: real });
+  });
+
+  it("opens an accepted tracker on its board without saving it as the pick", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "bugs", role: "viewer", kind: "tracker" });
+    const real = useStore.getState().navigate;
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(navigate).toHaveBeenCalledWith("graph", { query: { mode: "patterns" } });
+    expect(useStore.getState().identity?.namespace).toBe("bugs");
+    expect(getSavedNamespace()).toBeNull();
     useStore.setState({ navigate: real });
   });
 
@@ -147,7 +176,7 @@ describe("InvitationCard", () => {
       button.click();
     });
     expect(acceptInvite).toHaveBeenCalledTimes(1);
-    await act(async () => answer({ namespace: "alerts", role: "writer" }));
+    await act(async () => answer({ namespace: "alerts", role: "writer", kind: "memory" }));
   });
 
   it("keeps the link when the 404 is not the server's refusal of it", async () => {
@@ -198,7 +227,7 @@ describe("InvitationCard", () => {
   });
 
   it("offers Accept for a link pasted after one was accepted", async () => {
-    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer", kind: "memory" });
     const user = userEvent.setup();
     opened();
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
@@ -215,7 +244,7 @@ describe("InvitationCard", () => {
   });
 
   it.each([
-    ["accepted", () => Promise.resolve({ namespace: "alerts", role: "writer" as const })],
+    ["accepted", () => Promise.resolve({ namespace: "alerts", role: "writer" as const, kind: "memory" })],
     ["refused", () => Promise.reject(new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "used" }))],
   ])("keeps a link pasted while another's accept is in flight, once that one is %s", async (_, answer) => {
     let settle: () => void = () => {};

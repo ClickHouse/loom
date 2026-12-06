@@ -246,8 +246,9 @@ The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set
 only to an address an account of the inviter's org signs in with, whatever its domain.
 An invitation goes to a password account's address (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
-notice that links to the namespace (`/memories?namespace=…`, or the Library for a
-collection). Any other address gets no email: Loom knows no one there, and the inviter
+notice that links to the page that shows the namespace: the Library for a collection,
+Repositories for a code namespace, the bug board for a tracker namespace, Memories for
+any other. Any other address gets no email: Loom knows no one there, and the inviter
 passes the link on. A password account's address is whatever its sign-up typed,
 unchecked: where sign-up is open, anyone can make an outside address count by signing up
 under it, and the limits below, not membership, then bound the mail that address gets.
@@ -268,7 +269,8 @@ namespace-scoped token (one with `ns_roles`) is answered 400 `IDENTITY_INCOMPLET
 gate, as for every op that checks no namespace role there: the person accepts signed in,
 or with a token that carries no namespace roles. Under a lease per invitation
 (`grant_claims.invite_change`) it checks that the link is open, the namespace active and
-the maker still an admin, and marks the invitation accepted. It grants after leaving the
+the maker still an admin, and marks the invitation accepted. It answers the namespace's
+kind, so the dashboard opens it on the same page as the notice. It grants after leaving the
 lease, so the grant's own claims, and an admin grant's fan-out to a repository's branches,
 are never taken under it. One link never admits two people: after a failed grant the link
 opens again only when no grant at or above its role stands, so a failure after the grant

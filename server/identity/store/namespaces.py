@@ -94,6 +94,21 @@ async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) ->
     return row is not None
 
 
+async def active_kind(org: str, namespace: str, *, ch: _CHClient | None = None) -> str | None:
+    """The kind of (org, namespace) when it is registered and active (`memory` when the row
+    names none); None otherwise. Read past a namespace another replica just registered."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT ifNull(kind, 'memory') AS kind FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND active
+            LIMIT 1
+            """,
+            params={"org": org, "ns": namespace},
+        )
+    return None if row is None else str(row["kind"] or "memory")
+
+
 async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None) -> str | None:
     """The owner, as stored, of an active row of `org` owned under `subject` in any case
     (an account's own row, or a namespace registered for that owner); None when none is.

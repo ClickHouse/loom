@@ -300,3 +300,6 @@ class GrantsAcceptInviteOutput(BaseModel):
     # The caller's role on the namespace now: the invitation's or a higher one they held;
     # to its accepter opening the link again, the role they hold.
     role: GrantRoleStr
+    # The namespace's kind (`memory`, `code`, `tracker`, `collection`, ...), so a client opens
+    # it where it is shown: a repository among repositories, a tracker on its board.
+    kind: str = "memory"

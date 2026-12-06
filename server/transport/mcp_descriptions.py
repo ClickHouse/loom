@@ -471,9 +471,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "/ admin role on a namespace. Call to grant a service account or an end user's "
         "user:<id>, or on a collection a group, an agent or everyone, or to change the role "
         'of a member — "make Carol an admin of Y"; to add a person by login handle or '
-        "email, call grants.invite. The caller must "
-        "already be admin on the target namespace. Lowering someone's current "
-        "role is refused (409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."
+        "email, call grants.invite. The caller must already be admin on the target "
+        "namespace. Lowering someone's current role is refused (409 GRANT_WOULD_DOWNGRADE) "
+        "unless replace=true is passed."
     ),
     "grants.invite": (
         "Give a person a role on a namespace by login handle or email. Call when "
