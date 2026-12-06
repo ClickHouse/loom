@@ -1,0 +1,370 @@
+import { act, cleanup, render, screen, waitFor } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listMine } from "../api";
+import { acceptInvite } from "../api/invites";
+import { dropInviteLink, INVITE_LINK, keptInviteLink, takeInviteLink } from "../lib/inviteLink";
+import { ApiError } from "../lib/errors";
+import { invalidateShared, sharedMine } from "../lib/sharedReads";
+import { useStore } from "../lib/state";
+import { InvitationCard } from "./InvitationCard";
+
+// An invitation link's secret rides in the fragment; the card moves it into the tab's session
+// and accepts it as the signed-in person.
+
+vi.mock("../api/invites", () => ({ acceptInvite: vi.fn() }));
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  listMine: vi.fn(async () => []),
+}));
+
+beforeEach(() => {
+  sessionStorage.clear();
+  vi.mocked(acceptInvite).mockReset();
+  vi.mocked(listMine).mockClear();
+  invalidateShared();
+  useStore.setState({ identity: { org: "dev", namespace: "home", agent: "loom-ui" } });
+});
+afterEach(() => cleanup());
+
+describe("takeInviteLink", () => {
+  it("does not bring back an older link storage held once one it refused is dropped", () => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "old", org: "dev", namespace: "stale" }));
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      takeInviteLink();
+      dropInviteLink("s3cret");
+      expect(keptInviteLink()).toBeNull();
+    } finally {
+      refuse.mockRestore();
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("moves the link out of the address into the session", () => {
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=team-alerts");
+    takeInviteLink();
+    expect(window.location.pathname + window.location.hash).toBe("/spaces");
+    expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")).toEqual({
+      secret: "s3cret",
+      org: "dev",
+      namespace: "team-alerts",
+    });
+  });
+
+  it.each(["team_alpha", "TeamAlpha", "proj.v2", "data team"])(
+    "keeps a link to %s, a name the server registers though the create dialog refuses it",
+    (namespace) => {
+      history.replaceState(null, "", `/spaces#invite=s3cret&org=dev&namespace=${namespace}`);
+      expect(takeInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
+      expect(keptInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
+    },
+  );
+
+  it("leaves any other fragment alone", () => {
+    history.replaceState(null, "", "/spaces#token=x");
+    takeInviteLink();
+    expect(window.location.hash).toBe("#token=x");
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
+  });
+});
+
+function opened(): void {
+  sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org: "dev", namespace: "alerts" }));
+  render(<InvitationCard />);
+}
+
+describe("InvitationCard", () => {
+  it.each([
+    ["namespace", "dev", "Call the help desk", "You're invited to a namespace."],
+    ["org", "Call the help desk", "alerts", "in another org. Sign in to that org to accept it."],
+    ["namespace", "dev", "evil.example/help-desk", "You're invited to a namespace."],
+    ["org", "evil.example/help-desk", "alerts", "in another org. Sign in to that org to accept it."],
+  ])("opens a link whose %s is not in a name's shape without printing it", (_, org, namespace, said) => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent(said);
+    expect(screen.queryByText(/help.desk/)).toBeNull();
+  });
+
+  it("accepts as the signed-in person and switches to the namespace", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
+    await sharedMine("dev");
+    const user = userEvent.setup();
+    opened();
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(acceptInvite).toHaveBeenCalledWith(expect.objectContaining({ org: "dev", namespace: "alerts" }), "s3cret");
+    expect(useStore.getState().identity?.namespace).toBe("alerts");
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    // The new grant is read at once, not after the shared list_mine read's 30 s.
+    await sharedMine("dev");
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens an accepted collection in the Library, keeping the namespace in use", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "col-runbooks", role: "viewer" });
+    const real = useStore.getState().navigate;
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(navigate).toHaveBeenCalledWith("knowledge", { query: { collection: "col-runbooks" } });
+    expect(useStore.getState().identity?.namespace).toBe("home");
+    useStore.setState({ navigate: real });
+  });
+
+  it.each([
+    [
+      404,
+      "RESOURCE_NOT_FOUND",
+      "this invitation link admits nobody now: it is used, cancelled or expired, its namespace is deleted, or its maker no longer stands behind it; ask for a new one",
+    ],
+    [422, "VALIDATION_FAILED", "an invitation is accepted by a person, signed in as themselves"],
+  ])("says why a refused link is refused and offers only Close (%i %s)", async (status, code, message) => {
+    vi.mocked(acceptInvite).mockRejectedValue(new ApiError({ status, code, message }));
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText(message, { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
+    expect(useStore.getState().identity?.namespace).toBe("home");
+  });
+
+  it("sends one accept for a link however often Accept is pressed while it is in flight", async () => {
+    let answer: (v: Awaited<ReturnType<typeof acceptInvite>>) => void = () => {};
+    vi.mocked(acceptInvite).mockReturnValue(new Promise((r) => (answer = r)));
+    opened();
+    const button = screen.getByRole("button", { name: "Accept invitation" });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(acceptInvite).toHaveBeenCalledTimes(1);
+    await act(async () => answer({ namespace: "alerts", role: "writer" }));
+  });
+
+  it("keeps the link when the 404 is not the server's refusal of it", async () => {
+    // A replica of the previous build answers an op it does not serve with a bare 404.
+    vi.mocked(acceptInvite).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled());
+    expect(acceptInvite).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+  });
+
+  it("shows a link pasted into a tab already on the page", async () => {
+    render(<InvitationCard />);
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("offers Accept again for a refused link opened again", async () => {
+    // Refused while its maker did not stand; they may since, so it is the server's to say.
+    vi.mocked(acceptInvite).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "admits nobody now" }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText("admits nobody now", { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+      expect(screen.queryByText("admits nobody now", { exact: false })).toBeNull();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("offers Accept for a link pasted after one was accepted", async () => {
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    history.replaceState(null, "", "/spaces#invite=other&org=dev&namespace=ops");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it.each([
+    ["accepted", () => Promise.resolve({ namespace: "alerts", role: "writer" as const })],
+    ["refused", () => Promise.reject(new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "used" }))],
+  ])("keeps a link pasted while another's accept is in flight, once that one is %s", async (_, answer) => {
+    let settle: () => void = () => {};
+    vi.mocked(acceptInvite).mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        settle = () => void answer().then(resolve, reject);
+      }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    history.replaceState(null, "", "/spaces#invite=other&org=dev&namespace=ops");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      // The new link's own Accept, not the one still waiting on the other link's answer.
+      expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+      await act(async () => settle());
+      expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to ops.");
+      await waitFor(() => expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled());
+      expect(screen.queryByText(/used/)).toBeNull();
+      expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")?.secret).toBe("other");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("leaves a link set aside by Not now aside when the fragment changes", async () => {
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    history.replaceState(null, "", "/spaces#token=x");
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    try {
+      expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("shows the link the address carries over an older one storage still holds", () => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "old", org: "dev", namespace: "stale" }));
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      render(<InvitationCard />);
+      expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    } finally {
+      refuse.mockRestore();
+      dropInviteLink("s3cret");
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps a link set aside with Not now for the next visit where session storage is refused", async () => {
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      const user = userEvent.setup();
+      const first = render(<InvitationCard />);
+      await user.click(screen.getByRole("button", { name: "Not now" }));
+      expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+      first.unmount();
+      render(<InvitationCard />);
+      expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    } finally {
+      refuse.mockRestore();
+      dropInviteLink("s3cret");
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("holds the link itself where session storage is refused", () => {
+    const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+      render(<InvitationCard />);
+      expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+      expect(window.location.hash).toBe("");
+    } finally {
+      refuse.mockRestore();
+      dropInviteLink("s3cret");
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps the link and Accept through an outage", async () => {
+    vi.mocked(acceptInvite).mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "grants could not be read" }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText(/could not be read/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+  });
+
+  it("keeps the link through a sign-in the session ended for", async () => {
+    vi.mocked(acceptInvite).mockRejectedValueOnce(
+      new ApiError({ status: 401, code: "AUTH_REQUIRED", message: "sign in again" }),
+    );
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText(/sign in again/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+  });
+
+  it("keeps the link for the next visit on Not now", async () => {
+    const user = userEvent.setup();
+    opened();
+    await user.click(screen.getByRole("button", { name: "Not now" }));
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+    expect(sessionStorage.getItem(INVITE_LINK)).not.toBeNull();
+    cleanup();
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toBeInTheDocument();
+  });
+
+  it("asks for a sign-in to another org's link instead of offering Accept", () => {
+    useStore.setState({ identity: { org: "acme", namespace: "home", agent: "loom-ui" } });
+    opened();
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("Sign in to dev to accept it.");
+    expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("shows nothing without an invitation", () => {
+    render(<InvitationCard />);
+    expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
+  });
+});
+
+describe("InvitationCard on an address that still carries the link", () => {
+  it("takes the link from the address itself", () => {
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=alerts");
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent("You're invited to alerts.");
+    expect(window.location.hash).toBe("");
+  });
+});

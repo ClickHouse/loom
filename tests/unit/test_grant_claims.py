@@ -180,7 +180,7 @@ def test_a_promotion_during_an_approval_waits_for_it_instead_of_being_written_ov
     monkeypatch.setattr(grants_repo, "find_active_grant", _active)
     monkeypatch.setattr(grants_repo, "insert_row", _insert)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", _same)
-    monkeypatch.setattr(grants_app, "_enforce_code_ceiling", _nothing)
+    monkeypatch.setattr(grants_app, "enforce_code_ceiling", _nothing)
     monkeypatch.setattr("server.code.app.index.maintainers.sync_quietly", _nothing)
 
     async def _promote() -> None:
@@ -280,7 +280,7 @@ def _two_admins(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     ):
         monkeypatch.setattr(grants_repo, name, fake)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", _same)
-    monkeypatch.setattr(grants_app, "_enforce_code_ceiling", _nothing)
+    monkeypatch.setattr(grants_app, "enforce_code_ceiling", _nothing)
     return gone
 
 

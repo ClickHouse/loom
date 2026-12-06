@@ -78,7 +78,7 @@ async def adopt_namespace(
     return now
 
 
-async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
+async def enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
     """On a code namespace `writer` does not exist; a reader (viewer) or maintainer (admin)
     may be granted or approved by anyone the transport's ADMIN gate let through: an org
     admin or a current maintainer of that repository."""
@@ -147,7 +147,7 @@ def _refuse_approval_below(current: str, target: str, input: GrantsApproveInput)
     )
 
 
-def _enforce_principal_target(namespace: str, subject: str) -> None:
+def enforce_principal_target(namespace: str, subject: str) -> None:
     """A personal collection keeps its one grant; a group, an agent or
     `everyone` holds grants only on collections; a `user:`/`group:`/`agent:`
     subject needs a well-formed id."""
@@ -194,10 +194,7 @@ async def create_grant(
 ) -> GrantsCreateOutput:
     """`grants.create`; `may_replace` raises for a live row this caller must
     not write over, checked on the row read under the grant's claim."""
-    await _enforce_code_ceiling(input.org, input.namespace, input.role)
-    _enforce_principal_target(input.namespace, input.subject)
-    async with _group_held(input.org, input.subject):
-        now = await _create_grant(input, may_replace)
+    now, _ = await store_grant(input, may_replace)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
@@ -207,42 +204,65 @@ async def create_grant(
     )
 
 
+async def store_grant(
+    input: GrantsCreateInput,
+    may_replace: Callable[[GrantState], None] | None = None,
+    *,
+    issuer: str | None = None,
+) -> tuple[datetime, str]:
+    """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
+    target and a group's claim, then the row under the subject's canonical spelling.
+    Returns when it was granted and the subject the row is stored under, which
+    `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
+    caller: the maker of an invitation the caller accepts."""
+    await enforce_code_ceiling(input.org, input.namespace, input.role)
+    enforce_principal_target(input.namespace, input.subject)
+    async with _group_held(input.org, input.subject):
+        return await _create_grant(input, may_replace, issuer)
+
+
 async def _create_grant(
-    input: GrantsCreateInput, may_replace: Callable[[GrantState], None] | None
-) -> datetime:
-    """`grants.create`'s write and what follows it; returns when it was granted."""
+    input: GrantsCreateInput,
+    may_replace: Callable[[GrantState], None] | None,
+    issuer: str | None = None,
+) -> tuple[datetime, str]:
+    """`grants.create`'s write and what follows it; returns when it was granted and the
+    subject it was written under."""
     # A grant to a verified email is written under its account's login handle, so the
     # person keeps one row; any other spelling is written as typed. The downgrade
     # guard reads that same row.
     from server.auth.aliases import canonical_subject
 
     subject = await canonical_subject(input.org, input.subject)
-    now = await _write_or_lower(input, subject, may_replace)
+    now = await _write_or_lower(input, subject, may_replace, issuer)
     if input.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to
         # all of them, from a page-added branch to standard page-added ones.
         from server.code.app.index import maintainers
 
         await maintainers.sync_quietly(input.org, input.namespace)
-    return now
+    return now, subject
 
 
 async def _write_or_lower(
-    input: GrantsCreateInput, subject: str, may_replace: Callable[[GrantState], None] | None
+    input: GrantsCreateInput,
+    subject: str,
+    may_replace: Callable[[GrantState], None] | None,
+    issuer: str | None = None,
 ) -> datetime:
     """Write the grant under its own claim, unless it lowers an active admin:
     only `replace=true` lowers a grant (else 409), and that goes through
     `_taking_admin`."""
 
     async def _write(_row: GrantState | None) -> datetime:
-        return await _write_grant(input, subject, may_replace)
+        return await _write_grant(input, subject, may_replace, issuer)
 
     async with grant_change(input.org, input.namespace, subject):
         row = None
         if input.replace and input.role != "admin":
             row = await grants_repo.find_any_grant(input.org, input.namespace, subject)
         if row is None or not _active_admin(row):
-            return await _write_grant(input, subject, may_replace)
+            return await _write_grant(input, subject, may_replace, issuer)
     return await _taking_admin(input, subject, _write, lowered_to=input.role)
 
 
@@ -250,6 +270,7 @@ async def _write_grant(
     input: GrantsCreateInput,
     subject: str,
     may_replace: Callable[[GrantState], None] | None = None,
+    issuer: str | None = None,
 ) -> datetime:
     """`grants.create`'s read of the current grant and its write, under the
     grant's claim."""
@@ -261,13 +282,16 @@ async def _write_grant(
     if pending_role is not None and grant_rank(input.role) >= grant_rank(str(pending_role)):
         pending_role, pending_since = None, None
     now = datetime.now(UTC).replace(tzinfo=None)
-    # granted_by is who issued the grant — the authenticated caller, as
-    # grants.approve records the approver. The body's value is honoured only
-    # with auth off, where there is no caller to stamp.
+    # granted_by is who issued the grant: the maker of an invitation being accepted
+    # (`issuer`), else the authenticated caller, as grants.approve records the
+    # approver. The body's value is honoured only with auth off, where there is no
+    # caller to stamp.
     from server.auth.context import current_auth
 
     auth = current_auth()
-    granted_by = auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
+    granted_by = issuer or (
+        auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
+    )
     await grants_repo.insert_row(
         {
             "org": input.org,
@@ -600,7 +624,7 @@ async def _write_revoke(
 
 async def handle_grants_approve(input: GrantsApproveInput) -> GrantsApproveOutput:
     """Approve or reject a pending grant. No-op if it doesn't exist."""
-    _enforce_principal_target(input.namespace, input.subject)
+    enforce_principal_target(input.namespace, input.subject)
     async with grant_change(input.org, input.namespace, input.subject):
         out = await _decide_request(input)
     if out.decision == "approve" and out.role == "admin":
@@ -646,7 +670,7 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     target_role = input.role or pending_role or row.role
     if input.decision == "approve" and not no_base_access:
         _refuse_approval_below(row.role, str(target_role), input)
-    await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
+    await enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
     from server.auth.context import current_auth

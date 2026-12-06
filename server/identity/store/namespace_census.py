@@ -74,12 +74,15 @@ async def unregistered_live(
 
 _AT = "org = {org:String} AND namespace = {ns:String}"
 # Tables outside the erasure census whose live rows a later owner of the name would
-# inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
-# link, an open erasure), each with the condition that makes its row live. Every other
-# table keyed by namespace is counted by the census or exempt with a reason
-# (tests/unit/test_in_use_coverage.py).
+# inherit (a grant, an open invitation, an outside target, a source, a mirror, a tree
+# node, an identity link, an open erasure), each with the condition that makes its row
+# live. Every other table keyed by namespace is counted by the census or exempt with a
+# reason (tests/unit/test_in_use_coverage.py).
 STATE_TABLES: dict[str, str] = {
     "loom.namespace_grants": f"FINAL WHERE {_AT} AND {LIVE_GRANT}",
+    # Accepting one grants its role on whatever the name then holds.
+    "loom.namespace_invites": f"FINAL WHERE {_AT} AND state = 'open'"
+    " AND expires_at > toUInt32(now())",
     "loom.memory_webhooks": f"FINAL WHERE {_AT} AND is_deleted = 0",
     "loom.task_inboxes": "FINAL WHERE org = {org:String} AND owner_namespace = {ns:String}"
     " AND is_deleted = 0",

@@ -408,10 +408,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default answer to 'what are my workspaces' / 'where can I save "
         "this'. Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
-        "those as fresh invitations."
+        "those as newly shared."
     ),
     "namespace.mark_seen": (
-        "Acknowledge a new-invitation indicator on a namespace. Call "
+        "Record a visit to a namespace, clearing its new mark. Call "
         "after surfacing rows from namespace.list_mine that had "
         "is_new=true, so the badge clears on the next list."
     ),
@@ -468,11 +468,39 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # ---- Grants (per-namespace access control) ----
     "grants.create": (
         "Grant another subject (user or service-account) viewer / writer "
-        "/ admin role on a namespace. Call when an admin wants to invite "
-        'someone or change their role — "add Bob as writer on X", '
-        '"give Carol admin on Y". The caller must already be admin on '
-        "the target namespace. Lowering someone's current role is refused "
-        "(409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."
+        "/ admin role on a namespace. Call to grant a service account, or on a "
+        "collection a group, an agent or everyone, or to change the role of a member — "
+        '"make Carol an admin of Y"; to add a '
+        "person by login handle or email, call grants.invite. The caller must "
+        "already be admin on the target namespace. Lowering someone's current "
+        "role is refused (409 GRANT_WOULD_DOWNGRADE) unless replace=true is passed."
+    ),
+    "grants.invite": (
+        "Give a person a role on a namespace by login handle or email. Call when "
+        'an admin wants to add someone — "add bob@example.com as writer on X". '
+        "A handle that owns an active namespace or holds a live grant, or an email "
+        "verified for an account, is granted at once; any other email gets "
+        "a single-use invitation link to pass on (emailed only to an address an "
+        "account of the org signs in with, when the server sends mail), or, where "
+        "sign-in is single sign-on only, a grant as typed; any other "
+        "handle is refused. A request with no token, which only auth off serves, "
+        "grants any other handle or email as typed."
+    ),
+    "grants.list_invites": (
+        "List a namespace's open invitations: the address, role, maker and expiry "
+        "of each open link, marked stopped when its maker's grants, account or "
+        "tokens no longer stand behind it, so it admits nobody now; a stopped link "
+        "keeps the name in use until it is cancelled or expires. Caller must be admin."
+    ),
+    "grants.cancel_invite": (
+        "Cancel an open invitation by its invite_id, so its link admits nobody. "
+        "Caller must be admin on the namespace."
+    ),
+    "grants.accept_invite": (
+        "Accept an invitation link as the signed-in person: it grants its role on "
+        "the namespace it names; opened again by its accepter, it answers the role "
+        "they hold while that is at least the invitation's, and 404 as used "
+        "otherwise. Call with the secret from the link's fragment."
     ),
     "grants.list": (
         "List active grants on a namespace — who has access, at which "

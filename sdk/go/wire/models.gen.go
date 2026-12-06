@@ -4708,6 +4708,23 @@ type GrantEntry struct {
 	Also         *[]string        `json:"also,omitempty"`
 }
 
+// GrantsAcceptInviteInput is the request to grants.accept_invite.
+type GrantsAcceptInviteInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Secret    string `json:"secret"`
+}
+
+// GrantsAcceptInviteOutput is the response from grants.accept_invite.
+type GrantsAcceptInviteOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Namespace   string             `json:"namespace"`
+	Role        string             `json:"role"`
+}
+
 // GrantsApproveInput is the request to grants.approve.
 type GrantsApproveInput struct {
 	Org       string           `json:"org"`
@@ -4728,6 +4745,22 @@ type GrantsApproveOutput struct {
 	Decision    string             `json:"decision"`
 	Role        Optional[string]   `json:"role,omitempty"`
 	DecidedAt   string             `json:"decided_at"`
+}
+
+// GrantsCancelInviteInput is the request to grants.cancel_invite.
+type GrantsCancelInviteInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	InviteID  string `json:"invite_id"`
+}
+
+// GrantsCancelInviteOutput is the response from grants.cancel_invite.
+type GrantsCancelInviteOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Cancelled   bool               `json:"cancelled"`
 }
 
 // GrantsCreateInput is the request to grants.create.
@@ -4753,6 +4786,30 @@ type GrantsCreateOutput struct {
 	GrantedAt   string             `json:"granted_at"`
 }
 
+// GrantsInviteInput is the request to grants.invite.
+type GrantsInviteInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	To        string `json:"to"`
+	Role      string `json:"role"`
+}
+
+// GrantsInviteOutput is the response from grants.invite.
+type GrantsInviteOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Outcome     string             `json:"outcome"`
+	Role        string             `json:"role"`
+	Subject     *string            `json:"subject,omitempty"`
+	InviteID    *string            `json:"invite_id,omitempty"`
+	LinkPath    *string            `json:"link_path,omitempty"`
+	URL         *string            `json:"url,omitempty"`
+	ExpiresAt   Optional[string]   `json:"expires_at,omitempty"`
+	Emailed     *bool              `json:"emailed,omitempty"`
+}
+
 // GrantsListInput is the request to grants.list.
 type GrantsListInput struct {
 	Org       string             `json:"org"`
@@ -4760,6 +4817,22 @@ type GrantsListInput struct {
 	Limit     *int64             `json:"limit,omitempty"`
 	Cursor    Optional[string]   `json:"cursor,omitempty"`
 	Fields    Optional[[]string] `json:"fields,omitempty"`
+}
+
+// GrantsListInvitesInput is the request to grants.list_invites.
+type GrantsListInvitesInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+}
+
+// GrantsListInvitesOutput is the response from grants.list_invites.
+type GrantsListInvitesOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Rows        []InviteEntry      `json:"rows"`
+	Truncated   *bool              `json:"truncated,omitempty"`
 }
 
 // GrantsListOutput is the response from grants.list.
@@ -5279,6 +5352,17 @@ type InventorySection struct {
 	LatestAt *string `json:"latest_at"`
 	Complete bool    `json:"complete"`
 	Reason   *string `json:"reason,omitempty"`
+}
+
+// InviteEntry is a model used by Loom operations.
+type InviteEntry struct {
+	InviteID  string `json:"invite_id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	CreatedBy string `json:"created_by"`
+	CreatedAt string `json:"created_at"`
+	ExpiresAt string `json:"expires_at"`
+	Stopped   *bool  `json:"stopped,omitempty"`
 }
 
 // KnowledgeAddInput is the request to knowledge.add.

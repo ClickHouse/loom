@@ -482,6 +482,18 @@ def test_another_subjects_live_grant_holds_back_the_owners_completion() -> None:
             ("false", "true"),
         ),
         (
+            "INSERT INTO loom.namespace_invites (org, namespace, invite_id, role, created_by,"
+            " created_at, expires_at, state) VALUES ('dev', 'team', 'i', 'writer',"
+            " 'kim', now64(3), toUInt32(now()) + 3600, {flag})",
+            ("'open'", "'cancelled'"),
+        ),
+        (
+            "INSERT INTO loom.namespace_invites (org, namespace, invite_id, role, created_by,"
+            " created_at, expires_at) VALUES ('dev', 'team', 'i', 'writer',"
+            " 'kim', now64(3), toUInt32(now()) {flag})",
+            ("+ 3600", "- 1"),
+        ),
+        (
             "INSERT INTO loom.sso_links (email, org, namespace, linked, version)"
             " VALUES ('kim@x.test', 'dev', 'team', {flag}, 1)",
             ("1", "0"),

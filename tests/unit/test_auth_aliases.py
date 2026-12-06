@@ -93,7 +93,7 @@ async def test_a_grant_after_a_release_lands_under_the_address(monkeypatch) -> N
 
     monkeypatch.setattr(grants_repo, "find_active_grant", _none)
     monkeypatch.setattr(grants_repo, "insert_row", _insert)
-    monkeypatch.setattr(grants_mod, "_enforce_code_ceiling", _none)
+    monkeypatch.setattr(grants_mod, "enforce_code_ceiling", _none)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _ch([]))  # released: nothing tied
     al._CACHE[("acme", "alice@acme.io")] = (time.monotonic(), ("alice@acme.io", "alice"))
     await grants_mod.handle_grants_create(
