@@ -454,12 +454,7 @@ async def known_documents(
     wanted = list(dict.fromkeys(targets))
     plan = await source_access.prepare(org, [namespace])
     own = [uri for uri, copy in wanted if not copy]
-    rows = (
-        await documents_repo.get_many_by_uris(org, namespace, own, include_superseded=True)
-        if own
-        else []
-    )
-    known = {(row.source_uri, "") for row in rows}
+    known = {(uri, "") for uri in await documents_repo.known_uris(org, namespace, own)}
     pairs = {_copy_pair(uri, copy): (uri, copy) for uri, copy in wanted if copy}
     if plan.marked and pairs:
         admitted = await source_documents.admitted_copies(plan, namespace, list(pairs))

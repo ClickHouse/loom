@@ -704,7 +704,7 @@ class _Copies:
         monkeypatch.setattr(source_documents, "_discover", self.discover)
         monkeypatch.setattr(source_documents.store, "contents", self.contents)
         monkeypatch.setattr(documents, "get_one", self.get_one)
-        monkeypatch.setattr(documents, "get_many_by_uris", self.get_many)
+        monkeypatch.setattr(documents, "known_uris", self.known)
 
     def _row(self, namespace: str, uri: str, content: str, revision: int, title: str = "") -> Any:
         return documents.DocumentRow(
@@ -753,8 +753,8 @@ class _Copies:
     async def get_one(self, org: str, ns: str, uri: str, **_: Any) -> Any:
         return self.ordinary.get(uri)
 
-    async def get_many(self, org: str, ns: str, uris: list[str], **_: Any) -> Any:
-        return [self.ordinary[u] for u in uris if u in self.ordinary]
+    async def known(self, org: str, ns: str, uris: list[str], **_: Any) -> Any:
+        return {u for u in uris if u in self.ordinary}
 
 
 def test_a_document_is_known_by_its_namespace_or_its_access_list(
@@ -762,13 +762,13 @@ def test_a_document_is_known_by_its_namespace_or_its_access_list(
 ) -> None:
     plan = source_access.ReadPlan(ORG)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
-    reads: list[bool] = []
+    reads: list[list[str]] = []
 
-    async def documents(org: str, ns: str, uris: list[str], *, include_superseded: bool) -> Any:
-        reads.append(include_superseded)
-        return [type("Row", (), {"source_uri": u})() for u in uris]
+    async def documents(org: str, ns: str, uris: list[str]) -> Any:
+        reads.append(uris)
+        return set(uris)
 
-    monkeypatch.setattr("server.knowledge.store.documents.get_many_by_uris", documents)
+    monkeypatch.setattr("server.knowledge.store.documents.known_uris", documents)
 
     asked: list[list[tuple[str, str]]] = []
 
@@ -788,7 +788,7 @@ def test_a_document_is_known_by_its_namespace_or_its_access_list(
     assert asyncio.run(document_reads.known_documents(ORG, NS, targets, publish=False)) == {
         ("kb://deleted", "")
     }
-    assert reads == [True] and asked == []
+    assert reads == [["kb://deleted"]] and asked == []
     # A mirrored copy is known only where the caller's access list admits that copy, asked
     # once for every copy on the page.
     plan.marked = True
