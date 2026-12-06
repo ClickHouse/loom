@@ -229,9 +229,9 @@ class GrantsInviteOutput(BaseModel):
     invite_id: str = ""
     # On "invited": the dashboard path that accepts it, its secret in the fragment. Returned
     # this once; Loom keeps only the secret's hash.
-    link_path: str = ""
+    link_path: str = Field(default="", repr=False)
     # On "invited": `link_path` on the server's public_base_url; "" when that is unset.
-    url: str = ""
+    url: str = Field(default="", repr=False)
     # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
     expires_at: datetime | None = None
     # On "invited": true when the mail server took the email to `to`; false when the server
@@ -290,7 +290,7 @@ class GrantsAcceptInviteInput(BaseModel):
     # The namespace the link names.
     namespace: str
     # The secret from the link's fragment.
-    secret: str = Field(min_length=1, max_length=128)
+    secret: str = Field(min_length=1, max_length=128, repr=False)
 
 
 class GrantsAcceptInviteOutput(BaseModel):

@@ -1073,6 +1073,28 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
         held.set()
 
 
+@pytest.mark.parametrize(
+    "namespace",
+    [
+        "Your Loom account is locked. Restore access at https://evil.example/restore",
+        "evil.example/r",
+    ],
+)
+def test_the_email_names_a_namespace_only_as_the_server_names_one(
+    monkeypatch: pytest.MonkeyPatch, namespace: str
+) -> None:
+    """Any viewer can register a namespace under free text and invite to it; the email,
+    sent as the operator's address, prints no such text."""
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    args = {"inviter": "ann", "role": "writer", "url": "u", "expires_at": 0}
+    msg = invite_mail._message("m@example.com", namespace=namespace, **args)
+    assert namespace not in msg.as_string()
+    assert msg["Subject"] == "ann invited you to a namespace on Loom"
+    assert msg.get_content().startswith("ann invited you to a Loom namespace, with the role")
+    named = invite_mail._message("m@example.com", namespace="team-alpha", **args)
+    assert named["Subject"] == "ann invited you to team-alpha on Loom"
+
+
 @pytest.mark.asyncio
 async def test_a_send_runs_on_the_mails_own_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stalled relay keeps a send's thread past the timeout: not one of the threads every

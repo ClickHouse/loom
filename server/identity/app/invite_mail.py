@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlsplit
 
 import idna
 
+from server.core.naming import validate_namespace_name
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -36,12 +37,19 @@ def _message(
     local, _, domain = to.rpartition("@")
     msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
     lead = f"{inviter} invited you" if inviter else "You are invited"
-    msg["Subject"] = f"{lead} to {namespace} on Loom"
+    # The email goes out as the operator's address, and any viewer can register a namespace
+    # under free text, so it names one only in the shape the server gives names.
+    try:
+        named = validate_namespace_name(namespace) == namespace
+    except ValueError:
+        named = False
+    msg["Subject"] = f"{lead} to {namespace if named else 'a namespace'} on Loom"
     # Required of every message (RFC 5322); a relay passes a client's message on as sent.
     msg["Date"] = formatdate(usegmt=True)
     msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
     msg.set_content(
-        f"{lead} to the Loom namespace {namespace}, with the role {role}.\n\n"
+        f"{lead} to {f'the Loom namespace {namespace}' if named else 'a Loom namespace'}, "
+        f"with the role {role}.\n\n"
         f"Open this link, sign in, and accept:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )

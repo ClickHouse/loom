@@ -22944,7 +22944,7 @@ pub struct GrantsAcceptInviteOutput {
     pub role: GrantsAcceptInviteOutputRole,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GrantsAcceptInviteInput {
     #[serde(
@@ -22960,6 +22960,14 @@ pub struct GrantsAcceptInviteInput {
     )]
     pub namespace: Option<String>,
     pub secret: String,
+}
+impl std::fmt::Debug for GrantsAcceptInviteInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantsAcceptInviteInput")
+            .field("org", &self.org)
+            .field("namespace", &self.namespace)
+            .finish_non_exhaustive()
+    }
 }
 impl GrantsAcceptInviteInput {
     pub fn new(secret: impl Into<String>) -> Self {
@@ -23271,7 +23279,7 @@ pub enum GrantsInviteOutputRole {
     Admin,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GrantsInviteOutput {
     pub outcome: GrantsInviteOutputOutcome,
@@ -23288,6 +23296,18 @@ pub struct GrantsInviteOutput {
     pub expires_at: Option<String>,
     #[serde(default = "default_grants_invite_output_emailed")]
     pub emailed: bool,
+}
+impl std::fmt::Debug for GrantsInviteOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrantsInviteOutput")
+            .field("outcome", &self.outcome)
+            .field("role", &self.role)
+            .field("subject", &self.subject)
+            .field("invite_id", &self.invite_id)
+            .field("expires_at", &self.expires_at)
+            .field("emailed", &self.emailed)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
