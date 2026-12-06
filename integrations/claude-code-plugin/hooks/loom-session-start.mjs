@@ -26,6 +26,7 @@
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
 
 import {
+  agentMode,
   claudeEntryInUse,
   envNumber,
   envSwitch,
@@ -116,11 +117,14 @@ async function main() {
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
-  // A resumed session knows what its earlier part learned: its runs are not
+  // A resumed session knows what its earlier part learned, and the shell
+  // commands of one that starts with no credential are not noted: neither is
   // counted for the repository's command conventions (lib/command-flags.mjs,
-  // which marks it only where a session's runs are noted).
-  if (payload.source === "resume" && payload.session_id) {
-    (await import("../lib/command-flags.mjs")).resumeFlags(payload.session_id);
+  // which marks it only where a session's end stores the row). Before the
+  // sign-up below: a session it signs up started with no credential.
+  const resumed = payload.source === "resume";
+  if (payload.session_id && (resumed || !(agentMode() || resolveToken()))) {
+    (await import("../lib/command-flags.mjs")).startFlags(payload.session_id, resumed);
   }
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {

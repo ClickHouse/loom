@@ -580,6 +580,13 @@ export function unquotedText(command) {
   return quote ? null : out;
 }
 
+/** The words of `part`, one simple command or one stage of a pipeline: a word
+ *  is what the shell joins of its quoted and bare pieces. */
+export const shellWords = (part) =>
+  splitOutsideQuotes(part, [" ", "\t"])
+    .filter(Boolean)
+    .map((word) => word.replace(/["']/g, ""));
+
 /**
  * True when `command` reads as one that wrote no file: every part of it,
  * across `;`, `&&`, `||`, `|` and newlines, starts one of READ_PROGRAMS with
@@ -603,12 +610,8 @@ export function readsOnly(command) {
   if (bare === null || /[>(){}]|&(?!&)/.test(bare.replace(/&&/g, " "))) return false;
   return splitOutsideQuotes(c, [...LIST_SEPARATORS, "|"]).every((part) => {
     if (/^\s*["']/.test(part)) return false;
-    // A word is what the shell joins of its quoted and bare pieces. A leading
-    // `VAR=value` sets the environment of the program after it.
-    const words = splitOutsideQuotes(part, [" ", "\t"])
-      .filter(Boolean)
-      .map((w) => w.replace(/["']/g, ""))
-      .filter((w, i, all) => !all.slice(0, i + 1).every((x) => /^\w+=/.test(x)));
+    // A leading `VAR=value` sets the environment of the program after it.
+    const words = shellWords(part).filter((w, i, all) => !all.slice(0, i + 1).every((x) => /^\w+=/.test(x)));
     if (!words.length) return !part.trim();
     const [program, ...rest] = words;
     return READ_PROGRAMS.has(program) && (READS_WITH[program]?.(rest) ?? true);

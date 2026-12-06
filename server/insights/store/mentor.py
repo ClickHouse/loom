@@ -227,8 +227,8 @@ class ProfileReads:
 
     async def key_reads(self) -> dict[str, int]:
         """Keys the agent's successful gets asked for and missed (the ledger's
-        `out_found`, `out_found_n` / `out_missing_n`), a plugin hook's read of a test
-        cost row left out."""
+        `out_found`, `out_found_n` / `out_missing_n`), a plugin hook's read of one of
+        its two rows left out."""
         m = await self._one(
             f"""
             SELECT sumIf(if(args['out_found'] != '', 1,

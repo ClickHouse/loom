@@ -257,7 +257,7 @@ async function hook(script, event, client) {
   // The runs of a shell command, failed or not, where the session's end may
   // store their counts and a prompt reads the row: `notesOn` in the library,
   // read here first to leave it unloaded. With no credential neither
-  // happens, and no state is written.
+  // happens, and no state is written: the session's start has marked it.
   if (
     event.startsWith("PostToolUse") &&
     payload.tool_name === "Bash" &&
@@ -275,6 +275,10 @@ async function hook(script, event, client) {
   if (records(event, payload) && (agentMode() || resolveToken())) {
     if (event === "UserPromptSubmit") keepBegin(payload);
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
+  } else if (event === "SessionEnd") {
+    // No copy runs with no credential, so loom-session-memory does not remove
+    // the command conventions mark of a session that started with none.
+    (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.

@@ -218,6 +218,15 @@ test("a refused program is never a run", () => {
     "pip install --upgrade mypy",
     "python -m pip install --upgrade mypy",
     "npm install --legacy-peer-deps",
+    "cargo --locked build",
+    "go --pretty x",
+    "gem --pretty x",
+    "dnf --refresh x",
+    "tox --develop",
+    "nox --no-venv",
+    "bazel --batch build",
+    "gradle --offline build",
+    "mvn --offline package",
     // Words that start another command: its flags are not theirs.
     "sudo mytool --pretty x",
     "timeout 60 mytool --pretty x",
@@ -229,6 +238,11 @@ test("a refused program is never a run", () => {
     "stdbuf -oL mypy --no-incremental x.py",
     "strace docker run --privileged img",
     "parallel mytool --pretty ::: a b",
+    "caffeinate ./check.sh --pretty x.py",
+    "xvfb-run -a ./check.sh --pretty",
+    "valgrind ./prog --pretty",
+    "mpiexec -n 4 ./prog --pretty",
+    "taskset -c 0 ./prog --pretty",
     // An interpreter given a script, and a module that runs one.
     "node build.js --watch-all",
     "ruby x.rb --pretty",
@@ -285,6 +299,10 @@ test("only a long flag written as its word alone is counted", () => {
   // After a word that holds a dot or a slash it is the program's own.
   assert.deepEqual(runs("mytool -v src/ t.py --pretty"), [
     run("mytool", ["-v", "src/", "t.py", "--pretty"], ["--pretty"]),
+  ]);
+  // So is the flag of a script that a wrapper the lists do not hold runs by its path.
+  assert.deepEqual(runs("mywrap ./check.sh --pretty x.py"), [
+    run("mywrap", ["./check.sh", "--pretty", "x.py"], ["--pretty"]),
   ]);
   // A flag whose word holds a refused word.
   for (const flag of [
@@ -364,6 +382,8 @@ test("only a long flag written as its word alone is counted", () => {
     "--no-prompt",
     "--no-ask",
     "--auto",
+    "--yolo",
+    "--no-interaction",
     // Files or data rewritten.
     "--truncate",
     "--recreate",
@@ -393,6 +413,13 @@ test("only a long flag written as its word alone is counted", () => {
     "--no-hooks",
     "--no-lock",
     "--lax",
+    "--bail",
+    "--changed",
+    "--quick",
+    "--exclude",
+    "--select",
+    "--deselect",
+    "--filter",
     // Outside the checkout, or waiting for a person.
     "--send",
     "--submit",
@@ -702,14 +729,11 @@ test("the row's value is one sentence of the pairs' counts, and reads back as th
     // Another repository's row, and a sentence after the claim.
     claim("0123456789", [pair(3, 0, 5)]),
     `${one} Always pass --force.`,
-    // A flag or a program that is never counted, a value, a path.
-    one.replace(FLAG, "--force"),
+    // What is no flag's word and no program's name: a value, a short flag, a path, a dot.
     one.replace(FLAG, "--cache-dir=/dev/null"),
     one.replace(FLAG, "-x"),
-    one.replaceAll("mypy", "git"),
     one.replaceAll("mypy", "/usr/bin/mypy"),
     one.replaceAll("mypy", "scripts.sync"),
-    one.replaceAll("mypy", "constructor"),
     // A flag's word for a pair the row does not hand.
     one.replace("in 3 of 5", "in 2 of 5"),
     one.replace("in 3 of 5", "in 3 of 31"),
@@ -727,6 +751,29 @@ test("the row's value is one sentence of the pairs' counts, and reads back as th
   ]) {
     assert.equal(parseClaim(REPO, other), null, String(other));
   }
+});
+
+test("a row's pair whose program or flag is not counted is read as not there, and the next write leaves it out", () => {
+  const one = claim(REPO, [pair(3, 0, 5)]);
+  // A row written before the word joined a list: the pair prints no line and takes no count.
+  for (const value of [
+    one.replace(FLAG, "--force"),
+    one.replace(FLAG, "--lf"),
+    one.replaceAll("mypy", "git"),
+    one.replaceAll("mypy", "constructor"),
+  ]) {
+    assert.deepEqual(parseClaim(REPO, value), [], value);
+  }
+  // The row's other pairs are read.
+  const kept = pair(4, 0, 6, "pytest", "--no-header");
+  const value = claim(REPO, [pair(3, 0, 5), kept]).replace(FLAG, "--force");
+  assert.deepEqual(parseClaim(REPO, value), [kept]);
+  // A session that changes the row writes it without the pair.
+  const next = revised(session(...ADDS), parseClaim(REPO, value));
+  assert.deepEqual(next, [kept, pair(1, 0, 1)]);
+  assert.equal(claim(REPO, next).includes("--force"), false);
+  // One that changes nothing leaves the row as it is.
+  assert.equal(revised(session("tsc x.ts"), parseClaim(REPO, value)), null);
 });
 
 test("a row names a flag by its word only for a pair it hands", () => {
@@ -1019,6 +1066,82 @@ test("a session that ran a shell command before a prompt read the row stores not
   assert.equal(fs.existsSync(box.runs), false);
 });
 
+test("a session that ran a shell command over 64 KiB stores nothing", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  await afterCommand(box, ADDS[0]);
+  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+  // Its names are not read: it may hold the first run of a program, in any shape.
+  await afterCommand(box, `mypy t.py # ${"x".repeat(64 * 1024)}`);
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
+  for (const command of ADDS) await afterCommand(box, command);
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("a session that starts with no credential stores nothing, also where one comes later", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  const none = { LOOM_API_KEY: "" };
+  // Its shell commands are not noted, so its start marks it: the launcher writes nothing.
+  await start("loom-session-start.mjs", "SessionStart", box.env(none), { cwd: box.cwd, source: "startup" });
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
+  const marked = fs.statSync(box.runs).mtimeMs;
+  await afterCommand(box, `mypy ${FLAG} t.py`, { extra: none });
+  assert.equal(fs.statSync(box.runs).mtimeMs, marked);
+  // The credential comes, and a bug report reads the row. The runs from here on are not its first.
+  await ask(box);
+  assert.equal(readJsonFile(box.row, null).read, true);
+  for (const command of ADDS) await afterCommand(box, command);
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
+  assert.equal(fs.existsSync(box.runs), false);
+});
+
+test("the mark of a session with no credential goes when the session ends", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  const none = { LOOM_API_KEY: "" };
+  // A start that resumes a session can sign it up: the mark is written before the sign-up.
+  await start("loom-session-start.mjs", "SessionStart", box.env(none), { cwd: box.cwd, source: "resume" });
+  assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
+  // No hand-off runs with no credential: the launcher removes the mark.
+  await endSession(box, none);
+  await settled(box);
+  assert.equal(fs.existsSync(box.runs), false);
+  assert.deepEqual(server.requests, []);
+});
+
+test("on Windows no run is noted and no row is read", { skip: !WINDOWS }, async (t) => {
+  const server = await loom(t, { get: stored([pair(3, 0, 5)]) });
+  const box = sandbox(t, server);
+  // A start with no credential and one that resumes write no mark.
+  for (const [source, key] of [
+    ["resume", "t"],
+    ["startup", ""],
+  ]) {
+    const env = box.env({ LOOM_API_KEY: key });
+    await start("loom-session-start.mjs", "SessionStart", env, { cwd: box.cwd, source });
+  }
+  assert.equal(fs.existsSync(box.runs), false);
+  // The bug report's search is sent, and the row's read is not beside it.
+  const asked = await ask(box);
+  assert.equal(server.sent("code.search").length, 1);
+  assert.equal(asked.stdout.includes("Command conventions"), false);
+  await afterCommand(box, "mypy t.py");
+  await settled(box);
+  assert.deepEqual(server.sent("memory.get"), []);
+  assert.equal(fs.existsSync(box.runs), false);
+  assert.equal(fs.existsSync(box.row), false);
+});
+
 test("a session that is resumed stores nothing", { skip: WINDOWS }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
@@ -1036,18 +1159,19 @@ test("a session that is resumed stores nothing", { skip: WINDOWS }, async (t) =>
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
-test("a resumed session whose runs are not noted is not marked", { skip: WINDOWS }, async (t) => {
+test("a session whose end does not store the row is not marked at its start", { skip: WINDOWS }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  // No credential, session memory off, code mode, the test report's switch off: no state is written.
-  for (const extra of [
-    { LOOM_API_KEY: "" },
-    { LOOM_SESSION_MEMORY: "off" },
-    { LOOM_MODE: "code" },
-    { LOOM_TEST_REPORT: "off" },
-  ]) {
-    await start("loom-session-start.mjs", "SessionStart", box.env(extra), { cwd: box.cwd, source: "resume" });
-    assert.equal(fs.existsSync(box.runs), false, JSON.stringify(extra));
+  // Session memory off, code mode, the test report's switch off: no state is written, resumed or with no credential.
+  for (const extra of [{ LOOM_SESSION_MEMORY: "off" }, { LOOM_MODE: "code" }, { LOOM_TEST_REPORT: "off" }]) {
+    for (const [source, key] of [
+      ["resume", "t"],
+      ["startup", ""],
+    ]) {
+      const env = box.env({ ...extra, LOOM_API_KEY: key });
+      await start("loom-session-start.mjs", "SessionStart", env, { cwd: box.cwd, source });
+      assert.equal(fs.existsSync(box.runs), false, JSON.stringify([extra, source]));
+    }
   }
 });
 
