@@ -104,8 +104,10 @@ delivery that arrives while the turn runs finds a request with no marker and wri
 marker again. When a complete turn ends with the request it started from still stored
 and the marker reading `pending`, it stores a fresh plain request in place of the one it
 served (`_settle_request` in `server/knowledge/app/source_sync.py`), and the request
-worker starts one more turn after the gap. An edit the turn's listing was too early for
-is read by that turn. A turn that ended incomplete or failed keeps its request anyway. A
+worker starts one more turn: after the gap when the turn wrote or retired a document,
+and after the hold below when it did not, since the same write then sets the hold. An
+edit the turn's listing was too early for is read by that turn. A turn that ended
+incomplete or failed keeps its request anyway. A
 marker's row is ordered by the ClickHouse servers' clocks, like the sync state: a
 `pending` that sorts under an earlier clear leaves the request to the pass, and a clear
 that sorts under an earlier `pending` costs one more turn.
@@ -116,17 +118,20 @@ next turn no earlier than `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after
 turn and one sync interval after `request_idle_at` (`prompt_not_before` in
 `server/knowledge/domain/sources.py`), so deliveries that concern none of the source's
 documents start one turn per sync interval. A turn that wrote or retired a document
-removes `request_idle_at`; every other turn leaves it. `knowledge.source.sync_now` and
-`knowledge.source.update` clear it in the write that records their request, and a turn
-never sets it once another request was made while it ran, so a person's request waits
-the gap only. The request worker reads a waiting marker again after one gap at most,
-which is how it sees that a person's request ended a hold.
+removes `request_idle_at`; every other turn leaves it. `knowledge.source.sync_now`,
+`knowledge.source.update` and `loom knowledge sync --full` clear it in the write that
+records their request, and a turn never sets it once another request was made while it
+ran, so a person's request waits the gap only. The request worker reads a waiting
+marker again after one gap at most, which is how it sees that a person's request ended
+a hold.
 
 ## Deliveries that request a sync
 
 A delivery to an active setup is refused when its proof fails, whatever type it
-announces; the type is read only after the proof. A proven delivery requests a sync
-unless it cannot concern the source's documents:
+announces; the type is read only after the proof. The proof is checked on the setup row
+alone, before the source, its namespace and the open erasures are read, so a request
+without one costs one point read and is answered by nothing else. A proven delivery
+requests a sync unless it cannot concern the source's documents:
 
 - A `linear` or `notion` delivery requests none when its `type` is on its provider's
   deny-list (`IRRELEVANT_TYPES`): `Issue` and `Comment` for `linear`, and

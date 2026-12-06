@@ -1568,7 +1568,9 @@ async def request_full_sync(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
     one is already waiting: `loom knowledge sync --full` run again while a turn
     has not finished the request goes on with it rather than starting over. It
-    records nothing when the source is gone, replaced or a worker source."""
+    records nothing when the source is gone, replaced or a worker source. Like every
+    person's request it clears the hold an empty turn left: a plain `sync_now` over a
+    waiting full request writes no state, so it could not clear the hold itself."""
     async with sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await current_native_source(src)
@@ -1577,7 +1579,7 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         state = await _read_state(fresh)
         if _full_request_waiting(state):
             return
-        await _update_state(fresh, state, {"requested_at": _request_stamp(), "full": True})
+        await _update_state(fresh, state, _asked(full=True))
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:

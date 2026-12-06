@@ -185,7 +185,8 @@ async def test_twenty_deliveries_a_second_answer_inside_the_callback_budget(
     """Fails when a delivery costs more than the callback's budget leaves at twenty a
     second on one source: the sync state read or written per delivery, or a marker row
     per delivery. The callback route is outside the op transport, so no rate limit
-    answers it 429; the namespace's sources lease serializes its deliveries."""
+    answers it 429; a delivery whose source's marker reads pending is answered before
+    the namespace's sources lease."""
     from server.knowledge.app.source_push_routes import CALLBACK_TIMEOUT_S
 
     org = unique_org("source-push-burst")

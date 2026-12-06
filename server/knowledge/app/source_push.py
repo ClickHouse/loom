@@ -110,12 +110,16 @@ async def _source(input: PushSourceInput) -> KnowledgeSource:
     return src
 
 
-async def _fresh(reg: PushRegistration) -> KnowledgeSource:
+async def _fresh(
+    reg: PushRegistration, *, current: PushRegistration | None = None
+) -> KnowledgeSource:
     """The source the setup `reg` still notifies for; DeliveryRefused once it is not
     current. Called with current strong reads, and under sources_lease by a caller that
-    writes."""
+    writes. A caller that read the setup in this request and writes nothing passes it
+    as `current`, and it is not read again."""
     fresh = await source_store.get_source(reg.org, reg.namespace, reg.name)
-    current = await store.get(reg.org, reg.namespace, reg.source_id)
+    if current is None:
+        current = await store.get(reg.org, reg.namespace, reg.source_id)
     if (
         fresh is None
         or current is None
@@ -326,10 +330,13 @@ async def receive(
     org: str, namespace: str, source_id: str, generation: str, raw: bytes, headers: dict[str, str]
 ) -> None:
     """One provider delivery: DeliveryRefused unless its setup is current and its proof
-    holds. A proven delivery about nothing a turn writes, and one whose source's request
-    marker already reads pending, are answered before the namespace's sources lease:
-    they write nothing, so a burst on one source is not queued behind that lease. Every
-    other delivery is proven again under the lease, which fences the writes."""
+    holds. The proof of a delivery to an active setup is checked on the setup row alone,
+    before the source, its namespace and the open erasures are read: a request without
+    one costs that read and is answered by nothing else. A proven delivery about nothing
+    a turn writes, and one whose source's request marker already reads pending, are
+    answered before the namespace's sources lease: they write nothing, so a burst on one
+    source is not queued behind that lease. Every other delivery is proven again under
+    the lease, which fences the writes."""
     if not settings.knowledge_source_push_enabled:
         raise DeliveryRefused("push is disabled")
     with sequential_reads():
@@ -337,11 +344,11 @@ async def receive(
         if reg is None or reg.generation != generation or reg.status not in {"pending", "active"}:
             raise DeliveryRefused("unverifiable delivery")
         if reg.status == "active":
-            await _fresh(reg)
-            if not _relevant(reg, _secrets(reg), raw, headers):
-                # Proven, but about nothing a turn writes: the sync state is not read.
-                return
-            if await request_markers.read(reg.org, reg.namespace, reg.name):
+            relevant = _relevant(reg, _secrets(reg), raw, headers)
+            await _fresh(reg, current=reg)
+            # Proven, but about nothing a turn writes, or a request already waits on the
+            # request worker: the sync state is not read.
+            if not relevant or await request_markers.read(reg.org, reg.namespace, reg.name):
                 return
     async with sources.sources_lease(reg.org, reg.namespace):
         with sequential_reads():

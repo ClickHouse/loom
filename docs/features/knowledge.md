@@ -919,10 +919,11 @@ store marks incomplete is an incomplete listing (`listing: incomplete result`).
 
 A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have
 its provider notify Loom of a change, so an edit is searchable after one gap at most and
-the turn that reads it, without waiting for the next pass. A notification is a hint: it
-asks for the source's turn, writes no content, and chooses nothing the turn reads. The
-pass every sync interval stays behind every source and serves a notification that was
-missed ([design](../architecture/source-push.md)).
+the turn that reads it, without waiting for the next pass. A source under a hold, which
+the bounds below describe, waits for the hold's end instead. A notification is a hint:
+it asks for the source's turn, writes no content, and chooses nothing the turn reads.
+The pass every sync interval stays behind every source and serves a notification that
+was missed ([design](../architecture/source-push.md)).
 
 An operator turns notifications on with two switches and a public address:
 
@@ -962,19 +963,26 @@ of the first.
 | `obsolete`                 | The source's credential or items changed after the setup.                               | Call `push_configure` again; for `linear` and `notion`, give the provider the new address.                    |
 | any, with `enabled: false` | The deployment's switch is off: no callback is answered.                                | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
 
-Three bounds keep a provider that sends many notifications from becoming load:
+Three bounds limit the turns and the documents that notifications cost, however many a
+provider sends:
 
 - A source gets one turn per `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` (default
   120). A notification that arrives while a request waits adds nothing, and one that
-  arrives during the turn asks for one more turn, which starts after the gap.
+  arrives during the turn asks for one more turn. That turn starts after the gap when
+  the turn before it wrote or retired a document, and after the hold when it did not.
 - A turn a request started that ended `ok` and neither wrote nor retired a document
   holds the source's next such turn for one sync interval
   (`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`), so notifications about items outside
   the source cost one turn per interval. A turn that writes or retires a document ends
-  the hold, and `sync_now` and `update` are never held.
+  the hold, and so does a person's request (`sync_now`, `update`,
+  `loom knowledge sync --full`), which is never held.
 - All the turns requests start handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`
   documents per sync interval between them, and a source whose last turn did not end
   `ok` gets no turn from a notification: its request waits for the pass.
+
+These bounds limit turns and documents, not callbacks. The callback route has no rate
+limit: each notification costs the check of its proof and, once the proof holds, a few
+point reads.
 
 A deployment with no public address keeps polling. A job that learns of a change, such
 as a hook in the provider's own automation, can call `knowledge.source.sync_now` for the

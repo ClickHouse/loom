@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.errors import ErasureRunningError
 from server.knowledge.api.models_source_push import (
     PushConfigureInput,
     PushConfirmInput,
@@ -256,6 +257,49 @@ async def test_a_delivery_while_a_request_waits_writes_no_state_row(env: SimpleN
 
 
 @pytest.mark.asyncio
+async def test_a_second_delivery_past_the_marker_read_reads_no_state(env: SimpleNamespace) -> None:
+    # Two deliveries can both read no marker before the lease. The second then finds the
+    # first one's marker under the lease, and must not read the megabyte state for it.
+    env.markers.pending[MARKER] = True
+    await app.request_sync(env.src)
+    assert env.reads == [] and env.requests == []
+    assert env.markers.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_that_fails_its_proof_costs_the_setup_read_only(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A request with no proof must not be answered from the state of the source, its
+    # namespace or an erasure, nor cost their reads.
+    await setup_notion(env)
+    await activate(env)
+    setups = AsyncMock(side_effect=app.store.get)
+    source = AsyncMock(side_effect=app.source_store.get_source)
+    namespace = AsyncMock()
+    erasure = AsyncMock(side_effect=ErasureRunningError("an erasure will still run"))
+    monkeypatch.setattr(app.store, "get", setups)
+    monkeypatch.setattr(app.source_store, "get_source", source)
+    monkeypatch.setattr(app.sources, "_require_source_namespace", namespace)
+    monkeypatch.setattr(app.sources, "_require_no_erasure", erasure)
+    raw, headers = _page_edit()
+    with pytest.raises(DeliveryRefused):
+        await app.receive("org", "docs", "source-id", env.reg.generation, raw, {})
+    assert (setups.await_count, source.await_count) == (1, 0)
+    assert (namespace.await_count, erasure.await_count) == (0, 0)
+    assert env.markers.reads == []
+    # The same delivery with its proof is refused by what the unproven one never reached.
+    with pytest.raises(ErasureRunningError):
+        await app.receive("org", "docs", "source-id", env.reg.generation, raw, headers)
+    # A burst's delivery reads the setup its proof was checked on once.
+    monkeypatch.setattr(app.sources, "_require_no_erasure", AsyncMock())
+    env.markers.pending[MARKER] = True
+    setups.reset_mock()
+    await app.receive("org", "docs", "source-id", env.reg.generation, raw, headers)
+    assert setups.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_a_delivery_that_records_a_request_moves_last_delivery_at(
     env: SimpleNamespace,
 ) -> None:
@@ -418,8 +462,8 @@ async def test_an_irrelevant_verified_delivery_to_a_worker_source_is_refused(
     env: SimpleNamespace, provider: str, kind: str
 ) -> None:
     await _active(env, provider)
-    # A worker owns the source now: the callback refuses before the proof, so a denied
-    # type is not answered 200 for a worker source.
+    # A worker owns the source now: the callback refuses a proven delivery before its
+    # type decides the answer, so a denied type is not answered 200 for a worker source.
     env.src = dataclasses.replace(env.src, credential_mode="worker")
     writes = len(env.writes)
     raw, headers = _proven(provider, kind)

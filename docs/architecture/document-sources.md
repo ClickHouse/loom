@@ -115,7 +115,7 @@ settles the marker under the sources lease (`source_sync._prompt_start`):
 
 The gap is `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after `last_synced_at`. The
 hold is one sync interval after a turn that served a request and found nothing to
-write; `sync_now` and `update` end it
+write; `sync_now`, `update` and `loom knowledge sync --full` end it
 ([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
 source's state, counts and documents are what a poll turn writes; it mines nothing, and
 the poll pass mines what it wrote. All such turns of a process handle

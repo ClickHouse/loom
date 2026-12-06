@@ -16,7 +16,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import leases
-from server.knowledge.api.models_sources import KnowledgeSourceSyncNowInput
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceSyncNowInput,
+    KnowledgeSourceUpdateInput,
+)
 from server.knowledge.app import source_push, source_sync
 from server.knowledge.app import source_requests as requests
 from server.knowledge.app import sources as source_ops
@@ -534,6 +537,28 @@ def test_a_delivery_during_a_turn_renews_the_request(setup: _Setup, full: bool) 
     assert "requested_at" not in _detail(setup.world)
 
 
+def test_a_delivery_during_an_empty_turn_is_renewed_under_the_hold(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The write that renews the request also sets the hold when the turn wrote nothing:
+    # the renewed request then waits a sync interval, not the gap.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    setup.turns.during = _joined
+    _pass()
+    detail = _detail(setup.world)
+    assert detail["requested_at"] != ASKED and setup.pending()
+    assert detail["request_idle_at"] == detail["last_synced_at"]
+    setup.turns.during = None
+    setup.clock.advance(120)
+    _pass()
+    assert setup.turns.ran == ["decks"]
+    setup.clock.advance(780)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
 def test_a_delivery_during_a_full_turn_leaves_a_plain_request(setup: _Setup) -> None:
     # A renewal that kept `full` would list the whole source again for one edit.
     setup.ask(full=True)
@@ -618,6 +643,57 @@ def test_sync_now_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) ->
     last = datetime.fromisoformat(_detail(setup.world)["last_synced_at"])
     assert datetime.fromisoformat(out.starts_after) == last + timedelta(seconds=120)
     setup.clock.advance(120)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
+def test_an_update_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A person who changes a source's items during a hold must not wait a sync interval
+    # for the turn that lists them.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    _pass()
+    setup.deliver()
+    setup.clock.advance(60)
+    _pass()  # the worker read the hold and waits
+    assert setup.turns.ran == ["decks"] and _detail(setup.world)["request_idle_at"]
+    monkeypatch.setattr(source_ops, "_require_source_namespace", AsyncMock())
+    monkeypatch.setattr(source_push.store, "get", AsyncMock(return_value=None))  # no push setup
+    body = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="decks", include=["pdf"])
+    asyncio.run(source_ops.handle_knowledge_source_update(body))
+    detail = _detail(setup.world)
+    assert detail["full"] is True and not detail["request_idle_at"]
+    setup.clock.advance(120)
+    _pass()
+    assert setup.turns.ran == ["decks", "decks"]
+
+
+def test_a_full_request_left_waiting_holds_no_sync_now(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A plain sync now leaves a waiting full request as it is, so it clears no hold: a
+    # full request recorded under one would hold the person's request a sync interval
+    # while the answer named the gap's end.
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    setup.ask()
+    _pass()
+    assert setup.turns.ran == ["decks"] and _detail(setup.world)["request_idle_at"]
+    # `loom knowledge sync --full` whose pass did not finish the source.
+    src = next(s for s in setup.world.sources if s.name == "decks")
+    asyncio.run(source_ops.request_full_sync(src))
+    assert not _detail(setup.world)["request_idle_at"]
+    monkeypatch.setattr(source_ops, "utc_now", lambda: WALL + timedelta(seconds=setup.clock.t))
+    monkeypatch.setattr(source_ops, "_require_source_namespace", AsyncMock())
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="decks")
+    setup.clock.advance(60)
+    out = asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
+    detail = _detail(setup.world)
+    assert detail["full"] is True and setup.pending()
+    last = datetime.fromisoformat(detail["last_synced_at"])
+    assert datetime.fromisoformat(out.starts_after) == last + timedelta(seconds=120)
+    setup.clock.advance(60)
     _pass()
     assert setup.turns.ran == ["decks", "decks"]
 
