@@ -240,7 +240,8 @@ _TS = "web/jobs.ts"
 
 
 def _ts(row: dict[str, Any]) -> dict[str, Any]:
-    return {**row, "path": _TS}
+    """`row` on `_TS`, named as both TypeScript tiers name it: scoped by the file's path."""
+    return {**row, "path": _TS, "qualified_name": f"{_TS}::{row['name']}"}
 
 
 def _shape(found: list[dict[str, Any]]) -> list[tuple[str, str, int, int, Any]]:
@@ -289,13 +290,7 @@ def test_a_typescript_definitions_tiers_join_across_commits():
     for r in rows:
         r["qualified_name"] = f"{path}::Queue::push"
 
-    class _Rows:
-        async def functions_for_paths(self, org, ns, paths, **_kw):
-            return [dict(r) for r in rows if r["path"] in paths]
-
-    from server.code.app.symbol.resolve import _symbols_at_location
-
-    (joined,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", path, 20))
+    (joined,) = _at(rows, 20, path)
     assert (joined["symbol_id"], joined["tier_ids"], joined["start_line"]) == (
         "c1",
         ["c1", "p1"],
@@ -326,13 +321,7 @@ def test_a_stale_compiler_row_of_another_scope_lends_nothing_to_a_new_one(new, s
         _scoped("c1", stale, "scip", 10, 10, "old"),
     ]
 
-    class _Rows:
-        async def functions_for_paths(self, org, ns, paths, **_kw):
-            return [dict(r) for r in rows if r["path"] in paths]
-
-    from server.code.app.symbol.resolve import _symbols_at_location
-
-    (size,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", "app/jobs.cc", 15))
+    (size,) = _at(rows, 15)
     assert (size["symbol_id"], size["qualified_name"]) == ("p1", new)
     assert not size.get("tier_ids")
 
@@ -454,29 +443,26 @@ def test_rows_the_store_joined_by_a_shared_id_own_their_lines():
     """Both tiers can hash a definition to one id (a function without parameters); at
     one commit `_prefer_scip` keeps the compiler row with the parser's extent and the
     shared id in `tier_ids`. It owns its lines, and the file still counts as parsed, so a
-    stale compiler row of another function, with a span or without, claims none."""
+    stale compiler row of another function claims none."""
     from server.code.store.index.symbol_rank import _prefer_scip
 
     rows = _prefer_scip(
         [
-            _ts(_fn("x", "reset", "treesitter", 10, 30, "c")),
-            _ts(_fn("x", "reset", "scip", 10, 10, "c")),
-            _ts(_fn("g", "gone", "scip", 40, 40, "b")),
-            _ts(_fn("s", "split", "scip", 12, 18, "b")),
+            _fn("x", "reset", "treesitter", 10, 30, "c"),
+            _fn("x", "reset", "scip", 10, 10, "c"),
+            _fn("g", "gone", "scip", 40, 40, "b"),
+            _fn("s", "split", "scip", 12, 12, "b"),
         ]
     )
-    assert _shape(_at(rows, 15, _TS)) == [("app::reset", "scip", 10, 30, ["x"])]
-    assert _at(rows, 40, _TS) == []
-    with_parser_row = [*rows, _ts(_fn("o", "other", "treesitter", 50, 60, "c"))]
-    assert _shape(_at(with_parser_row, 20, _TS)) == [("app::reset", "scip", 10, 30, ["x"])]
+    assert _shape(_at(rows, 12)) == [("app::reset", "scip", 10, 30, ["x"])]
+    assert _at(rows, 40) == []
+    with_parser_row = [*rows, _fn("o", "other", "treesitter", 50, 60, "c")]
+    assert _shape(_at(with_parser_row, 20)) == [("app::reset", "scip", 10, 30, ["x"])]
     # the store returns the tiers in either order
     compiler_first = _prefer_scip(
-        [
-            _ts(_fn("x", "reset", "scip", 10, 10, "c")),
-            _ts(_fn("x", "reset", "treesitter", 10, 30, "c")),
-        ]
+        [_fn("x", "reset", "scip", 10, 10, "c"), _fn("x", "reset", "treesitter", 10, 30, "c")]
     )
-    assert _shape(_at(compiler_first, 15, _TS)) == [("app::reset", "scip", 10, 30, ["x"])]
+    assert _shape(_at(compiler_first, 15)) == [("app::reset", "scip", 10, 30, ["x"])]
 
 
 def test_a_shared_id_across_commits_is_listed_once():
@@ -496,11 +482,13 @@ def test_a_compiler_row_with_a_span_of_another_revision_claims_no_line():
     load = _ts(_fn("p1", "load", "treesitter", 50, 60, "new"))
     for start, end in ((50, 60), (52, 58)):
         renamed = _ts(_fn("c1", "read", "scip", start, end, "old"))
-        assert _shape(_at([load, renamed], 55, _TS)) == [("app::load", "treesitter", 50, 60, None)]
+        assert _shape(_at([load, renamed], 55, _TS)) == [
+            (f"{_TS}::load", "treesitter", 50, 60, None)
+        ]
     moved = _ts(_fn("c2", "load", "scip", 10, 20, "old"))
-    assert _shape(_at([load, moved], 55, _TS)) == [("app::load", "scip", 50, 60, ["c2", "p1"])]
+    assert _shape(_at([load, moved], 55, _TS)) == [(f"{_TS}::load", "scip", 50, 60, ["c2", "p1"])]
     assert _at([load, moved], 15, _TS) == []
-    assert _shape(_at([moved], 15, _TS)) == [("app::load", "scip", 10, 20, None)]
+    assert _shape(_at([moved], 15, _TS)) == [(f"{_TS}::load", "scip", 10, 20, None)]
 
 
 def test_an_enclosing_definition_is_context_and_overloads_stay_alternatives():
@@ -601,19 +589,18 @@ def test_an_overloads_coverage_is_its_own_extent(monkeypatch):
     from server.code.app.symbol.resolve import walk_ids
 
     rows = [
-        _ts(_fn("p1", "flush", "treesitter", 10, 20, "new")),
-        _ts(_fn("p2", "flush", "treesitter", 30, 40, "new")),
-        # overload signatures' spans of another commit: the store joins only rows of one
-        # commit
-        _ts(_fn("c1", "flush", "scip", 10, 20, "old")),
-        _ts(_fn("c2", "flush", "scip", 30, 40, "old")),
+        _fn("p1", "flush", "treesitter", 10, 20, "new"),
+        _fn("p2", "flush", "treesitter", 30, 40, "new"),
+        # lines of another commit: the store joins only rows of one commit
+        _fn("c1", "flush", "scip", 10, 10, "old"),
+        _fn("c2", "flush", "scip", 30, 30, "old"),
     ]
-    (found,) = _at(rows, 35, _TS)
+    (found,) = _at(rows, 35)
     assert found.get("tier_ids") is None and walk_ids(found) == ["p2", "c1", "c2"]
 
     class _Coverage:
         async def coverage_files_for(self, org, ns, paths):
-            return {_TS: {"commit_sha": "new", "lines": "[[12, 13]]"}}
+            return {"app/jobs.cc": {"commit_sha": "new", "lines": "[[12, 13]]"}}
 
         async def functions_for_paths(self, org, ns, paths, **_kw):
             return [dict(r) for r in rows]
@@ -765,11 +752,5 @@ def test_a_static_functions_compiler_row_scoped_by_its_file_joins_its_parser_twi
         {**_scoped("c1", "src/jobs.cc::DB::flush", "scip", 10, 10, "old"), "path": "src/jobs.cc"},
     ]
 
-    class _Rows:
-        async def functions_for_paths(self, org, ns, paths, **_kw):
-            return [dict(r) for r in rows if r["path"] in paths]
-
-    from server.code.app.symbol.resolve import _symbols_at_location
-
-    (flush,) = asyncio.run(_symbols_at_location(_Rows(), "o", "n", "src/jobs.cc", 15))
+    (flush,) = _at(rows, 15, "src/jobs.cc")
     assert (flush["symbol_id"], flush["tier_ids"], flush["end_line"]) == ("c1", ["c1", "p1"], 20)

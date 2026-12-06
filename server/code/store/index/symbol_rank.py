@@ -233,11 +233,13 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # otherwise a grep hit inside a long class reports the class as
             # spanning only its own declaration line.
             _carry_extent(r, best[key])
+            if _same_span(r, best[key]):
+                r.setdefault("tier_ids", [str(r["symbol_id"])])
             best[key] = r
-            r.setdefault("tier_ids", [str(r["symbol_id"])])
         elif str(r["tier"]) != "scip" and str(best[key]["tier"]) == "scip":
             _carry_extent(best[key], r)
-            best[key].setdefault("tier_ids", [str(r["symbol_id"])])
+            if _same_span(best[key], r):
+                best[key].setdefault("tier_ids", [str(r["symbol_id"])])
     out = [best[k] for k in order]
     scip_rows = [r for r in out if str(r.get("tier")) == "scip"]
     if not scip_rows or len(scip_rows) == len(out):
@@ -277,6 +279,13 @@ def _carry_extent(keep: dict[str, Any], other: dict[str, Any]) -> None:
     o_start, o_end = int(other.get("start_line") or 0), int(other.get("end_line") or 0)
     if k_end <= k_start and o_end > o_start and (k_start == o_start or o_start <= k_start <= o_end):
         keep["start_line"], keep["end_line"] = o_start, o_end
+
+
+def _same_span(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether a shared-id join kept the parser's extent: only then is the joined row
+    one the parser read (`tier_ids`). A compiler line outside the parser's span (lines
+    added above the definition since the compiler ran) keeps its own line."""
+    return (a.get("start_line"), a.get("end_line")) == (b.get("start_line"), b.get("end_line"))
 
 
 def _bare(row: dict[str, Any]) -> str:

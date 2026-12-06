@@ -4017,3 +4017,27 @@ def test_a_one_line_definition_both_tiers_name_by_one_id_has_a_known_extent() ->
     touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 12}
     assert review_brief_build._definition_row(touched, rows) == rows[0]
     assert review_brief_build._definition_row(touched, [fn("scip")]) is None
+
+
+def test_a_shared_id_join_whose_compiler_line_sits_above_the_body_has_no_known_extent() -> None:
+    """Read without revisions, the tiers' rows of one id join across commits: lines added
+    above the function since the compiler ran leave its line outside the parser's span,
+    which the join does not carry, so the brief does not read a one-line definition."""
+    from server.code.store.index.symbol_rank import _prefer_scip
+
+    def fn(tier: str, start: int, end: int) -> dict[str, Any]:
+        return {
+            "symbol_id": "x",
+            "qualified_name": "app::reset",
+            "name": "reset",
+            "path": "app/jobs.cc",
+            "start_line": start,
+            "end_line": end,
+            "tier": tier,
+            "kind": "function",
+        }
+
+    (joined,) = _prefer_scip([fn("treesitter", 43, 73), fn("scip", 40, 40)])
+    assert "tier_ids" not in joined
+    touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 43}
+    assert review_brief_build._definition_row(touched, [joined]) is None
