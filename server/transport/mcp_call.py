@@ -29,7 +29,6 @@ from server.core.errors import (
     SessionProtectionRequiredError,
     UnknownBranchError,
     WrongCellError,
-    classified,
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
@@ -492,13 +491,13 @@ async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dic
     """Refuse session content before identity, validation, replay or implicit writes."""
     try:
         await gates.session_content(op, auth)
-    except (SessionProtectionRequiredError, BackendUnavailableError) as error:
-        failure = server_failure(error)
-        if failure is None:
-            return _ok(req_id, refusal_result(error))
+    except SessionProtectionRequiredError as error:
+        return _ok(req_id, refusal_result(error))
+    except BackendUnavailableError as error:
         # A proof that was not read is the named error a 5xx gets. No handler ran, so it
         # stays retryable on an op that is not idempotent.
-        failure = classified(failure, error.status_code)
+        failure = server_failure(error)
+        assert failure is not None  # a 503 that carries its code
         return _err(
             req_id,
             TOOL_EXEC_FAILED,

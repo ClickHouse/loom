@@ -17,7 +17,7 @@ from server.core.ch import (
     query_tag,
     statement_settings,
 )
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock
 from tests.unit.mirror_latch_fake import A, B, KeeperWorld
@@ -150,7 +150,7 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
             return await super().query_one(sql, params)
 
     world = TimedWorld()
-    # A statement that timed out and the proof's own deadline are the same class.
+    # A `TimeoutError` a statement raised and the proof's own deadline are the same class.
     with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
 
@@ -187,7 +187,8 @@ async def test_positive_latch_close_timeout_has_its_own_phase(caplog, monkeypatc
             return await super().query_one(sql, params)
 
     world = ClosingWorld(enabled=True, visible=True)
-    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnavailable):
+    # A timeout closing the session is unreadable even after the latch was read as set.
+    with caplog.at_level("WARNING", logger=store.__name__), pytest.raises(store.LatchUnreadable):
         await store.enabled(ch=world)
 
     records = [record for record in caplog.records if record.name == store.__name__]
@@ -241,6 +242,8 @@ async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, 
         ConnectionError("private peer"),
         OperationalError("Network Error: private peer"),
         BackendUnavailableError("private reconnect"),
+        # The client's own statement deadline, which is not a `TimeoutError`.
+        BackendTimeoutError("private statement", statement_class="read", timeout_s=2),
         CoordinationSessionLost(),
     ):
         world = KeeperWorld()
