@@ -143,28 +143,6 @@ _Q3 = "'" * 3
 @pytest.mark.parametrize(
     ("path", "source", "kept"),
     [
-        # the doc shares its source line with the declaration and the body
-        ("a.py", f'def total(): """{_SUM}"""; return 123 + 456\n', "def total(): return 123 + 456"),
-        (
-            "a.py",
-            f'def total():\n    """{_SUM}"""; return 123 + 456\n',
-            "def total():\n    return 123 + 456",
-        ),
-        (
-            "a.py",
-            'def total():\n    """Return the sum of\n    both page counts."""; return 1\n',
-            "def total():\n    return 1",
-        ),
-        (
-            "a.py",
-            f"def total():\n    {_Q3}{_SUM}{_Q3} ; x = 1\n    return x\n",
-            "def total():\n    x = 1\n    return x",
-        ),
-        (
-            "a.cpp",
-            f"/* {_SUM} */ int total() {{ return 123 + 456; }}\n",
-            "int total() { return 123 + 456; }",
-        ),
         (
             "a.cpp",
             f"/// {_SUM}\nint total() {{ return 123 + 456; }}\n",
@@ -179,11 +157,6 @@ _Q3 = "'" * 3
             "a.cpp",
             f"/**\n * {_SUM}\n */\nint total() {{ return 123 + 456; }}\n",
             "int total() { return 123 + 456; }",
-        ),
-        (
-            "a.ts",
-            f"/** {_SUM} */ function total() {{ return 123 + 456; }}\n",
-            "function total() { return 123 + 456; }",
         ),
         (
             "a.ts",
@@ -202,27 +175,66 @@ _Q3 = "'" * 3
         ),
     ],
     ids=[
-        "py-one-line",
-        "py-docstring-line",
-        "py-two-line-docstring",
-        "py-single-quotes",
-        "cpp-block-one-line",
         "cpp-triple-slash",
         "cpp-double-slash",
         "cpp-javadoc-block",
-        "ts-jsdoc-one-line",
         "ts-jsdoc-above",
         "go",
         "rust",
     ],
 )
-def test_without_doc_keeps_the_code_a_one_line_function_shares_with_its_doc(
+def test_without_doc_removes_a_doc_that_stands_on_lines_of_its_own(
     path: str, source: str, kept: str
 ) -> None:
     # A chunk's text goes through the parser and the chunker, which prepend the doc to
-    # the body: only the doc text, never a source line that holds more, comes out.
+    # the body.
     text, doc = _chunked(path, source)
     assert without_doc(text, doc) == f"{path} · x\ntotal()\n---\n{kept}"
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.py", f'def total(): """{_SUM}"""; return 123 + 456\n'),
+        ("a.py", f'def total():\n    """{_SUM}"""; return 123 + 456\n'),
+        ("a.py", 'def total():\n    """Return the sum of\n    both page counts."""; return 1\n'),
+        ("a.py", f"def total():\n    {_Q3}{_SUM}{_Q3} ; x = 1\n    return x\n"),
+        ("a.cpp", f"/* {_SUM} */ int total() {{ return 123 + 456; }}\n"),
+        ("a.ts", f"/** {_SUM} */ function total() {{ return 123 + 456; }}\n"),
+        # the body holds the doc's text as a string literal
+        ("a.py", f'def total():\n    """{_SUM}"""\n    return "{_SUM}"\n'),
+        ("a.py", f'def total():\n    """{_SUM}"""\n    label = "{_SUM}"\n    return label\n'),
+        ("a.py", f'def total():\n    """{_SUM}"""\n    return ("{_SUM}")\n'),
+        ("a.cpp", f'/// {_SUM}\nstd::string total() {{ return "{_SUM}"; }}\n'),
+    ],
+    ids=[
+        "py-one-line",
+        "py-docstring-line",
+        "py-two-line-docstring",
+        "py-single-quotes",
+        "cpp-block-one-line",
+        "ts-jsdoc-one-line",
+        "py-identical-literal-returned",
+        "py-identical-literal-assigned",
+        "py-identical-literal-parenthesised",
+        "cpp-identical-literal",
+    ],
+)
+def test_without_doc_refuses_a_doc_it_cannot_remove_by_itself(path: str, source: str) -> None:
+    # The doc shares a source line with code, or its text occurs again in the body: the
+    # unit is not a probe, nothing is rewritten.
+    text, doc = _chunked(path, source)
+    assert without_doc(text, doc) is None
+
+
+@pytest.mark.parametrize(
+    "before", ['label = "x"', "total = 1  #", "x = a *", "path = base /", "n = 1 -"]
+)
+def test_without_doc_leaves_the_line_before_a_doc_at_column_zero_alone(before: str) -> None:
+    text = f"a.py · x\ntotal()\n---\n{before}\n{_SUM}\ndef total():\n    return 1\n"
+    assert (
+        without_doc(text, _SUM) == f"a.py · x\ntotal()\n---\n{before}\ndef total():\n    return 1"
+    )
 
 
 def test_without_doc_keeps_a_multi_line_docstring_apart_from_the_code_around_it() -> None:
@@ -255,6 +267,28 @@ def test_sample_probes_spreads_across_strata() -> None:
     assert any("src/small/one.py" in p for p in paths)
     assert any("csrc/kern/k.cpp" in p for p in paths)
     assert all(q not in p for q, p in probes.positives)
+
+
+def _one_line_unit(path: str, n: int) -> Unit:
+    # the doc shares its line with the code: not a probe
+    return Unit(
+        path=path,
+        context_text=f'{path} · x\nf{n}()\n---\ndef f{n}(): """Describe unit number {n} of {path} well."""; return 1\n',
+        doc_comment=f"Describe unit number {n} of {path} well.",
+    )
+
+
+def test_sample_probes_skips_a_unit_whose_doc_cannot_come_out_and_still_fills_the_strata() -> None:
+    units = [_unit(f"src/big/m{i}.py", i) for i in range(10)]
+    units += [_one_line_unit(f"src/big/n{i}.py", 100 + i) for i in range(10)]
+    units += [_unit("src/small/one.py", 99), _one_line_unit("src/small/two.py", 98)]
+    # a stratum of nothing but such units adds no probe and does not stall the draw
+    units += [_one_line_unit(f"csrc/kern/k{i}.cpp", 200 + i) for i in range(3)]
+    probes = sample_probes("ns", units, units, size=8)
+    assert len(probes.positives) == 8
+    assert probes.strata == 2
+    assert any("src/small/one.py" in p for _, p in probes.positives)
+    assert all("return 1" not in p and "Describe unit" not in p for _, p in probes.positives)
 
 
 def test_sample_probes_draws_each_distractor_from_another_stratum() -> None:
