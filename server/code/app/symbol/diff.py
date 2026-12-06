@@ -1062,10 +1062,11 @@ def _place_at_file_scope(
 
 
 def _replaced(block: Block) -> dict[str, list[str]]:
-    """The prototypes a run replaces one for one, by the name they declare: those of a
-    name the run removes as many of as it adds. A run that removes `f(int)` and adds it
-    back with another overload of `f` declared beside it (`f(long);`) replaces none, so
-    the new overload is not read as the one it removes."""
+    """The prototypes a run replaces, by the name they declare: those of a name the run
+    removes as many of as it adds, counted in the run whatever class they sit in (a line
+    is placed only on a method of its own class all the same). A run that removes
+    `f(int)` and adds it back with another overload of `f` declared beside it
+    (`f(long);`) replaces none, so the new overload is not read as the one it removes."""
     removed, added = _prototypes(block.removed), _prototypes(block.added)
     return {n: lines for n, lines in removed.items() if len(lines) == len(added.get(n, []))}
 

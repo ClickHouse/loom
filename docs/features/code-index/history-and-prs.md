@@ -487,8 +487,12 @@ uncovered one answers `gaps`.
   the class. The rules are as good as the rows of the running parser: while the ingest
   re-extracts after a parser change, `code.impact` places no line (the namespace's
   recorded `symbol` stage stamp is not the running one, or the state cannot be read, or
-  a re-extraction of the symbol stage is under way, as one an older build starts during
-  an upgrade). With `code_extractor_rechunk_enabled` off the stamp never moves, so a
+  the state records a re-extraction of the symbol stage under way; the state is read at
+  most five minutes late). An older build serving beside this one during an upgrade is a
+  known gap: the rows it writes before it records a re-extraction, and those of the
+  commits it ingests, are its parser's under this build's stamp, so in those files a
+  line of a nested type's body may be placed on the class around it until the file is
+  extracted again. With `code_extractor_rechunk_enabled` off the stamp never moves, so a
   namespace indexed by an older parser places no line until it is re-extracted.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),

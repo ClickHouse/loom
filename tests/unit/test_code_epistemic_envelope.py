@@ -496,11 +496,14 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(member, structs=2000) == ["unmapped_changes"]
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
     assert await causes(member, unread=True) == ["unmapped_changes"]
-    # a re-extraction of the symbol stage under way (an older build's, during an upgrade)
-    # rewrites rows under the recorded stamp; one of another stage does not
+    # a re-extraction of the symbol stage the state records (an older build's, during an
+    # upgrade) rewrites rows under the recorded stamp; one of another stage does not
     migrating = '{"target": "t", "cursor": 3, "stages": ["%s"]}'
     assert await causes(member, detail=migrating % "symbol") == ["unmapped_changes"]
     assert await causes(member, detail=migrating % "chunk") == []
+    # one that names no stages heals them all; a detail that is no JSON object reads as one
+    assert await causes(member, detail='{"target": "t"}') == ["unmapped_changes"]
+    assert await causes(member, detail="not json") == ["unmapped_changes"]
     # an unreadable state's answer is kept `PROBE_ERROR_TTL_S`, the state read again after
     # it; a readable one is kept for the cache's own TTL
     monkeypatch.setattr(impact, "PROBE_ERROR_TTL_S", 0.0)

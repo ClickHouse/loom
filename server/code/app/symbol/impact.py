@@ -56,7 +56,7 @@ from server.code.app.symbol.test_links import (
     touched_of,
 )
 from server.code.app.ttl_cache import TtlCache
-from server.code.domain.extract.extractor_stamp import stage_stamps
+from server.code.domain.extract.extractor_stamp import STAGES, stage_stamps
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
@@ -165,19 +165,19 @@ _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.
 
 
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
-    """Whether a re-extraction of the symbol stage is under way: the `extractor_stamp`
-    row names a target and the stages it re-runs. The recorded stage stamp moves only
-    when one completes, so a build of another parser that starts one (an older build
-    still running during an upgrade) rewrites rows under the stamp of this one."""
+    """Whether the state records a re-extraction of the symbol stage under way: the
+    `extractor_stamp` row names a target, and the stages it re-runs hold `symbol` (all
+    stages when it names none, as the ingest heals them). A detail that is no JSON object
+    reads as one under way. This sees a re-extraction only once its first batch is
+    recorded, and no row an older build writes as it ingests a commit."""
+    raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
     try:
-        detail = json.loads(str((state.get("extractor_stamp") or {}).get("detail") or "{}"))
+        detail = json.loads(raw)
     except ValueError:
         return True
-    return (
-        isinstance(detail, dict)
-        and bool(detail.get("target"))
-        and ("symbol" in (detail.get("stages") or []))
-    )
+    if not isinstance(detail, dict):
+        return True
+    return bool(detail.get("target")) and "symbol" in (detail.get("stages") or STAGES)
 
 
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
