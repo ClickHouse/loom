@@ -10,6 +10,10 @@ two publishes made from one revision the second is refused with the current revi
 A memory key is covered by at most one suite of its namespace. The check and the
 insert run under a deployment-wide claim on the namespace's suites.
 
+A suite also holds drafts a writer filed (`server/knowledge/app/suite_drafts.py`). A
+read of the current revision serves the pending ones, and a publish takes one by
+holding a case under its id, with the origin its drafter stored.
+
 A publish's audit row records counts, the document's length and a keyed hash of it
 (`publish_audit_subject`): the audit log is read by every reader of the namespace and
 outlives an erasure, so no case text or id reaches it.
@@ -38,9 +42,11 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesPublishInput,
     KnowledgeSuitesPublishOutput,
     SuiteCase,
+    SuiteDraft,
     _SuiteHead,
 )
 from server.knowledge.domain import suites
+from server.knowledge.store import suite_drafts as drafts_repo
 from server.knowledge.store import suites as repo
 from server.memory.app.provenance import writer_actor
 from server.operations.base import Role
@@ -83,8 +89,10 @@ async def handle_knowledge_suites_publish(
         with own_write_reads():
             heads = await repo.heads(input.org, input.namespace)
             head = await repo.head(input.org, input.namespace, input.suite)
+            head_cases = suites.parse_cases(head["cases"]) if head else []
+            drafts = await _taken_drafts(input, cases, head_cases)
         current = int(head["revision"]) if head else 0
-        cases = suites.with_stored_origins(cases, suites.parse_cases(head["cases"]) if head else [])
+        cases = suites.with_stored_origins(cases, head_cases, drafts)
         suites.check_origin_namespaces(cases)
         document = suites.canonical(cases)
         if head is not None and (keys, prefixes, document) == (
@@ -114,6 +122,27 @@ async def handle_knowledge_suites_publish(
     return KnowledgeSuitesPublishOutput(written=True, revision=current + 1)
 
 
+async def _taken_drafts(
+    input: KnowledgeSuitesPublishInput,
+    cases: list[suites.Case],
+    head_cases: list[suites.Case],
+) -> list[suites.Case]:
+    """The pending drafts of the suite that `cases` takes: those whose id a case holds
+    and the head does not. No read when no new case carries the draft prefix."""
+    held = {case["case_id"] for case in head_cases}
+    asked = sorted(
+        {
+            case["case_id"]
+            for case in cases
+            if case["case_id"].startswith(suites.DRAFT_PREFIX) and case["case_id"] not in held
+        }
+    )
+    if not asked:
+        return []
+    rows = await drafts_repo.pending(input.org, input.namespace, input.suite, asked)
+    return [suites.parse_case(row["content"]) for row in rows]
+
+
 def _check_namespace(
     suite: str, heads: list[dict[str, Any]], keys: list[str], prefixes: list[str]
 ) -> None:
@@ -137,16 +166,24 @@ def _check_namespace(
 
 
 async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> KnowledgeSuitesGetOutput:
-    """One revision of a suite with its cases; the current one by default. An origin is
-    served only when the caller can read its run and the run still exists; any other is
-    left out with no marker."""
+    """One revision of a suite with its cases; the current one by default, and with it
+    the suite's pending drafts. An origin of a case or a draft is served only when the
+    caller can read its run and the run still exists; any other is left out with no
+    marker."""
     with own_write_reads():  # a job reads right after a publish, on any replica
         row = await repo.head(input.org, input.namespace, input.suite, input.revision)
         if row is None:
             return KnowledgeSuitesGetOutput(found=False)
         cases = suites.parse_cases(row["cases"])
-        served = await _served_origins(input.org, cases)
-    for case in cases:
+        # A read that names a revision is a read of what a result set ran: no draft.
+        pending = (
+            []
+            if input.revision
+            else await drafts_repo.pending(input.org, input.namespace, input.suite)
+        )
+        drafted = [suites.parse_case(draft["content"]) for draft in pending]
+        served = await _served_origins(input.org, [*cases, *drafted])
+    for case in (*cases, *drafted):
         case["origin"] = [o for o in case["origin"] if (o["namespace"], o["run_id"]) in served]
     return KnowledgeSuitesGetOutput(
         found=True,
@@ -156,6 +193,15 @@ async def handle_knowledge_suites_get(input: KnowledgeSuitesGetInput) -> Knowled
         cases=[SuiteCase.model_validate(case) for case in cases],
         written_by=str(row["written_by"]),
         written_at=row["written_at"],
+        drafts=[
+            SuiteDraft(
+                case_id=str(draft["case_id"]),
+                case=SuiteCase.model_validate(case),
+                drafted_by=str(draft["drafted_by"]),
+                drafted_at=draft["drafted_at"],
+            )
+            for draft, case in zip(pending, drafted, strict=True)
+        ],
     )
 
 
@@ -179,9 +225,11 @@ async def _served_origins(org: str, cases: list[suites.Case]) -> set[tuple[str, 
 async def handle_knowledge_suites_list(
     input: KnowledgeSuitesListInput,
 ) -> KnowledgeSuitesListOutput:
-    """The current revision of every suite of the namespace, with no case text or id."""
+    """The current revision of every suite of the namespace and how many drafts of it
+    are pending, with no case text or id."""
     with own_write_reads():
         rows = await repo.heads(input.org, input.namespace)
+        pending = await drafts_repo.pending_counts(input.org, input.namespace) if rows else {}
     return KnowledgeSuitesListOutput(
         suites=[
             _SuiteHead(
@@ -192,6 +240,7 @@ async def handle_knowledge_suites_list(
                 case_counts=suites.kind_counts(r["case_kinds"]),
                 written_by=str(r["written_by"]),
                 written_at=r["written_at"],
+                pending_drafts=pending.get(str(r["suite"]), 0),
             )
             for r in rows
         ]
@@ -217,13 +266,13 @@ def publish_audit_subject(
         "memory_key_prefixes": len(set(input.memory_key_prefixes)),
         "cases": suites.kind_counts(case.kind for case in input.cases),
         "chars": len(document),
-        "content_hmac": _keyed(document),
+        "content_hmac": keyed_hash(document),
     }
 
 
-def _keyed(document: str) -> str:
-    """A hash of a suite's cases keyed with the root secret, cut to 16 hex characters.
-    Two publishes of one document record the same value, and a reader of the audit log,
-    who holds no key, cannot test a guessed case against it as against a plain hash."""
+def keyed_hash(document: str) -> str:
+    """A hash of case text keyed with the root secret, cut to 16 hex characters. Two
+    writes of one text record the same value, and a reader of the audit log, who holds
+    no key, cannot test a guessed case against it as against a plain hash."""
     key = hashlib.sha256(b"loom.suite-audit:" + str(settings.jwt_secret).encode()).digest()
     return hmac.new(key, document.encode(), hashlib.sha256).hexdigest()[:16]

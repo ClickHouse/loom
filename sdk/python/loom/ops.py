@@ -228,6 +228,8 @@ OpName = Literal[
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
     "knowledge.source.worker_unlink",
+    "knowledge.suites.add_draft",
+    "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -655,6 +657,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
     "knowledge.source.worker_unlink",
+    "knowledge.suites.add_draft",
+    "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -3156,6 +3160,30 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerUnlinkOutput",
         True,
         "viewer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "knowledge.suites.add_draft": OpSpec(
+        "knowledge.suites.add_draft",
+        "KnowledgeSuitesAddDraftInput",
+        "KnowledgeSuitesAddDraftBody",
+        "KnowledgeSuitesAddDraftOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "knowledge.suites.dismiss_drafts": OpSpec(
+        "knowledge.suites.dismiss_drafts",
+        "KnowledgeSuitesDismissDraftsInput",
+        "KnowledgeSuitesDismissDraftsBody",
+        "KnowledgeSuitesDismissDraftsOutput",
+        True,
+        "admin",
         "experimental",
         400,
         True,
@@ -14079,6 +14107,65 @@ class KnowledgeSourceWorkerUnlinkOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
 
 
+class KnowledgeSuitesAddDraftInput(TypedDict, total=False):
+    "File a draft case for the regression suite that covers a memory key. A maintainer"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    case: Required["SuiteCaseDraft"]
+
+
+class SuiteCaseDraft(TypedDict, total=False):
+    "A case as a writer drafts it: the fields of a suite's case without its id, which"
+
+    kind: Required[Literal["expect", "decline", "must_not_state"]]
+    prompt: Required[str]
+    expectation: NotRequired[str]
+    withdrawn: NotRequired[str]
+    origin: NotRequired[list["SuiteOrigin"]]
+
+
+class SuiteOrigin(TypedDict, total=False):
+    namespace: Required[str]
+    run_id: Required[str]
+
+
+class KnowledgeSuitesAddDraftBody(TypedDict, total=False):
+    "File a draft case for the regression suite that covers a memory key. A maintainer"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    case: Required["SuiteCaseDraft"]
+
+
+class KnowledgeSuitesAddDraftOutput(TypedDict, total=False):
+    case_id: Required[str]
+
+
+class KnowledgeSuitesDismissDraftsInput(TypedDict, total=False):
+    "Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and"
+
+    org: Required[str]
+    namespace: Required[str]
+    suite: Required[str]
+    case_ids: Required[list[str]]
+
+
+class KnowledgeSuitesDismissDraftsBody(TypedDict, total=False):
+    "Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    suite: Required[str]
+    case_ids: Required[list[str]]
+
+
+class KnowledgeSuitesDismissDraftsOutput(TypedDict, total=False):
+    dismissed: Required[int]
+
+
 class KnowledgeSuitesGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -14101,6 +14188,7 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     cases: NotRequired[list["SuiteCase"]]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
+    drafts: NotRequired[list["SuiteDraft"]]
 
 
 class SuiteCase(TypedDict, total=False):
@@ -14112,9 +14200,11 @@ class SuiteCase(TypedDict, total=False):
     origin: NotRequired[list["SuiteOrigin"]]
 
 
-class SuiteOrigin(TypedDict, total=False):
-    namespace: Required[str]
-    run_id: Required[str]
+class SuiteDraft(TypedDict, total=False):
+    case_id: Required[str]
+    case: Required["SuiteCase"]
+    drafted_by: Required[str]
+    drafted_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeSuitesListInput(TypedDict, total=False):
@@ -14139,6 +14229,7 @@ class SuiteHead(TypedDict, total=False):
     case_counts: Required[dict[str, int]]
     written_by: Required[str]
     written_at: Required[str]  # date-time as ISO-8601 text
+    pending_drafts: NotRequired[int]
 
 
 class KnowledgeSuitesPublishInput(TypedDict, total=False):

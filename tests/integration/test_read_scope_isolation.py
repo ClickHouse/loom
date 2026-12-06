@@ -42,6 +42,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
@@ -84,6 +85,10 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
     "config": {dict: {"model": "canary"}},
     "evidence": {list: ["run:canary"]},
+    # knowledge.suites.add_draft and dismiss_drafts: a case its model accepts, and an id
+    # of the shape the server issues, so the answer is the gate's.
+    "case": {SuiteCaseDraft: {"kind": "decline", "prompt": "canary"}},
+    "case_ids": {list: ["draft-0123456789ab"]},
     # memory.copy_rule.set: one condition that selects, so its model accepts the body
     # and the answer is the gate's.
     "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},

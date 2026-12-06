@@ -463,6 +463,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # The results a runner recorded for a suite's cases: no case text, but `config`
     # values are free text the runner wrote. No user axis.
     Substrate("loom.knowledge_suite_results", "1", None, "knowledge_suites.delete", None),
+    # The draft cases writers filed for a suite: each holds a prompt and an expected
+    # answer, and a dismissed draft's text stays until this step. No user axis: a
+    # user's erasure does not reach a draft.
+    Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),

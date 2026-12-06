@@ -1108,6 +1108,14 @@
               "body",
               "options"
             ],
+            "suites_add_draft": [
+              "body",
+              "options"
+            ],
+            "suites_dismiss_drafts": [
+              "body",
+              "options"
+            ],
             "suites_get": [
               "body",
               "options"
