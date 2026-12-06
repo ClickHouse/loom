@@ -799,7 +799,7 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = oversized = 0
-    # the diff is parsed again only once a file is over the cap
+    # the diff is parsed only when a file is over the cap
     placed = functools.cache(lambda: _placed_paths(ov.diff))
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:

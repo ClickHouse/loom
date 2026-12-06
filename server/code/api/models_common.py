@@ -20,8 +20,9 @@ from pydantic import (
 from server.core.naming import present
 from server.operations.base import MCP_HIDDEN
 
-# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed, bytes of
-# diff. A file's size is bounded where it is parsed, not here.
+# The overlay's own bounds (server/code/app/index/pr_overlay.py): files parsed, characters
+# of diff. A file's size is bounded by `code_ingest_max_file_bytes` where the overlay reads
+# it, not here.
 PR_FILES_MAX = 50
 PR_DIFF_MAX_CHARS = 1_500_000
 

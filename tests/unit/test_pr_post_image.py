@@ -204,6 +204,28 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
     assert sorted(ov.parsed) == sorted([PATH, BIG]) and ov.note == ""
 
 
+def test_impact_reads_an_over_cap_files_new_side_as_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lines an over-cap file adds are placed nowhere: `impact._new_side` names it
+    unread, which keeps a brief `new_side_unread`."""
+    from server.code.app.symbol import impact
+    from server.code.app.symbol.diff import _parse_unified_diff_full
+
+    class _Rows:
+        async def functions_for_paths(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+            return []
+
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(BIG_TEXT) - 1)
+    img = po.PostImage(pr_number=7, files={PATH: POST, BIG: BIG_TEXT}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
+    changes = _parse_unified_diff_full(DIFF + BIG_DIFF)[2]
+    side, unread, failed = asyncio.run(
+        impact._new_side(_Rows(), "acme", "code-ch", changes, [], ov, "")  # type: ignore[arg-type]
+    )
+    assert unread == [BIG] and not failed and side is not None and PATH in side
+
+
 def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
