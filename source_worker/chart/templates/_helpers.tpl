@@ -32,6 +32,43 @@ podSelector:
     {{- end }}
 {{- end -}}
 
+{{- define "loom-source-worker.syncSelector" -}}
+app.kubernetes.io/name: loom-source-sync
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+{{- end -}}
+
+{{/* The egress rules of a network object: its DNS servers and its HTTPS destinations. */}}
+{{- define "loom-source-worker.egress" -}}
+- to:
+    {{- range .dns.nameservers }}
+    - ipBlock:
+        cidr: {{ printf "%s/32" (include "loom-source-worker.ipv4Address" .) | quote }}
+    {{- end }}
+    {{- range .dns.pods }}
+    - {{ include "loom-source-worker.podPeer" . | nindent 6 | trim }}
+    {{- end }}
+  ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+{{- range .httpsPods }}
+- to:
+    - {{ include "loom-source-worker.podPeer" . | nindent 6 | trim }}
+  ports:
+    - port: {{ required "source worker HTTPS egress needs a port" .port }}
+      protocol: TCP
+{{- end }}
+{{- range .httpsCidrs }}
+- to:
+    - ipBlock:
+        cidr: {{ include "loom-source-worker.ipv4Network" .cidr | quote }}
+  ports:
+    - port: {{ required "source worker HTTPS egress needs a port" .port }}
+      protocol: TCP
+{{- end }}
+{{- end -}}
+
 {{- define "loom-source-worker.ipv4Network" -}}
 {{- $parts := splitList "/" . -}}
 {{- if or (ne (len $parts) 2) (not (regexMatch "^([1-9]|[12][0-9]|3[0-2])$" (index $parts 1))) -}}

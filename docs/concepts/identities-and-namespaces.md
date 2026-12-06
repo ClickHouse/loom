@@ -471,12 +471,23 @@ and spacing make no difference). A scope on one side only, and `team` on one sid
 
 A dispute's `state` is `alternatives` when every two of its claims whose texts differ are
 separated: the definitions are for different teams or products, and a caller asks which
-applies. Otherwise it is `suspected`: the definitions may contradict each other. Each
-pair check counts as 16 characters against the 256 KiB a call reads, and a dispute whose
-pairs that bound does not pay for stays `suspected`.
+applies. It is `allowed` when every such pair is separated or covered by a decision that
+both apply, at least one of them by a decision: an admin recorded that the definitions
+differ on purpose, and a caller shows both. Otherwise it is `suspected`: the definitions
+may contradict each other. Each pair check counts as 16 characters against the 256 KiB a
+call reads, and a dispute whose pairs that bound does not pay for stays `suspected`.
+
+A decision that two definitions both apply is bound to both texts. It is recorded with
+the content hash of each definition, and it covers the pair only while both definitions
+still have those hashes: an edit to either one ends it, and the dispute reads `suspected`
+again until an admin decides on the new text. It covers its two definitions and no other,
+so a third definition under the name whose text differs leaves the dispute `suspected`. A
+dispute's `exceptions` lists the decisions recorded for pairs of its claims: the two keys
+(`memory_key_a`, `memory_key_b`), `allowed_at`, `allowed_by`, the `reason`, and `current`,
+which is false once either text changed.
 
 A name leaves the answer when its definitions say the same, and reads as `alternatives`
-when they are meant to differ. A writer settles a dispute with one of three calls:
+or `allowed` when they are meant to differ. A dispute is settled with one of four calls:
 
 - **A declared scope** on each definition that is meant to differ: `memory.set` on its key
   with `applies_to` added to its value and the claim's `content_sha256` as
@@ -497,6 +508,21 @@ when they are meant to differ. A writer settles a dispute with one of three call
 - **A delete** of one definition: `memory.delete`. A deleted definition that was governed
   lapses (`gone`) and search leaves it out; its shared copy stays until `memory.demote`
   retires it.
+- **A decision that both apply**, by an admin of the namespace: `conflicts.resolve` with
+  `decision: "allow"`, the two claims' ids as `memory_id` and `peer_id`, their
+  `content_sha256` as `approved_sha256` and `peer_approved_sha256`, and a `reason`. A
+  definition edited since the read is refused (409 `PRECONDITION_FAILED`, which carries
+  the two live hashes as `current_sha256` and `peer_current_sha256`): read the dispute
+  again and decide on that text. Two rows that are not both compared definitions, that
+  share no name or that say the same, and an empty `reason`, are refused (422
+  `VALIDATION_FAILED`). The call changes neither definition and is recorded under the
+  caller's token as `allowed_by`. It answers `resolved: false` when either id names no
+  memory of the namespace, and when the token itself holds no `admin` role there: an
+  agent of a workload trust settles the conflicts of its own namespace and records no
+  such decision. Two definitions a conflict joined, where the first lists the second in
+  `conflict_with`, are that conflict's to resolve: its `allow` records the pair without
+  hashes, the dispute stays `suspected`, and one of the other three calls settles it.
+  `conflicts.allowlist_remove` with the two keys ends the decision.
 
 The read compares at most `memory_shared_definitions_max` definitions, in key order, and
 sets `capped` when it left some out. Raising `memory_shared_definitions_max` compares
@@ -512,7 +538,8 @@ most a compared definition's names hold, is refused (422 `VALIDATION_FAILED`). A
 narrowed to a user or a session is refused, since these definitions belong to the whole
 namespace. The dashboard's Review queue shows the answer above the shared definitions on
 its **Definitions** tab: the names that need review first, each definition with what it
-applies to, and a dialog in which a writer declares the team and the product.
+applies to, a dialog in which a writer declares the team and the product, and, for an
+admin, **Allow both** on a name whose two definitions disagree.
 
 ### Governed definitions in search
 

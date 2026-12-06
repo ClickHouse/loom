@@ -352,6 +352,17 @@ reads its addresses first and then the chunks of that address range alone. The
 worker compares the pages with its listing to find what to upload and what to report
 removed.
 
+**What a reader is told of the range.** `knowledge.source.list` and `inspect` answer the
+start of the source's addresses, `source-doc:<source id>:`, as its `uri_prefix`, to
+every reader of the namespace: the copies are that namespace's own documents, whose
+addresses a reader already sees. The handler computes it with `assigned_prefix` from the
+registry row it read, and `put` builds a copy's address as that prefix and the hash
+(`assigned_uri`), so the range a caller passes as `uri_prefix` to `knowledge.search`,
+and the address it derives from a document id it stored, are the ones the worker
+writes. Nothing is stored and no statement is added. A row that is not an assignment
+answers `""`: a native source's documents keep the addresses their store gives them,
+and a sealed registration's copies live in the mirror.
+
 **What a turn reports as removed.** A commit's `observations` name documents the host
 no longer serves to the worker's account, each with a `kind`: `gone` (the host says it
 was deleted), `denied` (the account can no longer read it) or `absent` (a listing did
@@ -1819,7 +1830,9 @@ requests. That design has to answer what this page found:
   request already prepared, after the titles; every other source and caller gets `""`,
   which confirms nothing. `knowledge.source.worker_assign` assigns
   a source to a worker subject
-  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
+  ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
+  answer its `uri_prefix`, the start of its copies' addresses
+  ([a worker subject's turn](#a-worker-subjects-turn)). Python and TypeScript
   SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign`,
@@ -2435,6 +2448,10 @@ Each implementing pull request lists its own; these pin the model:
   source; a person named as worker subject claims nothing; a reader of the shared
   namespace finds the copy, and a principal of another namespace or org sees neither
   the source nor the copy.
+- Unit: `tests/unit/test_source_uri_prefix.py`: an assigned source's `uri_prefix` is the
+  start of every address `put` writes for it and selects no other source's copy; any
+  other source answers `""`; the address example of the knowledge page is the address
+  `put` writes for that source and document id.
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse

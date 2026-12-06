@@ -9,6 +9,12 @@ A claim may declare the scope it applies to: its value's `applies_to`, an object
 `team`, `product` or both. Two claims are separated when both declare one of those keys
 with different values, and a dispute whose differing claims are all separated reads as
 `alternatives`: definitions for different teams or products, with none to correct.
+
+An administrator may record that two claims both apply. The record holds the content hash
+each claim served when it was made, and counts for the pair only while both claims still
+serve that hash: an edit to either leaves the pair open again. A dispute whose differing
+claims are each separated or so recorded, with at least one pair recorded, reads as
+`allowed`.
 """
 
 from __future__ import annotations
@@ -36,9 +42,10 @@ SCOPE_KEYS = ("team", "product")
 SCOPE_VALUE_CHARS = 64
 
 # A dispute's states. `suspected`: its definitions may contradict each other.
-State = Literal["suspected", "alternatives"]
+State = Literal["suspected", "alternatives", "allowed"]
 SUSPECTED: State = "suspected"
 ALTERNATIVES: State = "alternatives"
+ALLOWED: State = "allowed"
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,38 @@ class Claim:
 class Dispute:
     names: tuple[str, ...]  # folded, sorted: every name exactly these claims hold
     claims: tuple[Claim, ...]  # two or more, by key
+
+
+@dataclass(frozen=True)
+class PairException:
+    """A recorded decision that the definitions under two keys both apply, with the
+    content hash each one served when it was recorded."""
+
+    memory_key_a: str  # sorts before memory_key_b
+    memory_key_b: str
+    content_sha256_a: str
+    content_sha256_b: str
+    allowed_at: datetime
+    allowed_by: str
+    reason: str
+
+
+def pair_of(key: str, other: str) -> tuple[str, str]:
+    """Two keys in the order an exception stores them."""
+    return (key, other) if key < other else (other, key)
+
+
+def holds(exception: PairException, claims: Mapping[str, Claim]) -> bool:
+    """Whether the exception allows its pair among `claims` (by key): both keys are
+    claims that serve the hash it recorded. An empty hash is the hash of no text, so a
+    pair recorded without hashes allows nothing."""
+    a, b = claims.get(exception.memory_key_a), claims.get(exception.memory_key_b)
+    if a is None or b is None:
+        return False
+    return (a.content_sha256, b.content_sha256) == (
+        exception.content_sha256_a,
+        exception.content_sha256_b,
+    )
 
 
 def claim_of(
@@ -134,18 +173,27 @@ def separated(a: Claim, b: Claim) -> bool:
     return any(key in theirs and theirs[key] != value for key, value in a.scope)
 
 
-def dispute_state(claims: Sequence[Claim], *, checks: int) -> tuple[State, int]:
-    """A dispute's state and the pair checks it took, at most `checks`: `ALTERNATIVES`
-    when every two of `claims` whose text differs are separated, `SUSPECTED` at the first
-    two that are not, and when `checks` end before the last pair is looked at."""
+def dispute_state(
+    claims: Sequence[Claim], *, checks: int, allowed: Set[tuple[str, str]] = frozenset()
+) -> tuple[State, int]:
+    """A dispute's state and the pair checks it took, at most `checks`. `allowed` holds
+    the key pairs (`pair_of`) an exception allows. `SUSPECTED` at the first two of
+    `claims` whose text differs that are neither separated nor allowed, and when `checks`
+    end before the last pair is looked at. Otherwise `ALLOWED` when a differing pair that
+    nothing separates is allowed, and `ALTERNATIVES` when every differing pair is
+    separated."""
     spent = 0
+    excepted = False
     for a, b in combinations(claims, 2):
         if spent == checks:
             return SUSPECTED, spent
         spent += 1
-        if a.text != b.text and not separated(a, b):
+        if a.text == b.text or separated(a, b):
+            continue
+        if pair_of(a.memory_key, b.memory_key) not in allowed:
             return SUSPECTED, spent
-    return ALTERNATIVES, spent
+        excepted = True
+    return (ALLOWED if excepted else ALTERNATIVES), spent
 
 
 def name_groups(

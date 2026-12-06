@@ -67,6 +67,7 @@ from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
+    CAUSE_PLACEMENT_PENDING,
     CAUSE_TRUNCATED,
     CAUSE_UNMAPPED,
 )
@@ -412,7 +413,7 @@ async def _symbols_section(
     failed: list[str],
     kinds: dict[str, str],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """(the section, the rows the claims and records are read for): the functions impact
+    """(the section, the rows the claims and records are read for): the definitions impact
     touched, the first `MAX_SYMBOL_ROWS` of them with their callers. The wiring the PR adds
     among them is shown as counts (`_collapse`), not rows, and read for all the same. An
     open PR's diff is its head's, which the index rows are not at, so nothing folds.
@@ -437,10 +438,12 @@ async def _symbols_section(
         else await _collapse(rows, fn_rows, ids, facts.added, inp, repo, shown_failed)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
-    # a read of the new side that failed is a read that raised: a later build may read it
-    if CAUSE_NEW_SIDE_FAILED in causes:
-        causes.remove(CAUSE_NEW_SIDE_FAILED)
-        failed.append(f"code.impact:{CAUSE_NEW_SIDE_FAILED}")
+    # a read of the new side that failed, or a placement held back while the rows may not
+    # be the running parser's, is a read a later build may make
+    for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
+        if cause in causes:
+            causes.remove(cause)
+            failed.append(f"code.impact:{cause}")
     drifted = sum(1 for p in inp.drifted if kinds.get(p))
     if drifted:
         causes.append(f"{DRIFTED}:{drifted}")
@@ -458,7 +461,7 @@ async def _symbols_section(
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
-    note = f"{len(kept)} touched functions" + (f" and {folded} collapsed" if folded else "")
+    note = f"{len(kept)} touched definitions" + (f" and {folded} collapsed" if folded else "")
     out = section(
         SERVED,
         verdict=verdict,
@@ -494,7 +497,7 @@ def _unmapped(diff: str, inp: BriefInputs, kinds: dict[str, str]) -> bool:
     is not blank (`diff.is_blank`) of a source file the call graph is not built for, any
     change to one the diff carries no text of, and a line that is not blank of a source
     file an open PR deletes, which impact's parse of its diff leaves out. Impact maps
-    every other source line (`diff.unmapped_lines`)."""
+    every other source line (`diff.place_lines`)."""
     from server.code.domain.index.verdicts import is_graphed_path
 
     # ponytail: a blank line inside a multi-line string or a heredoc in no function reads
@@ -663,8 +666,9 @@ async def _own_class_only(
 def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The index's definition of the touched function `row`, with its extent, or None when
     the extent is not known. `functions_for_paths` gives one row per definition: where both
-    tiers hold it, the compiler row carries the parser's extent, and its `tier_ids` when
-    the two ids differ (`symbol_rank._prefer_scip`). A row only the compiler tier holds (a
+    tiers hold it, the compiler row carries `tier_ids` and the parser's start, and its end
+    too when the compiler spans one line (`symbol_rank._prefer_scip`); a compiler line
+    outside the parser's span leaves the parser row. A row only the compiler tier holds (a
     file the parser does not read, a function a macro expands to) spans its first line
     alone, so its extent is not known. Of several rows of the name (C++ overloads) the one
     whose extent holds the touched line."""
@@ -686,10 +690,10 @@ def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[
 
 
 def _parsed(f: dict[str, Any]) -> bool:
-    """Whether the parser read the definition row `f`: its own row, one the compiler row
-    carries its id on, or a compiler row it gave its extent to."""
+    """Whether the parser read the definition row `f`: its own row, a compiler row joined
+    to it (`tier_ids`), or a compiler row it gave its extent to."""
     lines = int(f.get("end_line") or 0) - int(f.get("start_line") or 0)
-    return str(f.get("tier")) != "scip" or len(f.get("tier_ids") or []) > 1 or lines > 0
+    return str(f.get("tier")) != "scip" or bool(f.get("tier_ids")) or lines > 0
 
 
 def _lines(f: dict[str, Any]) -> int:

@@ -748,7 +748,7 @@ def _stage_plan(
     completion writes) counts as moved, so the heal is scoped to it plus
     whatever else moved; a combined move that no stage explains heals every
     stage."""
-    from server.code.domain.extract.extractor_stamp import STAGES, moved_stages
+    from server.code.domain.extract.extractor_stamp import STAGES, heal_stages, moved_stages
 
     if not value:
         return "first", frozenset(), {}
@@ -765,8 +765,7 @@ def _stage_plan(
         # first divergence, or the extractor moved again mid-migration
         moved = moved_stages(recorded, current_stages)
         detail = {"target": current, "cursor": 0, "stages": sorted(moved or STAGES)}
-    stages = frozenset(str(s) for s in (detail.get("stages") or STAGES) if s in STAGES)
-    return "heal", (stages or frozenset(STAGES)), detail
+    return "heal", heal_stages(detail), detail
 
 
 async def _record_stage_stamps(

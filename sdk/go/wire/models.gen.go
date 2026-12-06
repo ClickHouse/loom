@@ -1285,6 +1285,7 @@ type CodeEditContextInput struct {
 	Clues                *[]string `json:"clues,omitempty"`
 	Names                *[]string `json:"names,omitempty"`
 	IncludeRelatedSource *bool     `json:"include_related_source,omitempty"`
+	AtCommit             *string   `json:"at_commit,omitempty"`
 }
 
 // CodeEditContextOutput is the response from code.edit_context.
@@ -2529,6 +2530,7 @@ type CodeSymbolOutput struct {
 	Presence        *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary         *map[string][]string                     `json:"summary,omitempty"`
 	EditTargets     *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
+	AtCommit        *map[string]json.RawMessage              `json:"at_commit,omitempty"`
 	ReadSources     Optional[[]CodeEditReadSource]           `json:"read_sources,omitempty"`
 }
 
@@ -3019,13 +3021,15 @@ type ConflictsProposeRevisionOutput struct {
 
 // ConflictsResolveInput is the request to conflicts.resolve.
 type ConflictsResolveInput struct {
-	Org        string           `json:"org"`
-	Namespace  string           `json:"namespace"`
-	MemoryID   string           `json:"memory_id"`
-	Decision   string           `json:"decision"`
-	PeerID     Optional[string] `json:"peer_id,omitempty"`
-	Reason     *string          `json:"reason,omitempty"`
-	ResolvedBy *string          `json:"resolved_by,omitempty"`
+	Org                string           `json:"org"`
+	Namespace          string           `json:"namespace"`
+	MemoryID           string           `json:"memory_id"`
+	Decision           string           `json:"decision"`
+	PeerID             Optional[string] `json:"peer_id,omitempty"`
+	Reason             *string          `json:"reason,omitempty"`
+	ResolvedBy         *string          `json:"resolved_by,omitempty"`
+	ApprovedSHA256     *string          `json:"approved_sha256,omitempty"`
+	PeerApprovedSHA256 *string          `json:"peer_approved_sha256,omitempty"`
 }
 
 // ConflictsResolveOutput is the response from conflicts.resolve.
@@ -4150,9 +4154,10 @@ type DefinitionClaim struct {
 
 // DefinitionDispute is a model used by Loom operations.
 type DefinitionDispute struct {
-	Names  []string          `json:"names"`
-	Claims []DefinitionClaim `json:"claims"`
-	State  *string           `json:"state,omitempty"`
+	Names      []string               `json:"names"`
+	Claims     []DefinitionClaim      `json:"claims"`
+	State      *string                `json:"state,omitempty"`
+	Exceptions *[]DefinitionException `json:"exceptions,omitempty"`
 }
 
 // DefinitionEntry is a model used by Loom operations.
@@ -4165,6 +4170,16 @@ type DefinitionEntry struct {
 	Verdict     Optional[string] `json:"verdict,omitempty"`
 	LapseReason Optional[string] `json:"lapse_reason,omitempty"`
 	Lost        *[]LostName      `json:"lost,omitempty"`
+}
+
+// DefinitionException is a model used by Loom operations.
+type DefinitionException struct {
+	MemoryKeyA string `json:"memory_key_a"`
+	MemoryKeyB string `json:"memory_key_b"`
+	AllowedAt  string `json:"allowed_at"`
+	AllowedBy  string `json:"allowed_by"`
+	Reason     string `json:"reason"`
+	Current    bool   `json:"current"`
 }
 
 // DemonstrationRow is a model used by Loom operations.
@@ -6198,6 +6213,7 @@ type KnowledgeSourceEntry struct {
 	Reader         *string                             `json:"reader,omitempty"`
 	ManagedBy      *string                             `json:"managed_by,omitempty"`
 	MaxDocuments   *int64                              `json:"max_documents,omitempty"`
+	URIPrefix      *string                             `json:"uri_prefix,omitempty"`
 	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
@@ -6234,6 +6250,7 @@ type KnowledgeSourceInspectOutput struct {
 	Reader             *string                             `json:"reader,omitempty"`
 	ManagedBy          *string                             `json:"managed_by,omitempty"`
 	MaxDocuments       *int64                              `json:"max_documents,omitempty"`
+	URIPrefix          *string                             `json:"uri_prefix,omitempty"`
 	Worker             Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
