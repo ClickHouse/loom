@@ -6947,24 +6947,26 @@ type KnowledgeUpsertOutput struct {
 
 // LearningEntry is a model used by Loom operations.
 type LearningEntry struct {
-	CandidateID       string           `json:"candidate_id"`
-	MemoryKey         string           `json:"memory_key"`
-	MemoryType        string           `json:"memory_type"`
-	ProposedValue     json.RawMessage  `json:"proposed_value"`
-	SupporterCount    int64            `json:"supporter_count"`
-	SupporterSessions *int64           `json:"supporter_sessions,omitempty"`
-	SupporterWriters  *int64           `json:"supporter_writers,omitempty"`
-	ConfidenceAvg     float64          `json:"confidence_avg"`
-	Supporters        []string         `json:"supporters"`
-	Rationale         string           `json:"rationale"`
-	SourceKind        *string          `json:"source_kind,omitempty"`
-	SourceResourceID  *string          `json:"source_resource_id,omitempty"`
-	Agent             *string          `json:"agent,omitempty"`
-	Status            string           `json:"status"`
-	ProposedAt        string           `json:"proposed_at"`
-	DecidedAt         Optional[string] `json:"decided_at,omitempty"`
-	DecidedBy         *string          `json:"decided_by,omitempty"`
-	DecisionReason    *string          `json:"decision_reason,omitempty"`
+	CandidateID       string                               `json:"candidate_id"`
+	MemoryKey         string                               `json:"memory_key"`
+	MemoryType        string                               `json:"memory_type"`
+	ProposedValue     json.RawMessage                      `json:"proposed_value"`
+	SupporterCount    int64                                `json:"supporter_count"`
+	SupporterSessions *int64                               `json:"supporter_sessions,omitempty"`
+	SupporterWriters  *int64                               `json:"supporter_writers,omitempty"`
+	ConfidenceAvg     float64                              `json:"confidence_avg"`
+	Supporters        []string                             `json:"supporters"`
+	Rationale         string                               `json:"rationale"`
+	SourceKind        *string                              `json:"source_kind,omitempty"`
+	SourceResourceID  *string                              `json:"source_resource_id,omitempty"`
+	ContentSHA256     *string                              `json:"content_sha256,omitempty"`
+	Evidence          Optional[map[string]json.RawMessage] `json:"evidence,omitempty"`
+	Agent             *string                              `json:"agent,omitempty"`
+	Status            string                               `json:"status"`
+	ProposedAt        string                               `json:"proposed_at"`
+	DecidedAt         Optional[string]                     `json:"decided_at,omitempty"`
+	DecidedBy         *string                              `json:"decided_by,omitempty"`
+	DecisionReason    *string                              `json:"decision_reason,omitempty"`
 }
 
 // LearningsListInput is the request to learnings.list.
@@ -7012,13 +7014,14 @@ type LearningsQualityRow struct {
 
 // LearningsReviewInput is the request to learnings.review.
 type LearningsReviewInput struct {
-	Org         string           `json:"org"`
-	Namespace   string           `json:"namespace"`
-	CandidateID string           `json:"candidate_id"`
-	Decision    string           `json:"decision"`
-	Reason      *string          `json:"reason,omitempty"`
-	Destination Optional[string] `json:"destination,omitempty"`
-	Approver    *string          `json:"approver,omitempty"`
+	Org            string           `json:"org"`
+	Namespace      string           `json:"namespace"`
+	CandidateID    string           `json:"candidate_id"`
+	Decision       string           `json:"decision"`
+	Reason         *string          `json:"reason,omitempty"`
+	Destination    Optional[string] `json:"destination,omitempty"`
+	Approver       *string          `json:"approver,omitempty"`
+	ApprovedSHA256 *string          `json:"approved_sha256,omitempty"`
 }
 
 // LearningsReviewOutput is the response from learnings.review.

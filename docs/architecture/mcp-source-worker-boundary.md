@@ -211,10 +211,14 @@ server descriptions cannot expand the accepted operations or outbound addresses.
 Returned data is evidence for the requested resource only. An account host can
 implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
-credential export. A host connection gives authority for the host identity's own
-namespace only, and only when an administrator of that namespace, not the agent,
-assigned the source
-([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
+credential export. A host connection gives authority only where an administrator of the
+namespace, not the worker subject, assigned the source: in the agent's own namespace
+for an agent's subject, or in a shared namespace for a service account that is no
+agent's
+([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)).
+An agent's claim reads the agent's own namespace alone. The claim of a service account
+that is no agent's reads the org's rows that name it, in whichever shared namespace each
+was assigned, and offers a source only in a namespace its token writes.
 
 ### The host backend
 
@@ -230,7 +234,7 @@ calls it and gives it:
 | `list_tools(ref)`                 | The tool definitions the connection advertises. The reader checks them against the mapping's pinned digests before it calls a tool.                                                        |
 | The mappings                      | A directory of [read mappings](source-mapping.md), one a JSON file. The worker claims only a source whose `profile_digest` is the digest of one of them.                                   |
 | The allow-list                    | The ids of the connections the host allowed for indexing.                                                                                                                                  |
-| The home namespace                | The host identity's own namespace, the only one whose sources the worker syncs.                                                                                                            |
+| The home namespace                | The one namespace whose sources the worker syncs: the host identity's own for an agent's subject, one shared namespace for a service account that is no agent's.                           |
 
 Both functions raise `ReaderError` with one of the reader's
 [failure codes](source-mapping.md#failure-codes) and nothing else. Turning the host's own
@@ -256,7 +260,10 @@ channel's request cap: a `put` whose arguments are longer than the cap less 4,09
 is counted `too_large` and not sent.
 
 The backend refuses a claimed source before a tool is listed or called, and the refusal
-is the turn's last commit:
+is the turn's last commit. A claim across the org offers a source only in a namespace the
+caller's token writes, and an agent's token holds the writer role on its own namespace
+unless an administrator revoked the agent's grant there or lowered it to viewer, so the
+server takes that commit. The refusal is one of:
 
 - `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
   letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter
@@ -268,14 +275,22 @@ is the turn's last commit:
 
 Either one leaves the source `blocked` with its copies, which are served until its
 registrant removes the source or the
-[copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes.
+[copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes. An
+agent whose grant on its own namespace was revoked or lowered to viewer is the exception:
+the transport refuses its commit, and the source keeps the sync state it had.
 
 The trust of a host connection: anything that holds the host identity's token can upload
-a copy under a source assigned to that identity. Four things bound it. A claim reads the
-home namespace alone, and the backend refuses any other. Only the subject that assigned
-a source changes its registration, and the worker subject never assigns one to itself. A
+a copy under a source assigned to that identity. Four things bound it. A claim answers
+only the sources an administrator assigned to the caller: an agent's in its own
+namespace alone, and those of a service account that is no agent's in every shared
+namespace that names it and that its token writes. Only the subject that assigned a
+source changes its registration, and the worker subject never assigns one to itself. A
 turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
 Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
+
+The backend itself syncs the home namespace alone: a source of another namespace is
+refused `tool_not_allowed`, so a service account run beside a host is assigned sources
+in that one namespace.
 
 The host never puts a server its platform runs for itself in the allow-list: the list
 holds what a person turned on for indexing. The worker drops its own route to Loom, the

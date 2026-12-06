@@ -2,11 +2,14 @@
 turn of one document source assigned to it, reads what the source holds, uploads its
 documents and closes the turn.
 
-A worker beside an account host has no listener, and the server holds no credential for
-it, so the worker asks for work. `claim` answers the caller's source that has been due
-longest and takes the source's turn lease, the one a native sync turn of the name would
-hold, for the turn's whole bound; `commit` records progress and, with `done`, the outcome
-that schedules the next turn (`domain.source_worker_schedule`).
+A worker has no listener, and the server holds no credential for it, so the worker asks
+for work. `claim` answers the caller's source that has been due longest and takes the
+source's turn lease, the one a native sync turn of the name would hold, for the turn's
+whole bound; `commit` records progress and, with `done`, the outcome that schedules the
+next turn (`domain.source_worker_schedule`). An agent's subject is offered the sources of
+its own namespace and no other; a subject that is no agent's has no namespace of its
+own and is offered the sources that name it across its org (`_offers_across`), in the
+namespaces where its token holds the writer role (`_row_of`).
 
 Inside the turn `stored` lists the source's copies (ids, revisions and hashes, never
 text), `put` writes one document as the source's copy at the source's own address
@@ -17,8 +20,10 @@ metadata names the calling subject.
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
-not exist: `none` by claim, CLAIM_LOST by the others. A claim needs nothing more; the
-others name their namespace, so the transport requires the writer role there first.
+not exist: `none` by claim, CLAIM_LOST by the others. The others name their namespace,
+so the transport requires the writer role there first. A claim names none: across the
+org it starts a turn only where the caller holds that role, so it hands out no turn
+its caller cannot commit.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -38,11 +43,11 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import agents
+from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
 from server.core import leases
 from server.core.ch import sequential_reads
@@ -86,6 +91,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
+    assigned_config,
     assigned_prefix,
     assigned_uri,
     decode_assigned_source,
@@ -95,6 +101,7 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
 from server.observability.budget_shape import note_budget_shape
 from server.observability.traffic_class import current_traffic_class
+from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -156,11 +163,108 @@ def _lost() -> ClaimLostError:
     return ClaimLostError("the claim is not current; claim the source's next turn")
 
 
+class _Offer(NamedTuple):
+    """One of the caller's sources as a poll weighs it: its key, the row version read,
+    its registration and its turn state. It holds no item."""
+
+    namespace: str
+    name: str
+    version: int
+    config: AssignedSourceConfig
+    state: schedule.TurnState
+
+
 class _Due(NamedTuple):
     src: KnowledgeSource
     config: AssignedSourceConfig
     items: tuple[AssignedItem, ...]
     state: schedule.TurnState
+
+    def offer(self) -> _Offer:
+        src = self.src
+        return _Offer(src.namespace, src.name, src.version, self.config, self.state)
+
+
+def _poll_slot(subject: str) -> str:
+    """Where the poll of a subject with no namespace of its own draws its namespace
+    bucket: a slot per subject, a name no namespace can have, so one worker's polls
+    spend no other's."""
+    return f"source-worker:{subject}"
+
+
+async def _rows_at_home(org: str, home: str, subject: str) -> dict[tuple[str, str], _Due]:
+    """The caller's sources in its own namespace, by key: one read of that namespace's
+    key range and one of its sync states."""
+    rows = await store.assigned_to(
+        org, home, subject, limit=int(settings.knowledge_sources_max_per_namespace)
+    )
+    states = await store.read_states(org, home, [row.name for row in rows])
+    found: dict[tuple[str, str], _Due] = {}
+    for src in rows:
+        try:
+            config, items = decode_assigned_source(src)
+        except AssignedSourceRefused:
+            continue
+        detail = domain.json_object((states.get(src.name) or {}).get("detail", ""))
+        found[(src.namespace, src.name)] = _Due(src, config, items, schedule.turn_state(detail))
+    return found
+
+
+async def _offers_across(org: str, subject: str) -> list[_Offer]:
+    """The sources that name `subject` as their worker, whichever namespace of the org
+    holds them: one statement over the registry that answers only such rows, and one
+    over their sync states, never a read per namespace. The rows come without their
+    items; `_row_of` reads the one a turn is about to start on."""
+    rows = await store.assigned_across(org, subject)
+    states = await store.read_states_of(org, [(row.namespace, row.name) for row in rows])
+    offers: list[_Offer] = []
+    for row in rows:
+        try:
+            config = assigned_config(row.config_json)
+        except AssignedSourceRefused:
+            continue
+        stored = states.get((row.namespace, row.name)) or {}
+        state = schedule.turn_state(domain.json_object(stored.get("detail", "")))
+        offers.append(_Offer(row.namespace, row.name, row.version, config, state))
+    return offers
+
+
+def _writer_gate(org: str) -> Callable[[str], Awaitable[bool]]:
+    """Whether the calling token holds the writer role on a namespace of `org`, the role
+    the transport requires of a turn's commit there. One gate answers for a claim
+    (`authz.CachedGate`): it reads the caller's grants once, and each namespace is
+    decided once, however many of the caller's sources it holds. A role the gate cannot
+    confirm is not held, and grants that cannot be read refuse the claim (503)."""
+    auth = current_auth()
+    gate = authz.CachedGate(auth, org) if auth is not None else None
+    verdicts: dict[str, bool] = {}
+
+    async def may_write(namespace: str) -> bool:
+        if namespace not in verdicts:
+            verdicts[namespace] = gate is not None and await gate.admits(namespace, Role.WRITER)
+        return verdicts[namespace]
+
+    return may_write
+
+
+async def _row_of(
+    org: str, subject: str, offer: _Offer, may_write: Callable[[str], Awaitable[bool]]
+) -> _Due | None:
+    """The whole row of a due `offer`, read fresh; None where the caller could not
+    commit the turn (`may_write`), so no claim starts one it cannot end, and when the
+    row is no longer the assignment the poll read: rewritten, removed, or handed to
+    another subject."""
+    if not await may_write(offer.namespace):
+        return None
+    with sequential_reads():
+        src = await store.get_source(org, offer.namespace, offer.name)
+    if src is None or src.version != offer.version or src.worker_subject != subject:
+        return None
+    try:
+        config, items = decode_assigned_source(src)
+    except AssignedSourceRefused:
+        return None
+    return _Due(src, config, items, offer.state)
 
 
 async def handle_knowledge_source_worker_claim(
@@ -168,65 +272,70 @@ async def handle_knowledge_source_worker_claim(
 ) -> KnowledgeSourceWorkerClaimOutput:
     idle = int(settings.knowledge_source_sync_interval_seconds)
     subject = _worker_subject(input.org)
-    home = agents.home_of(subject) if subject else ""
-    if not home:
+    if not subject:
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
+    # An agent's subject reads its own namespace and nothing else, whatever names it.
+    home = agents.home_of(subject)
     # A claim names no namespace, so the transport draws no bucket for it: the poll's
-    # buckets are drawn here, on the caller's home, before the first read.
+    # buckets are drawn here, on the caller's home or its own slot, before the first read.
     admit_route(
         "knowledge.source.worker.claim",
-        home,
+        home or _poll_slot(subject),
         org=input.org,
         actor=subject,
         traffic_class=current_traffic_class(),
     )
+    rows: dict[tuple[str, str], _Due] = {}
     with sequential_reads():  # a registration another replica just wrote is the current one
-        rows = await store.assigned_to(
-            input.org, home, subject, limit=int(settings.knowledge_sources_max_per_namespace)
-        )
-        states = await store.read_states(input.org, home, [row.name for row in rows])
+        if home:
+            rows = await _rows_at_home(input.org, home, subject)
+            offers = [found.offer() for found in rows.values()]
+        else:
+            offers = await _offers_across(input.org, subject)
     now = utc_now()
-    due: list[_Due] = []
     waiting: list[KnowledgeSourceWorkerAttention] = []
     next_due: datetime | None = None
 
-    def claimable(found: _Due) -> bool:
-        """Whether `found` may start a turn now; one that may not is counted among the
+    def claimable(offer: _Offer) -> bool:
+        """Whether `offer` may start a turn now; one that may not is counted among the
         sources that wait for a person, or towards the earliest due time."""
         nonlocal next_due
-        src, config, _items, state = found
-        if schedule.needs_person(state, src.version):
+        if schedule.needs_person(offer.state, offer.version):
             waiting.append(
                 KnowledgeSourceWorkerAttention(
-                    namespace=src.namespace, name=src.name, status=state.status, reason=state.reason
+                    namespace=offer.namespace,
+                    name=offer.name,
+                    status=offer.state.status,
+                    reason=offer.state.reason,
                 )
             )
             return False
         at = schedule.due_at(
-            state, version=src.version, interval=source_ops.assigned_interval(config), now=now
+            offer.state,
+            version=offer.version,
+            interval=source_ops.assigned_interval(offer.config),
+            now=now,
         )
         if at > now:
             next_due = at if next_due is None else min(next_due, at)
             return False
         return True
 
-    for src in rows:
-        try:
-            config, items = decode_assigned_source(src)
-        except AssignedSourceRefused:
-            continue
-        if (
-            config.paused
-            or config.reader not in input.readers
-            or config.profile_digest not in input.profile_digests
-        ):
-            continue
-        detail = domain.json_object((states.get(src.name) or {}).get("detail", ""))
-        found = _Due(src, config, items, schedule.turn_state(detail))
-        if claimable(found):
-            due.append(found)
+    due = [
+        offer
+        for offer in offers
+        if not offer.config.paused
+        and offer.config.reader in input.readers
+        and offer.config.profile_digest in input.profile_digests
+        and claimable(offer)
+    ]
+    may_write = _writer_gate(input.org)
     # The turn that ended longest ago first, so a busy source hides no other.
-    for found in sorted(due, key=lambda d: d.state.turn_ended_at):
+    for offer in sorted(due, key=lambda o: o.state.turn_ended_at):
+        key = (offer.namespace, offer.name)
+        found = rows.get(key) or await _row_of(input.org, subject, offer, may_write)
+        if found is None:
+            continue
         src = found.src
         claim = await _take(src)
         if not claim:
@@ -252,7 +361,7 @@ async def handle_knowledge_source_worker_claim(
 
 
 async def _under_lease(
-    found: _Due, claim: str, claimable: Callable[[_Due], bool]
+    found: _Due, claim: str, claimable: Callable[[_Offer], bool]
 ) -> tuple[_Due, int] | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, and how many copies the source holds; None when that
@@ -264,7 +373,7 @@ async def _under_lease(
         fresh = found._replace(
             state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
         )
-        if not claimable(fresh):
+        if not claimable(fresh.offer()):
             return None
         with sequential_reads():  # a replica behind the last turn's uploads
             return fresh, await store.count_assigned_copies(src.org, src.namespace, src.source_id)

@@ -79,14 +79,20 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_sync.set_defaults(func=_cmd_sync_now)
     p_assign = ssub.add_parser(
         "assign",
-        help="Assign a source to a worker subject, or change that assignment; the namespace "
-        "is that subject's own, and every reader of it reads the copies "
-        "(knowledge.source.worker_assign, experimental).",
+        help="Assign a source to a worker subject, or change that assignment; every reader "
+        "of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
     )
-    _common(p_assign, "The worker subject's own namespace")
+    _common(
+        p_assign,
+        "The namespace the copies live in: the agent's own for an agent's subject, a "
+        "shared one for any other",
+    )
     p_assign.add_argument("--name", required=True, help="The source's name in the namespace")
     p_assign.add_argument(
-        "--worker-subject", required=True, help="The agent's subject, sa:<trust>:<agent>"
+        "--worker-subject",
+        required=True,
+        help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
+        "or a service account's",
     )
     p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")

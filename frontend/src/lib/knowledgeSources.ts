@@ -847,7 +847,14 @@ export function retiredMessage(
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
+  assigned = false,
 ): string {
+  // An assigned source's removal retires its copies in the request; what its bound
+  // leaves, the retirement worker finishes.
+  if (assigned)
+    return pending === 0
+      ? `Retired ${name}; its copies are removed`
+      : `Retired ${name}; ${pending === 1 ? "1 copy is" : `${pending} copies are`} still being removed`;
   if (access === "mirrored")
     return enabled
       ? `Retired ${name}; its mirrored copies are queued for retirement over the next sync passes`
