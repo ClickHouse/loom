@@ -297,17 +297,89 @@ def _cmd_ingest_project_sessions(
     return 0
 
 
-def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
-    """Read a chat history file, POST each turn to conversation.append.
+def _print_discovered_sessions() -> int:
+    summaries = discover_sessions()
+    if not summaries:
+        print("No Claude Code or Codex sessions found.")
+        return 0
+    for s in summaries:
+        srcs = ", ".join(s.sources)
+        span = (
+            s.earliest_date
+            if s.earliest_date == s.latest_date
+            else f"{s.earliest_date}..{s.latest_date}"
+        )
+        print(
+            f"{s.project}  [{srcs}]  {s.session_count} session(s)  "
+            f"{span}  {format_bytes(s.total_bytes)}"
+        )
+    return 0
 
-    Three formats:
-      - .jsonl: Claude Code or Codex session transcript.
-      - .json: an array of {role, content} objects.
-      - .md (default): markdown with `# user` / `# assistant` H1 headers;
-        content is everything between two headers.
-    """
+
+def _parse_file_turns(src: Path, token: str) -> tuple[list[dict[str, str]], int]:
+    """Parse a .jsonl, .json, or .md transcript file into (turns, error_rc)."""
     import json as _json
     import re
+
+    turns: list[dict[str, str]] = []
+    suffix = src.suffix.lower()
+    if suffix == ".jsonl":
+        session = parse_jsonl_session(src)
+        if session is not None:
+            turns = [
+                {"role": t.role, "content": redact_secrets(t.content, token)} for t in session.turns
+            ]
+    elif suffix == ".json":
+        raw = src.read_text(encoding="utf-8")
+        try:
+            parsed = _json.loads(raw)
+        except _json.JSONDecodeError as e:
+            print(f"ERROR: invalid JSON in {src}: {e}", file=sys.stderr)
+            return [], 4
+        if not isinstance(parsed, list):
+            print(
+                "ERROR: JSON must be a top-level array of {role, content} objects",
+                file=sys.stderr,
+            )
+            return [], 4
+        for i, item in enumerate(parsed):
+            if not isinstance(item, dict) or "role" not in item or "content" not in item:
+                print(f"ERROR: item {i} missing role/content", file=sys.stderr)
+                return [], 4
+            turns.append({"role": str(item["role"]), "content": str(item["content"])})
+    else:
+        raw = src.read_text(encoding="utf-8")
+        header_re = re.compile(r"^\s*#\s*(user|assistant|system|tool)\s*$", re.IGNORECASE)
+        current_role: str | None = None
+        current_body: list[str] = []
+        for line in raw.splitlines():
+            m = header_re.match(line)
+            if m:
+                if current_role is not None and current_body:
+                    turns.append({"role": current_role, "content": "\n".join(current_body).strip()})
+                current_role = m.group(1).lower()
+                current_body = []
+            elif current_role is not None:
+                current_body.append(line)
+        if current_role is not None and current_body:
+            turns.append({"role": current_role, "content": "\n".join(current_body).strip()})
+
+    turns = [t for t in turns if t["content"].strip()]
+    if not turns:
+        expected = (
+            "Expected a Claude Code or Codex JSONL session file."
+            if suffix == ".jsonl"
+            else "Expected JSON array of {role, content} or markdown with "
+            "`# user` / `# assistant` headers."
+        )
+        print(f"ERROR: no valid turns parsed from {src}. {expected}", file=sys.stderr)
+        return [], 5
+    return turns, 0
+
+
+def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
+    """Read a chat history file, POST each turn to conversation.append."""
+    import json as _json
     import time
     import urllib.request
 
@@ -377,22 +449,7 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         return written, 0
 
     if getattr(args, "discover", False):
-        summaries = discover_sessions()
-        if not summaries:
-            print("No Claude Code or Codex sessions found.")
-            return 0
-        for s in summaries:
-            srcs = ", ".join(s.sources)
-            span = (
-                s.earliest_date
-                if s.earliest_date == s.latest_date
-                else f"{s.earliest_date}..{s.latest_date}"
-            )
-            print(
-                f"{s.project}  [{srcs}]  {s.session_count} session(s)  "
-                f"{span}  {format_bytes(s.total_bytes)}"
-            )
-        return 0
+        return _print_discovered_sessions()
 
     if not getattr(args, "dry_run", False):
         token, source = resolve_token(args.token)
@@ -423,74 +480,12 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         print(f"ERROR: file not found: {src}", file=sys.stderr)
         return 3
 
-    turns: list[dict[str, str]] = []
-    suffix = src.suffix.lower()
-    if suffix == ".jsonl":
-        session = parse_jsonl_session(src)
-        if session is not None:
-            turns = [
-                {"role": t.role, "content": redact_secrets(t.content, token)} for t in session.turns
-            ]
-    elif suffix == ".json":
-        raw = src.read_text(encoding="utf-8")
-        try:
-            parsed = _json.loads(raw)
-        except _json.JSONDecodeError as e:
-            print(f"ERROR: invalid JSON in {src}: {e}", file=sys.stderr)
-            return 4
-        if not isinstance(parsed, list):
-            print(
-                "ERROR: JSON must be a top-level array of {role, content} objects",
-                file=sys.stderr,
-            )
-            return 4
-        for i, item in enumerate(parsed):
-            if not isinstance(item, dict) or "role" not in item or "content" not in item:
-                print(f"ERROR: item {i} missing role/content", file=sys.stderr)
-                return 4
-            turns.append({"role": str(item["role"]), "content": str(item["content"])})
-    else:
-        raw = src.read_text(encoding="utf-8")
-        # Markdown H1-split, permissive on case + leading whitespace.
-        header_re = re.compile(r"^\s*#\s*(user|assistant|system|tool)\s*$", re.IGNORECASE)
-        current_role: str | None = None
-        current_body: list[str] = []
-        for line in raw.splitlines():
-            m = header_re.match(line)
-            if m:
-                if current_role is not None and current_body:
-                    turns.append(
-                        {
-                            "role": current_role,
-                            "content": "\n".join(current_body).strip(),
-                        }
-                    )
-                current_role = m.group(1).lower()
-                current_body = []
-            elif current_role is not None:
-                current_body.append(line)
-        if current_role is not None and current_body:
-            turns.append({"role": current_role, "content": "\n".join(current_body).strip()})
-
-    turns = [t for t in turns if t["content"].strip()]
-    if not turns:
-        expected = (
-            "Expected a Claude Code or Codex JSONL session file."
-            if suffix == ".jsonl"
-            else "Expected JSON array of {role, content} or markdown with "
-            "`# user` / `# assistant` headers."
-        )
-        print(
-            f"ERROR: no valid turns parsed from {src}. {expected}",
-            file=sys.stderr,
-        )
-        return 5
+    turns, parse_rc = _parse_file_turns(src, token)
+    if parse_rc != 0:
+        return parse_rc
 
     thread_id = args.thread_id or _default_thread_id(src)
-
     if args.dry_run:
-        # Counts and sizes only: the transcript text stays out of the terminal
-        # and whatever log captures it.
         print(f"would ingest {len(turns)} turns into thread {thread_id}")
         for i, t in enumerate(turns):
             print(f"  [{i}] {len(t['content'].encode('utf-8'))} bytes")
@@ -498,15 +493,9 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
 
     base = args.server_url.rstrip("/")
     namespace = args.namespace
-    # The token's org, like memory-search: authz checks the body's org against it.
     org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {token}",
-    }
-    if suffix == ".jsonl":
-        turns = [{**t, "content": redact_secrets(t["content"], token)} for t in turns]
-        turns = [t for t in turns if t["content"].strip()]
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    suffix = src.suffix.lower()
     written, rc = _post_turns(
         base=base,
         headers=headers,
@@ -519,7 +508,6 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     )
     if rc != 0:
         return rc
-
     print(f"✓ ingested {written} turns into thread {thread_id} on {namespace}")
     return 0
 
