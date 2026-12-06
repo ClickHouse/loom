@@ -21,6 +21,7 @@ import {
   hookClient,
   pathUnder,
   planeEnabled,
+  promptPointersMode,
   resolveToken,
 } from "./loom-client.mjs";
 import { configuresPytest, pytestAddopts } from "./test-gate.mjs";
@@ -56,11 +57,14 @@ export function testReportOn(env = process.env) {
 export const conventionsOn = () => testReportOn() && hookClient() === "claude-code" && process.platform !== "win32";
 
 /** Whether a session's shell commands are counted for them: it is told them,
- *  its end stores the row (the memory plane runs and session memory is not
- *  switched off) and it has a credential. The session's start and the
- *  launcher both ask this. */
+ *  a prompt of it can read the row (the code plane runs and the prompt
+ *  pointers are not off), its end stores the row (the memory plane runs and
+ *  session memory is not switched off) and it has a credential. The
+ *  session's start and the launcher both ask this. */
 export const countsRuns = () =>
   conventionsOn() &&
+  planeEnabled("code") &&
+  promptPointersMode() !== "off" &&
   planeEnabled("memory") &&
   envSwitch("LOOM_SESSION_MEMORY", true) &&
   Boolean(agentMode() || resolveToken());

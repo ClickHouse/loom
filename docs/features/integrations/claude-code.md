@@ -2142,7 +2142,8 @@ In a call that is read:
 
 **The flag.** A flag is a word of the run:
 
-- it is two dashes and lower-case words joined by dashes, 5 to 40 characters;
+- it is two dashes, then a lower-case letter, then lower-case letters and digits, in
+  parts joined by single dashes: `--py39` is a flag. It has 5 to 40 characters;
 - a flag written with its value (`--name=value`) is no flag, and neither is a short flag
   (`-x`);
 - a flag of one or two letters (`--lf`, `--co`) is no flag. It is an abbreviation, and
@@ -2234,6 +2235,9 @@ nothing where it cannot tell at all:
   after a compaction is the same session's and changes nothing;
 - a session that starts with no credential gets none, also where a credential comes
   later: its shell commands are not noted;
+- a session none of whose prompts can read the row gets none: one in `memory` mode, and
+  one with the prompt pointers off ([what a prompt gets](#what-a-prompt-gets)). Its
+  shell commands are not read;
 - runs and names are noted from the prompt that read the repository's row on. A session
   that ran a shell command before that prompt stores nothing;
 - a session that ran a shell command of more than 64 KiB stores nothing;

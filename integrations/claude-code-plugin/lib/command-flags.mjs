@@ -45,19 +45,20 @@
 // module named with a dot, a file inside a package. A module with no dot is a
 // program wherever its file lies, at the checkout's root too: the command
 // does not say where. A program of `OTHER_COMMAND`, of `OUTSIDE` or of
-// `READ_PROGRAMS` is no run. A wrapper or an interpreter that `OTHER_COMMAND` does not hold is a
-// program, and a flag after the script it runs is counted as its own.
+// `READ_PROGRAMS` is no run. A wrapper or an interpreter that
+// `OTHER_COMMAND` does not hold is a program, and a flag after the script it
+// runs is counted as its own.
 //
-// A flag is a word of the run that is two dashes and lower-case words joined
-// by dashes, 5 to 40 characters. A flag written with its value
-// (`--name=value`), a short flag and a flag of one or two letters (`--lf`)
-// are not flags: no word of `REFUSED` can be read in an abbreviation. A flag
-// whose word holds one of `REFUSED` is never counted. A flag is counted as
-// added only before the run's first bare word (one that starts with no dash
-// and holds no dot and no slash) and before a lone `--`: a bare word can be
-// a subcommand or the command a wrapper runs, and the flags after it are
-// that one's. A run that holds the flag's word after that still carries the
-// flag.
+// A flag is a word of the run that is two dashes, then a lower-case letter,
+// then lower-case letters and digits in parts joined by single dashes, 5 to
+// 40 characters. A flag written with its value (`--name=value`), a short
+// flag and a flag of one or two letters (`--lf`) are not flags: no word of
+// `REFUSED` can be read in an abbreviation. A flag whose word holds one of
+// `REFUSED` is never counted. A flag is counted as added only before the
+// run's first bare word (one that starts with no dash and holds no dot and
+// no slash) and before a lone `--`: a bare word can be a subcommand or the
+// command a wrapper runs, and the flags after it are that one's. A run that
+// holds the flag's word after that still carries the flag.
 //
 // A program has no first run the session knows where a call names it before
 // the first run that is noted (`names`). The run may have been in a shape
@@ -553,7 +554,7 @@ export function sessionCounts(state) {
       const from = has.indexOf(true);
       const kept = has.slice(from).filter(Boolean).length * 2 > has.length - from;
       const added = history.some(
-        (run, j) => has[j] && history.slice(0, j).some((earlier, i) => !has[i] && earlier[0] === run[1][flag]),
+        (run, j) => has[j] && history.slice(0, j).some((earlier) => earlier[0] === run[1][flag]),
       );
       if (from === 0) seen[flag] = "first";
       else if (kept && added) seen[flag] = "converged";

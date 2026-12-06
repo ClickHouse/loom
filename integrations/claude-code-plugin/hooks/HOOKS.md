@@ -1742,8 +1742,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   launcher asks first, to leave the library unloaded, and
   `loom-session-start` asks at the session's start). They are counted where
   its prompts are told, with LOOM_TEST_REPORT not off, in Claude Code on a
-  POSIX host (`conventionsOn`), and where its end can store them: with the
-  memory plane on, LOOM_SESSION_MEMORY not off and a credential. Any other
+  POSIX host (`conventionsOn`), where a prompt can read the row, with the
+  code plane on and the prompt pointers not off, and where its end can
+  store them, with the memory plane on, LOOM_SESSION_MEMORY not off and a
+  credential. Any other
   session notes no run, and its start writes no state. One whose prompts
   are told still reads the row at a bug report and keeps its copy. The
   session needs no test report. The reader refuses a shape it does not
@@ -1795,9 +1797,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     counted (`OUTSIDE`). The programs of
     `READ_PROGRAMS` in lib/shell-command.mjs are left out by their names,
     whatever their arguments.
-  - **The flag.** A flag is a word of the run that is two dashes and
-    lower-case words joined by dashes, 5 to 40 characters. A flag written
-    with its value (`--name=value`) and a short flag are no flags. Nor is a
+  - **The flag.** A flag is a word of the run that is two dashes, then a
+    lower-case letter, then lower-case letters and digits in parts joined
+    by single dashes, 5 to 40 characters. A flag written with its value
+    (`--name=value`) and a short flag are no flags. Nor is a
     flag of one or two letters (`--lf`): it is an abbreviation, and no word
     of `REFUSED` can be read in it. A flag is counted as added only before
     the run's first bare word and before a lone `--`. A bare word starts

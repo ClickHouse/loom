@@ -309,6 +309,10 @@ test("only a long flag written as its word alone is counted", () => {
   // A flag of one or two letters is an abbreviation: no refused word can be read in it.
   none("pytest --lf --ff --sw --nf --co --x t.py");
   assert.deepEqual(runs("mytool --raw x"), [run("mytool", ["--raw", "x"], ["--raw"])]);
+  // A digit after the first letter, and at the start of a later part, is of the flag's word.
+  assert.deepEqual(runs("mytool --py39 --http-2 x"), [
+    run("mytool", ["--py39", "--http-2", "x"], ["--py39", "--http-2"]),
+  ]);
   // What follows a lone `--` is the program's operands.
   none("mytool -- --pretty x.py");
   // A flag after a bare word is the flag of a subcommand, or of the command a wrapper runs.
@@ -1406,11 +1410,16 @@ test("a session whose shell commands are not counted has no state from its start
   const server = await loom(t);
   const box = sandbox(t, server);
   // Session memory off, code mode, the test report's switch off, another client's hooks.
+  // Then the sessions none of whose prompts can read the row: memory mode, the prompt
+  // pointers off, the prompt's context off.
   for (const extra of [
     { LOOM_SESSION_MEMORY: "off" },
     { LOOM_MODE: "code" },
     { LOOM_TEST_REPORT: "off" },
     { LOOM_CLIENT: "codex" },
+    { LOOM_MODE: "memory" },
+    { LOOM_PROMPT_PACK: "off" },
+    { LOOM_PROMPT_CONTEXT: "off" },
   ]) {
     await begin(box, { extra });
     assert.equal(fs.existsSync(box.runs), false, JSON.stringify(extra));
