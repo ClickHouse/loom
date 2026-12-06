@@ -2,13 +2,16 @@
 // collection the person writes. Who can see the pick is read from the grants of the
 // collection that exists and of each parent, a check answers for one pick and one audience,
 // and Add reads the audience again and adds nothing when it changed or could not be read.
+// From a person's own place nothing is picked: New collection makes the destination, whose
+// first reads are read again while a replica has not caught up.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
-import type { CollectionEntry, GrantEntry } from "../api";
+import type { CollectionCreated, CollectionEntry, GrantEntry } from "../api";
 import { listConnections } from "../api/connections";
 import { addKnowledgeSource, listKnowledgeSources, parseKnowledgeSourceLinks } from "../api/knowledgeSources";
+import { toast } from "../components/Toast";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import { KIND_OPTIONS } from "../lib/knowledgeSources";
@@ -16,10 +19,19 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { entry } from "../test/libraryCollections";
+import { REFRESH_TRIES, REFRESH_WAIT_MS } from "./LibraryCollections";
 import { AddSourceToDestination } from "./SourceDestination";
 
-const api = vi.hoisted(() => ({ listGrants: vi.fn(), isAuthDisabled: vi.fn(() => false) }));
+const api = vi.hoisted(() => ({
+  listGrants: vi.fn(),
+  isAuthDisabled: vi.fn(() => false),
+  createCollection: vi.fn(),
+}));
 vi.mock("../api", async (load) => ({ ...(await load<typeof import("../api")>()), ...api }));
+vi.mock("../components/Toast", async (load) => ({
+  ...(await load<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
 vi.mock("../api/connections", async (load) => ({
   ...(await load<typeof import("../api/connections")>()),
   listConnections: vi.fn(),
@@ -38,7 +50,13 @@ const TEAM = entry("col-team", { title: "Team library" });
 const RESEARCH = entry("col-research", { title: "Research", role: "writer" });
 const SHARED = entry("col-shared", { title: "Shared", role: "viewer" });
 const NOTES = entry("col-notes", { title: "Notes", role: "writer", parent: "col-shared" });
-const ROWS = [TEAM, RESEARCH, SHARED, NOTES, entry("col-me-1a2b", { personal: true })];
+/** The person's own place: it takes no source, and its source list answers for the deployment. */
+const OWN = "col-me-1a2b";
+const ROWS = [TEAM, RESEARCH, SHARED, NOTES, entry(OWN, { personal: true })];
+/** What `collection.create` answers for a collection the dialog makes at the top level. */
+const PLANS: CollectionCreated = { namespace: "col-plans", parent: "", created: true, title: "Plans" };
+const refused = (status: 403 | 404) =>
+  new ApiError({ status, code: status === 403 ? "FORBIDDEN" : "NOT_FOUND", message: "not listed here yet" });
 
 const grant = (subject: string, role: GrantEntry["role"] = "viewer"): GrantEntry => ({
   subject,
@@ -110,14 +128,18 @@ type ListState = { rows: CollectionEntry[] | null; truncated?: boolean; error?: 
 let setList: (list: ListState) => void;
 const onAdded = vi.fn();
 const onOpenPlace = vi.fn();
+const onOpenChange = vi.fn();
 
 function Harness({
   list,
   opened,
+  own,
   admin,
 }: {
   list: ListState;
-  opened: { namespace: string; label: string; noun: "collection" | "namespace" };
+  /** Null from a person's own place, named by `own`. */
+  opened: { namespace: string; label: string; noun: "collection" | "namespace" } | null;
+  own?: string;
   admin: boolean;
 }) {
   const [state, set] = useState(list);
@@ -130,6 +152,7 @@ function Harness({
     <AddSourceToDestination
       org={ORG}
       opened={opened}
+      own={own}
       admin={admin}
       destinations={{
         collections: {
@@ -140,7 +163,7 @@ function Harness({
         byName,
         onOpenPlace,
       }}
-      onOpenChange={() => {}}
+      onOpenChange={onOpenChange}
       onAdded={onAdded}
     />
   );
@@ -157,6 +180,38 @@ function open(
     />,
   );
 }
+/** The dialog as a person's own Library opens it: no opening place, nothing picked. */
+async function openOwn(list: ListState = { rows: ROWS }) {
+  render(<Harness list={list} opened={null} own={OWN} admin={false} />);
+  // The form shows once the own place's source list said this deployment adds sources.
+  await screen.findByRole("button", { name: /Destination/ });
+}
+const newCollection = () => screen.getByRole("button", { name: "New collection" });
+/** Opens New collection and types `title`; `inside` picks its parent by title. */
+async function typeCollection(title: string, inside?: string): Promise<HTMLElement> {
+  await userEvent.click(newCollection());
+  const dialog = await screen.findByRole("dialog", { name: "New collection" });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Title" }), { target: { value: title } });
+  if (inside) {
+    await userEvent.click(within(dialog).getByRole("button", { name: /Inside/ }));
+    await waitFor(() => expect(items().map((i) => i.textContent)).toContain(inside));
+    await userEvent.click(items().find((i) => i.textContent === inside) as HTMLElement);
+  }
+  return dialog;
+}
+/** New collection, then its own Create, which `answer` answers. */
+async function create(title: string, answer: CollectionCreated, inside?: string) {
+  const dialog = await typeCollection(title, inside);
+  api.createCollection.mockResolvedValueOnce(answer);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "New collection" })).toBeNull());
+}
+/** The reads of `namespace`'s grants so far. */
+const grantReads = (namespace: string) =>
+  api.listGrants.mock.calls.filter(([id]) => (id as { namespace: string }).namespace === namespace).length;
+const sourceReads = (namespace: string) =>
+  vi.mocked(listKnowledgeSources).mock.calls.filter(([id]) => id.namespace === namespace).length;
+const stays = (title: string) => [`${title} stays in the Library, with no source.`, "info"];
 const select = () => screen.getByRole("button", { name: /Destination/ });
 const items = () => [...document.querySelectorAll<HTMLElement>("[cui-select-item]")];
 async function pick(label: string) {
@@ -483,5 +538,311 @@ describe("the add-source dialog's destination", () => {
       ["docs", false],
     ]);
     expect(api.listGrants).not.toHaveBeenCalled();
+  });
+});
+
+describe("the add-source dialog from a person's own Library", () => {
+  it("opens with nothing picked and Check off, after one read of the own place's source list", async () => {
+    await openOwn();
+    expect(sourceReads(OWN)).toBe(1);
+    expect(select()).toHaveTextContent("Pick a collection");
+    expect(screen.getByText("Pick where the copies go.")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("That collection is no longer listed: pick another.")).toBeNull();
+    // The form took the place of the line the dialog opened on: its first field has the focus.
+    await waitFor(() => expect(select()).toHaveFocus());
+    await fill();
+    expect(checkButton()).toBeDisabled();
+    // The person's own place is never a destination.
+    await userEvent.click(select());
+    await waitFor(() => expect(items().map((i) => i.textContent)).toEqual(["Research", "Notes", "Team library"]));
+    expect(api.listGrants).not.toHaveBeenCalled();
+    expect(addKnowledgeSource).not.toHaveBeenCalled();
+  });
+
+  it("self-service off offers no destination and no New collection", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      enabled: true,
+      sources: [],
+      accepts_sources: false,
+      self_service: false,
+    });
+    render(<Harness list={{ rows: ROWS }} opened={null} own={OWN} admin={false} />);
+    expect(await screen.findByText("Adding document sources is turned off on this deployment.")).toBeVisible();
+    const dialog = screen.getByRole("dialog", { name: "Add a document source" });
+    for (const name of [/Destination/, "New collection", "Check", "Add source"]) {
+      expect(within(dialog).queryByRole("button", { name })).toBeNull();
+    }
+    expect(within(dialog).getAllByRole("button", { name: "Close" }).length).toBeGreaterThan(0);
+    // No form, so no account is read for it either.
+    expect(listConnections).not.toHaveBeenCalled();
+    expect(api.createCollection).not.toHaveBeenCalled();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it("an absent operation is said as one, and a failed read is retried into the form", async () => {
+    vi.mocked(listKnowledgeSources).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" }),
+    );
+    const { unmount } = render(<Harness list={{ rows: ROWS }} opened={null} own={OWN} admin={false} />);
+    expect(await screen.findByText("Document sources are not available on this deployment yet.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "New collection" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    unmount();
+    // Any other failure is worded, with Retry, and still offers nothing to make or check.
+    vi.mocked(listKnowledgeSources).mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    );
+    render(<Harness list={{ rows: ROWS }} opened={null} own={OWN} admin={false} />);
+    await waitFor(() =>
+      expect(alerts().some((a) => a.startsWith("Couldn't read whether document sources can be added:"))).toBe(true),
+    );
+    for (const name of [/Destination/, "New collection", "Check"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: /Destination/ })).toHaveTextContent("Pick a collection");
+    expect(newCollection()).toBeEnabled();
+  });
+
+  it("Cancel before Create makes no collection and keeps the pick and its check", async () => {
+    open();
+    await fill();
+    await check();
+    const dialog = await typeCollection("Plans");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New collection" })).toBeNull());
+    expect(api.createCollection).not.toHaveBeenCalled();
+    await waitFor(() => expect(newCollection()).toHaveFocus());
+    expect(select()).toHaveTextContent("Team library");
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    // The check that passed still stands: Add goes to the pick it answered for.
+    expect(addButton()).toBeEnabled();
+    await userEvent.click(addButton());
+    await waitFor(() =>
+      expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-team", title: "Team library" }),
+    );
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("shows the parent's readers before Create", async () => {
+    await openOwn();
+    const dialog = await typeCollection("Plans");
+    const inside = within(dialog).getByRole("button", { name: /Inside/ });
+    const hint = () => document.getElementById("create-collection-parent-hint");
+    const line = () => document.getElementById("create-collection-parent-audience");
+    // The top level has no parent: the hint says who reads it, and no grants are read.
+    expect(hint()).toHaveTextContent("only the members you add read it");
+    expect(line()).toBeNull();
+    expect(api.listGrants).not.toHaveBeenCalled();
+    await userEvent.click(inside);
+    await waitFor(() => expect(items().map((i) => i.textContent)).toContain("Research"));
+    await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
+    await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
+    expect(line()).toHaveTextContent("Everyone who can see Research will see it.");
+    expect(hint()).toHaveTextContent("A collection inside another inherits its grants.");
+    expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
+    expect(await axeViolations(dialog)).toEqual([]);
+    // Said before anything exists.
+    expect(api.createCollection).not.toHaveBeenCalled();
+  });
+
+  it("selects the collection it created, from the create answer", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    // The Library's list is cut short and never holds the new collection.
+    await openOwn({ rows: ROWS, truncated: true });
+    await create("Plans", PLANS);
+    expect(api.createCollection).toHaveBeenCalledWith("acme", "col-plans", {
+      parent: "",
+      description: "",
+      title: "Plans",
+      deriveName: true,
+    });
+    expect(select()).toHaveTextContent("Plans");
+    await waitFor(() => expect(select()).toHaveFocus());
+    await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    await fill();
+    await check();
+    // The creator administers it: a shared credential is theirs to choose.
+    expect(screen.getByRole("radio", { name: "Shared credential" })).toBeEnabled();
+    await userEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }));
+    expect(sentTo()).toEqual([
+      ["col-plans", true],
+      ["col-plans", false],
+    ]);
+    // It holds a source now: nothing says it was left without one.
+    expect(toast).not.toHaveBeenCalledWith(...stays("Plans"));
+  });
+
+  it("offers the Library's row once the list holds the collection, and drops one the list loses", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await create("Plans", PLANS);
+    await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    await fill();
+    await check();
+    const listedPlans = entry("col-plans", { title: "Plans" });
+    act(() => setList({ rows: [...ROWS, listedPlans] }));
+    // The same collection, the same audience: the check stands, and nothing is read again.
+    expect(select()).toHaveTextContent("Plans");
+    expect(addButton()).toBeEnabled();
+    expect(grantReads("col-plans")).toBe(1);
+    // Deleted since: the create answer does not bring it back.
+    act(() => setList({ rows: ROWS }));
+    expect(await screen.findByText("That collection is no longer listed: pick another.")).toBeInTheDocument();
+    expect(addButton()).toBeDisabled();
+  });
+
+  it("a refused first read of a new collection is read again", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    // A replica that has not caught up refuses the first read of each: as a collection the
+    // caller does not reach, and as a missing one.
+    api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => {
+      if (namespace === "col-plans" && grantReads("col-plans") === 1) throw refused(403);
+      return { rows: grantsAt[namespace] ?? [], next_cursor: null };
+    });
+    vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => {
+      if (namespace === "col-plans" && sourceReads("col-plans") === 1) throw refused(404);
+      return { enabled: true, sources: [] };
+    });
+    await openOwn();
+    await fill();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await create("Plans", PLANS);
+      await waitFor(() => expect(described()).toHaveTextContent("Reading who can see it…"));
+      expect(described()).toHaveAttribute("aria-busy", "true");
+      expect(described()).not.toHaveTextContent("isn't shown to you");
+      expect(described()).not.toHaveTextContent("takes no new document sources");
+      expect(described()).not.toHaveTextContent("Couldn't read");
+      expect(checkButton()).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS + 100));
+      await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(grantReads("col-plans")).toBe(2);
+    expect(sourceReads("col-plans")).toBe(2);
+    await check();
+  });
+
+  it("a first read still refused after the last try shows as failed, with Retry", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    let caughtUp = false;
+    api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => {
+      if (namespace === "col-plans" && !caughtUp) throw refused(403);
+      return { rows: grantsAt[namespace] ?? [], next_cursor: null };
+    });
+    vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => {
+      if (namespace === "col-plans" && !caughtUp) throw refused(404);
+      return { enabled: true, sources: [] };
+    });
+    await openOwn();
+    await fill();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await create("Plans", PLANS);
+      for (let i = 1; i < REFRESH_TRIES; i++) await act(() => vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS + 100));
+      await waitFor(() => expect(within(described()).getAllByRole("button", { name: "Retry" })).toHaveLength(2));
+    } finally {
+      vi.useRealTimers();
+    }
+    // The Library's bound, then no more reads until the person asks.
+    expect(grantReads("col-plans")).toBe(REFRESH_TRIES);
+    expect(sourceReads("col-plans")).toBe(REFRESH_TRIES);
+    expect(within(described()).getByRole("alert")).toHaveTextContent(/^Couldn't read who can see it: /);
+    expect(described()).toHaveTextContent("Couldn't read whether Plans takes document sources: ");
+    // A failed read: neither refused for good, nor closed, nor an audience.
+    for (const never of ["isn't shown to you", "takes no new document sources", "No one is named on it", "Only you"]) {
+      expect(described()).not.toHaveTextContent(never);
+    }
+    expect(checkButton()).toBeDisabled();
+    caughtUp = true;
+    for (const retry of within(described()).getAllByRole("button", { name: "Retry" })) await userEvent.click(retry);
+    await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    expect(described()).not.toHaveTextContent("Couldn't read");
+    await check();
+  });
+
+  it("a first grants read without the creator does not drop the check at Add", async () => {
+    // The first read names no grant on the new collection; the next one names its creator.
+    api.listGrants.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+      rows: namespace === "col-plans" && grantReads("col-plans") === 1 ? [] : (grantsAt[namespace] ?? []),
+      next_cursor: null,
+    }));
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await fill();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await create("Plans", PLANS);
+      await waitFor(() => expect(described()).toHaveTextContent("Reading who can see it…"));
+      // No grant read is not an audience: no check can answer for it.
+      expect(described()).not.toHaveTextContent("No one is named on it");
+      expect(checkButton()).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS + 100));
+      await waitFor(() => expect(described()).toHaveTextContent("Only you"));
+    } finally {
+      vi.useRealTimers();
+    }
+    await check();
+    await userEvent.click(addButton());
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("selected", { namespace: "col-plans", title: "Plans" }));
+    expect(screen.queryByText(/changed since the check/)).toBeNull();
+  });
+
+  it("a new collection inside a shared one shows the parent's readers", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await create("Plans", { ...PLANS, parent: "col-research" }, "Research");
+    expect(api.createCollection).toHaveBeenCalledWith(
+      "acme",
+      "col-plans",
+      expect.objectContaining({ parent: "col-research" }),
+    );
+    expect(select()).toHaveTextContent("Plans");
+    await waitFor(() => expect(described()).toHaveTextContent("You and bob"));
+    expect(described()).toHaveTextContent("Inherited from Research");
+    expect(described()).not.toHaveTextContent("Only you");
+    expect(api.listGrants.mock.calls.map(([id]) => id.namespace)).toEqual(
+      expect.arrayContaining(["col-plans", "col-research"]),
+    );
+  });
+
+  it("says the collection stays when the dialog closes with no source", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await create("Plans", PLANS);
+    await fill();
+    await check();
+    // A failed Add keeps the collection picked and the form as it was.
+    vi.mocked(addKnowledgeSource).mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    );
+    await userEvent.click(addButton());
+    await waitFor(() => expect(alerts().length).toBeGreaterThan(0));
+    expect(select()).toHaveTextContent("Plans");
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("selected");
+    expect(screen.getByLabelText(/^Content links/)).toHaveValue(LINK);
+    expect(toast).not.toHaveBeenCalledWith(...stays("Plans"));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(toast).toHaveBeenCalledWith(...stays("Plans"));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  it("a title that already names a collection selects it with its own audience", async () => {
+    await openOwn();
+    // The server answers with the collection the title names there: found, not made.
+    await create("research", { namespace: "col-research", parent: "", created: false, title: "Research" });
+    expect(select()).toHaveTextContent("Research");
+    await waitFor(() => expect(described()).toHaveTextContent("You and bob · 2 people here"));
+    expect(described()).not.toHaveTextContent("Only you");
+    // The list's row decides the role: a writer there, the person is offered no shared credential.
+    expect(screen.getByRole("radio", { name: "Shared credential" })).toBeDisabled();
+    // The dialog made nothing, so nothing is said to stay.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("stays in the Library"), "info");
   });
 });

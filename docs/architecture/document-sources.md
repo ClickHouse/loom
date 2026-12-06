@@ -1696,9 +1696,13 @@ requests. That design has to answer what this page found:
   the destination among the place in view and the collections the person writes, says
   who can see the pick from `grants.list` on it and on each collection above it, sends
   every call to the pick, and reads that audience again before Add, adding nothing when
-  it changed or could not be read. It calls `collection.list`, `grants.list`,
-  `knowledge.source.list` and `knowledge.source.add` only, and each is authorized on the
-  place it names. Settings → Connected
+  it changed or could not be read. A person's own Library, which holds no source, opens
+  the dialog with no pick, after one `knowledge.source.list` on that place for whether
+  the deployment adds sources. The dialog's New collection sends `collection.create` and
+  picks what it answers; the first `grants.list` and `knowledge.source.list` on that
+  collection are read again while they are refused or name no grant. It calls
+  `collection.list`, `collection.create`, `grants.list`, `knowledge.source.list` and
+  `knowledge.source.add` only, and each is authorized on the place it names. Settings → Connected
   accounts: connect, see, disconnect. The repository card keeps its own sources.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
