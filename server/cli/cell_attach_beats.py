@@ -10,12 +10,13 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   out, as the caller's `stopped_unset` says;
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
-- then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
-  or `router` null where `serves` is true, is waited on; `marked` false, or `router` false
-  where `serves` is true, refuses, naming the process and the router's cause;
+- then booting: a live instance with no cell row yet, no tenancy mode yet or `open` (a
+  read from before prepare), `marked` null, or `router` null where `serves` is true, is
+  waited on; `marked` false, or `router` false where `serves` is true, refuses, naming the
+  process and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
 - and, in the final checks, the mode: a live process still reporting `recording` after the
-  commit is waited on, and one reporting any state but `recording` or `enforced` refuses.
+  commit is waited on, and one reporting `partial` refuses.
 """
 
 from __future__ import annotations
@@ -160,7 +161,12 @@ def judge(
             why = value.get("router_why") or "no cause reported"
             out.refusals.append(Refusal(who, f"cannot read its router: {why}"))
             continue
-        if value["marked"] is None or (serves and value["router"] is None) or not b.mode:
+        # `open`: a read from before prepare. A serving process reports its router null then.
+        if (
+            value["marked"] is None
+            or (serves and value["router"] is None)
+            or b.mode in ("", "open")
+        ):
             out.booting.append(b.instance_id)
             continue
         fields = value.get("fields")

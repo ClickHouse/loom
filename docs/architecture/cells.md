@@ -1374,9 +1374,9 @@ It refuses, before any write, naming each:
   window plus a stopping pod's drain and retirement): a live process with `LOOM_CELL`
   unset or another cell, one without the heartbeat's keys, `marked` false, `router` false
   where `serves` is true, a fingerprint on neither `loom.cell_self` value, several
-  `keys_fp` values, or none live; a booting process (no cell row yet, no mode, `marked`
-  or `router` null) is waited on within `--wait`; in `recording` a stopped process with
-  `LOOM_CELL` unset refuses too;
+  `keys_fp` values, or none live; a booting process (no cell row yet, no mode or `open`
+  from a read before prepare, `marked` or `router` null) is waited on within `--wait`; in
+  `recording` a stopped process with `LOOM_CELL` unset refuses too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
   `server/cli/cell_scan.py`), and a settings profile or quota that caps what attach's user
   reads.
@@ -1458,7 +1458,7 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any
   process that ran with `LOOM_CELL` unset during it; every live process reporting
   `enforced` after its next mode refresh (`LOOM_TENANCY_MODE_CACHE_S`), where one still
-  reporting `recording` at the end of the floor, or any other state at once, refuses;
+  reporting `recording` at the end of the floor, or `partial` at once, refuses;
   `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to the one
   `begin` wrote; the cell's mode `enforced`; then `attach/serving`.
 
