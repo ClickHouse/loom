@@ -884,12 +884,13 @@ async def _run_first_row(
         tests_unnamed=unnamed,
     )
     # the gate read a cut change (a changed file it did not read), cut its own walk or
-    # coverage read, or held more rows than it returned: the counts are of what it read
+    # coverage read, or mapped a file's lines onto rows of another revision (`drifted`):
+    # the list and counts are of what it read
     cut = (
         bool(set(paths) - set(gate.get("changed_files") or []))
         or len(diff) > MAX_DIFF_CHARS
         or CAUSE_TRUNCATED in (gate.get("causes") or [])
-        or bool(gate.get("tests_capped"))
+        or bool(set(inp.drifted) & set(paths))
     )
     return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
 

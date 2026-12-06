@@ -1145,13 +1145,25 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     ):
         sec = await review_brief_build._tests_section(calls, inp, [], [], [], **kw)
         assert sec["rows"][0]["cut"] is True
-    for extra in ({"tests_capped": True}, {"causes": ["truncated"]}):
 
-        async def answer(op: str, body: dict[str, Any], extra: dict[str, Any] = extra) -> Any:
-            return {**await calls(op, body), **extra}
+    async def truncated(op: str, body: dict[str, Any]) -> Any:
+        return {**await calls(op, body), "causes": ["truncated"]}
 
-        sec = await review_brief_build._tests_section(answer, inp, [], [], [], paths=[], diff=diff)
-        assert sec["rows"][0]["cut"] is True
+    sec = await review_brief_build._tests_section(truncated, inp, [], [], [], paths=[], diff=diff)
+    assert sec["rows"][0]["cut"] is True
+    # a changed file the index holds at another revision maps onto other rows
+    moved = dataclasses.replace(inp, drifted=("tests/unit/test_x.py",))
+    sec = await review_brief_build._tests_section(
+        calls, moved, [], [], [], paths=["tests/unit/test_x.py"], diff=diff
+    )
+    assert sec["rows"][0]["cut"] is True
+
+    # a gate that held more rows than it returned counts them all: no cut
+    async def capped(op: str, body: dict[str, Any]) -> Any:
+        return {**await calls(op, body), "tests_capped": True}
+
+    sec = await review_brief_build._tests_section(capped, inp, [], [], [], paths=[], diff=diff)
+    assert "cut" not in sec["rows"][0]
     # a test file the PR deletes is neither listed nor counted
     deleting = "--- a/tests/unit/test_x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
 
@@ -1171,13 +1183,15 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     sec = await review_brief_build._tests_section(
         with_deleted, dataclasses.replace(inp, diff=bare), [], [], [], paths=[], diff=diff
     )
-    assert "tests/unit/test_x.py" not in [t["test_path"] for t in sec["rows"][0]["tests"]]
+    row = sec["rows"][0]
+    assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
+    assert row["left_out"] == 6 and row["must_run_left_out"] == 0
 
     # rows that are all deleted files still leave the gate's other tests counted
     async def only_deleted(op: str, body: dict[str, Any]) -> Any:
         out = await calls(op, body)
         gone = {"test_path": "tests/unit/test_x.py", "why": "changed_test", "must_run": True}
-        extra = {"tests_total": 4, "must_run_total": 2, "tests_unnamed": 0, "tests_capped": True}
+        extra = {"tests_total": 4, "must_run_total": 2, "tests_unnamed": 0}
         return {**out, "tests": [gone], **extra}
 
     sec = await review_brief_build._tests_section(
@@ -1185,7 +1199,6 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     )
     row = sec["rows"][0]
     assert row["tests"] == [] and row["left_out"] == 3 and row["must_run_left_out"] == 1
-    assert row["cut"] is True
 
     # a gate that names no test but counts the leads it cut gives a row of the count
     async def unnamed_only(op: str, body: dict[str, Any]) -> Any:
