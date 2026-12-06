@@ -37,6 +37,8 @@ describe("displayLink", () => {
       "https://pages.example.com\\@evil.example/",
       "https://pages.example.com/\u0000",
       "https://pages.example.com/\u007f",
+      // A space to the server's rule that `\s` leaves out.
+      "https://pages.example.com/a\u0085b",
       " https://pages.example.com/",
     ]) {
       expect(displayLink(link), String(link)).toBeNull();

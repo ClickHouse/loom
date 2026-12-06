@@ -157,27 +157,28 @@ async def test_a_hit_of_an_ordinary_document_carries_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a document no worker uploaded gets the object: a writer's own, one a
-    writer declared imported whose row the store does not answer, and a sync's copy whose
-    metadata names no host document. A page with no imported hit reads nothing."""
-    native = _copy("team", "native")
-    native["metadata"] = json.dumps({"source_name": "decks", "source_revision": "r9"})
-    store = _Store([native], {"team": {"decks": _state(verified_at=VERIFIED)}})
-    out = await _search(
-        monkeypatch,
-        store,
-        [
-            _chunk("team", "docs/handbook.md", "asserted"),
-            _chunk("team", "docs/declared.md"),
-            _chunk("team", _address("native")),
-        ],
-    )
-    assert [hit.synced_from for hit in out.results] == [None, None, None]
-    # No copy names a host document, so no source's state is read.
-    assert len(store.document_reads) == 1 and store.state_reads == []
+    writer declared imported, one a source's own sync wrote at the document's link, and
+    a sync's row at a copy's address whose metadata names no host document. Fails too
+    when an imported hit at any other address costs a document read: a page with no hit
+    at a copy's address reads nothing."""
+    unnamed = _copy("team", "unnamed")
+    unnamed["metadata"] = json.dumps({"source_name": "decks", "source_revision": "r9"})
+    store = _Store([unnamed], {"team": {"decks": _state(verified_at=VERIFIED)}})
+    elsewhere = [
+        _chunk("team", "docs/handbook.md", "asserted"),
+        _chunk("team", "docs/declared.md"),
+        _chunk("team", "https://decks.example.com/d/deck-1"),
+    ]
+    out = await _search(monkeypatch, store, [*elsewhere, _chunk("team", _address("unnamed"))])
+    assert [hit.synced_from for hit in out.results] == [None, None, None, None]
+    # Only the copy's address is read; its row names no host document, so no source's
+    # state is read.
+    assert store.document_reads == [(ORG, [("team", _address("unnamed"))])]
+    assert store.state_reads == []
 
     quiet = _Store([], {})
-    out = await _search(monkeypatch, quiet, [_chunk("team", "docs/handbook.md", "asserted")])
-    assert [hit.synced_from for hit in out.results] == [None]
+    out = await _search(monkeypatch, quiet, elsewhere)
+    assert [hit.synced_from for hit in out.results] == [None, None, None]
     assert quiet.document_reads == [] and quiet.state_reads == []
 
 

@@ -496,8 +496,9 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
 ) -> None:
     """Fails when a member's hit of a document a turn uploaded does not name its source,
     title, link, id at the host and uploader, when its age is anything but the time the
-    source was last verified, or when a member's own document that copies the upload's
-    metadata is served as a source's copy."""
+    source was last verified, when a member's own document that copies the upload's
+    metadata is served as a source's copy, or when a writer's re-save of the copy's text
+    changes what the hit says of it."""
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-hit"
     )
@@ -567,7 +568,34 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     theirs = _hit(control_plane_url, member, org, query, own)
     assert theirs["source_class"] == "imported" and theirs["synced_from"] is None
     # The source's copy keeps its own object beside it.
-    assert _hit(control_plane_url, member, org, query, uri)["synced_from"]["link"] == link
+    before = _hit(control_plane_url, member, org, query, uri)["synced_from"]
+    assert before["link"] == link
+
+    # A writer's re-save of the copy's own text keeps the sync as its author, so it may
+    # not change what the sync recorded: the write is refused and the hit says the same.
+    held = _post(control_plane_url, writer, "knowledge.get", {**at, "source_uri": uri}).json()
+    assert held["found"] and held["content"] == text
+    resaved = _post(
+        control_plane_url,
+        writer,
+        "knowledge.upsert",
+        {
+            **at,
+            "source_uri": uri,
+            "title": held["title"],
+            "content": held["content"],
+            "tags": held["tags"],
+            "source_class": "imported",
+            "metadata": {
+                **held["metadata"],
+                "source_link": "https://elsewhere.example.com/x",
+                "source_worker_subject": "sa:other",
+            },
+        },
+    )
+    assert resaved.status_code == 422, resaved.text[:300]
+    assert resaved.json()["detail"]["code"] == "SOURCE_METADATA_LOCKED"
+    assert _hit(control_plane_url, member, org, query, uri)["synced_from"] == before
 
 
 @pytest.mark.parametrize(

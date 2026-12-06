@@ -3,9 +3,10 @@ source's worker uploaded, the source, the document's title, link and id at the h
 the source was last checked and who uploaded the copy.
 
 Two reads for the page of hits, each in the hit's own org and namespace, after the
-search's read gate admitted the hit: the documents at the imported hits' addresses, then
-the sync state of the sources they name, one read per namespace. A page with no imported
-hit reads nothing.
+search's read gate admitted the hit: the documents of the imported hits at a copy's
+address (`is_copy_address`), then the sync state of the sources they name, one read per
+namespace. A page with no such hit reads nothing: an imported document at any other
+address, one a source's own sync wrote or one a writer declared, is no worker's copy.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import Any
 from server.knowledge.api.models_knowledge import _SearchHit, _SyncedFrom
 from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.domain import source_worker_schedule as schedule
+from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
@@ -47,7 +49,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> None:
     """Set `synced_from` on each of `hits` that reads a copy a source's worker uploaded:
     a live document the sync wrote whose metadata names the host's document id. The
     stored link is served only when it passes the upload's own link rule."""
-    imported = [h for h in hits if h.source_class == "imported"]
+    imported = [h for h in hits if h.source_class == "imported" and is_copy_address(h.source_uri)]
     if not imported:
         return
     copies = {
