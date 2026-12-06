@@ -143,54 +143,81 @@ items cut sampling noise.
 
 ### The verdict
 
-Run health is checked before the paired verdict. `withheld` means the comparison
-cannot publish accuracy, delta, confidence bounds or a calibrated headline. Its
-JSON contains health counts and reasons instead of numeric comparison fields.
-An empty comparison or a pair with no usable items is also withheld.
+Run health is checked before the paired verdict, on every comparison the gate reads
+and whatever the flags. A pair of arms is in one of three states, and a harness
+prints by the state:
+
+| State      | When                                                                             | What the harness prints and writes                                                                                      |
+| ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Not judged | Judging is off, or the item has no reference to judge against                    | No accuracy comparison and no gate. Such items are outside the inventory, and their count is printed                    |
+| Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm, delta, bound, win/tie/loss count or calibrated headline |
+| Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count           |
+
+`--gate` adds the statistical verdict block to a published pair. The gate's
+record is part of the report a harness writes, with or without the flag. A
+withheld record holds the health counts and reasons and no numeric comparison
+field.
 
 #### Run health
 
-The gate checks the union of item keys before pairing. A missing result or an
-empty label list is unfinished and always withholds the comparison. Callers can
-pass `expected` keys to detect items absent from both arms. Result files without
-that inventory cannot establish that both arms completed the planned sample.
+The inventory is the `expected` keys a harness passes, every key of either arm
+and every key with a failure receipt. In each arm an item is one of:
 
-Broken items include unfinished items, items whose repeats all errored, and
-items identified by harness failure receipts. One judged repeat still outvotes
-errored repeats; label disagreement remains a repeat-stability diagnostic, not
-a broken run. An ordinary wrong answer or a valid abstention is not a failure
-receipt.
+- **Unfinished**: no label and no receipt, so nothing says the item ran. One
+  unfinished item withholds the comparison at any limit.
+- **Broken**: a failure receipt from the harness, with or without a label, or
+  labels that all errored. The receipt says the item ran and why it has no
+  usable result.
+- **Usable**: at least one judged label. One judged repeat outvotes errored
+  repeats. Label disagreement is a repeat-stability reading, not a broken run,
+  and a wrong answer or an abstention is not a failure receipt.
 
-| Harness                   | Receipt used by the comparison                                                                  |
-| ------------------------- | ----------------------------------------------------------------------------------------------- |
-| Conversation QA           | `ingest_errors` on question rows, copied from the conversation build's `errors`; errored labels |
-| Long-memory QA            | `judge_rationale` beginning with `item error:`; missing judge output and errored labels         |
-| Multiple-choice memory QA | `error`; zero `evidence_sessions`, the number of mapped evidence sessions evaluated             |
-| Frozen route replay       | `search.abstain_code = capture_error`; errored verdicts                                         |
-| Relied-on retrieval sweep | `Row.error` from the search request                                                             |
+A harness that knows its plan passes it as `expected`, so an item absent from
+both arms is unfinished. Without a plan the inventory is the union of the two
+arms' keys: an item one arm lacks is unfinished, and an item both lack is not
+seen. `locomo_qa.py --compare` and `membench.py --compare` read two result files
+that carry no plan, so two files that hold different questions are withheld.
+`route_replay.py rejudge` reads the questions its replay saved in the results
+file; for a file that saved none it reads the union of the arms' rows and prints
+that the plan was not recorded.
 
-Zero evidence **recalled** is not zero evidence **evaluated**. Neither zero
-build tokens on a reused namespace nor zero annotated evidence on an adversarial
-question establishes a broken run. Harnesses without a recorded evaluation count
-cannot infer it from accuracy, recall or token counts. Conversation CSVs without
-per-question ingest receipts cannot attribute a summary's ingest failures to
-individual questions.
+| Harness                                | Inventory                                                                           | Receipt of a broken run, and its reason                                                                                                                                                                                                            |
+| -------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locomo_qa.py --compare`               | The union of the two files' questions                                               | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          |
+| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                  | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label |
+| `membench.py --compare`                | The union of the two files' `qid`s                                                  | `error` on the row (`execution_error`)                                                                                                                                                                                                             |
+| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row (`request_error`)                                                                                                                                                                                                    |
+| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                        | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        |
+| `relied_on_sweep.py`                   | Every question of the dataset                                                       | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              |
+
+No harness has a field that is read as evidence evaluated; the gate accepts a
+`zero_evidence` reason from a harness that records one. `membench.py`'s
+`evidence_sessions` counts the evidence steps the dataset annotates for the
+item: it is equal in both arms, and 0 is an item with no evidence to score.
+`longmemeval.py`'s `memories_written` is filled on the first row of an item that
+built, and is 0 on a reused namespace. Zero evidence recalled, zero build tokens
+and zero annotated evidence do not establish a broken run, and accuracy, recall
+and token counts are not receipts. A conversation CSV with no `ingest_errors`
+column reads as no failed ingest: a summary's ingest failures cannot be
+attributed to individual questions.
 
 An item unusable in either arm leaves both accuracy denominators. `excluded`
 counts distinct excluded item keys, not the sum of the arms' error counts.
 Each arm reports `expected`, `unfinished`, `broken`, `broken_share` and reason
 counts. Its broken share uses the expected item count **before** exclusions.
+A harness computes its report over the items the gate paired
+(`GateResult.keys`), so the report and the verdict read the same rows.
 
-`--gate-failure-limit` states the maximum broken-item share, from 0 to 1. Its
-provisional default is **0.05 (5%) per arm**. A share exactly at the limit is
-allowed; a share above it withholds the comparison. The parameter never permits
-unfinished items or an empty usable pair. Omitting the display flag does not
-disable health validation.
+`--gate-failure-limit` is the largest broken share an arm may have, from 0 to 1.
+The default is **0.05 (5%) per arm**, printed with every result. A share exactly
+at the limit is allowed; a share above it withholds the comparison. No value
+allows an unfinished item or a pair with no usable item, and no flag overrides a
+withheld verdict.
 
 #### Failure-limit evidence
 
-The default is an engineering policy informed by stored failures, not a
-statistically calibrated guarantee of an unbiased comparison:
+The default is a policy value. Stored outputs bracket it and do not fix it, and
+it is not a calibrated guarantee of an unbiased comparison:
 
 | Stored output                                                                                                                                                                               | Recorded failures                                                                    | Interpretation                                                                                                                                                           |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -201,9 +228,8 @@ statistically calibrated guarantee of an unbiased comparison:
 Five percent allows the sparse request failures in the glossary example when
 each request is the comparison unit, while withholding a comparison with the
 parser example's affected-query share. It caps broken items at one in twenty
-per arm. The observations bracket the choice but do not uniquely determine it:
-other limits between 2.11% and 8.02% would separate those two request/query-level
-examples. The exact 5% value is a provisional policy choice for review.
+per arm. Any limit between 2.11% and 8.02% separates those two examples, so
+the observations bracket the value and do not determine it.
 
 Do not pool these harnesses or substitute request failure rates for item rates
 after majority voting. The parser data illustrates the effect of failed ingest
@@ -214,9 +240,8 @@ not an infrastructure-error sample for setting this limit.
 The per-arm limit does not bound selection bias. Disjoint failures can exclude
 up to 10% of the pairs when each arm loses 5%; the reported `excluded` count
 shows that union. Failures concentrated on difficult questions can bias even a
-smaller exclusion. More independent runs with known expected inventories and
-item-level failure receipts are needed to refine the limit, especially for the
-judged harnesses that consume the shared gate.
+smaller exclusion. The stored outputs hold too few runs with a known inventory
+and item-level failure receipts to calibrate the limit for the judged harnesses.
 
 Recompute the nonzero observations without provider calls:
 
@@ -248,10 +273,12 @@ PY
 
 #### Statistical verdict
 
-`paired_gate` runs the bootstrap over the arms' majority labels:
+For a pair that passes run health, `paired_gate` runs the bootstrap over the arms'
+majority labels:
 
 | Verdict      | Condition                                                                                                                                                        |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed                                    |
 | `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                                                         |
 | `fail`       | the 95% upper bound is below the threshold                                                                                                                       |
 | `unresolved` | the interval straddles it. Inside the null band (`--gate-band`, default `DEFAULT_BAND_PP` = 4.0 pp) that is the noise floor; outside it the run is under-powered |
@@ -260,7 +287,8 @@ Items unstable within either arm's repeats are also reported as a stable-only pa
 
 **Measure your own band.** The default came from one harness and one reader. Run the same
 configuration as arms A and B with `--repeats 3 --gate`, and pass the result's wider side
-(`band_from_null`) as `--gate-band` on the real comparison.
+(`band_from_null`) as `--gate-band` on the real comparison. A withheld pair measures no
+band.
 
 ### How wide the interval is
 
@@ -402,34 +430,35 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 
 ## Sources of bias
 
-| Source                   | Effect                                                                             | Mitigation in the code                                               |
-| ------------------------ | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Author-written sets      | The people tuning the system wrote the synthetic set and chose its threshold on it | Keep it a smoke gate; decide rankings on public or use-labelled sets |
-| Lenient substring gold   | A verbose excerpt can contain a gold word by accident                              | MRR, rank@1 and precision@K beside recall                            |
-| Upper-bound code lanes   | The index already contains every fix                                               | Header warnings, `fix_in_index`; quote paired deltas only            |
-| Model-authored gold      | The third-party code-search labels were written and checked by models              | `secondary` paths never credited; paired reading only                |
-| Labels by use            | A relied-on set contains only what the current ranking surfaced                    | Paired sweep on the bootstrap bound; one source among several        |
-| Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                         | `judge_calibration.py` TPR/FPR, `--second-judge-model`               |
-| Judge and reader drift   | A provider revision behind a pinned name changes labels                            | Pinned snapshots where the dataset names one; run both arms together |
-| Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                 | Evaluation reads by default                                          |
-| Excluded errors          | If failures cluster on hard items, the ratio rises                                 | Error counts printed; `quality.py` aborts on any failure             |
-| Leakage in agent benches | An agent finds the fix through the network or git history                          | The ablation's exclusion ledger drops such cells, fail-closed        |
-| Saturation               | Categories most systems ace cannot rank arms                                       | Per-category results; the stable-only pair                           |
-| Harness parity           | External testbeds wrap every query in their own template for every method          | The adapters keep that parity                                        |
+| Source                   | Effect                                                                             | Mitigation in the code                                                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Author-written sets      | The people tuning the system wrote the synthetic set and chose its threshold on it | Keep it a smoke gate; decide rankings on public or use-labelled sets                                                                    |
+| Lenient substring gold   | A verbose excerpt can contain a gold word by accident                              | MRR, rank@1 and precision@K beside recall                                                                                               |
+| Upper-bound code lanes   | The index already contains every fix                                               | Header warnings, `fix_in_index`; quote paired deltas only                                                                               |
+| Model-authored gold      | The third-party code-search labels were written and checked by models              | `secondary` paths never credited; paired reading only                                                                                   |
+| Labels by use            | A relied-on set contains only what the current ranking surfaced                    | Paired sweep on the bootstrap bound; one source among several                                                                           |
+| Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                         | `judge_calibration.py` TPR/FPR, `--second-judge-model`                                                                                  |
+| Judge and reader drift   | A provider revision behind a pinned name changes labels                            | Pinned snapshots where the dataset names one; run both arms together                                                                    |
+| Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                 | Evaluation reads by default                                                                                                             |
+| Excluded errors          | If failures cluster on hard items, the ratio rises                                 | Error counts printed; the gate prints the excluded count and withholds above `--gate-failure-limit`; `quality.py` aborts on any failure |
+| Leakage in agent benches | An agent finds the fix through the network or git history                          | The ablation's exclusion ledger drops such cells, fail-closed                                                                           |
+| Saturation               | Categories most systems ace cannot rank arms                                       | Per-category results; the stable-only pair                                                                                              |
+| Harness parity           | External testbeds wrap every query in their own template for every method          | The adapters keep that parity                                                                                                           |
 
 ## Source entry points
 
-- `bench/_gate.py`: `paired_gate`, `verdict_for`, `majority_label`, `flip_rate`,
-  `JudgeCalibration`, `measurement_fields`, `add_gate_arguments`.
+- `bench/_gate.py`: `paired_gate`, `RunHealth`, `WithheldResult`, `printed_lines`,
+  `verdict_for`, `majority_label`, `flip_rate`, `JudgeCalibration`,
+  `measurement_fields`, `add_gate_arguments`.
 - `bench/bootstrap.py`: `paired_bootstrap`, `cluster_of_path`.
 - `bench/judge_calibration.py`: `build_probes`.
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.
-- Tests: `tests/unit/test_bench_gate.py`, `test_bench_bootstrap.py`,
-  `test_bench_judge_calibration.py`, `test_bench_namespaces.py`,
-  `test_bench_failure_taxonomy.py`, `test_answer_scoring.py`,
-  `test_bench_gate_help_renders.py`.
+- Tests: `tests/unit/test_bench_gate.py`, `test_bench_run_health_harnesses.py`,
+  `test_bench_bootstrap.py`, `test_bench_judge_calibration.py`,
+  `test_bench_namespaces.py`, `test_bench_failure_taxonomy.py`,
+  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`.
 
 ## Related
 
