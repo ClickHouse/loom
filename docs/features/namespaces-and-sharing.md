@@ -350,8 +350,12 @@ Agents read the rules with `memory.copy_rule.list` and preview one with
 In the dashboard, the **Copy rules** tab of Memories lists the namespace's rules with what
 each selects, in words, its owner and its revision. A writer signed in as a person adds a
 rule there, its owner revises, enables and pauses it, and its owner or an administrator of
-the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). The dashboard has no
-control for the preview.
+the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). A writer previews a rule
+from its row: the dialog shows the counts, each listed memory's outcome in words, and who
+reads a proposal before it is decided, which is everyone who can read the destination,
+with a way to see who that is. The rule's owner runs the previewed revision from the same
+dialog, and **Past runs** lists the namespace's previews and runs of the last 90 days. A
+proposal is decided in the Review queue, not on this page.
 
 [Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
 and erasure.
