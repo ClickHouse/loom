@@ -8535,6 +8535,7 @@ export interface SearchTraceLogRow {
 
 export interface MemorySearchTraceLogOutput {
   rows: SearchTraceLogRow[];
+  empty_reason?: string;
 }
 
 export interface Message {

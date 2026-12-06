@@ -18283,6 +18283,7 @@ class MemorySearchTraceLogBody(TypedDict, total=False):
 
 class MemorySearchTraceLogOutput(TypedDict, total=False):
     rows: Required[list["SearchTraceLogRow"]]
+    empty_reason: NotRequired[str]
 
 
 class SearchTraceLogRow(TypedDict, total=False):
