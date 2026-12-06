@@ -1290,6 +1290,8 @@ test("a run's paths are read from the directory its command moved to", () => {
     "command cd\npytest tests -q",
     // An argument that is the word alone is not told apart from those.
     "echo cd; pytest tests -q",
+    // The shell reads no carriage return as a blank between a separator and `cd`.
+    "make build;\r cd sub && pytest tests -q",
     // The word before a line's end is a move wherever it stands, and `\cd` is `cd`.
     "\\cd\npytest tests -q",
     "\\cd; pytest tests -q",
