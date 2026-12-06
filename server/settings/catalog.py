@@ -2664,7 +2664,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_push_cleanup_timeout_s: float = Field(default=5.0, gt=0)
     # Seconds a renewal pass may run; reserve one provider attempt and two cleanup windows.
     knowledge_source_push_max_pass_seconds: float = Field(default=120.0, gt=0)
-    # Seconds between sync passes while there are sources.
+    # Seconds between sync passes while there are sources. Also the hold: a turn a sync
+    # request started that wrote and retired nothing keeps a change notification from
+    # starting the source's next turn for this long.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
@@ -2679,7 +2681,8 @@ class KnowledgeSettings(BaseModel):
     # together.
     knowledge_source_sync_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Seconds after a source's turn finished before a sync request may start its next
-    # one; a request made sooner starts when they have passed.
+    # one; a request made sooner starts when they have passed. A change notification's
+    # request also waits out a hold (`knowledge_source_sync_interval_seconds`).
     knowledge_source_sync_request_gap_seconds: Annotated[int, LIVE] = Field(default=120, ge=15)
     # Documents one pass fetches, writes and retires for the mirrored sources, apart from
     # the namespace sources' per-pass bound, so a mirror's size never takes their share.
