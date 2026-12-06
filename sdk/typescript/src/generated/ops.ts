@@ -4994,6 +4994,7 @@ export interface KnowledgeSourceInspectOutput {
   reader?: string;
   managed_by?: string;
   max_documents?: number;
+  uri_prefix?: string;
   worker?: KnowledgeSourceWorker | null;
 }
 
@@ -5023,6 +5024,7 @@ export interface KnowledgeSourceEntry {
   reader?: string;
   managed_by?: string;
   max_documents?: number;
+  uri_prefix?: string;
   worker?: KnowledgeSourceWorker | null;
 }
 
