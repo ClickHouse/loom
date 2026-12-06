@@ -167,18 +167,48 @@ async def _one(
     if status != 200:
         raise _refuse()
     org = _whoami(answer, bot.name)
-    status, answer = await transport.request_json(
-        client,
-        "POST",
-        origin + "/v1/admin/cell.bot_identity",
-        bearer=token,
-        body={},
-        limit=2048,
-        deadline=deadline,
-    )
+    status, answer = await _bot_identity(client, origin, token, deadline)
     if status != 200:
         raise _refuse()
     _registration(answer, cell, deployment_id, bot, org)
+
+
+# A cell process rereads its mode every LOOM_TENANCY_MODE_CACHE_S. Just after `loom cell
+# attach` it can still hold `recording` and answer a retryable `cell_unavailable`.
+_SETTLE_POLL_S = 0.5  # not a setting: under the 1 s floor of that refresh; the deadline bounds it
+
+
+def _settling(answer: dict[str, Any]) -> bool:
+    detail = answer.get("detail")
+    return (
+        type(detail) is dict
+        and detail.get("code") == "cell_unavailable"
+        and detail.get("retryable") is True
+    )
+
+
+async def _bot_identity(
+    client: httpx.AsyncClient, origin: str, token: str, deadline: float
+) -> tuple[int, dict[str, Any]]:
+    """`cell.bot_identity`, read again while the cell answers a retryable
+    `cell_unavailable` and the proof's deadline leaves room; the read grants nothing."""
+    while True:
+        status, answer = await transport.request_json(
+            client,
+            "POST",
+            origin + "/v1/admin/cell.bot_identity",
+            bearer=token,
+            body={},
+            limit=2048,
+            deadline=deadline,
+        )
+        if (
+            status != 503
+            or not _settling(answer)
+            or time.monotonic() + 2 * _SETTLE_POLL_S >= deadline
+        ):
+            return status, answer
+        await asyncio.sleep(_SETTLE_POLL_S)
 
 
 async def prove_pair(inputs: Inputs) -> list[dict[str, str]]:

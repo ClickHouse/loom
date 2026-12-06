@@ -404,3 +404,44 @@ def test_bot_proof_judges_a_whoami_by_the_tokens_own_lifetime(
     else:
         with pytest.raises(ValueError):
             cell_bot_proof._whoami(answer, "automation")
+
+
+_SETTLING = {"detail": {"code": "cell_unavailable", "category": "dependency", "retryable": True}}
+_IDENTITY = {"version": 1, "cell": "first", "active": True}
+
+
+@pytest.mark.parametrize(
+    ("answers", "seconds", "expected", "calls"),
+    [
+        # Just after attach the cell still reads `recording`; its next refresh serves.
+        ([(503, _SETTLING), (503, _SETTLING), (200, _IDENTITY)], 30.0, 200, 3),
+        # Another refusal is final at once.
+        ([(503, {"detail": {"code": "security_unavailable"}}), (200, _IDENTITY)], 30.0, 503, 1),
+        ([(401, {}), (200, _IDENTITY)], 30.0, 401, 1),
+        # No room left in the proof's deadline: the settling answer is final.
+        ([(503, _SETTLING), (200, _IDENTITY)], 0.015, 503, 1),
+    ],
+)
+async def test_bot_identity_waits_for_a_settling_cell_within_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, dict[str, Any]]],
+    seconds: float,
+    expected: int,
+    calls: int,
+) -> None:
+    import time
+
+    monkeypatch.setattr(cell_bot_proof, "_SETTLE_POLL_S", 0.01)
+    seen: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        status, body = answers[len(seen) - 1]
+        return httpx.Response(status, stream=httpx.ByteStream(json.dumps(body).encode()))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        status, _ = await cell_bot_proof._bot_identity(
+            client, "https://cell.example", "token", time.monotonic() + seconds
+        )
+    assert (status, len(seen)) == (expected, calls)
+    assert set(seen) == {"/v1/admin/cell.bot_identity"}
