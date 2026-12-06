@@ -544,6 +544,47 @@ def test_project_import_aborts_when_policy_lookup_fails(
     assert len(srv.rows) == 0
 
 
+def test_project_import_cli_retention_cannot_widen_namespace_retention(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    srv = _ImportServer(recording=True, retention_days=30)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    old_ts = (datetime.now(UTC) - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "delta" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "sessionId": "s-60d",
+                "cwd": "/work/delta",
+                "timestamp": old_ts,
+                "message": {"role": "user", "content": "60 days old"},
+            }
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["delta"],
+        newest=0,
+        retention_days=90,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    assert "1 past retention" in capsys.readouterr().out
+    assert len(srv.rows) == 0
+
+
 def test_project_import_skips_when_recording_disabled(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

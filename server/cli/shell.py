@@ -252,7 +252,11 @@ def _cmd_ingest_project_sessions(
         print(f"recording is disabled for namespace {namespace}; skipping import")
         return 0
 
-    retention_days = int(getattr(args, "retention_days", 0) or 0) or ns_retention
+    cli_retention = max(0, int(getattr(args, "retention_days", 0) or 0))
+    if ns_retention > 0 and cli_retention > 0:
+        retention_days = min(cli_retention, ns_retention)
+    else:
+        retention_days = cli_retention or ns_retention
     kept, skipped_old = filter_by_retention(sessions, retention_days)
 
     print(f"importing {len(kept)} session(s) into {namespace} ({skipped_old} past retention)")
