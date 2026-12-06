@@ -467,12 +467,15 @@ def test_a_dropped_test_link_read_leaves_no_degradation(owner_has_examples):
     from server.observability import degradations
 
     example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+    noted = asyncio.Event()
 
     async def owner(*_a, **_k):
+        await noted.wait()  # the links read has recorded its note before the owner answers
         return {"examples": [example]} if owner_has_examples else {}
 
     async def links(*_a, **_k):
         degradations.partial("code_index", "enrichment_skipped", "TimeoutError")
+        noted.set()
         return {}
 
     async def body(r, org, ns, sym):

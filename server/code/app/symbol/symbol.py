@@ -451,7 +451,7 @@ async def _no_enrichment() -> None:
     return None
 
 
-async def _with_own_notes(coro: Awaitable[Any]) -> tuple[Any, list[Any]]:
+async def _with_own_notes(coro: Awaitable[Any]) -> tuple[Any, list[degradations.Entry]]:
     """`coro`'s result and the degradation notes it recorded, kept out of the request's
     until the caller lists them (`degradations.restore`)."""
     with degradations.scoped() as notes:
@@ -495,8 +495,8 @@ async def _owner_and_test_links(
     row: dict[str, Any],
     out: dict[str, Any],
     *,
-    owner: bool,
-    links: bool,
+    read_owner: bool,
+    read_links: bool,
 ) -> None:
     """Add the owning type's context and, when no test example turned up, the test links
     to `out`. The links read starts beside the owner's and is cancelled once the owner
@@ -511,11 +511,11 @@ async def _owner_and_test_links(
                 )
             )
         )
-        if links
+        if read_links
         else None
     )
     try:
-        if owner:
+        if read_owner:
             with code_span("enrich.owner_context"):
                 out.update(
                     await code_enrich.bounded(_owner_context(repo, org, ns, input, row, out), {})
@@ -653,10 +653,12 @@ async def _enrichment(
     if input.include_lessons and (lessons_out is None or unread):
         out["lessons_unread"] = True  # cut off or failed: not "no lessons"
     # the test links stand in when neither the definition nor its owner has a test example
-    owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
-    links = for_edit and input.test_examples_only and examples is not None and not examples
-    if owner or links:
-        await _owner_and_test_links(repo, org, ns, input, head[0], out, owner=owner, links=links)
+    read_owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
+    read_links = for_edit and input.test_examples_only and examples is not None and not examples
+    if read_owner or read_links:
+        await _owner_and_test_links(
+            repo, org, ns, input, head[0], out, read_owner=read_owner, read_links=read_links
+        )
     if out.get("lessons"):
         from server.memory.app.code_plane_reads import fit_symbol_lessons
 
