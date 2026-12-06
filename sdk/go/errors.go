@@ -25,7 +25,7 @@ const (
 // CodeInvalidResponse is the Code of an Error for a 2xx answer whose body is not JSON.
 const CodeInvalidResponse = "INVALID_RESPONSE"
 
-// Error is a non-2xx answer from the server, or a 2xx answer that is not JSON.
+// Error is a server refusal, an invalid response, or a network failure (Status 0).
 // Match on Code, never on Message: the code is the contract.
 type Error struct {
 	// Op is the operation called, like "memory.get".
@@ -34,13 +34,25 @@ type Error struct {
 	// Code is the server's detail.code, like "RESOURCE_NOT_FOUND" or "RATE_LIMITED".
 	Code    string
 	Message string
-	// Category and Retryable come from the server's detail, else from the HTTP status.
+	// Category and Retryable come from detail, else from a known permanent code or HTTP status.
 	Category  Category
 	Retryable bool
 	// RetryAfter is how long to wait before resending; zero when the server named no wait.
 	RetryAfter time.Duration
 	// RequestID is the server's X-Request-Id; quote it in a bug report.
-	RequestID string
+	RequestID      string
+	cause          error
+	retryHint      *time.Duration
+	retryableNamed bool
+}
+
+// Unwrap retains the original network error for errors.Is and errors.As.
+func (e *Error) Unwrap() error { return e.cause }
+
+func networkError(op, requestID string, cause error) *Error {
+	return &Error{Op: op, Code: "NETWORK", Message: cause.Error(),
+		Category: CategoryDependency, Retryable: failedDial(cause),
+		RequestID: requestID, cause: cause}
 }
 
 func (e *Error) Error() string {
@@ -84,21 +96,38 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 		e.Message = fmt.Sprintf("HTTP %d", status)
 	}
 	e.Category, e.Retryable = classByStatus(status)
+	if category, permanent := permanentErrorCategory(e.Code); permanent {
+		e.Category, e.Retryable = category, false
+	}
 	if c := Category(detail.Category); isCategory(c) {
 		e.Category = c
 	}
 	if detail.Retryable != nil {
 		e.Retryable = *detail.Retryable
+		e.retryableNamed = true
 	}
-	switch {
-	case detail.RetryAfterS != nil:
-		e.RetryAfter = seconds(*detail.RetryAfterS)
-	case retryAfter != "":
-		if s, err := strconv.ParseFloat(strings.TrimSpace(retryAfter), 64); err == nil {
-			e.RetryAfter = seconds(s)
-		}
+	raw := retryAfter
+	if raw == "" && detail.RetryAfterS != nil {
+		raw = strconv.FormatFloat(*detail.RetryAfterS, 'g', -1, 64)
+	}
+	if delay, ok := parseRetryAfter(raw, time.Now()); ok {
+		e.RetryAfter = delay
+		e.retryHint = &delay
 	}
 	return e
+}
+
+func permanentErrorCategory(code string) (Category, bool) {
+	switch code {
+	case "ANALYSIS_UNAVAILABLE", "ASSISTANT_UNAVAILABLE", "CODED_WIDTH_MISMATCH",
+		"GATEWAY_REQUIRED", "TENANCY_REFUSED":
+		return CategoryConfiguration, true
+	case "MODEL_CALL_UNATTRIBUTED":
+		return CategoryInternal, true
+	case "PUBLICATION_PENDING":
+		return CategoryDependency, true
+	}
+	return "", false
 }
 
 // classByStatus is the server's own rule for an error whose body names no category,
@@ -124,13 +153,6 @@ func isCategory(c Category) bool {
 		return true
 	}
 	return false
-}
-
-func seconds(s float64) time.Duration {
-	if s <= 0 {
-		return 0
-	}
-	return time.Duration(s * float64(time.Second))
 }
 
 // snippet returns at most n bytes of b as text, cut on a rune boundary.

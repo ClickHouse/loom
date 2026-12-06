@@ -12,7 +12,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 // Version is the SDK version sent in User-Agent and X-Loom-SDK.
@@ -39,13 +44,23 @@ type Config struct {
 	// uses a copy that answers a redirect with an *Error instead of following
 	// it, unless this client sets its own CheckRedirect.
 	HTTPClient *http.Client
+	// Retry is copied when the client is built; nil uses DefaultRetryPolicy.
+	// An invalid policy is rejected before the first request.
+	Retry *RetryPolicy
+	// DisablePacing disables proactive waits and automatic 429 waiting.
+	DisablePacing bool
 }
 
 type clientTransport struct {
-	baseURL  string
-	apiKey   string
-	identity identity
-	http     *http.Client
+	baseURL       string
+	apiKey        string
+	identity      identity
+	http          *http.Client
+	retry         RetryPolicy
+	retryErr      error
+	disablePacing bool
+	rateMu        sync.Mutex
+	rates         map[string]RateLimit
 }
 
 type identity struct {
@@ -67,12 +82,25 @@ func New(cfg Config) *Client {
 		// Following one would resend the memory body and the bearer token to wherever it points.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = singleAttemptTransport{transport}
+	retry := DefaultRetryPolicy()
+	if cfg.Retry != nil {
+		retry = cfg.Retry.clone()
+	}
 	c := &Client{
 		clientTransport: clientTransport{
-			baseURL:  strings.TrimRight(baseURL, "/"),
-			apiKey:   firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
-			identity: identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
-			http:     &client,
+			baseURL:       strings.TrimRight(baseURL, "/"),
+			apiKey:        firstNonBlank(cfg.APIKey, os.Getenv("LOOM_API_KEY")),
+			identity:      identity{Org: cfg.Org, Namespace: cfg.Namespace, Agent: cfg.Agent},
+			http:          &client,
+			retry:         retry,
+			retryErr:      retry.validate(),
+			disablePacing: cfg.DisablePacing,
+			rates:         make(map[string]RateLimit),
 		},
 	}
 	c.initServices()
@@ -90,10 +118,94 @@ func firstNonBlank(values ...string) string {
 
 // call posts in to /v1/<op> and decodes a 2xx answer into out.
 func (c *clientTransport) call(ctx context.Context, op string, in, out any) error {
+	capture := responseCapture(ctx)
+	capture.store(nil)
+	retry, err := c.requestRetryPolicy(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	policy := operationPolicies[op]
+	key, err := requestIdempotencyKey(ctx, policy)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
 	body, err := json.Marshal(in)
 	if err != nil {
 		return fmt.Errorf("%s: encode request: %w", op, err)
 	}
+	requestID, err := requestIDFor(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	if err := c.pace(ctx, op); err != nil {
+		return fmt.Errorf("%s: %w", op, err)
+	}
+	return c.callWithRetry(ctx, op, body, out, policy, retry, requestID, key)
+}
+
+func newRequestID() (string, error) {
+	value, err := uuid.NewRandom()
+	if err != nil {
+		return "", err
+	}
+	return value.String(), nil
+}
+
+func (c *clientTransport) callWithRetry(
+	ctx context.Context, op string, body []byte, out any, policy operationPolicy, retry RetryPolicy, requestID, key string,
+) error {
+	var slept, rateSlept time.Duration
+	attempt := 1
+	for sent := 0; ; sent++ {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%s: %w", op, err)
+		}
+		err := c.postOnce(ctx, op, body, out, requestID, key, sent)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		e, ok := err.(*Error)
+		if !ok {
+			return err
+		}
+		if e.Status == 429 {
+			if c.disablePacing {
+				return err
+			}
+			delay, allowed := retry.rateDelay(rateSlept, e.retryHint)
+			if !allowed {
+				return err
+			}
+			if err := waitRetry(ctx, delay); err != nil {
+				return fmt.Errorf("%s: %w", op, err)
+			}
+			rateSlept += delay
+			continue
+		}
+		allowed := retry.retryStatus(e, policy)
+		if e.cause != nil {
+			allowed = retry.retryNetwork(e.cause, policy)
+			e.Retryable = failedDial(e.cause) ||
+				(policy.replayable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
+		}
+		delay, withinBudget := retry.delay(attempt, slept, e.retryHint)
+		if !allowed || !withinBudget {
+			if !policy.idempotent && e.Status >= 500 && !e.retryableNamed && e.Code != "AUTH_UNAVAILABLE" {
+				e.Retryable = false
+			}
+			return err
+		}
+		if err := waitRetry(ctx, delay); err != nil {
+			return fmt.Errorf("%s: %w", op, err)
+		}
+		slept += delay
+		attempt++
+	}
+}
+
+func (c *clientTransport) postOnce(
+	ctx context.Context, op string, body []byte, out any, requestID, key string, sent int,
+) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/"+op, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
@@ -102,34 +214,61 @@ func (c *clientTransport) call(ctx context.Context, op string, in, out any) erro
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", sdkIdent)
 	req.Header.Set("X-Loom-SDK", sdkIdent)
+	req.Header.Set("X-Request-Id", requestID)
+	req.Header.Set("X-Loom-Retry-Count", strconv.Itoa(sent))
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", op, err)
+		return networkError(op, requestID, err)
 	}
 	defer resp.Body.Close()
+	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
+		requestID = echoed
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("%s: read response: %w", op, err)
+		return networkError(op, requestID, err)
 	}
+	rate := c.recordRate(op, resp.Header)
 
-	requestID := resp.Header.Get("X-Request-Id")
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return errorFromResponse(op, resp.StatusCode, raw, requestID, resp.Header.Get("Retry-After"))
 	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' {
+		return invalidResponse(op, resp.StatusCode, raw, requestID)
+	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		// Most often a proxy's page. The call may have run, so it is not retryable.
-		return &Error{
-			Op:        op,
-			Status:    resp.StatusCode,
-			Code:      CodeInvalidResponse,
-			Message:   snippet(raw, 200),
-			Category:  CategoryInternal,
-			RequestID: requestID,
-		}
+		return invalidResponse(op, resp.StatusCode, raw, requestID)
 	}
+	responseCapture(ctx).store(&ResponseMetadata{
+		Status: resp.StatusCode, RequestID: requestID,
+		SchemaVersion:  resp.Header.Get("X-Schema-Version"),
+		ServerTimingMS: appDurationMS(resp.Header.Get("Server-Timing")),
+		RateLimit:      rate, Attempts: sent + 1,
+		Hint: resp.Header.Get("X-Loom-Hint"), HintCode: resp.Header.Get("X-Loom-Hint-Code"),
+	})
 	return nil
+}
+
+func invalidResponse(op string, status int, raw []byte, requestID string) *Error {
+	return &Error{Op: op, Status: status, Code: CodeInvalidResponse,
+		Message: snippet(raw, 200), Category: CategoryInternal, RequestID: requestID}
+}
+
+type singleAttemptTransport struct{ base http.RoundTripper }
+
+func (t singleAttemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// net/http otherwise resends keyed requests on reused connections, outside
+	// the SDK's attempt limit. Keep the original body factory for a redirect
+	// the caller explicitly permits, while each transport attempt sends once.
+	attempt := req.Clone(req.Context())
+	attempt.GetBody = nil
+	return t.base.RoundTrip(attempt)
 }
