@@ -432,10 +432,10 @@ async def test_a_refusal_after_step_3_leaves_enforced_and_a_rerun_resumes(
     org = stores["tag"] + "a"
     await pg.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ($1, '*')", org)
     # A process with LOOM_CELL unset appears once the mode is committed: refused at once.
-    real = cell_attach.Run.durable
+    fixture_durable = cell_attach.Run.durable
 
     async def durable_then_unset(self: Any) -> int:
-        xmax = await real(self)
+        xmax = await fixture_durable(self)
         await _beat(stores, f"it-unset-{uuid.uuid4().hex[:6]}", cell_name="")
         return xmax
 
@@ -446,11 +446,10 @@ async def test_a_refusal_after_step_3_leaves_enforced_and_a_rerun_resumes(
     row = await _row()
     assert (row.state, row.mode) == ("attaching", "enforced")
     # Placed live once enforced; the rerun resumes from the durable read.
-    monkeypatch.setattr(cell_attach.Run, "durable", real)
+    monkeypatch.setattr(cell_attach.Run, "durable", fixture_durable)
     for i in list(stores["ids"]):
         if i.startswith("it-unset-"):
             await _beat(stores, i, cell_name="first", mode="enforced")
-    await _beat(stores, stores["pid"], mode="enforced")
     assert await _attach(stores, network) == 0
     assert org in await _placed()
     assert (await _row()).state == "serving"

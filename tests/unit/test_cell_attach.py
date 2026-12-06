@@ -138,7 +138,6 @@ def test_no_tenancy_mode_yet_is_booting() -> None:
 
 
 def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_on() -> None:
-    # It serves from its last read until its next refresh, and reports it until the beat after.
     found = [_beat("a", mode="recording"), _beat("b", mode="enforced")]
     before = beats.judge(found, "first", (CURRENT, NEXT), "refuse")
     after = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
@@ -146,15 +145,23 @@ def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_
     assert (after.refusals, after.recording, after.live) == ([], ["a"], 1)
 
 
-def test_once_the_mode_is_committed_another_state_refuses_at_once() -> None:
+def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
     drifted = {**_value(), **cell.as_value({**FIELDS, "oidc_client_id": "drifted"})}
-    found = [_beat("a", mode="open"), _beat("b", mode="open", value=drifted)]
+    found = [_beat("a", mode="partial"), _beat("b", mode="partial", value=drifted)]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
     assert _reasons(verdict) == [
-        "process a: reports cell state 'open' after the mode commit: check that its "
-        "LOOM_PG_DSN is this cell's Postgres",
+        "process a: reports cell state 'partial' after the mode commit: check its LOOM_PG_DSN "
+        "and its log for 'cell state: read failed'",
         "process b: runs neither loom.cell_self's current nor its next configuration",
     ]
+
+
+@pytest.mark.parametrize("enforced", [False, True])
+def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
+    # Its read is from before prepare; a workers-only pod reports no null router then.
+    found = [_beat("a", mode="open", value=_value(serves=False))]
+    verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
+    assert (verdict.refusals, verdict.booting, verdict.live) == ([], ["a"], 0)
 
 
 @pytest.mark.asyncio
