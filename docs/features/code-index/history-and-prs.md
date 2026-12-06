@@ -315,13 +315,13 @@ not run here, or parsed another head. A parse of a file that raised or ran past 
 does the same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
 file, and an open PR's `overlay_note` counts it. A changed source file over
-`LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines a brief would place is left unparsed
-and counted in `overlay_note`, and the brief stays `unsettled` with `new_side_unread`.
-Another file over that cap, one whose added lines no brief would place (a file in a
-language the call graph is not built for, a test, or one the PR only deletes lines from),
-adds no note, and the functions it adds are not in the overlay. `pr_files` takes a file
-over the cap within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces a
-brief of an older version is tried once (below).
+`LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines a brief would place is left unparsed and
+counted in `overlay_note`, and the brief stays `unsettled` with `new_side_unread`. Another
+file over that cap, one whose added lines no brief would place (a file in a language the
+call graph is not built for, a test, or one the PR only deletes lines from), adds no note,
+and the functions it adds are not in the overlay. `pr_files` takes a file over the cap
+within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces a brief of an
+older version is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.
