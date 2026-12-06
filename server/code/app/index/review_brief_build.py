@@ -858,8 +858,9 @@ async def _run_first_row(
     counts none. The gate reads a diff's old side as the revision the index holds, so `diff`
     is the one code.impact reads: a merged PR's reversed, an open PR's as written; `moved`
     says it may have mapped a source file's lines onto rows of another revision. A test file
-    the PR deletes is no test to run, and its row is neither listed nor counted. A read that
-    raised only keeps the brief unstored, and a refused one leaves the row out."""
+    the PR deletes or renames away is no test to run, and its row is neither listed nor
+    counted. A read that raised only keeps the brief unstored, and a refused one leaves the
+    row out."""
     if not (paths or diff):
         return None, []
     try:
@@ -897,7 +898,8 @@ async def _run_first_row(
     )
     # the gate read a cut change (a changed file it did not read), cut its own walk or
     # coverage read, or may have mapped a source file's lines onto rows of another revision
-    # (`moved`): the list and counts are of what it read
+    # (`moved`), or the brief has no diff to tell the files the PR deletes: the list and
+    # counts are of what it read
     cut = (
         bool(set(paths) - set(gate.get("changed_files") or []))
         or len(diff) > MAX_DIFF_CHARS
