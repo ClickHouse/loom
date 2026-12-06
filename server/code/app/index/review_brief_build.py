@@ -64,7 +64,7 @@ from server.code.app.index.review_brief import (
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
-from server.code.domain.index.test_gate import is_test_path, run_first
+from server.code.domain.index.test_gate import GATE_ROWS, is_test_path, run_first
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -849,6 +849,7 @@ async def _run_first_row(
                 "namespace": inp.ns,
                 "files": paths[:IMPACT_SEED_FILES],  # code.test_gate's cap too
                 "diff": diff[:MAX_DIFF_CHARS],
+                "limit": GATE_ROWS,
             },
         )
     except Exception as e:  # noqa: BLE001 — the tests to run first are advice

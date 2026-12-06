@@ -267,17 +267,26 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     # a gate cut by its own limit: the rows it did not return are left out too
     cut = tg.run_first(rows[:2], tests_total=7, must_run_total=4, tests_unnamed=3, limit=3)
     assert len(cut["tests"]) == 1 and cut["left_out"] == 8 and cut["must_run_left_out"] == 2
-    # a row joins the test of its run command before a test of its name
+    # a command-less row joins the test that runs a file of its name, wherever that file
+    # stands, and a row joins the test of its run command before one of its name
     order = [
         _gate_row("tests/cases/a.expected", "changed_test", True),
         {**_gate_row("tests/cases/b.sh", "coverage", True), "run": "run-cases tests/cases"},
         {**_gate_row("tests/cases/a.sh", "static_call", True), "run": "run-cases tests/cases"},
     ]
     grouped = tg.run_first(order, tests_total=3, must_run_total=3, tests_unnamed=0)["tests"]
-    assert [t.get("test_paths", [t["test_path"]]) for t in grouped] == [
-        ["tests/cases/a.expected"],
-        ["tests/cases/b.sh", "tests/cases/a.sh"],
+    assert [(t["test_paths"], t["run"], t["why"]) for t in grouped] == [
+        (
+            ["tests/cases/a.expected", "tests/cases/b.sh", "tests/cases/a.sh"],
+            "run-cases tests/cases",
+            "changed_test",
+        )
     ]
+    # a row past the gate's `tests` is counted whatever its command: the gate's counts are
+    # all the brief has of it
+    pkg = [_gate_row(f"pkg/a/f{i}_test.go", "changed_test", True) for i in range(3)]
+    past = tg.run_first(pkg, tests_total=5, must_run_total=5, tests_unnamed=0)
+    assert len(past["tests"]) == 1 and past["left_out"] == 2 and past["must_run_left_out"] == 2
     # two tests of one name with different commands stay two
     pair = [
         _gate_row("web/a.test.ts", "coverage", True),

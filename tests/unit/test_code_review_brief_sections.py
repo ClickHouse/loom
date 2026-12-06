@@ -1089,15 +1089,19 @@ async def test_the_test_home_and_the_tests_to_run_first_decide_no_verdict(
 @pytest.mark.asyncio
 async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() -> None:
     """A PR with no claim and no home still names its tests to run first; the row says
-    nothing of what a claim read, so the section stays `lower_bound` with no verdict."""
+    nothing of what a claim read, so the section stays `lower_bound` with no verdict. An
+    open PR's diff reaches the gate as written."""
     calls = _Calls()
     inp = dataclasses.replace(_inputs(), open=True, head_sha="a" * 40)
+    diff = "--- a/tests/unit/test_x.py\n+++ b/tests/unit/test_x.py\n@@ -1 +1 @@\n-a\n+b\n"
     out = await review_brief_build._tests_section(
-        calls, inp, [], [], [], paths=["tests/unit/test_x.py"], diff=""
+        calls, inp, [], [], [], paths=["tests/unit/test_x.py"], diff=diff
     )
     assert [r["kind"] for r in out["rows"]] == ["run_first"]
     assert out["epistemic"] == "lower_bound" and out["verdict"] == "no_subjects"
-    assert next(b for op, b in calls.calls if op == "code.test_gate")["diff"] == ""
+    # the gate reads the diff it is handed (an open PR's as written) and all its rows
+    body = next(b for op, b in calls.calls if op == "code.test_gate")
+    assert body["diff"] == diff and body["limit"] == 200
 
 
 @pytest.mark.asyncio

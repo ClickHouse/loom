@@ -258,25 +258,33 @@ def _stem_key(path: str) -> str:
     return f"{p.parent}/{p.name.split('.', 1)[0]}"
 
 
-def _test_groups(tests: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The gate's rows as tests, in their order: rows that share a run command are one
-    test, and a row with none joins a test of its directory and name (`_stem_key`, a case's
-    expected output beside its script), as one with a command joins such a test that has
-    none yet. Rows with different commands are never one test."""
-    groups: list[dict[str, Any]] = []
-    for r in tests:
-        run, stem = str(r.get("run") or ""), _stem_key(str(r["test_path"]))
-        same_run = next((g for g in groups if run and g["run"] == run), None)
-        group = same_run or next(
-            (g for g in groups if stem in g["stems"] and not (run and g["run"])), None
-        )
-        if group is None:
-            groups.append({"run": run, "stems": {stem}, "rows": [r]})
+def _test_groups(tests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The gate's rows as tests, each in the gate's order and the tests in the order of
+    their first rows: rows that share a run command are one test, and a row with none joins
+    the first test that holds a file of its directory and name (`_stem_key`, a case's
+    expected output beside its script), else the test of the command-less rows of that
+    name. Rows with different commands are never one test."""
+    by_run: dict[str, list[int]] = {}
+    for i, r in enumerate(tests):
+        if r.get("run"):
+            by_run.setdefault(str(r["run"]), []).append(i)
+    groups = list(by_run.values())
+    stems = [{_stem_key(str(tests[i]["test_path"])) for i in g} for g in groups]
+    for i, r in enumerate(tests):
+        if r.get("run"):
             continue
-        group["run"] = group["run"] or run
-        group["stems"].add(stem)
-        group["rows"].append(r)
-    return groups
+        stem = _stem_key(str(r["test_path"]))
+        at = next((k for k, held in enumerate(stems) if stem in held), None)
+        if at is None:
+            groups.append([i])
+            stems.append({stem})
+        else:
+            groups[at].append(i)
+    return [[tests[i] for i in sorted(g)] for g in sorted(groups, key=min)]
+
+
+# not a setting: code.test_gate's `limit` maximum, the rows the brief groups
+GATE_ROWS = 200
 
 
 def run_first(
@@ -290,28 +298,24 @@ def run_first(
     """The first `limit` tests of a gate's `tests` rows (`_test_groups`), in the gate's
     order: every `must_run` row first, the strongest evidence first. A test carries its
     first row's path, `why`, `evidence` and `must_run`, and its run command. `left_out`
-    counts the gate's test files under no listed test, the leads it cut included (at
-    least: `tests_unnamed` is a lower bound), and `must_run_left_out` those of them that
-    say `must_run`; `tests_total`, `must_run_total`
-    and `tests_unnamed` are the gate's counts of the rows `tests` was cut from."""
+    counts the gate's test files under no listed test, and `must_run_left_out` those of
+    them that say `must_run`; `tests_total`, `must_run_total` and `tests_unnamed` are the
+    gate's counts of the rows `tests` was cut from. A row past `tests` and a lead the gate
+    cut are counted whatever their run command, and the cut leads are a lower bound."""
     listed = _test_groups(tests)[:limit]
-    shown = [r for g in listed for r in g["rows"]]
+    shown = [r for rows in listed for r in rows]
     return {
         "tests": [
             {
-                "test_path": g["rows"][0]["test_path"],
-                "run": g["run"],
-                "run_unknown": not g["run"],
-                "why": g["rows"][0]["why"],
-                "evidence": g["rows"][0].get("evidence") or "",
-                "must_run": bool(g["rows"][0].get("must_run")),
-                **(
-                    {"test_paths": [r["test_path"] for r in g["rows"]]}
-                    if len(g["rows"]) > 1
-                    else {}
-                ),
+                "test_path": rows[0]["test_path"],
+                "run": next((str(r["run"]) for r in rows if r.get("run")), ""),
+                "run_unknown": not any(r.get("run") for r in rows),
+                "why": rows[0]["why"],
+                "evidence": rows[0].get("evidence") or "",
+                "must_run": bool(rows[0].get("must_run")),
+                **({"test_paths": [r["test_path"] for r in rows]} if len(rows) > 1 else {}),
             }
-            for g in listed
+            for rows in listed
         ],
         "left_out": tests_total + tests_unnamed - len(shown),
         "must_run_left_out": must_run_total - sum(1 for r in shown if r.get("must_run")),
