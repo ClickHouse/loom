@@ -123,7 +123,8 @@ async def test_a_fact_whose_value_its_writer_deleted_is_skipped_and_the_rest_are
         {"memory_key": "note", "verdict": "forgotten"},
         {"memory_key": "user_snack", "verdict": "blacklisted"},
     ]
-    assert ch.reads == 1 + 4
+    # The batch, its first half, that half's two facts, and its second half.
+    assert ch.reads == 1 + 1 + 2 + 1
 
 
 async def test_the_batch_is_read_by_halves_not_once_per_fact(

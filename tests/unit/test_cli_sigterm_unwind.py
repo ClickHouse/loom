@@ -1,5 +1,5 @@
-"""SIGTERM to a `loom code` subcommand unwinds it: its `finally` blocks run and it
-exits 143 instead of dying on the spot."""
+"""SIGTERM to a `loom code` subcommand or to `loom instance export` unwinds it: its
+`finally` blocks run and it exits 143 instead of dying on the spot."""
 
 from __future__ import annotations
 

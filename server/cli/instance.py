@@ -63,8 +63,9 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
     async def _run(ch: Any) -> dict[str, Any]:
         # SIGTERM unwinds the export too, so its writer removes what it wrote.
-        out = export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
-        return await cancel_on_sigterm(out)
+        return await cancel_on_sigterm(
+            export(ch, orgs=args.orgs, namespaces=args.namespaces, out=args.out)
+        )
 
     try:
         m = run_connected(_run, org_free=reads("exports the selected orgs' rows"))
