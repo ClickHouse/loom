@@ -50,6 +50,7 @@ from server.core.naming import (
     is_reserved_name,
     is_sso_namespace_name,
     named,
+    slugify,
     validate_namespace_name,
 )
 from server.core.principals import (
@@ -327,15 +328,16 @@ def legacy_name(name: str, *, account: str = "") -> str:
     """The name to propose in place of `name`, which the target refuses, for a namespace
     or an account of `NsDecision.account`'s kind: never `name`, nor what another name
     yields, so the proposal settles the problem. A single sign-on account's has the form
-    single sign-on gives a person, which its row needs to stay an account (`is_account`):
-    8 hex drawn from `name` added to it, or in place of its last part where the form takes
-    no more. Else `name` with `-legacy`; where a password account's loses single sign-on's
-    prefix, which it may not take, or the name limit cuts it, 8 hex drawn from `name` keep
-    it apart from the name that leaves."""
+    single sign-on gives a person, which its row needs to stay an account (`is_account`),
+    in the ASCII a namespace name takes, though JIT keeps any letter: what `slugify` keeps
+    of `name`, cut as JIT cuts its part, then 8 hex drawn from `name`. Else `name` with
+    `-legacy`; where a password account's loses single sign-on's prefix, which it may not
+    take, or the name limit cuts it, 8 hex drawn from `name` keep it apart from the name
+    that leaves."""
     h = hashlib.sha256(name.encode()).hexdigest()[:8]
     if account == "sso":
-        added = f"{name}-{h}"
-        return added if is_sso_namespace_name(added) else f"{name.rsplit('-', 1)[0]}-{h}"
+        slug = slugify(name.removeprefix(SSO_NAMESPACE_PREFIX), max_len=40) or "user"
+        return f"{SSO_NAMESPACE_PREFIX}{slug}-{h}"
     claim = account == "claim"
     base = re.sub(f"^({re.escape(SSO_NAMESPACE_PREFIX)}|-)+", "", name) if claim else name
     if base == name and len(name) <= NAMESPACE_MAX_LEN - len("-legacy"):

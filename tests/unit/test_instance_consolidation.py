@@ -772,6 +772,16 @@ def test_a_single_sign_on_account_keeps_a_handle_of_its_form() -> None:
         assert is_sso_namespace_name(legacy_name(h, account="sso")), h
     sso_name = legacy_name(name, account="sso")
     assert legacy_name(sso_name, account="sso") != sso_name
+    # JIT keeps any letter in a handle; the proposal is one a namespace name takes.
+    jit = "u-émile-1a2b3c4d"
+    other = legacy_name(jit, account="sso")
+    assert is_sso_namespace_name(other) and validate_namespace_name(other) == other
+    jit_rows = [{**_account("acme", jit, "émile@x"), "password_hash": ""}]
+    jit_held = TargetOrg({jit: {"kind": "memory"}}, frozenset())
+    sso: dict[str, Any] = {"sso_same_issuer": True}
+    first = _plan(jit_rows, target=jit_held, rules=sso)
+    assert first.proposals == {"subjects": {f"acme/{jit}": {"claim": other}}}
+    assert _plan(jit_rows, target=jit_held, rules=sso | first.proposals).problems == []
     assert legacy_name("bob") == legacy_name("bob", account="claim") == "bob-legacy"
     assert legacy_name("u-bob") == "u-bob-legacy"  # a namespace may have the prefix
     # A doubled prefix, a bare one, names that differ by the prefix or past the limit,
@@ -2320,7 +2330,8 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     await ch.execute(
         "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, "
         "revoked_at, version) VALUES ('t', 'team', 'ÉMILE@X.TEST', 'writer', 'active', "
-        f"'{since}', 1), ('t', 'team', 'ÉMILE@Y.TEST', 'writer', 'active', NULL, 1)"
+        f"'{since}', 1), ('t', 'team', 'ÉMILE@Y.TEST', 'writer', 'active', NULL, 1), "
+        f"('t', 'team', 'Ünal@z.test', 'writer', 'active', '{since}', 1)"
     )
     written: list[dict[str, Any]] = []
 
@@ -2333,9 +2344,14 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     async def own(org: str, subject: str) -> list[str]:
         return [subject]
 
+    async def tied(org: str, subject: str) -> list[str]:
+        # gil's account has the contact Ünal@z.test, which the gate holds as ClickHouse
+        # lowers it: the target revoked that spelling.
+        return [subject, "Ünal@z.test"] if subject == "gil" else [subject]
+
     monkeypatch.setattr(aliases, "canonical_subject", same)
     monkeypatch.setattr(aliases, "verified_spellings", own)
-    monkeypatch.setattr(aliases, "spellings", own)
+    monkeypatch.setattr(aliases, "spellings", tied)
     monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
     monkeypatch.setattr(imp, "_identity", nullcontext)
     grants = [
@@ -2345,6 +2361,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
     grants.append({"org": "s", "namespace": "m", "subject": "cy", "role": "admin"})
     grants.append({"org": "s", "namespace": "n", "subject": "Émile@X.test", "role": "writer"})
     grants.append({"org": "s", "namespace": "n", "subject": "émile@y.test", "role": "writer"})
+    grants.append({"org": "s", "namespace": "n", "subject": "gil", "role": "writer"})
     counted: Counter[str] = Counter()
     run: Any = SimpleNamespace(
         ch=ch,
@@ -2361,7 +2378,7 @@ async def test_a_grant_answers_or_keeps_a_request_pending_on_its_row(
         count=lambda _d, name, n=1: counted.update({name: n}),
     )
     await imp._grants(run)
-    assert counted == {"grants": 6, "grants_revoked_on_target": 1}
+    assert counted == {"grants": 6, "grants_revoked_on_target": 2}
     assert written[0] == {
         "org": "t",
         "namespace": "team",

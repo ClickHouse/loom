@@ -787,8 +787,8 @@ async def _grants(run: _Run) -> None:
             every = await spellings(d.target_org, subject)
             spelled[(d.target_org, subject)] = (
                 stored,
-                {*gate_keys(stored), *(n.lower() for n in verified)},
-                {*gate_keys(stored), *(n.lower() for n in every)},
+                {k for n in (stored, *verified) for k in gate_keys(n)},
+                {k for n in (stored, *every) for k in gate_keys(n)},
             )
         stored, admits, reaches = spelled[(d.target_org, subject)]
         if any(have.get((d.target_org, d.target, n)) == "" for n in reaches):
