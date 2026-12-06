@@ -1772,7 +1772,8 @@ async def test_a_registration_reads_the_history_of_its_own_file() -> None:
     assert hist["rows"][0]["path"] == "src/Functions/getMacro.cpp"
 
     # A path or name the form cannot carry reads the bare name. A record of another file's
-    # definition neither marks the PR nor settles it; one of its own file's counts.
+    # definition neither marks the PR nor settles it; one of its own file's counts. Route
+    # directories (`[id]`, `(group)`) are paths the form carries.
     asked.clear()
     defs = [
         ("main", "utils/check-style/check"),
@@ -1781,16 +1782,21 @@ async def test_a_registration_reads_the_history_of_its_own_file() -> None:
         ("(anonymous namespace)::f", "src/a.cpp"),
     ]
     hist = await review_brief_build._history_section(call, _inputs(), defs)
-    assert asked == ["main", "Page", "Layout", "(anonymous namespace)::f"]
+    assert asked == [
+        "main",
+        "src/app/[id]/page.tsx:Page",
+        "src/(group)/layout.tsx:Layout",
+        "(anonymous namespace)::f",
+    ]
     verdicts = {r["qualified_name"]: r["verdict"] for r in hist["rows"]}
     assert verdicts == {
         "main": "unknown",
-        "Page": "unknown",
+        "Page": "history",
         "Layout": "history",
         "(anonymous namespace)::f": "unknown",
     }
     assert {r["reverts"] for r in hist["rows"]} == {0}
-    assert (hist["verdict"], hist["causes"]) == ("file_fixes", ["unknown:3"])
+    assert (hist["verdict"], hist["causes"]) == ("file_fixes", ["unknown:2"])
 
     # a form past the op's name bound reads the bare name, which the op still takes
     bound = CodeSymbolHistoryInput.model_fields["name"].metadata[0].max_length
@@ -3989,3 +3995,25 @@ async def test_a_record_of_another_file_reads_no_tracker(monkeypatch: pytest.Mon
     assert hist["rows"][0]["verdict"] == "unknown"
     assert "regression_prs" not in hist["rows"][0]
     assert rb.failed_reads({"history": hist}) == []
+
+
+def test_a_one_line_definition_both_tiers_name_by_one_id_has_a_known_extent() -> None:
+    from server.code.store.index.symbol_rank import _prefer_scip
+
+    def fn(tier: str) -> dict[str, Any]:
+        return {
+            "symbol_id": "x",
+            "qualified_name": "app::reset",
+            "name": "reset",
+            "path": "app/jobs.cc",
+            "start_line": 12,
+            "end_line": 12,
+            "tier": tier,
+            "kind": "function",
+            "extent_commit": "c",
+        }
+
+    rows = _prefer_scip([fn("treesitter"), fn("scip")])
+    touched = {"path": "app/jobs.cc", "qualified_name": "app::reset", "start_line": 12}
+    assert review_brief_build._definition_row(touched, rows) == rows[0]
+    assert review_brief_build._definition_row(touched, [fn("scip")]) is None

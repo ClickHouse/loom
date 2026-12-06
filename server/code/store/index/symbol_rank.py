@@ -203,7 +203,8 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse two-tier symbol rows: for each (qualified_name, symbol_id)
-    keep the scip row when both tiers have one (compiler beats parser).
+    keep the scip row when both tiers have one (compiler beats parser). The kept row
+    carries `tier_ids`, the id both tiers share, as every row that joins two tiers does.
 
     Second pass: the two tiers can name ONE definition differently — scip
     scopes file-local symbols as `DB::$anonymous_namespace_<path>::f` where
@@ -233,8 +234,10 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # spanning only its own declaration line.
             _carry_extent(r, best[key])
             best[key] = r
+            r.setdefault("tier_ids", [str(r["symbol_id"])])
         elif str(r["tier"]) != "scip" and str(best[key]["tier"]) == "scip":
             _carry_extent(best[key], r)
+            best[key].setdefault("tier_ids", [str(r["symbol_id"])])
     out = [best[k] for k in order]
     scip_rows = [r for r in out if str(r.get("tier")) == "scip"]
     if not scip_rows or len(scip_rows) == len(out):

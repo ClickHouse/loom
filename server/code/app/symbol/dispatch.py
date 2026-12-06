@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.app.candidates import overrides_of
+from server.code.app.symbol.resolve import walk_ids
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
@@ -186,13 +187,12 @@ async def _dispatch_seeds(
         #    relationships). When present they are authoritative and the
         #    hierarchy walk below is skipped for this seed.
         try:
+            # every id the seed's walk seeds: an overload row of `definitions_at_head`
+            # carries its file's compiler ids, which hold the compiler tier's `overrides`
+            # edges
+            ids = walk_ids(s)
             ov = await repo.edges_for_symbols(
-                org,
-                ns,
-                [str(s["symbol_id"])],
-                direction="callees",
-                edge_kinds=["overrides"],
-                limit=10,
+                org, ns, ids, direction="callees", edge_kinds=["overrides"], limit=10 * len(ids)
             )
         except Exception as err:  # noqa: BLE001 — the walk goes on without the exact edges
             degradations.partial("code_index", "override_edges_unread", err)
