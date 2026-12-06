@@ -52,7 +52,7 @@ def test_actual_attach_owner_keeps_first_failure(owner, secondary):
             run.row = {'deployment_id': 'test'}
             run.mode = 'recording'
             run.confirm_lock = AsyncMock()
-            run.ready_for_commit = AsyncMock(return_value={})
+            run.ready_for_commit = AsyncMock(return_value=[])
             run.mutate = AsyncMock()
             run.read_own_row = AsyncMock(side_effect=original)
             apg._mode_transaction = fail

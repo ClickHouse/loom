@@ -1438,7 +1438,8 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   than `X`: the trigger functions are `VOLATILE`, and the message's xid is assigned after
   the mode commit.
 - **The heartbeats** again: a process with `LOOM_CELL` unset or another cell, without the
-  keys, unmarked, or with no router where it serves, refuses at once. No tenancy row
+  keys, unmarked, with no router where it serves, with a fingerprint on neither
+  `loom.cell_self` value, or reporting a `partial` cell state, refuses at once. No tenancy row
   depends on a process's cached mode (a request records a new org through
   `tenancy._RECORD`, which reads the mode `FOR SHARE`), so the mode commit waits out neither
   a cache lifetime nor a request deadline. Requests do use it: cell administration

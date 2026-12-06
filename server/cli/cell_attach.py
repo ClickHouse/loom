@@ -434,15 +434,15 @@ class Run:
 
     # -- step 3 ------------------------------------------------------------------------
 
-    async def ready_for_commit(self) -> dict[str, str]:
+    async def ready_for_commit(self) -> list[Refusal]:
         """The cheap heartbeat refusals right before a mode-commit try: a refusal raises,
-        a booting process skips the try (the booting ones, as `beats.Verdict.booting`)."""
+        a booting process skips the try, returned with its refusal at the end of --wait."""
         verdict = self.judge_beats("refuse")(await beats.read_beats(self.ch))
         if verdict.refusals:
             raise Refused(verdict.refusals)
         if not verdict.booting:
             await self.scim_precondition()
-        return verdict.booting
+        return beats.waited_refusals(verdict, "--wait")
 
     async def commit_mode(self) -> None:
         await self.mutate("/attach/enforced", {"deployment_id": self.row["deployment_id"]})

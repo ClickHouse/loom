@@ -341,8 +341,8 @@ async def test_wait_is_wall_time_lock_tries_included_and_no_scan(clock: _Clock) 
     async def nothing() -> None:
         pass
 
-    async def ready() -> dict[str, str]:
-        return {}
+    async def ready() -> list[Refusal]:
+        return []
 
     wait = apg.Wait(4, clock)
     clock.now += 100  # a scan before the wait
@@ -808,8 +808,8 @@ async def test_the_mode_commit_retries_a_busy_lock_without_ending_other_backends
     async def confirm() -> None:
         confirmed.append(True)
 
-    async def ready() -> dict[str, str]:
-        return {}
+    async def ready() -> list[Refusal]:
+        return []
 
     logged: list[str] = []
     await apg.commit_enforced(
@@ -847,7 +847,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
     run.own_fp = (CURRENT, NEXT)
 
     async def read(_ch: Any) -> list[beats.Beat]:
-        return [_beat("a", cell_name=None), _beat("b", cell_name=None)]
+        return [_beat("a", cell_name=None), _beat("b", mode="open")]
 
     monkeypatch.setattr(beats, "read_beats", read)
 
@@ -867,7 +867,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
         )
     assert [str(r) for r in error.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: still booting at the end of --wait",
+        f"process b: {beats.STALE_OPEN.format(until='--wait')}",
     ]
     assert not any("LOCK TABLE" in s for s in conn.executed)
 
@@ -892,8 +892,8 @@ async def test_the_mode_try_bounds_a_commit_that_never_answers(
     async def confirm() -> None:
         pass
 
-    async def ready() -> dict[str, str]:
-        return {}
+    async def ready() -> list[Refusal]:
+        return []
 
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(
@@ -1001,8 +1001,8 @@ async def test_an_interrupt_waiting_for_the_mode_lock_leaves_recording(clock: _C
     async def confirm() -> None:
         pass
 
-    async def ready() -> dict[str, str]:
-        return {}
+    async def ready() -> list[Refusal]:
+        return []
 
     with pytest.raises(cell_control.ForwardFatal) as fatal:
         await apg.commit_enforced(
@@ -1173,7 +1173,7 @@ async def test_the_checks_before_the_commit_accept_a_process_reading_recording(
         return [_beat("a", mode="recording")]
 
     monkeypatch.setattr(beats, "read_beats", read)
-    assert await run.ready_for_commit() == {}
+    assert await run.ready_for_commit() == []
     assert (await run.check_beats("refuse")).live == 1
 
 
@@ -1458,10 +1458,10 @@ async def test_a_mode_commit_refused_without_a_landed_try_says_recording(
     async def call(_self: Any, _path: str, _body: Any = None) -> dict[str, Any]:
         return {"cell": "first"}
 
-    async def ready(_self: Any) -> dict[str, str]:
+    async def ready(_self: Any) -> list[Refusal]:
         if refused_before_any_try:
             raise Refused([Refusal("process p1", "runs with LOOM_CELL unset")])
-        return {}
+        return []
 
     async def confirm(_self: Any) -> None:
         pass

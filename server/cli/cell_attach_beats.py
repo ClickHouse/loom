@@ -101,6 +101,11 @@ STALE_OPEN = (
     "check its log for 'cell state: read failed' or 'cell heartbeat failed' and that its "
     "LOOM_PG_DSN is this cell's Postgres"
 )
+STALE_RECORDING = (
+    "still reports cell state 'recording' at the end of {until}: check its log for 'cell "
+    "state: read failed' or 'cell heartbeat failed', that its LOOM_PG_DSN is this cell's "
+    "Postgres and that its LOOM_TENANCY_MODE_CACHE_S is attach's"
+)
 
 
 @dataclass
@@ -279,23 +284,19 @@ async def _settle(
             wait.seconds = max(wait.seconds, max(first_seen[i] for i in verdict.booting) + extend_s)
             if await wait.pause():
                 continue
-        raise Refused(
-            [Refusal(f"process {i}", why.format(until=until)) for i, why in verdict.booting.items()]
-            + [
-                Refusal(
-                    f"process {i}",
-                    f"still reports cell state 'recording' at the end of {until}: check its "
-                    "log for 'cell state: read failed' or 'cell heartbeat failed', that its "
-                    "LOOM_PG_DSN is this cell's Postgres and that its "
-                    "LOOM_TENANCY_MODE_CACHE_S is attach's",
-                )
-                for i in verdict.recording
-            ]
-            + [
-                Refusal(f"process {i}", f"{what}, and not aged out within {until}")
-                for i, what in verdict.aging.items()
-            ]
-        )
+        raise Refused(waited_refusals(verdict, until))
+
+
+def waited_refusals(verdict: Verdict, until: str) -> list[Refusal]:
+    """The refusals for what `verdict` waits on once `until`, the wait's name, runs out."""
+    return (
+        [Refusal(f"process {i}", why.format(until=until)) for i, why in verdict.booting.items()]
+        + [Refusal(f"process {i}", STALE_RECORDING.format(until=until)) for i in verdict.recording]
+        + [
+            Refusal(f"process {i}", f"{what}, and not aged out within {until}")
+            for i, what in verdict.aging.items()
+        ]
+    )
 
 
 # -- the rescan's watch ----------------------------------------------------------------
