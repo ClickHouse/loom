@@ -339,12 +339,18 @@ async def test_a_link_a_quote_holds_is_kept(world: _World) -> None:
 
 
 # A passage whose links stand before a word, at the end of a sentence, inside brackets
-# and before a comma.
+# and before a comma, in a code span, in bold and in struck text, and with a bracket
+# before the link's end.
 LINKS_PASSAGE = (
     "Fill in the returns form at https://example.com/docs/a before sending the parcel. "
     "The same form is linked from https://example.com/docs/a. Print the label first "
     "(see https://example.com/docs/label). Refunds are listed at "
-    "https://example.com/docs/refunds, and each takes five days."
+    "https://example.com/docs/refunds, and each takes five days. "
+    "Open `https://example.com/docs/start` to start a return. "
+    "The policy is at **https://example.com/docs/policy** for every region. "
+    "The form at ~~https://example.com/docs/old~~ is withdrawn. "
+    "List the open orders at https://example.com/api?ids[]=1 before the export. "
+    "Refund rules are at https://example.com/wiki/Returns_(policy)#refunds for each region."
 )
 FORM_QUOTE = "Fill in the returns form at https://example.com/docs/a before sending the parcel."
 
@@ -399,13 +405,40 @@ WHOLE_LINKS = {
         "Each refund takes five days (the list is at https://example.com/docs/refunds).",
         "Refunds are listed at https://example.com/docs/refunds, and each takes five days.",
     ),
+    # The Markdown a passage keeps around a link is not part of the link.
+    "in a code span in the quote, plain in the value": (
+        "A return starts at https://example.com/docs/start.",
+        "Open `https://example.com/docs/start` to start a return.",
+    ),
+    "in bold in the quote, plain in the value": (
+        "The policy for every region is at https://example.com/docs/policy.",
+        "The policy is at **https://example.com/docs/policy** for every region.",
+    ),
+    "struck in the quote, plain in the value": (
+        "The form at https://example.com/docs/old is withdrawn.",
+        "The form at ~~https://example.com/docs/old~~ is withdrawn.",
+    ),
+    "plain in the quote, in a code span in the value": (
+        "Fill in the form at `https://example.com/docs/a` before sending the parcel.",
+        FORM_QUOTE,
+    ),
+    # A closing mark before a link's end is part of the link.
+    "a square bracket before the link's end": (
+        "The open orders are listed at https://example.com/api?ids[]=1.",
+        "List the open orders at https://example.com/api?ids[]=1 before the export.",
+    ),
+    "a round bracket before the link's end": (
+        "Each region's refund rules are at https://example.com/wiki/Returns_(policy)#refunds.",
+        "Refund rules are at https://example.com/wiki/Returns_(policy)#refunds for each region.",
+    ),
 }
 
 
 @pytest.mark.parametrize("case", list(WHOLE_LINKS))
 async def test_the_marks_around_a_link_are_not_part_of_it(world: _World, case: str) -> None:
-    """Fails when a link a quote holds whole is refused for the punctuation or the
-    bracket that follows it in the value or in the quote."""
+    """Fails when a link a quote holds whole is refused for the punctuation, the
+    bracket or the Markdown mark that follows it in the value or in the quote, or for a
+    closing mark the link holds before its end."""
     value, quote = WHOLE_LINKS[case]
     world.answers = [_answer(value=value, quotes=[{"passage": 1, "text": quote}])]
     walked = world.walk((_gap(), [_hit(LINKS_PASSAGE)]))

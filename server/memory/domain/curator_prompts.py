@@ -108,16 +108,15 @@ DRAFT_SYSTEM = f"{_DRAFT_TASK}\n\n{FENCE_NOTE}"
 QUESTION_LABEL = "question"
 PASSAGE_LABEL = "passage"
 
-# A link of a quote ends at a space or at a closing mark, as a document writes a link
-# inside brackets or quotation marks.
-_LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
-# A link of the value runs to the next space: what the model wrote after a closing mark
-# is part of the address a reader follows.
+# A link up to a space or a closing mark, as a document writes a link inside brackets,
+# quotation marks or a code span.
+_LINK = re.compile(r"https?://[^\s<>\"')\]`]+", re.IGNORECASE)
+# A link up to the next space. The value is read only this way: what the model wrote
+# after a closing mark is part of the address a reader follows.
 _VALUE_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
-# A sentence's punctuation after a link is not part of it, and at the end of a link of
-# the value a closing mark is not either.
-_SENTENCE_MARKS = ".,;:!?"
-_CLOSING_MARKS = "<>\"')]"
+# Not part of a link they end: a sentence's punctuation, the marks of bold, italic and
+# struck text, and a closing mark.
+_END_MARKS = ".,;:!?" + "*~" + "<>\"')]`"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +137,11 @@ def draft_user(question: str, passages: Sequence[str], nonce: str) -> str:
         for n, text in enumerate(passages, start=1)
     )
     return f"QUESTION:\n{fence(QUESTION_LABEL, question, nonce)}\n\n{shown}"
+
+
+def _links(pattern: re.Pattern[str], text: str) -> set[str]:
+    """The links `pattern` finds in `text`, each without the marks at its end."""
+    return {link.rstrip(_END_MARKS) for link in pattern.findall(text)}
 
 
 def parse_draft(text: str, passages: int) -> Draft | str:
@@ -178,11 +182,16 @@ def parse_draft(text: str, passages: int) -> Draft | str:
             return QUESTION_INVALID_OUTPUT
         read.append((number, words))
     # Compared as written: part of a quoted link is another address, and a quoted link
-    # in another case is one the model rewrote.
-    held = {link.rstrip(_SENTENCE_MARKS) for _, words in read for link in _LINK.findall(words)}
-    for link in _VALUE_LINK.findall(value):
-        if link.rstrip(_SENTENCE_MARKS + _CLOSING_MARKS) not in held:
-            return QUESTION_UNQUOTED_LINK
+    # in another case is one the model rewrote. A quote is read both ways, so a link
+    # with a closing mark before its end is held whole.
+    held = {
+        link
+        for _, words in read
+        for pattern in (_LINK, _VALUE_LINK)
+        for link in _links(pattern, words)
+    }
+    if not _links(_VALUE_LINK, value) <= held:
+        return QUESTION_UNQUOTED_LINK
     return Draft(value, tuple(read))
 
 
