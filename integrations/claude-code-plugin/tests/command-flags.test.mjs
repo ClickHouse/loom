@@ -138,6 +138,8 @@ test("the body of a here-document is not read", () => {
   assert.deepEqual(runs(`cat <<EOF\nmytool a\n  EOF\nmytool b\nEOF\nmytool c`), [run("mytool", ["c"])]);
   // A body with no end: the call is not read.
   assert.deepEqual(runs("mytool x\ncat <<EOF\nmytool y"), []);
+  // Nor is one whose opener may be a comment's text.
+  assert.deepEqual(runs("mytool x # see <<EOF\nmytool --pretty y\nEOF"), []);
   // Nor is one whose word is not a plain word, alone or in one pair of quotes.
   for (const word of ["123", "$X", "!", "\\EOF", "'a b'", "E'O'F", '"EOF']) {
     assert.deepEqual(runs(`mytool x\ncat <<${word}\nmytool --pretty a\n${word}\nmytool y`), [], word);

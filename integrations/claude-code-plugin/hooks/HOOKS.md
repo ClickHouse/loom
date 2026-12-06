@@ -1760,8 +1760,9 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     outside quotes, or a `|` at a line's end, whose pipeline goes on in the
     next line (`OPEN_PIPE`). Nor is one with a simple command that starts
     with a shell keyword (`KEYWORDS`), or one with a here-document whose
-    word is not a plain word, alone or in one pair of quotes, or whose body
-    has no end line.
+    word is not a plain word, alone or in one pair of quotes, whose body
+    has no end line, or whose `<<` stands after a `#` that starts a word on
+    its line.
   - **A run.** The lines of a here-document's body and comments are left
     out. A run is a simple command of the call, which is cut at `;`, `&&`,
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a

@@ -2068,8 +2068,9 @@ read where the call holds one of these:
 - a `|` at a line's end. The pipeline goes on in the next line;
 - a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
   `until`, `do`, `done`, `case`, `esac`, `select` or `function`;
-- a here-document whose word is not a plain word, alone or in one pair of quotes, or
-  whose body has no end line.
+- a here-document whose word is not a plain word, alone or in one pair of quotes,
+  whose body has no end line, or whose `<<` stands after a `#` that starts a word on
+  its line: it may be a comment's text.
 
 In a call that is read:
 

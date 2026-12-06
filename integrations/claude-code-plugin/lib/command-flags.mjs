@@ -232,8 +232,9 @@ const bare = (word) => !word.startsWith("-") && !word.includes(".") && !word.inc
 
 /** `text` without the lines of its here-document bodies, up to the line that
  *  is the body's word (after its leading tabs for `<<-`); null where a word
- *  is not a plain one, alone or in one pair of quotes, or a body has no such
- *  line. Quotes around an opener are not read. */
+ *  is not a plain one, alone or in one pair of quotes, a body has no such
+ *  line, or a `#` that starts a word stands before the opener on its line:
+ *  a comment's `<<` opens no body. Quotes around an opener are not read. */
 function withoutBodies(text) {
   const lines = text.split("\n");
   const kept = [];
@@ -243,7 +244,7 @@ function withoutBodies(text) {
       const raw = found[2];
       const quoted = raw.length > 2 && raw[0] === raw.at(-1) && (raw[0] === "'" || raw[0] === '"');
       const word = quoted ? raw.slice(1, -1) : raw;
-      if (!BODY_WORD.test(word)) return null;
+      if (!BODY_WORD.test(word) || /(?:^|\s)#/.test(lines[i].slice(0, found.index))) return null;
       do i += 1;
       while (i < lines.length && (found[1] ? lines[i].replace(/^\t+/, "") : lines[i]) !== word);
       if (i === lines.length) return null;
