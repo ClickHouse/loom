@@ -831,11 +831,21 @@ test("a report whose first case names a data file is the run's when the case's c
   });
 });
 
+/** Holds `Date.now` still for the test and returns the function that moves it
+ *  on by seconds. Node 18's mock timers cannot hold the clock. */
+const heldClock = (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  return (seconds) => {
+    now += seconds * 1000;
+  };
+};
+
 test("a run after other commands in its shell call is counted with the report it wrote in that call", {
   skip: WINDOWS,
 }, (t) => {
   // The clock stands still, so a report is as old at the hook as the test writes it.
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  heldClock(t);
   inTmp(t, (cwd, file) => {
     const note = (command, output, xml, after) =>
       noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
@@ -866,8 +876,7 @@ test("a run after other commands in its shell call is counted with the report it
 test("a report written before a command's own run could end is not the command's, where a command before the run may have printed its summary", {
   skip: WINDOWS,
 }, (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const later = (seconds) => t.mock.timers.tick(seconds * 1000);
+  const later = heldClock(t);
   inTmp(t, (cwd, file) => {
     const note = (command, output, xml, after) =>
       noteCommand(SESSION, { command, output, report: read(xml, after), cwd });
