@@ -1029,8 +1029,8 @@ def search_answer(
             excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
             lines.append(f"  - [{uri}] {excerpt}".rstrip())
             if synced := h.get("synced_from"):
-                # A copy a source's worker uploaded: how old it may be, and where the
-                # current document is read.
+                # An imported copy (an assigned source's upload or an MCP worker copy):
+                # how old its text may be, and where the current document is read.
                 lines.append(f"    {imported_line(synced, _now())}")
     if conv_hits:
         lines.append("\nConversation hits:")
