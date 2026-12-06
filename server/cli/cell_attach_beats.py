@@ -97,9 +97,9 @@ def _decoded(text: str) -> dict[str, Any] | None:
 @dataclass
 class Verdict:
     """What one read found: the refusals; the processes waited on (`booting`; `recording`,
-    still reporting `recording` after the commit; and `aging`, a stopped process with
-    `LOOM_CELL` unset); the live processes judged, their `keys_fp` values, and whether one
-    reports SCIM on."""
+    still reporting `recording` after the commit; and `aging`, a stopped process that ran
+    with `LOOM_CELL` unset or another cell, or stopped before reporting it); the live
+    processes judged, their `keys_fp` values, and whether one reports SCIM on."""
 
     refusals: list[Refusal] = field(default_factory=list)
     booting: list[str] = field(default_factory=list)
@@ -273,7 +273,9 @@ async def _settle(
             ]
             + [
                 Refusal(
-                    f"process {i}", f"stopped with LOOM_CELL unset, not aged out within {until}"
+                    f"process {i}",
+                    "stopped with LOOM_CELL unset, another cell or none reported, not aged out "
+                    f"within {until}",
                 )
                 for i in verdict.aging
             ]

@@ -236,7 +236,8 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
         await beats.settle(read, lambda f: _judge(f, "wait"), apg.Wait(3, clock))
     assert [str(r) for r in e.value.refusals] == [
         "process a: still booting at the end of --wait",
-        "process b: stopped with LOOM_CELL unset, not aged out within --wait",
+        "process b: stopped with LOOM_CELL unset, another cell or none reported, not aged out "
+        "within --wait",
     ]
 
 
@@ -1059,7 +1060,6 @@ async def test_a_root_secret_change_during_attach_refuses_at_the_end(
 
 def _final_run() -> Any:
     run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
-    run.owner = _owner(FakeConn())
     run.begun_keys_fp = "k"
     run.own_fp = (CURRENT, NEXT)
     return run
@@ -1091,7 +1091,7 @@ async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
 async def test_the_final_checks_outwait_a_long_mode_cache(
     monkeypatch: pytest.MonkeyPatch, clock: _Clock
 ) -> None:
-    # The boot allowance is 2 * 10 + 5 = 25 s; the process reads `enforced` 65 s in.
+    # The boot allowance is 2 * 10 + 5 = 25 s; the process reports `enforced` 65 s in.
     for name, value in (
         ("tenancy_mode_cache_s", 60.0),
         ("instance_heartbeat_seconds", 10.0),
