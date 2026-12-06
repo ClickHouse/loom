@@ -101,11 +101,11 @@ and step 2 must take at most half of it, since step 4 reads the same tables agai
 The final heartbeat checks get at least two heartbeats plus the router timeout, and at
 least one `LOOM_TENANCY_MODE_CACHE_S` plus one heartbeat, with one extension for a process
 first seen booting; this floor is not charged to `--wait`. They wait until every live
-process of the cell reports `enforced`, since cell administration and SCIM's provisioning
-check read each process's cached mode. A process still reporting `recording` at the end
-of the floor refuses, and the cell stays `enforced` and `attaching`. Check that process's
-log for `cell state: read failed` and its Postgres connection, then rerun attach: it
-resumes from the durable read of the mode.
+process of the cell reports `enforced`, since cell administration, SCIM's provisioning
+check and a new org's first request read each process's cached mode. A process still
+reporting `recording` at the end of the floor refuses, and the cell stays `enforced` and
+`attaching`. Check that process's log for `cell state: read failed` and its Postgres
+connection, then rerun attach: it resumes from the durable read of the mode.
 
 With SCIM on, `--scan-budget` also bounds each complete provisioning census. It checks
 active accounts and their contacts, current refresh families with their stored verified

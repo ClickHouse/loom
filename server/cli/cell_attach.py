@@ -521,8 +521,9 @@ class Run:
             return [b for b in found if not (b.cell is None and b.instance_id in watch.cell_ids)]
 
         # Every live process reads `enforced` before the last SCIM check and before attach
-        # returns: one still on its cached `recording` refuses cell administration and
-        # admits a sign-in without SCIM's provisioning check.
+        # returns: one still on its cached `recording` refuses cell administration, admits
+        # a sign-in without SCIM's provisioning check, and refuses a new org once the
+        # directory answers `serving`.
         verdict = await beats.settle(
             _read,
             self.judge_beats("refuse", enforced=True),

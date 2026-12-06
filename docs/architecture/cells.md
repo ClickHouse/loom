@@ -1437,9 +1437,11 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   keys, unmarked, or with no router where it serves, refuses at once. No write depends on a
   process's cached mode (a request records a new org through `tenancy._RECORD`, which reads
   the mode `FOR SHARE`), so the mode commit waits out neither a cache lifetime nor a request
-  deadline. Two reads do use it: cell administration (`cell_admin_auth._live_cell`) and
-  SCIM's provisioning requirement (`scim_people.requires_provisioning`). Step 4's final
-  checks therefore wait for every process to read `enforced` before the last SCIM check.
+  deadline. Answers do use it: cell administration (`cell_admin_auth._live_cell`), SCIM's
+  provisioning requirement (`scim_people.requires_provisioning`), and a new org's first
+  request, which a `recording` process records only while the directory answers
+  `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every
+  process to read `enforced` before the last SCIM check and `attach/serving`.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
