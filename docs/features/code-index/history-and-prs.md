@@ -302,9 +302,10 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository;
 - an open PR's brief is found by its number on a merged read;
-- the build raised, found nothing or was not stored. The stored row then records the
-  version that tried and the cause, and a later read by a build of the same version
-  serves it without a build.
+- the build raised, found nothing, was not stored, or was stored under another merge
+  commit the mirror names for the PR. The stored row then records the version that
+  tried and the cause, and a later read by a build of the same version serves it
+  without a build.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.

@@ -1,9 +1,9 @@
 """code.review_brief handler: a point read of the brief the ingest step built for a merged
-PR; on a miss, or for a brief stored at an older payload version (`_rebuild`), build it from
-the ledger and the mirror, store it, serve it. A PR the ledger
-never saw is built from the merge commit the mirror's first-parent chain names for it
-(`source: built_from_mirror`, `ledger: absent`), and the on-demand store is the caller's
-`store` flag — never for a measurement consumer.
+PR; on a miss, or for a brief stored at an older payload version (`_rebuild`), build it
+from the ledger and the mirror, store it, serve it. A PR the ledger never saw is built from
+the merge commit the mirror's first-parent chain names for it (`source: built_from_mirror`,
+`ledger: absent`), and the on-demand store is the caller's `store` flag — never for a
+measurement consumer.
 
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
@@ -285,9 +285,10 @@ async def _payload_for(
             # an open PR's brief the merged read found by its number: only the open read
             # builds it
             return _stale_served(payload, "an open PR's brief read as merged")
+        # the stored row's key: a read by merge commit alone names no number
+        pr_number = int(payload.get("pr_number") or pr_number)
         sha = head_sha if is_open else str(payload.get("merge_sha") or "")
-        number = int(payload.get("pr_number") or pr_number)
-        return await _rebuild(repo, org, ns, payload, number, sha, store=store, build=build)
+        return await _rebuild(repo, org, ns, payload, sha, store=store, build=build)
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
@@ -307,23 +308,22 @@ async def _rebuild(
     org: str,
     ns: str,
     stale: dict[str, Any],
-    pr_number: int,
     sha: str,
     *,
     store: bool,
     build: Callable[[str], Awaitable[tuple[dict[str, Any] | None, Source]]],
 ) -> tuple[dict[str, Any], Source]:
     """A stored brief of an older payload version, built again at `sha` (a merged PR's
-    merge commit, an open PR's head: the row's key with `pr_number`) and stored in its
-    place. The stored brief is served instead, with
-    `stale_brief_served` and why in `degraded`, when this read does not store
-    (`store: false`, a measurement consumer, a posted diff), when this host has no mirror
-    to read the diff from, when a build of this version already tried, or when this build
-    raised, found nothing, left its brief unstored or stored it under another commit (the
-    mirror names another merge commit for the PR). In the last case the row is written
-    again with `rebuilt_for` and `rebuild_cause`, so a later read by a build of the same
-    version builds nothing; a build of a newer version tries once more. A brief stored at
-    a newer version than this build's (a rolling upgrade) is never rebuilt here."""
+    merge commit, an open PR's head: the row's key with its PR number) and stored in its
+    place. The stored brief is served instead, with `stale_brief_served` and why in
+    `degraded`, when this read does not store (`store: false`, a measurement consumer, a
+    posted diff), when this host has no mirror to read the diff from, when a build of
+    this version already tried, or when this build raised, found nothing, left its brief
+    unstored or stored it under another commit (the mirror names another merge commit for
+    the PR). In the last case the row is written again with `rebuilt_for` and
+    `rebuild_cause`, so a later read by a build of the same version builds nothing; a
+    build of a newer version tries once more. A brief stored at a newer version than this
+    build's (a rolling upgrade) is never rebuilt here."""
     from server.code.domain.index.repos import repo_for_namespace
 
     if int(stale.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
@@ -333,7 +333,12 @@ async def _rebuild(
     if not await present_dir(repo_for_namespace(org, ns)):
         return _stale_served(stale, "no mirror on this host")
     with code_span("review_brief.rebuild") as sp, degradations.scoped():
-        fresh, source = await build(sha)
+        try:
+            fresh, source = await build(sha)
+        except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
+            logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
+            degradations.partial("code.review_brief", "brief_missing", e)
+            fresh, source = None, "missing"
         notes = degradations.current()
         span_attrs(sp, results=int(fresh is not None))
     if fresh is not None:
@@ -343,6 +348,7 @@ async def _rebuild(
         elif fresh.get("stored", True):
             return fresh, source
     cause = "; ".join(notes) or ("unstored" if fresh is not None else "missing")
+    pr_number = int(stale.get("pr_number") or 0)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:

@@ -786,6 +786,25 @@ async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
 
 
 @pytest.mark.asyncio
+async def test_a_rebuild_whose_ledger_read_raises_serves_the_stored_brief(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+
+    async def _ledger_down(org: str, ns: str, **kw: Any) -> None:
+        raise TimeoutError("ledger timed out")
+
+    monkeypatch.setattr(repo, "pr_merge_facts", _ledger_down)
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    [note] = notes
+    assert note.startswith("code.review_brief: stale_brief_served (code.review_brief: brief_")
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_stale_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

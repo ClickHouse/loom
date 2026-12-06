@@ -1631,17 +1631,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     mixed-version gate does not check this rule.
 
 100. **A review brief's payload version** (`PAYLOAD_VERSION` in
-     `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of
-     a lower version on read and stores it under the same key; N-1 serves a brief of N's
-     higher version as it is and never rewrites a stored row. A brief N-1's ingest writes
-     while both serve is of N-1's version, and N rebuilds it once. A build that cannot
-     store its brief writes the old one again with `rebuilt_for` set to its version, at
-     the replaced row's version plus one, so any build stored later replaces it, and
-     neither build tries that row again until a higher version serves. Both builds read
-     the same rows, so a rollback leaves rebuilt briefs as newer rows N-1 serves as they
-     are ([PR history](../features/code-index/history-and-prs.md)). No gate holds the
-     rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the
-     mixed-version gate does not check this rule.
+     `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
+     lower version on read and stores it under the same key; N-1 serves a brief of N's
+     higher version as it is, answering its verdict by N-1's own rules, and never rewrites a
+     stored row. So a bump that adds a cause N-1 does not know ships N-1's reading of that
+     cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's
+     ingest writes while both serve is of N-1's version, and N rebuilds it once. A build
+     that cannot store its brief writes the old one again with `rebuilt_for` set to its
+     version, at the replaced row's version plus one, so any build stored later replaces it,
+     and neither build tries that row again until a higher version serves. Both builds read
+     the same rows, so a rollback leaves rebuilt briefs as newer rows N-1 serves as they are
+     ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
