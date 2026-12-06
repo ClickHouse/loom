@@ -15,6 +15,7 @@ from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
     FAILED,
+    GATE_ROWS,
     IMPACT_SEED_FILES,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
@@ -64,7 +65,7 @@ from server.code.app.index.review_brief import (
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
-from server.code.domain.index.test_gate import GATE_ROWS, is_test_path, run_first
+from server.code.domain.index.test_gate import is_test_path, run_first
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -857,20 +858,23 @@ async def _run_first_row(
             return None, []
         degradations.partial("code.review_brief", "test_gate_failed", e)
         return None, [failure_cause("test_gate", e)]
+    # a gate that cuts leads keeps four of them, so one that lists no test holds none
     tests = list(gate.get("tests") or [])
-    unnamed = int(gate.get("tests_unnamed") or 0)
-    if not (tests or unnamed):
+    if not tests:
         return None, []
     picked = run_first(
         tests,
         tests_total=int(gate.get("tests_total") or 0),
         must_run_total=int(gate.get("must_run_total") or 0),
-        tests_unnamed=unnamed,
+        tests_unnamed=int(gate.get("tests_unnamed") or 0),
     )
-    # the gate read a cut change, or held more rows than it returned: the counts are of
-    # what it read
+    # the gate read a cut change (a changed file in neither the files it was sent nor the
+    # diff it read, or past the 200 changed paths it reads), or held more rows than it
+    # returned: the counts are of what it read
+    read = {*paths[:IMPACT_SEED_FILES], *parse_diff(diff[:MAX_DIFF_CHARS]).paths}
     cut = (
-        len(paths) > IMPACT_SEED_FILES
+        bool(set(paths) - read)
+        or len(read) > GATE_ROWS
         or len(diff) > MAX_DIFF_CHARS
         or bool(gate.get("tests_capped"))
     )

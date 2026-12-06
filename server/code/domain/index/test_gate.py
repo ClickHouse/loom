@@ -283,8 +283,6 @@ def _test_groups(tests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return [[tests[i] for i in sorted(g)] for g in sorted(groups, key=min)]
 
 
-# not a setting: code.test_gate's `limit` maximum, the rows the brief groups
-GATE_ROWS = 200
 # Paths a listed test names in `test_paths`: one run command can hold a whole directory.
 _PATHS_SHOWN = 5
 

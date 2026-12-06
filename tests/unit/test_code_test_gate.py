@@ -307,11 +307,6 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
         _gate_row("web/a.spec.ts", "coverage", True),
     ]
     assert len(tg.run_first(pair, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
-    assert tg.run_first([], tests_total=0, must_run_total=0, tests_unnamed=4) == {
-        "tests": [],
-        "left_out": 4,
-        "must_run_left_out": 0,
-    }
 
 
 def test_a_one_hop_row_whose_test_uses_no_touched_definition_is_a_lead() -> None:
