@@ -1,0 +1,201 @@
+"""Calibration probes sampled from a code namespace's own units.
+
+A documented function is a query and its answer that the repository already wrote:
+the first paragraph of its doc comment says what the unit does, the way a question
+about it would. `code.calibrate` embeds each such query against its unit (with the
+doc comment taken out, so the answer does not contain the question) and against a
+unit from another part of the namespace as it is indexed, doc comment included, since
+a wrong hit in a search carries its doc comment too. The thresholds then follow the
+repository's own language and vocabulary instead of a fixed corpus.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import re
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+
+# not a setting: a paragraph shorter than this names the unit, it does not describe it
+_MIN_QUERY_WORDS = 4
+# not a setting: a search query is about a sentence; a longer paragraph is cut there
+_MAX_QUERY_WORDS = 32
+# not a setting: a stratum is a directory two levels deep, the grain a repository's
+# components usually sit at
+_STRATUM_DEPTH = 2
+
+_LEADER = re.compile(r"^\s*(?:/{2,3}!?|/\*+!?|\*+/?|#+|[rRuUbBfF]{0,2}(?:\"{3}|'{3})|--)\s?")
+_TAG = re.compile(r"^[@\\](brief|summary)\s+")
+_SECTION = re.compile(
+    r"^(?:[@\\:]\w+|(?:Args|Arguments|Returns?|Raises|Yields|Parameters|Example)s?:)"
+)
+# `end`/`endif` close a block in lower case; a description can start with "End".
+_NOT_PROSE = re.compile(r"://|^namespace(?:\s+\w+)?\s*$|(?-i:^(?:end|endif)\b)", re.IGNORECASE)
+_WORD = re.compile(r"[A-Za-z]{2}")
+_NOT_DESCRIPTION = ("todo", "fixme", "xxx", "hack", "copyright", "spdx", "noqa", "type:", "pylint")
+
+
+@dataclass(frozen=True)
+class Unit:
+    """A function chunk: its path, the text it was embedded from, its doc comment and
+    its name."""
+
+    path: str
+    context_text: str
+    doc_comment: str = ""
+    name: str = ""
+
+
+@dataclass
+class Probes:
+    positives: list[tuple[str, str]] = field(default_factory=list)
+    distractors: list[tuple[str, str]] = field(default_factory=list)
+    # Strata the positives were drawn from: language and directory.
+    strata: int = 0
+
+
+def probe_query(doc_comment: str, name: str = "") -> str:
+    """The first paragraph of a doc comment as a search query, or '' when it does not
+    describe the unit (too short, a tag, a link, a note to maintainers). A leading `name`
+    is dropped: Go opens a doc comment with it, and a question seldom names the unit."""
+    words: list[str] = []
+    for raw in doc_comment.strip().splitlines():
+        # the closer is the two characters `*/`, so a line ending in `src/*` keeps its glob
+        line = _TAG.sub("", _LEADER.sub("", raw).strip().removesuffix("*/").strip())
+        if not line:
+            if words:
+                break
+            continue
+        if _SECTION.match(line):
+            break
+        if _NOT_PROSE.search(line):
+            if words:
+                break
+            continue
+        words.extend(line.split())
+    query = " ".join(words).strip("\"' ")
+    first, _, rest = query.partition(" ")
+    if name and first.rstrip(",.:;") == name:
+        query = rest
+    if len(query.split()) < _MIN_QUERY_WORDS or query.lower().startswith(_NOT_DESCRIPTION):
+        return ""
+    if sum(ch.isalpha() or ch.isspace() for ch in query) < 0.8 * len(query):
+        return ""
+    return " ".join(query.split()[:_MAX_QUERY_WORDS])
+
+
+# the closing token of a block comment or docstring at the end of a line
+_CLOSER = re.compile(r"\s*(?:\*+/|\"{3}|'{3})$")
+_OPENING_LINES = ('"""', "'''", "/**", "/*")
+_CLOSING_LINES = ('"""', "'''", "*/")
+# not a setting: a chunk carries a unit's doc ahead of the declaration and in the source
+_MAX_DOC_COPIES = 2
+
+
+def _own_text(line: str) -> str:
+    """What a comment line says: its leader and a closer at its end taken off."""
+    return _CLOSER.sub("", _LEADER.sub("", line)).strip()
+
+
+def without_doc(context_text: str, doc_comment: str) -> str | None:
+    """`context_text` with the doc comment's lines removed from its body, so a probe's
+    positive does not contain its own query; None when they cannot go cleanly. The doc
+    comes out only where its lines stand on lines of their own, in at most the two
+    copies a chunk carries (ahead of the declaration and in the source), and its text
+    occurs nowhere else in the body. A unit whose doc shares a line with code, or whose
+    body repeats the text, is not a probe: the caller draws another."""
+    doc = [_own_text(line) for line in doc_comment.strip().splitlines() if _WORD.search(line)]
+    if not doc:
+        return context_text
+    head, sep, body = context_text.partition("\n---\n")
+    if not sep:
+        head, body = "", context_text
+    lines = body.splitlines()
+    texts = [_own_text(line) for line in lines]
+    drop: set[int] = set()
+    copies = 0
+    i = 0
+    while i < len(lines):
+        if texts[i] != doc[0]:
+            i += 1
+            continue
+        last, k = i, 1
+        while k < len(doc):
+            last += 1
+            if last >= len(lines) or (texts[last] and texts[last] != doc[k]):
+                return None
+            k += texts[last] == doc[k]
+        first = i
+        if last + 1 < len(lines) and lines[last + 1].strip() in _CLOSING_LINES:
+            last += 1
+            if i and lines[i - 1].strip() in _OPENING_LINES:
+                first = i - 1
+        drop.update(range(first, last + 1))
+        copies += 1
+        i = last + 1
+    if copies > _MAX_DOC_COPIES or any(
+        doc[0] in line for n, line in enumerate(lines) if n not in drop
+    ):
+        return None
+    kept = "\n".join(line for n, line in enumerate(lines) if n not in drop)
+    return f"{head}{sep}{kept}" if sep else kept
+
+
+def stratum(path: str) -> tuple[str, str]:
+    """(extension, directory two levels deep): the language and the component."""
+    p = PurePosixPath(path)
+    return p.suffix, "/".join(p.parts[:-1][:_STRATUM_DEPTH])
+
+
+def _seed(namespace: str) -> int:
+    # One namespace draws the same probes on every replica and every rerun of the same
+    # index, so two calibrations differ only when the code or the embedder did.
+    return int.from_bytes(hashlib.sha256(namespace.encode()).digest()[:8], "big")
+
+
+def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: int) -> Probes:
+    """At most `size` query/positive pairs from the documented `units`, drawn
+    round-robin across strata so no one directory or language dominates, and for each
+    query one distractor from `pool` in another stratum (another file when the
+    namespace has one stratum)."""
+    rng = random.Random(_seed(namespace))
+    by_stratum: dict[tuple[str, str], list[tuple[Unit, str]]] = {}
+    for unit in units:
+        if query := probe_query(unit.doc_comment, unit.name):
+            by_stratum.setdefault(stratum(unit.path), []).append((unit, query))
+    keys = sorted(by_stratum)
+    rng.shuffle(keys)
+    for key in keys:
+        rng.shuffle(by_stratum[key])
+    picked: list[tuple[Unit, str, str]] = []
+    while len(picked) < size and any(by_stratum[k] for k in keys):
+        for key in keys:
+            # a unit whose doc cannot come out cleanly is not a probe: draw the next one
+            while by_stratum[key] and len(picked) < size:
+                unit, query = by_stratum[key].pop()
+                if (positive := without_doc(unit.context_text, unit.doc_comment)) is not None:
+                    picked.append((unit, query, positive))
+                    break
+    probes = Probes(strata=len({stratum(unit.path) for unit, _, _ in picked}))
+    # The pool sorted by stratum, then file, is parsed once: the units outside a probe's
+    # stratum (or, with one stratum, its file) are the pool less one run, drawn from in
+    # place instead of copied per stratum.
+    pool_strata = [stratum(o.path) for o in pool]
+    order = sorted(range(len(pool)), key=lambda i: (pool_strata[i], pool[i].path))
+    sorted_strata = [pool_strata[i] for i in order]
+    sorted_paths = [pool[i].path for i in order]
+    for unit, query, positive in picked:
+        probes.positives.append((query, positive))
+        key = stratum(unit.path)
+        lo, hi = bisect_left(sorted_strata, key), bisect_right(sorted_strata, key)
+        if hi - lo == len(order):
+            # one stratum, so the paths are sorted across the whole pool
+            lo, hi = bisect_left(sorted_paths, unit.path), bisect_right(sorted_paths, unit.path)
+        if rest := len(order) - (hi - lo):
+            i = rng.randrange(rest)
+            probes.distractors.append(
+                (query, pool[order[i if i < lo else i + hi - lo]].context_text)
+            )
+    return probes

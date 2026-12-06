@@ -6,6 +6,7 @@ code.calibrate.
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -147,16 +148,24 @@ class CodeCalibrateInput(_CodeIdentity):
 
 
 class CodeCalibrateOutput(BaseModel):
-    # Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02.
+    # Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or
+    # 0.05 under the abstain threshold when that is capped.
     noise_floor: float
-    # Cosine below which the search abstains: `noise_floor` plus 0.05.
+    # Cosine below which the search abstains: `noise_floor` plus 0.05, or the probes'
+    # 10th-percentile question-to-answer cosine when that is lower, unless the
+    # distractors' 90th percentile reaches the probes' 75th.
     abstain_threshold: float
-    # Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine:
-    # where `code.search`'s `retrieval_confidence` reads 1.0.
+    # Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine and
+    # at least 0.01 over `noise_floor`: where `code.search`'s `retrieval_confidence` reads 1.0.
     rerank_skip_above: float
     # The embedding model the probes ran against; the calibration applies to it.
     embedder_model: str
-    # Query/positive pairs read from the probe corpus.
+    # Query/positive pairs the thresholds were derived from.
     positives: int
-    # Query/distractor pairs read from the probe corpus.
+    # Query/distractor pairs the thresholds were derived from.
     distractors: int
+    # Where the probes came from: `namespace` (its own documented functions) or `fixture`
+    # (the fixed corpus).
+    probe_source: Literal["namespace", "fixture"] | None = None
+    # Language-and-directory strata the namespace probes were drawn from; 0 for the fixture.
+    strata: int | None = None

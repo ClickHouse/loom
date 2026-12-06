@@ -397,15 +397,30 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 Then:
 
 - `POST /v1/code.calibrate` (`ADMIN`) derives the code index's abstention thresholds, and
-  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from
-  `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image). Run it for
-  every code namespace, and again after a change of embedding model. A namespace
-  without its own calibration (`calibration.get` reads `source: cluster`) reads code
-  on the embedder's boot calibration, which is derived from prose. On an embedding
-  model that scores a right code hit lower than a right prose answer, answerable
-  searches then read `medium` or `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the
-  coding-agent plugins send one search pointer there, the first pick, only for a bug
-  report whose answer the pick model words `high` or `medium`
+  the confident-hit cosine at which `retrieval_confidence` reads 1.0, from the
+  namespace's own code. It samples up to `LOOM_CODE_CALIBRATE_PROBES` (200) documented
+  functions across the namespace's languages and directories. Each probe embeds the first
+  paragraph of the function's doc comment as the query against the function without that
+  comment (a function whose doc shares a line with code, or whose body repeats the doc's
+  text, is not drawn), and against a function in another language or another directory two levels
+  deep (another file when every function shares one language and directory). A
+  namespace that yields fewer than 20 probes with both a usable query and a distractor
+  is calibrated on `bench/fixtures/code_calibration_probes.jsonl` (shipped in the image)
+  instead; `probe_source` in the reply says which. The abstain threshold is capped at the
+  probes' 10th-percentile query-to-function cosine: functions of one repository share
+  its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
+  close to the right one read without it, and the distractor percentile alone would
+  abstain on many right answers. The cap is skipped when the distractors' 90th
+  percentile reaches the probes' 75th. The 10th-percentile cap is over the probe pairs
+  and does not bound abstention for unsampled functions or a query whose correct hit
+  never enters the candidate set. Run it for every code namespace, and again
+  after a change of embedding model. A namespace without its own calibration
+  (`calibration.get` reads `source: cluster`) reads code on the embedder's boot
+  calibration, which is derived from prose. On an embedding model that scores a right
+  code hit lower than a right prose answer, answerable searches then read `medium` or
+  `high`, and with `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send one
+  search pointer there, the first pick, only for a bug report whose answer the pick
+  model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
   the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`

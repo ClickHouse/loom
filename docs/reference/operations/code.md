@@ -240,7 +240,7 @@ Which merged PRs last touched these lines, between release A and B?
 
 ## `code.calibrate`
 
-Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale.
+Derive this namespace's calibration and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale.
 
 `POST /v1/code.calibrate` · not served over MCP · role `admin` · write · audited
 
@@ -254,12 +254,14 @@ Derive this namespace's calibration from the authored probe corpus and persist i
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02. |
-| `abstain_threshold` | `float` | Cosine below which the search abstains: `noise_floor` plus 0.05. |
-| `rerank_skip_above` | `float` | Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine: where `code.search`'s `retrieval_confidence` reads 1.0. |
+| `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or 0.05 under the abstain threshold when that is capped. |
+| `abstain_threshold` | `float` | Cosine below which the search abstains: `noise_floor` plus 0.05, or the probes' 10th-percentile question-to-answer cosine when that is lower, unless the distractors' 90th percentile reaches the probes' 75th. |
+| `rerank_skip_above` | `float` | Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine and at least 0.01 over `noise_floor`: where `code.search`'s `retrieval_confidence` reads 1.0. |
 | `embedder_model` | `str` | The embedding model the probes ran against; the calibration applies to it. |
-| `positives` | `int` | Query/positive pairs read from the probe corpus. |
-| `distractors` | `int` | Query/distractor pairs read from the probe corpus. |
+| `positives` | `int` | Query/positive pairs the thresholds were derived from. |
+| `distractors` | `int` | Query/distractor pairs the thresholds were derived from. |
+| `probe_source` | `Literal['namespace', 'fixture'] \| None` | Where the probes came from: `namespace` (its own documented functions) or `fixture` (the fixed corpus). |
+| `strata` | `int \| None` | Language-and-directory strata the namespace probes were drawn from; 0 for the fixture. |
 
 ## `code.callees`
 
