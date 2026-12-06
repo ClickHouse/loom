@@ -210,6 +210,7 @@ def test_a_large_file_the_brief_places_no_lines_of_adds_no_note(
         ("uv.lock", "@@ -1,0 +2 @@\n+x\n"),
         ("tests/data/test_big_case.py", "@@ -1,0 +2 @@\n+x\n"),
         (BIG, "@@ -5,2 +4,0 @@\n-x\n-y\n"),
+        (BIG, "@@ -2,4 +2,3 @@\n a\n-x\n b\n c\n"),  # deletion only, with context
         (BIG, ""),
     ):
         po.reset_cache_for_tests()
@@ -223,6 +224,10 @@ def test_adding_paths_names_the_files_a_diff_adds_lines_to() -> None:
     assert po.adding_paths(DIFF + BIG_DIFF) == {PATH, BIG}
     deletion = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n@@ -5,2 +4,0 @@\n-x\n"
     assert po.adding_paths(deletion) == set()
+    context = f"--- a/{BIG}\n+++ b/{BIG}\n@@ -1,3 +1,2 @@\n a\n-+++ b/x\n b\n"
+    assert po.adding_paths(context) == set()  # a deleted line that reads like a header
+    added = f"--- a/{BIG}\n+++ b/{BIG}\n@@ -1,2 +1,3 @@\n a\n+++ c\n b\n"
+    assert po.adding_paths(added) == {BIG}  # an added line that starts with `++`
 
 
 def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(

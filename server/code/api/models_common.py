@@ -102,8 +102,7 @@ class _PrPostImage(BaseModel):
 
     # Repo-relative path -> the file's full text at the PR's head, for the files the PR adds
     # or modifies (at most 50, within the request body cap; one over
-    # `code_ingest_max_file_bytes` is not parsed, and `overlay_note` counts it when the
-    # brief would place its added lines). Needs `pr_number`.
+    # `code_ingest_max_file_bytes` is not parsed). Needs `pr_number`.
     pr_files: dict[str, str] = Field(
         default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
     )

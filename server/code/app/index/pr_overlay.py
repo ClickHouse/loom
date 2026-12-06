@@ -53,6 +53,8 @@ MAX_NAMES = 8000
 NAME_CHUNK = 2000
 _CACHE_MAX = 16
 _HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+# a hunk header's old-side and new-side line counts
+_FULL_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 
 HEAD_NOT_IN_MIRROR = "head_not_in_mirror"
 NO_REPO = "no_repo_entry"
@@ -295,18 +297,27 @@ def new_side_hunks(diff: str) -> dict[str, list[tuple[int, int]]]:
 
 
 def adding_paths(diff: str) -> set[str]:
-    """The paths a unified diff adds lines to: a `+++ b/…` file with a hunk whose new-side
-    count is not 0 (a `-U0` deletion reads `@@ -5,2 +4,0 @@`)."""
+    """The paths a unified diff adds lines to: a `+++ b/…` file with a `+` line inside one
+    of its hunks, at any context size. A hunk ends once the lines its header counts are
+    read, so an added line that starts with `++` is not taken for a file header."""
     out: set[str] = set()
-    path = ""
+    path, old, new = "", 0, 0
     for line in diff.splitlines():
-        if line.startswith("+++ "):
+        if line.startswith("diff --git "):  # no hunk line starts so: a miscounted hunk ends
+            path, old, new = "", 0, 0
+        elif old > 0 or new > 0:  # inside a hunk
+            if line.startswith("+"):
+                new -= 1
+                out.add(path)
+            elif line.startswith("-"):
+                old -= 1
+            elif not line.startswith("\\"):  # "\ No newline at end of file"
+                old, new = old - 1, new - 1
+        elif line.startswith("+++ "):
             p = line[4:].strip()
             path = "" if p == "/dev/null" else p.removeprefix("b/")
-        elif path and line.startswith("@@"):
-            m = _HUNK_RE.match(line)
-            if m and m.group(2) != "0":
-                out.add(path)
+        elif path and (m := _FULL_HUNK_RE.match(line)):
+            old, new = int(m.group(1) or 1), int(m.group(2) or 1)
     return out
 
 
@@ -883,8 +894,9 @@ async def _parse_post_image(
 
 def _placed(path: str, adding: set[str]) -> bool:
     """Whether a brief places lines of `path` on its new side (`impact._new_side`): a
-    changed source file in a graphed language, no test, that the diff adds lines to. One
-    left unparsed otherwise is no gap."""
+    changed source file in a graphed language, no test, that the diff adds lines to. Any
+    other file left unparsed leaves no line of the brief unplaced; a test's added functions
+    are then missing from the overlay's seeds and edges, as they always were."""
     return path in adding and is_graphed_path(path) and not is_test_path(path)
 
 
