@@ -924,6 +924,7 @@ describe("Assistant: overview", () => {
       "What does a user, agent or session remember?",
       "What documents does it hold?",
       "How are an entity and its neighbours related?",
+      "What waits for a decision here?",
     ]);
     // The assistant cannot answer here: no box offers to ask the model.
     expect(screen.queryByRole("checkbox", { name: "Also ask the model" })).toBeNull();

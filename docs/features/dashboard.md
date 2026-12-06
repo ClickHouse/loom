@@ -608,7 +608,8 @@ refused, which the panel says instead).
 
 **Starters** list in an empty conversation, whether the assistant can answer or not, as
 full-width rows, the page's own first (documents on the Library, relationships on the Graph,
-a user's memories on Profile and Conversations): four, three on a phone, and the disclosure
+a user's memories on Profile and Conversations, the worklist on the Review queue): four,
+three on a phone, and the disclosure
 **More questions** shows the rest in place. They cover what the namespace holds and who
 appears in it (`namespace.inventory`), how it is used (the audit over the last 7 days,
 `namespace.audit`), what a user, agent or session remembers
@@ -616,8 +617,11 @@ appears in it (`namespace.inventory`), how it is used (the audit over the last 7
 form for the id that suggests the users and agents an inventory card found), what its
 documents are ([`knowledge.inspect`](knowledge.md#inspecting-a-namespaces-documents)), what
 Loom would advise its most active writer (`mentor.brief`), how an entity and its neighbours
-relate (a link to the Graph) and what could be improved
-([`namespace.tune`](namespaces-and-sharing.md#drafting-changes-to-how-memories-are-made)). A
+relate (a link to the Graph), what could be improved
+([`namespace.tune`](namespaces-and-sharing.md#drafting-changes-to-how-memories-are-made))
+and what waits for a decision
+([`namespace.worklist`](namespaces-and-sharing.md#the-worklist), the last starter except on
+the Review queue, where it leads). A
 starter reads its **card** with the person's own token, gated on that read's own role and
 token scope, and shows it in the conversation: Loom's own read, so exact and with no model
 call, marked "Loom's own read · <time>", with **Read again**, the audit's window and the
@@ -633,6 +637,28 @@ why. Each user and agent on an inventory card is a button that runs the subject 
 it: it reads what that one remembers and asks as the checkbox says, and it is off as the
 subject starter is (while an answer is coming in, or when its read is refused and nothing
 would be asked).
+
+The **Worklist** card lists the live memories that wait for a person's decision, read with
+the operation's defaults (served reads over 30 days, 10 rows of each kind) and with no
+window or limit control. Each kind that holds a waiting row is a section (Conflicts,
+Proposals, Stale verifications) with why its rows wait and its count, or "N of M listed"
+when more wait than the card lists; a kind the dashboard does not know yet shows under its
+own name, and its rows open nothing. A row names its key, its writer (the agent, and the
+user or session it is filed under) and a high sensitivity, then how often its key was
+recalled and by how many agents over the window, the row's own used and harm totals, when
+it was last written and, under Stale verifications, who verified it and when. It shows no
+value and no version, and the live copies of one key are separate rows told apart by their
+writer. A conflict or a stale verification opens in the memory drawer under its writer's
+identity; a proposal opens in the Review queue's Proposals tab. Where the namespace
+recorded no served read in the window the card says so once, above the sections, and its
+rows carry no recall count. The card settles nothing: a namespace admin gets **Open in
+Review queue**, any other role reads that a namespace admin resolves conflicts and decides
+proposals there, and a closing line says that learnings, duplicates and definitions are
+decided in the Review queue and are not listed. A token limited to one user or session is
+told that the worklist needs a token for the whole namespace, and nothing is read. In
+front of a server that does not serve the operation yet the card says that the worklist is
+not available on this deployment, with no **Read again**; a **Read again** that held the
+focus when that answer came hands it to the card's heading.
 
 **A draft's action is the person's own click** on the existing write, under their role: a
 category draft is registered behind a confirmation that shows the current and proposed

@@ -1,6 +1,6 @@
-// The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect and
-// namespace.tune. All four are VIEWER, read-only and call no model; the types mirror their
-// server models.
+// The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
+// namespace.tune and namespace.worklist. All five are VIEWER, read-only and call no model;
+// the types mirror their server models.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -262,6 +262,63 @@ export interface NamespaceTune {
 
 export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceTune> {
   return post<NamespaceTune>("/v1/namespace.tune", { org: scope.org, namespace: scope.namespace }, opts.signal);
+}
+
+// ===== namespace.worklist (server/identity/api/models_worklist.py) =====
+
+export interface WorklistKind {
+  /** `conflict`, `proposal`, `stale_verification`, or a kind added later. */
+  kind: string;
+  /** Every waiting row of the kind, listed or not. */
+  total: number;
+  truncated: boolean;
+  reason: string;
+  settle_op: string;
+  settle_role: string;
+}
+
+/** One waiting row under one kind; a key with several live copies lists each copy. */
+export interface WorklistItem {
+  kind: string;
+  memory_key: string;
+  memory_id: string;
+  version: number;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  source_class: string;
+  sensitivity: string;
+  updated_at: string;
+  /** Retrieval reads over the window that returned any live copy of the row's key; the
+   *  copies of a key share the count. */
+  served_count: number;
+  served_agents: number;
+  last_served_at: string | null;
+  /** The row's own all-time totals, not its key's. */
+  used_count: number;
+  harm_count: number;
+  /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
+  verified_by: string;
+  verified_at: string | null;
+}
+
+export interface NamespaceWorklist {
+  org: string;
+  namespace: string;
+  computed_at: string;
+  window_days: number;
+  /** One per kind, in a fixed order, with a total of 0 when nothing waits. */
+  kinds: WorklistKind[];
+  items: WorklistItem[];
+  /** False when the namespace recorded no served read in the window: every count is 0 and
+   *  the order is by last write. */
+  served_recorded: boolean;
+  served_covers: string;
+}
+
+/** The op's defaults: served reads over 30 days, 10 rows of each kind. */
+export async function namespaceWorklist(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceWorklist> {
+  return post<NamespaceWorklist>("/v1/namespace.worklist", { org: scope.org, namespace: scope.namespace }, opts.signal);
 }
 
 // ===== knowledge.inspect (server/knowledge/api/models_inspect.py) =====

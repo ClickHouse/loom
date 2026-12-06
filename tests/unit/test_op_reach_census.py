@@ -242,6 +242,16 @@ def test_the_skills_page_decides_so_skill_decide_gives_no_reason_to_be_off_it():
     assert "skill.decide" not in NOT_IN_DASHBOARD
 
 
+def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The Ask AI panel's worklist card posts `namespace.worklist`
+    (frontend/src/api/assistant.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.worklist")
+    assert "namespace.worklist" not in NOT_IN_DASHBOARD
+
+
 # ------------------------------------------------------------------ the exposed verbs
 
 
