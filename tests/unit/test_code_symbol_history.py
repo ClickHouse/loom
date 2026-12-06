@@ -39,7 +39,7 @@ PRS = [
         "merged_at": datetime(2026, 9, 1),
         "linked_issues": [100],
         "is_revert": False,
-        "files": [PATH],
+        "files": [PATH, "tests/test_parts_loading.py"],
     },
     {
         "pr_number": 850,
@@ -167,6 +167,10 @@ def test_build_rows_marks_touch_from_tracker_and_summarises() -> None:
     assert "2 open issues name it today" in summary["note"]
 
 
+def _evidence(rows: list[sh.PrRow], **kw: Any) -> list[dict[str, Any]]:
+    return sh.regression_prs(rows, org="acme", namespace="code-shop", **kw)
+
+
 def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> None:
     def row(n: int, title: str, at: str, **kw: Any) -> sh.PrRow:
         return sh.PrRow(pr_number=n, title=title, merged_at=f"{at}T10:00:00", **kw)
@@ -196,22 +200,22 @@ def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> Non
             tracker={"caused": [102]},
         ),
     ]
-    out = sh.regression_prs(rows)
-    assert [e["pr_number"] for e in out] == [10, 40, 60]
+    out = _evidence(rows)
+    assert [e["pr_number"] for e in out] == [10, 40, 30]
     assert out[0]["kinds"] == ["fix", "caused_issue"] and out[0]["caused_issues"] == [102]
-    assert out[0]["fix_by"] == "title" and out[0]["test_files"] == []
-    assert "test_query" not in out[0] and out[0]["merged_at"] == "2026-08-01"
-    # the runnable test before its fixture, and the query that lists how to run them
-    assert out[1]["test_files"] == ["tests/test_items.py", "tests/fixtures/items.json"]
-    assert out[1]["test_query"] == {"op": "code.test_gate", "args": {"files": out[1]["test_files"]}}
-    assert out[2]["fix_by"] == "linked_issue"
-    # past the cap: the revert, then the PR issues trace back to
-    rest = sh.regression_prs([r for r in rows if r.pr_number in (30, 20)])
-    assert [(e["pr_number"], e["kinds"]) for e in rest] == [
-        (30, ["revert"]),
-        (20, ["caused_issue"]),
-    ]
-    assert "fix_by" not in rest[0] and rest[1]["caused_issues"] == [100, 101]
+    assert out[0]["fix_by"] == "title" and "test_gate" not in out[0]
+    assert out[0]["merged_at"] == "2026-08-01"
+    # the runnable test before its fixture, as code.test_gate arguments in this namespace
+    assert out[1]["test_gate"] == {
+        "org": "acme",
+        "namespace": "code-shop",
+        "files": ["tests/test_items.py", "tests/fixtures/items.json"],
+    }
+    assert out[2]["kinds"] == ["revert"] and "fix_by" not in out[2]
+    # past the cap: the PR issues trace back to before a fix counted only for an issue
+    rest = _evidence([r for r in rows if r.pr_number in (60, 20)])
+    assert [(e["pr_number"], e.get("fix_by")) for e in rest] == [(20, None), (60, "linked_issue")]
+    assert rest[0]["caused_issues"] == [100, 101]
 
 
 def test_regression_test_files_follow_the_deployments_run_recipes() -> None:
@@ -224,11 +228,11 @@ def test_regression_test_files_follow_the_deployments_run_recipes() -> None:
         touches_symbol="true",
         files=["spec/tally.expected", "spec/tally.case"],
     )
-    plain = sh.regression_prs([row])
-    assert plain[0]["test_files"] == ["spec/tally.expected", "spec/tally.case"]
+    plain = _evidence([row])
+    assert plain[0]["test_gate"]["files"] == ["spec/tally.expected", "spec/tally.case"]
     recipes = '[{"pattern": "^spec/.+\\\\.case$", "run": "./run-case {path}"}]'
-    ordered = sh.regression_prs([row], recipes)
-    assert ordered[0]["test_files"] == ["spec/tally.case", "spec/tally.expected"]
+    ordered = _evidence([row], run_templates=recipes)
+    assert ordered[0]["test_gate"]["files"] == ["spec/tally.case", "spec/tally.expected"]
 
 
 def test_regression_prs_keep_four_test_files_runnable_first() -> None:
@@ -241,8 +245,8 @@ def test_regression_prs_keep_four_test_files_runnable_first() -> None:
         touches_symbol="true",
         files=[*fixtures, "tests/test_pool.py", "tests/test_pool_reuse.py"],
     )
-    out = sh.regression_prs([row])[0]
-    assert out["test_files"] == [
+    out = _evidence([row])[0]
+    assert out["test_gate"]["files"] == [
         "tests/test_pool.py",
         "tests/test_pool_reuse.py",
         "tests/fixtures/case0.json",
@@ -264,15 +268,15 @@ def test_a_layout_without_a_run_recipe_keeps_its_named_tests_before_fixtures() -
 
     data = [f"lib/tests/data/{c}.txt" for c in "abcd"]
     java = [f"core/src/test/fixtures/{c}.json" for c in "abcd"]
-    out = sh.regression_prs(
+    out = _evidence(
         [
             fix(2, [*data, "lib/tests/gtest_counter.cpp"]),
             fix(1, [*java, "core/src/test/java/app/CounterTest.java"]),
         ]
     )
-    assert out[0]["test_files"][0] == "lib/tests/gtest_counter.cpp"
-    assert out[1]["test_files"][0] == "core/src/test/java/app/CounterTest.java"
-    assert all(len(e["test_files"]) == 4 for e in out)
+    assert out[0]["test_gate"]["files"][0] == "lib/tests/gtest_counter.cpp"
+    assert out[1]["test_gate"]["files"][0] == "core/src/test/java/app/CounterTest.java"
+    assert all(len(e["test_gate"]["files"]) == 4 for e in out)
 
 
 def test_regression_prs_break_ties_on_the_newest_and_match_the_counts() -> None:
@@ -287,7 +291,7 @@ def test_regression_prs_break_ties_on_the_newest_and_match_the_counts() -> None:
         # a fix that touched only the file is no named fix: neither counted nor named
         row(3, "2026-10-01T00:00:00", "unknown"),
     ]
-    assert [e["pr_number"] for e in sh.regression_prs(rows)] == [2, 1]
+    assert [e["pr_number"] for e in _evidence(rows)] == [2, 1]
     summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=True)
     assert summary["named_fix_prs"] == 2 and summary["fix_prs"] == 3
 
@@ -454,6 +458,12 @@ async def test_handler_assembles_loom_and_tracker(wired) -> None:
         (900, ["fix"]),
         (850, ["revert"]),
     ]
+    # replayable on the namespace the history was read from
+    assert out.regression_prs[0]["test_gate"] == {
+        "org": ORG,
+        "namespace": NS,
+        "files": ["tests/test_parts_loading.py"],
+    }
     # the evidence reads the whole window, not the `limit` rows served
     one = await h.handle_code_symbol_history(
         CodeSymbolHistoryInput(

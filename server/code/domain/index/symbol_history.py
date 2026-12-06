@@ -289,33 +289,33 @@ def _test_files(row: PrRow, run_templates: str) -> list[str]:
     return tests[:EVIDENCE_TEST_FILES]
 
 
-def regression_prs(rows: list[PrRow], run_templates: str = "") -> list[dict[str, Any]]:
+def regression_prs(
+    rows: list[PrRow], *, org: str, namespace: str, run_templates: str = ""
+) -> list[dict[str, Any]]:
     """The PRs behind `named_fix_prs`, `reverts` and `caused_issues`, strongest first: a
-    PR behind more of the counts, then a named fix before a revert before a PR issues
-    trace back to, a `title` fix before a `linked_issue` one (`_fix_by`), then the
-    newest. Each carries its title as the one-line cause and the test files it changed
-    (`_test_files`), with the `code.test_gate` query that lists how to run them; no query
-    when it changed none. `run_templates` is the deployment's run recipes, as
+    PR behind more of the counts, then any of them before a fix counted only for closing
+    an issue (`_fix_by`), then a named fix before a revert before a PR issues trace back
+    to, then the newest. Each carries its title as the one-line cause and, when it
+    changed test files (`_test_files`), the `code.test_gate` arguments that list how to
+    run them in this namespace. `run_templates` is the deployment's run recipes, as
     code.test_gate reads them."""
     picked = [(r, k, _fix_by(r, k)) for r in rows if (k := _evidence_kinds(r))]
     picked.sort(key=lambda p: p[0].merged_at, reverse=True)
-    picked.sort(key=lambda p: (-len(p[1]), _KIND_ORDER[p[1][0]], p[2] == "linked_issue"))
+    picked.sort(key=lambda p: (-len(p[1]), p[2] == "linked_issue", _KIND_ORDER[p[1][0]]))
     out: list[dict[str, Any]] = []
     for row, kinds, fix_by in picked[:EVIDENCE_PRS]:
-        tests = _test_files(row, run_templates)
         item: dict[str, Any] = {
             "pr_number": row.pr_number,
             "title": row.title[:160],
             "merged_at": row.merged_at[:10],
             "kinds": kinds,
-            "test_files": tests,
         }
         if fix_by:
             item["fix_by"] = fix_by
         if "caused_issue" in kinds:
             item["caused_issues"] = list(row.tracker["caused"])
-        if tests:
-            item["test_query"] = {"op": "code.test_gate", "args": {"files": tests}}
+        if tests := _test_files(row, run_templates):
+            item["test_gate"] = {"org": org, "namespace": namespace, "files": tests}
         out.append(item)
     return out
 

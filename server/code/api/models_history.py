@@ -618,12 +618,14 @@ class CodeSymbolHistoryOutput(BaseModel):
     #  open_issues_naming, last_touched, oldest_in_window, authors[], note}
     summary: dict[str, Any] = Field(default_factory=dict)
     # The PRs behind the summary's named_fix_prs, reverts and caused_issues, from the whole
-    # window whatever `limit` serves, strongest first (≤3): {pr_number, title, merged_at
-    # (date), kinds[] (fix | revert | caused_issue), fix_by (with fix: title, when the
-    # title says fix, crash, regression and the like, or linked_issue, when it only closes
-    # an issue), caused_issues[] (with caused_issue), test_files[] (≤4: the test files the
-    # PR changed: those code.test_gate has a run recipe for, then those named as tests),
-    # test_query ({op: code.test_gate, args: {files}}, only when test_files is not empty)}
+    # window whatever `limit` serves, strongest first (≤3; a fix counted only for closing an
+    # issue last): {pr_number, title, merged_at (date), kinds[] (fix | revert |
+    # caused_issue), fix_by (with fix: title, when the title says fix, crash, regression and
+    # the like, or linked_issue, when it only closes an issue), caused_issues[] (with
+    # caused_issue), test_gate (only when the PR changed test files: the code.test_gate
+    # arguments {org, namespace, files} that list how to run them, files ≤4 as the ledger
+    # lists them: those code.test_gate has a run recipe for, then those named as tests,
+    # then fixtures under a test directory)}
     regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or
     # its read failed.
