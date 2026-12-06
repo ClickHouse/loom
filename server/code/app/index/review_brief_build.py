@@ -894,22 +894,27 @@ def _history_name(name: str, path: str) -> str:
     return form if carried else name
 
 
-async def _tracker_closed(org: str, ns: str) -> bool:
-    """Whether the tracker namespace bound to the code namespace is restricted, or its
-    classification could not be read. A stored brief is read by every viewer of the code
-    namespace, so as for the `qa` section, none of that tracker's rows may enter it."""
+async def _tracker_closed(org: str, ns: str, results: list[Any]) -> bool:
+    """Whether a tracker namespace the history records may rest on is restricted, or its
+    classification could not be read: the one bound to the code namespace now (a record
+    whose tracker side raised names none) and each one a record says it read (the binding
+    may have moved since). A stored brief is read by every viewer of the code namespace,
+    so as for the `qa` section, none of such a tracker's rows may enter it."""
     from server.auth.directory import ClassificationUnavailable
     from server.identity.app.namespace_classification import is_restricted
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
 
     await refresh_overrides()  # the links as of the refresh interval, branches included
-    tracker = tracker_namespace_for(org, ns)
-    if not tracker:
-        return False
-    try:
-        return await is_restricted(org, tracker)
-    except ClassificationUnavailable:
-        return True
+    trackers = {tracker_namespace_for(org, ns)} | {
+        str(r.get("tracker_namespace") or "") for r in results if not isinstance(r, BaseException)
+    }
+    for tracker in sorted(trackers - {""}):
+        try:
+            if await is_restricted(org, tracker):
+                return True
+        except ClassificationUnavailable:
+            return True
+    return False
 
 
 async def _history_section(
@@ -940,8 +945,8 @@ async def _history_section(
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
-    named = any(not isinstance(r, BaseException) and r.get("regression_prs") for r in results)
-    closed = named and await _tracker_closed(inp.org, inp.ns)
+    listed = any(not isinstance(r, BaseException) and r.get("regression_prs") for r in results)
+    closed = listed and await _tracker_closed(inp.org, inp.ns, results)
     for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):

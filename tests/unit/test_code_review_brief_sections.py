@@ -3620,43 +3620,51 @@ async def test_a_mirror_built_brief_whose_tracker_read_failed_names_it_and_is_se
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("binding", ["open", "restricted", "unclassified"])
+@pytest.mark.parametrize(
+    ("bound", "read", "closed"),
+    [
+        ("open", "", False),
+        ("restricted", "", True),  # the record's tracker side raised: the binding decides
+        ("unclassified", "", True),
+        ("open", "restricted", True),  # the binding moved off the tracker the record read
+        ("restricted", "open", True),
+        ("open", "open", False),
+    ],
+)
 async def test_history_rows_name_no_pr_a_restricted_tracker_read(
-    monkeypatch: pytest.MonkeyPatch, binding: str
+    monkeypatch: pytest.MonkeyPatch, bound: str, read: str, closed: bool
 ) -> None:
-    """A stored brief is read by every viewer of the code namespace, so a record read
-    through a restricted tracker (or one whose classification is unread) names no PR in
-    it, as that tracker stays out of its `qa` section."""
+    """A stored brief is read by every viewer of the code namespace, so a record that may
+    rest on a restricted tracker (or one whose classification is unread), the bound one
+    or the one the record says it read, names no PR in it, as that tracker stays out of
+    its `qa` section."""
     import server.identity.app.namespace_classification as nc
     import server.tracker.app.binding as binding_mod
     from server.auth.directory import ClassificationUnavailable
 
     async def is_restricted(org: str, ns: str) -> bool:
-        assert ns == "tracker-shop"  # the binding's namespace, whatever a record says
-        if binding == "unclassified":
+        if ns == "unclassified":
             raise ClassificationUnavailable("directory unread")
-        return binding == "restricted"
+        return ns == "restricted"
 
     async def refresh() -> None:
         return None
 
     monkeypatch.setattr(nc, "is_restricted", is_restricted)
     monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
-    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: "tracker-shop")
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: bound)
     evidence = [
         {"pr_number": 3, "kinds": ["fix", "caused_issue"], "caused_issues": [9]},
         {"pr_number": 2, "kinds": ["revert"]},
-        {"pr_number": 1, "kinds": ["caused_issue"], "caused_issues": [8]},
     ]
 
     async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
         return {
             "verdict": "history",
             "symbol": {"path": "app/counter.py"},
-            "summary": {"named_fix_prs": 1, "reverts": 1, "caused_issues": [8, 9]},
+            "summary": {"named_fix_prs": 1, "reverts": 1, "caused_issues": [9]},
             "regression_prs": evidence,
-            # a record whose tracker side raised names no namespace
-            "tracker_namespace": "",
+            "tracker_namespace": read,
         }
 
     hist = await review_brief_build._history_section(
@@ -3664,8 +3672,8 @@ async def test_history_rows_name_no_pr_a_restricted_tracker_read(
     )
     # the counts and the verdict stand either way
     assert hist["verdict"] == "regressions" and hist["rows"][0]["named_fix_prs"] == 1
-    if binding == "open":
-        assert hist["rows"][0]["regression_prs"] == evidence
-    else:
+    if closed:
         # a tracker match or link may be all a fix entry rests on: none is copied
         assert "regression_prs" not in hist["rows"][0]
+    else:
+        assert hist["rows"][0]["regression_prs"] == evidence
