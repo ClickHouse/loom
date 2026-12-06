@@ -712,12 +712,21 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
     assert at is not None  # resolve answers None only for an empty at_commit
     asked = input.names or [input.name]
     at_head, moved = await names_at_head(at, asked, op=op)
+    # a name of a file the head no longer holds ('') is answered not found, unresolved
+    kept = [name for name in at_head if name]
+    out = CodeSymbolOutput(definitions=[])
+    if kept and input.names:
+        out = await _batched_edit_context(input.model_copy(update={"names": kept}))
+    elif kept:
+        out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
     if input.names:
-        out = await _batched_edit_context(input.model_copy(update={"names": at_head}))
-        for target, name in zip(out.edit_targets, asked, strict=True):
-            target.name = name
-    else:
-        out = await _single_edit_context(input.model_copy(update={"name": at_head[0]}))
+        answered = iter(out.edit_targets)
+        out.edit_targets = [
+            CodeEditContextTarget(name=name, status="not_found")
+            if not head
+            else next(answered).model_copy(update={"name": name})
+            for name, head in zip(asked, at_head, strict=True)
+        ]
     if moved:
         out.at_commit = {"sha": at.sha, "head": at.head, "names": moved}
     return out

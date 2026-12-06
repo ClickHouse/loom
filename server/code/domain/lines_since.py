@@ -35,7 +35,8 @@ def placed(blocks: list[Hunk], line: int) -> Placed:
     the lines the hunks above it add and remove. A line a hunk rewrites lands on the line
     of the hunk's new side at the same offset, or on its last line; a line a hunk removes
     lands on the line kept before the removal (line 1 for a removal at the top), which
-    the later file holds also when the removal was at its end."""
+    the later file holds also when the removal was at its end, unless it emptied the
+    file."""
     shift = 0
     for h in blocks:  # git lists a file's hunks in order
         if h.old_len == 0:  # lines added after old line `old_start`

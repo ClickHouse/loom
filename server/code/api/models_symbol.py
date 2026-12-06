@@ -64,9 +64,10 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
     # A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at,
     # such as a merged PR's merge commit: each is answered at the indexed head, its file
     # through renames and its line through the changes since (`at_commit` on the output).
-    # '' is the indexed head. A commit the mirror cannot place inside the indexed head,
-    # or one that does not hold a named file, is refused (422), and so is `at_commit`
-    # with `clues`; a mirror not ready yet answers 503.
+    # '' is the indexed head. A name gives the file's full repository path. A commit the
+    # mirror cannot place inside the indexed head, or one that holds no file at a named
+    # path, is refused (422), and so is `at_commit` with `clues`; a mirror not ready yet
+    # answers 503.
     at_commit: str = Field(
         default="",
         max_length=40,
@@ -375,8 +376,8 @@ class CodeSymbolOutput(BaseModel):
     # at_head, changed_since_at}]} for each name the head reads elsewhere: its file
     # renamed, its line moved, or (`changed_since_at`) its line rewritten since, which
     # lands it in what replaced it, or removed, which lands it on the line kept before the
-    # removal. `at_head` is '' when the head no longer holds the file. Off the wire
-    # otherwise.
+    # removal. `at_head` is '' when the head no longer holds the file, whose name is
+    # answered not found. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None

@@ -6,9 +6,10 @@ A file renamed since is read at its new path. A line moves by the lines the chan
 it added and removed. A line the head rewrote lands in what replaced it, and one it
 removed on the line kept before the removal; both are flagged `changed_since_at`. One
 `git diff --name-status` of the range places the files, and one `-U0` diff of each named
-file that changed places its lines. A file the head no longer holds keeps its name, which
-then resolves nothing; a file the commit does not hold (one batch read at the commit) is
-refused (422)."""
+file that changed places its lines. A name of a file the head no longer holds resolves
+nothing. A name of a file the commit does not hold at that path (one batch read at the
+commit) is refused (422): with `at_commit` a name gives the file's full repository
+path."""
 
 from __future__ import annotations
 
@@ -40,9 +41,10 @@ def _path_of(name: str) -> tuple[str, str, int] | None:
 async def names_at_head(
     at: at_commit.AtCommit, names: list[str], *, op: str
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """(each of `names` as the head reads it, a row {name, at_head, changed_since_at} for
-    each one that differs at the head; `at_head` is '' for a file the head no longer
-    holds)."""
+    """(each of `names` as the head reads it, '' for a name of a file the head no longer
+    holds, which resolves nothing; a row {name, at_head, changed_since_at} for each one
+    that differs at the head). A name's path is the file's repository path: one the
+    commit does not hold at that path is refused."""
     spelled = {name: parts for name in names if (parts := _path_of(name))}
     if not at.past or not spelled:
         return list(names), []
@@ -59,12 +61,15 @@ async def names_at_head(
             raise at_commit.retry(op, f"git did not read the files at {at.sha[:12]}") from e
         if paths - held:
             missing = sorted(paths - held)[0]
-            raise ValidationError(f"{op}: at_commit {at.sha[:12]} does not hold {missing}")
+            raise ValidationError(
+                f"{op}: at_commit {at.sha[:12]} holds no file at {missing}; with at_commit "
+                "a name gives the file's full repository path"
+            )
         lined = list(
             dict.fromkeys(
                 path
                 for path, _, line in spelled.values()
-                if line and since.get(path, ("D",))[0] != "D"
+                if line and path in since and since[path][0] != "D"
             )
         )
         diffs = await asyncio.gather(*(_hunks(at, path, since[path][1], op) for path in lined))
@@ -78,7 +83,7 @@ async def names_at_head(
         path, local, line = parts
         status, head_path = since[path]
         if status == "D":
-            out.append(name)
+            out.append("")
             moved.append({"name": name, "at_head": "", "changed_since_at": True})
             continue
         changed = False

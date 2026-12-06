@@ -96,7 +96,7 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
         "app/jobs.cc:7",
         "lib/new.cc:11",
         "lib/new.cc:Thing::run",
-        "gone.cc:1",
+        "",
         "steady.cc:1",
         "Thing::run",
     ]
@@ -129,7 +129,7 @@ def test_at_the_head_the_names_are_unchanged(mirror) -> None:
 )
 def test_a_file_the_commit_does_not_hold_is_refused(mirror, name) -> None:
     path = name.split(":")[0]
-    with pytest.raises(ValidationError, match=f"does not hold {path}"):
+    with pytest.raises(ValidationError, match=f"holds no file at {path}; with at_commit"):
         asyncio.run(lines_at.names_at_head(_at(mirror), [name], op="code.edit_context"))
 
 
@@ -303,3 +303,33 @@ def test_the_op_reads_names_at_the_commit(mirror, monkeypatch) -> None:
     )
     out = asyncio.run(handler.handle_code_edit_context(query))
     assert asked == [["app/jobs.cc:5"]] and out.edit_targets[0].name == "app/jobs.cc:3"
+
+
+def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
+    """A name of a file the head no longer holds is answered not found without a lookup,
+    which could place a `path:symbol` on another file by its path's suffix."""
+    asked: list[list[str]] = []
+
+    async def batched(input: CodeEditContextInput, **_kw: Any) -> CodeSymbolOutput:
+        asked.append(list(input.names))
+        targets = [CodeEditContextTarget(name=n, status="resolved") for n in input.names]
+        return CodeSymbolOutput(definitions=[], edit_targets=targets)
+
+    async def single(input: CodeEditContextInput) -> CodeSymbolOutput:
+        raise AssertionError("a deleted file's name is not looked up")
+
+    monkeypatch.setattr(handler, "_batched_edit_context", batched)
+    monkeypatch.setattr(handler, "_single_edit_context", single)
+    monkeypatch.setattr(handler, "CodeRepo", lambda: _State(mirror["head"]))
+    names = ["gone.cc:f", "steady.cc:1", "gone.cc:1"]
+    query = CodeEditContextInput(org="o", namespace="n", names=names, at_commit=mirror["old"])
+    out = asyncio.run(handler._edit_context_at_commit(query))
+    assert asked == [["steady.cc:1"]]
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("gone.cc:f", "not_found"),
+        ("steady.cc:1", "resolved"),
+        ("gone.cc:1", "not_found"),
+    ]
+    one = query.model_copy(update={"names": [], "name": "gone.cc:f"})
+    out = asyncio.run(handler._edit_context_at_commit(one))
+    assert out.definitions == [] and out.at_commit["names"][0]["at_head"] == ""

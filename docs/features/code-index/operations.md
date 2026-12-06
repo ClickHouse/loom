@@ -245,8 +245,9 @@ the lines the changes above it added and removed. A line the head rewrote lands
 in what replaced it, and a line it removed on the line kept before the removal.
 The response's `at_commit` block lists each name the head reads elsewhere, with
 `at_head` and `changed_since_at`; `at_head` is empty for a file the head no longer
-holds. A commit that does not hold a named file is refused, and so is `at_commit`
-with `clues`, which are text of the indexed head.
+holds, and that name is answered not found. A name gives the file's full repository
+path: one the commit holds no file at is refused, and so is `at_commit` with `clues`,
+which are text of the indexed head.
 
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
