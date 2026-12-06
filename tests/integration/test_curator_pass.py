@@ -681,8 +681,8 @@ async def _asked(org: _Org, namespace: str, monkeypatch: pytest.MonkeyPatch) -> 
 async def _document(
     org: _Org, namespace: str, uri: str, content: str, mint_test_token: Any = None, user: str = ""
 ) -> None:
-    """Add a document to the namespace: one every member reads, or with `user` one
-    held for that user alone."""
+    """Add a document to the namespace: one written for no one user, or with `user`
+    one written for that user."""
     token = (
         mint_test_token(org=org.org, namespaces=["*"], roles=["writer"], read_user_id=user)
         if user
@@ -761,8 +761,8 @@ async def test_a_repeated_question_with_a_shared_document_is_draftable(
 async def test_a_question_answered_only_by_a_users_own_document_has_no_evidence(
     org: _Org, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a passage of one person's own document counts as something every
-    member can read: the namespace's shared document says nothing on the question."""
+    """Fails when a passage of a document written for one user counts as one of a
+    shared document: the namespace's shared document says nothing on the question."""
     team = await org.namespace("assist")
     await _document(org, team, "kb://kitchen.md", OTHER)
     await _document(org, team, "kb://my-notes.md", ANSWERS, mint_test_token, user="alice")
