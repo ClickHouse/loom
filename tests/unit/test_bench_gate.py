@@ -256,7 +256,25 @@ def test_default_is_used_by_cli_and_namespace_callers() -> None:
 def test_small_unfinished_share_always_withholds(limit) -> None:
     labels = {str(i): ["CORRECT"] for i in range(100)}
     result = paired_gate(labels, {k: v for k, v in labels.items() if k != "0"}, failure_limit=limit)
-    assert result.health_b.broken_share == 0.01 and result.verdict == "withheld"
+    assert result.verdict == "withheld" and result.reason == "an arm has unfinished items"
+    # The item is unfinished, not broken: the share the limit applies to is 0.
+    assert (result.health_b.unfinished, result.health_b.broken) == (1, 0)
+    assert result.health_b.broken_share == 0
+    assert result.excluded == 1 and result.health_b.reasons == {"no_output": 1}
+
+
+def test_an_unfinished_item_is_not_counted_in_the_broken_share() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    missing = {k: v for k, v in labels.items() if k != "0"}
+    result = paired_gate(labels, missing, broken_b={"1": "failed_ingest"})
+    assert result.verdict == "withheld" and result.excluded == 2
+    # One item of twenty has a receipt: the printed share is the one the limit reads.
+    assert result.lines()[2] == (
+        "  B: expected=20 unfinished=1 broken=1 share=0.0500 "
+        "reasons={'no_output': 1, 'failed_ingest': 1}"
+    )
+    health = result.as_dict()["health_b"]
+    assert (health["unfinished"], health["broken"], health["broken_share"]) == (1, 1, 0.05)
 
 
 def test_symmetric_exclusion_can_exceed_the_per_arm_limit() -> None:

@@ -270,7 +270,9 @@ def _run_health(
     """One arm's health over the inventory, and the items it cannot pair. An
     item with a failure receipt is broken, with or without labels: the receipt
     says the item ran and why it has no usable result. An item with neither
-    labels nor a receipt is unfinished: nothing says it ran."""
+    labels nor a receipt is unfinished: nothing says it ran. It is excluded
+    under the reason `no_output` and is not a broken run, so the broken share
+    counts only the items the failure limit applies to."""
     reasons: Counter[str] = Counter()
     excluded: set[Any] = set()
     unfinished = 0
@@ -286,7 +288,7 @@ def _run_health(
             continue
         reasons[reason] += 1
         excluded.add(key)
-    return RunHealth(len(keys), unfinished, len(excluded), dict(reasons)), excluded
+    return RunHealth(len(keys), unfinished, len(excluded) - unfinished, dict(reasons)), excluded
 
 
 def _health_lines(excluded: int, a: RunHealth, b: RunHealth, failure_limit: float) -> list[str]:
