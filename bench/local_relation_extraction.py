@@ -1206,7 +1206,7 @@ def check_retire(notes: list[Note], args: argparse.Namespace) -> dict[str, Any]:
         return loom._post(op, body, attempts=RETIRE_WRITE_ATTEMPTS)
 
     results = []
-    # A check that stops before a note's last step leaves that note's namespace stored.
+    # The block erases the namespace of a note the check stops inside, before its last step.
     with loom.erasing():
         for note in (n for n in notes if len(n.relations) >= 2):
             namespace, key = f"{args.loom_run}-retire-{note.id}", f"note-{note.id}"
