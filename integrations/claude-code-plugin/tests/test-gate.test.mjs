@@ -1279,6 +1279,9 @@ test("a run's paths are read from the directory its command moved to", () => {
     // A `cd` with no folder goes to the home folder: the word on the line
     // under it is the next command, not its folder.
     "cd; pytest tests -q",
+    "cd&& pytest tests -q",
+    "cd|| pytest tests -q",
+    "(make build; cd); pytest tests -q",
     "cd\npython -m pytest tests -q",
     "docker exec app pytest tests -q",
     "kubectl exec pod -- pytest tests -q",
