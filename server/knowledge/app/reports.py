@@ -199,9 +199,9 @@ def _changed(row: dict[str, Any], now: _Target | None) -> bool:
         return False
     if now is None:
         return True
-    return bool(
-        (row["target_version"] and int(row["target_version"]) != now.version)
-        or (row["target_sha256"] and row["target_sha256"] != now.sha256)
+    # A legacy document is at revision 0 with no hash until its first numbered revision.
+    return int(row["target_version"]) != now.version or bool(
+        row["target_sha256"] and row["target_sha256"] != now.sha256
     )
 
 

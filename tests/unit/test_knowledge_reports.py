@@ -717,7 +717,7 @@ class _Copies:
             tags=[f"source-id:{uri.rpartition('#')[2]}"] if namespace == MIRROR else [],
             version=10,
             revision=revision,
-            ingested_at=datetime(2026, 1, revision, tzinfo=UTC),
+            ingested_at=datetime(2026, 1, max(revision, 1), tzinfo=UTC),
             content_sha256=sha256_document_text(f"{title}\n{content}"),
         )
 
@@ -920,6 +920,21 @@ def test_a_document_row_with_no_stored_hash_is_followed_by_its_revision(
     assert store.rows[rid]["target_sha256"] == ""
     assert _get(rid).report.target_changed is False
     copies.own(uri, "Q3 price: $12", 3)
+    assert _get(rid).report.target_changed is True
+
+
+def test_a_legacy_document_with_no_revision_is_followed_into_its_first_revision(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = "kb:plan"
+    copies = _Copies(monkeypatch)
+    copies.own(uri, "Q3 price: $10", 0)
+    copies.ordinary[uri] = copies.ordinary[uri].model_copy(update={"content_sha256": ""})
+    _as(monkeypatch, "alice")
+    rid = _submit(target_kind="document", target_key=uri, **copies.read(uri)).report_id
+    assert (store.rows[rid]["target_version"], store.rows[rid]["target_sha256"]) == (0, "")
+    assert _get(rid).report.target_changed is False
+    copies.own(uri, "Q3 price: $12", 1)
     assert _get(rid).report.target_changed is True
 
 
