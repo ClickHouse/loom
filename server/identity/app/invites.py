@@ -131,8 +131,8 @@ def _person(to: str) -> str:
     person = to.strip()
     if not has_aliases(person.lower()) or is_reserved_subject(person):
         raise ValidationError(
-            "invite a person by login handle or email; grants.create grants a service account, "
-            "a group or everyone"
+            "invite a person by login handle or email; grants.create grants a service account "
+            "or an end user's user:<id>, and on a collection a group, an agent or everyone"
         )
     return person
 
