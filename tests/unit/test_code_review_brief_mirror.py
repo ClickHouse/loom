@@ -826,10 +826,20 @@ async def test_a_failed_rebuild_writes_nothing_over_a_newer_or_a_deleted_row(
     stale = await _stale_row(demo)
     fresh_payload = {**json.loads(stale["payload"]), "v": rb.PAYLOAD_VERSION}
     fresh = {**stale, "payload": json.dumps(fresh_payload)}
-    newer = {h.REBUILT_FOR: rb.PAYLOAD_VERSION + 1, h.REBUILD_NOTES: ["git_mirror: x"]}
-    marked = {**stale, "payload": json.dumps({**json.loads(stale["payload"]), **newer})}
+    old = json.loads(stale["payload"])
+
+    def _marked(version: int) -> dict[str, Any]:
+        mark = {h.REBUILT_FOR: version, h.REBUILD_NOTES: ["git_mirror: x"]}
+        return {**stale, "payload": json.dumps({**old, **mark})}
+
     built = _diff_fails(monkeypatch)
-    for after, served in ((fresh, "fresh"), (marked, "marked"), (None, "stale")):
+    cases = (
+        (fresh, "fresh"),
+        (_marked(rb.PAYLOAD_VERSION), "marked"),  # by a build of this version
+        (_marked(rb.PAYLOAD_VERSION + 1), "marked"),  # by a newer build
+        (None, "stale"),
+    )
+    for after, served in cases:
         reads = iter([stale, after])
 
         async def _point_read(

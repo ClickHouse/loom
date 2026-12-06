@@ -377,7 +377,7 @@ async def _rebuild(
         # The row it replaces keeps its key and build time (an open PR's payload names no
         # merge commit), and its version plus one, below any build's, which is stamped with
         # the time it is stored: a rebuild another replica stores after this read wins.
-        marked["merge_sha"] = sha_text(row.get("merge_sha"))
+        marked["merge_sha"] = sha_text(row["merge_sha"])
         marked["built_at"] = row["built_at"]
         marked["version"] = int(row["version"]) + 1
         await repo.insert_rows("code_review_briefs", [marked])
