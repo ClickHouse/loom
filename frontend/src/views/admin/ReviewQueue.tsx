@@ -126,8 +126,8 @@ export function ReviewQueue() {
   const identity = useIdentity();
   // Probe whether the two niche sub-tabs (Learnings, Exceptions) have
   // any content before showing them. Learnings is empty by default in
-  // single-user / dev mode. Exceptions only populates as a side-effect
-  // of resolving conflicts. Hiding empty sub-tabs until they have
+  // single-user / dev mode. Exceptions fills only when an admin allows a
+  // pair, of conflicting memories or of definitions. Hiding empty sub-tabs until they have
   // content reduces noise; they reappear automatically.
   // The probe's answers seed the panels, so opening a tab does not ask the same question
   // a second time.
@@ -291,15 +291,25 @@ export function ReviewQueue() {
         .catch(() => {
           if (live()) setProbedLearnings([]);
         });
+    },
+    [identity.org, identity.namespace],
+  );
+  // Counts the pairs an admin allowed on this page, on the Conflicts tab or the Definitions
+  // tab: each one probes the exceptions again, so the first shows the Exceptions tab.
+  const [allowed, setAllowed] = useState(0);
+  const onAllowed = useCallback(() => setAllowed((n) => n + 1), []);
+  useAbortableEffect(
+    (signal, live) => {
       listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal })
         .then((r) => {
           if (live()) setProbedExceptions(r.rows || []);
         })
         .catch(() => {
-          if (live()) setProbedExceptions([]);
+          // A probe after a decision that fails keeps what the one before it found.
+          if (live()) setProbedExceptions((held) => held ?? []);
         });
     },
-    [identity.org, identity.namespace],
+    [identity.org, identity.namespace, allowed],
   );
   useAbortableEffect(
     (_signal, live) => {
@@ -381,7 +391,7 @@ export function ReviewQueue() {
           </TabTrigger>
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
-          <ConflictsPanel onCount={settle} />
+          <ConflictsPanel onCount={settle} onAllowed={onAllowed} />
         </Tabs.Content>
         {hasLearnings && (
           <Tabs.Content value="learnings">
@@ -434,7 +444,7 @@ export function ReviewQueue() {
         <Tabs.Content value="definitions">
           {/* Keyed by namespace: another namespace's definitions are a new panel. Always
               mounted while the tab is open: the panel shows the reason itself. */}
-          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} />
+          <DefinitionsPanel key={scopeKey} listReason={definitionsReason} onAllowed={onAllowed} />
         </Tabs.Content>
         <Tabs.Content value="stewardship">
           {/* Keyed by namespace: another namespace's stewards are a new panel. Shown to every
@@ -459,7 +469,14 @@ export function ReviewQueue() {
 
 const CONFLICT_PAGE = 50;
 
-function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void }) {
+function ConflictsPanel({
+  onCount,
+  onAllowed,
+}: {
+  onCount: (r: ReviewCounts | null) => void;
+  /** Hears of each resolved Allow both: the pair is an exception now. */
+  onAllowed: () => void;
+}) {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
   const resolveReason = useOpReason("conflicts.resolve", identity.namespace);
@@ -652,6 +669,7 @@ function ConflictsPanel({ onCount }: { onCount: (r: ReviewCounts | null) => void
         return;
       }
       toast("Resolved", "ok");
+      if (decision === "allow") onAllowed();
       // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
       // made active) leave every list, on any visit; ids are org-wide, so no other queue
       // loses a row. Each is remembered at the version on screen, so a later re-flag shows.
@@ -1478,9 +1496,9 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
     if (removeReason) return;
     if (
       !(await confirmAction({
-        title: "Remove this allowlist entry?",
+        title: "Remove this exception?",
         message:
-          "The pair will conflict again on the next write — you'll have to resolve them again from the review queue.",
+          "Two memories are flagged as a conflict again on their next write. Two definitions need review again at once.",
         confirmLabel: "Remove",
         danger: true,
       }))
@@ -1504,7 +1522,7 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
         kind="empty"
         icon="line-in-circle"
         title="No allowed exceptions"
-        description="Pairs you explicitly said may coexist. Fills only as a side-effect of clicking 'Allow both' when resolving a conflict — there's nothing for you to add proactively."
+        description="Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ."
       />
     );
   }

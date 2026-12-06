@@ -6086,6 +6086,11 @@ fn conflicts_resolve() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.resolve:total"
     );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "conflicts.resolve:ignored_args"
+    );
 }
 #[test]
 fn conflicts_allowlist_list() {
