@@ -263,6 +263,7 @@ Fields for every `conflicts` op: [operations/conflicts.md](operations/conflicts.
 | --- | --- | --- | --- | --- | --- |
 | [`conflicts.allowlist_list`](operations/conflicts.md#conflictsallowlist_list) | List (memory_key, memory_key) pairs marked as known-non-conflicting so the conflicts worker stops flagging them. | viewer | read | hidden |  |
 | [`conflicts.allowlist_remove`](operations/conflicts.md#conflictsallowlist_remove) | Revoke an allow decision; the pair will re-flag on future writes. | admin | idempotent | hidden | yes |
+| [`conflicts.bulk_accept`](operations/conflicts.md#conflictsbulk_accept) | Accept current hash-only resolver update suggestions independently. | admin | idempotent | hidden | yes |
 | [`conflicts.list`](operations/conflicts.md#conflictslist) | List unresolved conflicts where two memories contradict each other. | viewer | read | hidden |  |
 | [`conflicts.propose_revision`](operations/conflicts.md#conflictspropose_revision) | Return non-destructive revise/contract/allow suggestions. | viewer | read | hidden |  |
 | [`conflicts.resolve`](operations/conflicts.md#conflictsresolve) | Pick the winner of a conflict (keep A, keep B, keep both, merge). | admin | idempotent | hidden | yes |

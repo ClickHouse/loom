@@ -357,7 +357,7 @@ async def _peer_rows_joined(
         """
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at, m.capture_origin,
             """
         + "cosineDistance(e.embedding, {emb:Array(Float32)})"
         + """ AS dist
@@ -469,6 +469,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         value=str(r.get("value") or ""),
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
+        capture_origin=str(r.get("capture_origin") or ""),
     )
 
 
@@ -505,6 +506,10 @@ async def _substitution_verdict(
         policy = ""
     if policy != "newest_wins":
         return None
+    from server.memory.app.provenance import capture_origin
+
+    if capture_origin() or any(peer.capture_origin for peer in subst):
+        return ConflictResult(verdict="conflict", peers=peers, review=True)
     return substitution_result(subst, peers, new_valid_at=new_valid_at)
 
 

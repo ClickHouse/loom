@@ -82,6 +82,7 @@ M_HOT = "maxIf(n, op_class = 'set')"
 M_PREFIX = "AS top_prefix_sets"
 M_NSLEDGER = "AS conflict_ops"
 M_NSROWS = "AS coord_keys"
+M_CONFLICT_BACKLOG = "GROUP BY judgement, provenance"
 M_DOCS = "FROM loom.documents"
 M_RECS = "FROM loom.memory_records"
 # The agent-scoped shape read: documents and checkpoints this agent wrote.
@@ -121,6 +122,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         "live_rows": 100,
         "entity_rows": 0,
         "conflicted_rows": 0,
+        "conflict_backlog": [],
         "coord_keys": 0,
         "documents": 0,
         "records": 0,
@@ -170,6 +172,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         M_NSROWS: [
             {k: f[k] for k in ("live_rows", "entity_rows", "conflicted_rows", "coord_keys")}
         ],
+        M_CONFLICT_BACKLOG: f["conflict_backlog"],
         M_DOCS: [{"n": f["documents"]}],
         M_RECS: [{"n": f["records"]}],
         M_SHAPES: [
@@ -390,14 +393,13 @@ def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
         "checkpoints_as_memory",
         "documents_as_memories",
         "records_for_identities",
-        "conflicts_pending",
         "facts_graph_unused",
         "bisect_available",
         "runs_unused",
         "no_session_pack",
     }
-    # Nine rules fire (the blame calls are code.* calls, so the code index is not
-    # "unused"); the profile keeps the eight that matter most, warnings first.
+    # The namespace conflict count is observability, not agent guidance; the
+    # remaining rules fit in the profile limit.
     assert len(p.hints) == mentor_rules.PROFILE_MAX_HINTS
     assert codes <= expected
     assert {h.code for h in p.hints if h.severity == "warning"} == {
@@ -1104,6 +1106,11 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
             "records": 0,
             "entity_rows": 3,
             "conflicted_rows": 0,
+            "conflict_backlog": {
+                "pending_judgement": {"plugin_captured": 0, "caller_written": 1, "unknown": 2},
+                "resolver_judged": {"plugin_captured": 0, "caller_written": 0, "unknown": 3},
+                "cosine_only": {"plugin_captured": 0, "caller_written": 0, "unknown": 4},
+            },
         },
     )
 
@@ -1141,6 +1148,9 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
     assert planes["claims"].calls == 12 and planes["code index"].available is True
     assert planes["documents"].available is False and planes["tracker"].available is None
     assert planes["erasure"].mentored is False and planes["code index"].mentored is True
+    assert out.conflict_backlog["pending_judgement"]["unknown"] == 2
+    assert out.conflict_backlog["resolver_judged"]["unknown"] == 3
+    assert out.conflict_backlog["cosine_only"]["unknown"] == 4
     # A named agent is used as given; the writers list rode along (empty here).
     assert out.agent == "a" and out.agent_defaulted is False
     adoption = {a.code: (a.shown_sessions, a.followed_sessions) for a in out.adoption}
@@ -2205,6 +2215,40 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
     for sql, params in zip(ch.sqls, ch.params, strict=True):
         assert "consumer NOT IN {inspectors:Array(String)}" in sql
         assert params["inspectors"] == ["loom-ui", "loom-assistant", "loom-cli-inspect"]
+
+
+def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
+    from server.insights.store.mentor import ProfileReads
+
+    ch = _CH(
+        {
+            M_CONFLICT_BACKLOG: [
+                {"judgement": "pending_judgement", "provenance": "unknown", "n": 5},
+                {"judgement": "resolver_judged", "provenance": "caller_written", "n": 2},
+                {"judgement": "cosine_only", "provenance": "plugin_captured", "n": 3},
+            ]
+        }
+    )
+    reads = ProfileReads(
+        "org-x",
+        "ns-y",
+        "agent",
+        3600,
+        ops={"sets": m.SETS, "gets": m.GETS, "searches": m.SEARCHES, "packs": m.PACKS},
+        limits={"ttl": 60, "large": 1, "huge": 2, "advisory": 3, "clip": 4, "episodic_chars": 5},
+        ch=ch,
+    )
+    out = asyncio.run(reads.conflict_backlog())
+    assert out["pending_judgement"]["unknown"] == 5
+    assert out["resolver_judged"]["caller_written"] == 2
+    assert out["cosine_only"]["plugin_captured"] == 3
+    sql, params = ch.sqls[0], ch.params[0]
+    assert "FROM loom.memory FINAL" in sql and "FROM loom.memory_embeddings FINAL" in sql
+    assert "status = 'conflicted'" in sql and "GROUP BY judgement, provenance" in sql
+    assert "m.capture_origin IN ('claude-code', 'codex')" in sql
+    assert "created_at, source_class, actor, capture_origin" in sql
+    assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
+    assert params == {"org": "org-x", "ns": "ns-y"}
 
 
 def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(

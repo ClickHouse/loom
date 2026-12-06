@@ -189,6 +189,24 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 The judge sees when each note's statement holds and which session it comes from.
 
+Captured writes carry a server-stamped `capture_origin` from a verified service-account token;
+request fields cannot set it. The supported origins are `claude-code` and `codex`. The
+namespace's `captured_conflict_policy` defaults to `manual_review`, and its
+`captured_conflict_confidence` defaults to 0.98. With `manual_review`, a captured update stays
+flagged even when the general namespace policy would retire it. Setting the captured policy to
+`resolver_update` lets the resolver retire a same-entity, same-attribute update only when both
+rows have trusted capture origins, the same agent and user, and the verdict meets the configured
+confidence. An anonymous user's cross-session update still waits for review. Rows without a
+trusted origin cannot use this policy. The [captured-conflict simulation](./captured-conflict-simulation.md)
+reports a deterministic workload model and its limits.
+
+Issuing a captured credential requires the namespace's `default_conflict_policy` to be
+`manual_review`. Once issued, that policy remains in place, including after credential
+revocation or expiry. Old replicas can retain a token until their revocation snapshot refreshes,
+and a rollback build does not read `capture_origin`; keeping the general policy at
+`manual_review` prevents its resolver and inline `newest_wins` path from retiring captured rows.
+The captured credential's name and service-account record stay reserved to preserve this fence.
+
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).
 A pinned row is never touched, a row that changed since it was judged is left to its
@@ -204,6 +222,13 @@ The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists confli
 applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
 ([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
 (below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+
+The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
+judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
+flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
+directions or belong to a larger cluster. The summary separates authenticated plugin captures,
+caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
+scoped `conflicts.list` count and links to that namespace's queue.
 
 ### Automatic retirements
 

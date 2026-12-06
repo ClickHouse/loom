@@ -65,6 +65,9 @@ _ENTRY_FIELDS = (
     "judge_confidence",
     "judge_model",
     "judge_prompt_version",
+    "applied_policy",
+    "winner_capture_origin",
+    "retired_capture_origin",
 )
 
 

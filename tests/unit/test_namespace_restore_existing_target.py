@@ -550,3 +550,73 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     assert out.restored is True and out.publication_pending is True
     counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0}
     assert order == ["memories:1", f"audit:{counts}"]
+
+
+@pytest.mark.asyncio
+async def test_restore_of_authenticated_capture_waits_for_every_resolver(wire, monkeypatch) -> None:
+    """A restore must not introduce a captured row while a legacy resolver is live."""
+    from server.core import ch as core_ch
+    from server.core import instances
+    from server.core.errors import BackendUnavailableError
+    from server.core.hashing import sha256_value
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.settings import settings
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    ch = install(_deleted_row(active=True), "owner@x", Role.ADMIN)
+    monkeypatch.setattr(settings, "deployment", "rolling-test")
+    monkeypatch.setattr(core_ch, "get_client", lambda: ch)
+
+    async def live_rows(_ch: Any) -> list[dict[str, Any]]:
+        return [{"instance_id": "legacy-resolver", "schema_version": 128}]
+
+    monkeypatch.setattr(instances, "read_live", live_rows)
+    memory_id = "33333333-3333-3333-3333-333333333333"
+    value = '"captured"'
+    value_json = "{}"
+    content_sha256 = "ab" * 32
+    origin_record = {
+        memory_id: {
+            "origin": "codex",
+            "row_hash": sha256_value(
+                {
+                    "content_sha256": content_sha256,
+                    "value": value,
+                    "value_json": value_json,
+                }
+            ),
+        }
+    }
+    query_one = ch.query_one
+
+    async def snapshot_lookup(sql: str, params: Any = None, **kwargs: Any) -> Any:
+        if "FROM loom.namespace_snapshots" in sql:
+            return {"captured_origin_map": json.dumps(origin_record)}
+        return await query_one(sql, params, **kwargs)
+
+    ch.query_one = snapshot_lookup  # type: ignore[method-assign]
+    inp = _restore_input()
+    memory = _SnapshotMemoryRow(
+        memory_id=memory_id,
+        agent="agent",
+        user_id="-",
+        session_id="-",
+        run_id="-",
+        memory_key="captured",
+        memory_type="semantic",
+        value=value,
+        value_json=value_json,
+        content_sha256=content_sha256,
+        confidence=1.0,
+        source_trace="",
+        pinned=False,
+    )
+    payload = inp.payload.model_copy(update={"memories": [memory], "memory_count": 1})
+
+    with pytest.raises(BackendUnavailableError, match="unsupported resolver"):
+        await namespace_snapshot.handle_namespace_restore(
+            inp.model_copy(update={"payload": payload})
+        )
+
+    assert ch.inserts == []

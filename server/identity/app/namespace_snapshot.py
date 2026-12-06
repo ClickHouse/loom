@@ -29,7 +29,7 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import require_capture_resolver_support, writer_actor
 from server.observability import audit
 
 
@@ -55,6 +55,22 @@ async def handle_namespace_snapshot(
     # Memories — active, non-tombstoned.
     memory_rows = await memory_snapshot.read_namespace(ch, org=input.org, namespace=input.namespace)
     memories = [snapshot_memory_row(r) for r in memory_rows]
+    from server.core.hashing import sha256_value
+
+    captured_origins = {
+        str(m.memory_id): {
+            "origin": str(m.capture_origin),
+            "row_hash": sha256_value(
+                {
+                    "content_sha256": str(m.content_sha256 or ""),
+                    "value": str(m.value or ""),
+                    "value_json": str(m.value_json or "{}"),
+                }
+            ),
+        }
+        for m in memories
+        if m.capture_origin in {"claude-code", "codex"}
+    }
     # Per-type configs.
     type_dicts = await list_type_configs(input.org, input.namespace)
     types = [_SnapshotTypeRow(**t) for t in type_dicts]
@@ -124,6 +140,7 @@ async def handle_namespace_snapshot(
                 "type_count": len(types),
                 "grant_count": len(grants),
                 "audit_tail_count": len(audit_tail),
+                "captured_origin_map": json.dumps(captured_origins, separators=(",", ":")),
             }
         ],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
@@ -164,9 +181,31 @@ async def _restore_payload(
     input: NamespaceRestoreInput, version_base: int
 ) -> tuple[list[dict[str, Any]], int]:
     """Validate all restored values before the namespace or its grants change."""
-    memories, erased = await memory_snapshot.without_erased(
-        input.org, input.target_namespace, input.payload.memories
+    ch = get_client()
+    trusted = await ch.query_one(
+        """
+        SELECT captured_origin_map
+        FROM loom.namespace_snapshots
+        WHERE org = {org:String} AND snapshot_id = {sid:UUID}
+          AND source_namespace = {source_ns:String}
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        params={
+            "org": input.org,
+            "sid": input.payload.snapshot_id,
+            "source_ns": input.payload.source_namespace,
+        },
     )
+    origins = json.loads(str(trusted.get("captured_origin_map") or "{}")) if trusted else {}
+    if not isinstance(origins, dict):
+        origins = {}
+    memories = memory_snapshot.authenticated_capture_origins(input.payload.memories, origins)
+    memories, erased = await memory_snapshot.without_erased(
+        input.org, input.target_namespace, memories
+    )
+    if any(memory.capture_origin for memory in memories):
+        await require_capture_resolver_support()
     rows = memory_snapshot.checked_rows(
         memory_snapshot.restore_rows(
             memories,

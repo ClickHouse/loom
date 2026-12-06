@@ -43,6 +43,26 @@ Revoke an allow decision; the pair will re-flag on future writes.
 | --- | --- | --- |
 | `removed` | `bool` | False when no live allowed pair matched. |
 
+## `conflicts.bulk_accept`
+
+Accept current hash-only resolver update suggestions independently.
+
+`POST /v1/conflicts.bulk_accept` · MCP `loom_conflicts_bulk_accept` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `items` | `list[ConflictsResolverAcceptItem]` | required | Bounded so a request cannot monopolize the resolver or audit store. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[_ConflictBulkResult]` |  |
+| `requested` | `int` |  |
+| `resolved` | `int` |  |
+| `stale` | `int` |  |
+| `failed` | `int` |  |
+
 ## `conflicts.list`
 
 List unresolved conflicts where two memories contradict each other.
@@ -66,6 +86,7 @@ List unresolved conflicts where two memories contradict each other.
 | `next_before_version` | `int \| None` | Pass as `before_version` for the next page; null on the last page. |
 | `total` | `int \| None` | The live conflicted count for the namespace; set on a count_only call. |
 | `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |
+| `backlog` | `ConflictBacklog \| None` | Row-based backlog split, present on `count_only`; reciprocal links are not pairs. |
 | `keys` | `list[str] \| None` | The conflicted memory keys of the namespace; set on a keys_only call. |
 
 ## `conflicts.propose_revision`

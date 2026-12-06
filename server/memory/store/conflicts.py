@@ -64,7 +64,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version,
-               pinned, created_at, conflict_with, sensitivity
+               pinned, created_at, conflict_with, sensitivity, capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
@@ -109,11 +109,42 @@ async def list_conflicted(
     return out
 
 
+async def latest_resolver_pair_audit(
+    org: str, namespace: str, memory_id: str, peer_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """Latest resolver audit row that judged this exact pair in either direction."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash
+        FROM loom.audit_log
+        WHERE org = {org:String}
+          AND namespace = {ns:String}
+          AND event_type = 'memory.conflict_resolver'
+          AND (
+            (JSONExtractString(subject, 'memory_id') = {mid:String}
+             AND arrayExists(p -> JSONExtractString(p, 'peer_id') = {peer:String},
+                             JSONExtractArrayRaw(subject, 'pairs')))
+            OR
+            (JSONExtractString(subject, 'memory_id') = {peer:String}
+             AND arrayExists(p -> JSONExtractString(p, 'peer_id') = {mid:String},
+                             JSONExtractArrayRaw(subject, 'pairs')))
+          )
+        ORDER BY ts DESC, row_hash DESC
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace, "mid": memory_id, "peer": peer_id},
+    )
+    return dict(rows[0]) if rows else None
+
+
 async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`. A row's `conflict_with`
     has no cap, so the ids are bound a slice at a time; no id, no statement."""
+    if not memory_ids:
+        return set()
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))}
     sql = f"""
         SELECT DISTINCT toString(memory_id) AS mid
@@ -151,6 +182,78 @@ async def count_review(
     )
     row = rows[0] if rows else {}
     return int(row.get("conflicted") or 0), int(row.get("proposed") or 0)
+
+
+async def count_conflict_backlog(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, int]]:
+    """Count conflicted rows by resolver mark and conservative source evidence.
+
+    Counts are rows, not independent pairs: links can be reciprocal and a cluster can
+    connect more than two rows. Unknown provenance stays visible as its own bucket.
+    """
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
+    rows = await ch.query_all(
+        f"""
+        SELECT judgement, provenance, count() AS n
+        FROM (
+            SELECT
+                multiIf(
+                    e.embedding_model = '', 'cosine_only',
+                    e.conflict_checked_at < toDateTime(2, 'UTC')
+                        AND (toUnixTimestamp(e.conflict_checked_at) = 1
+                             OR (toUnixTimestamp(e.conflict_checked_at) = 0
+                                 AND m.created_at < now() - INTERVAL 60 SECOND)),
+                        'pending_judgement',
+                    toUnixTimestamp(e.conflict_checked_at) = 2, 'resolver_judged',
+                    e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement',
+                    'cosine_only'
+                ) AS judgement,
+                multiIf(
+                    m.capture_origin IN ('claude-code', 'codex'), 'plugin_captured',
+                    m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
+                        'caller_written',
+                    'unknown'
+                ) AS provenance
+            FROM (
+                SELECT org, namespace, agent, user_id, session_id, memory_key, version,
+                       created_at, source_class, actor, capture_origin
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND status = 'conflicted' AND tombstoned_at IS NULL
+                  {scope_filters}
+            ) AS m
+            LEFT JOIN (
+                SELECT org, namespace, agent, user_id, session_id, memory_key, version,
+                       max(conflict_checked_at) AS conflict_checked_at,
+                       any(embedding_model) AS embedding_model
+                FROM loom.memory_embeddings FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND scope = 'private' AND status = 'conflicted'
+                GROUP BY org, namespace, agent, user_id, session_id, memory_key, version
+            ) AS e
+            USING (org, namespace, agent, user_id, session_id, memory_key, version)
+        )
+        GROUP BY judgement, provenance
+        """,
+        params=params,
+    )
+    result = {
+        judgement: {source: 0 for source in ("plugin_captured", "caller_written", "unknown")}
+        for judgement in ("pending_judgement", "resolver_judged", "cosine_only")
+    }
+    for row in rows:
+        judgement = str(row.get("judgement") or "")
+        provenance = str(row.get("provenance") or "")
+        if judgement in result and provenance in result[judgement]:
+            result[judgement][provenance] = int(row.get("n") or 0)
+    return result
 
 
 async def conflicted_keys(
@@ -231,6 +334,8 @@ async def tombstone_ids(
     when: datetime,
     *,
     namespace: str,
+    expected_sha256: dict[str, str] | None = None,
+    skip: Any = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone N rows of `namespace` by memory_id. `audit_note` is appended to
@@ -247,6 +352,10 @@ async def tombstone_ids(
         trace = carried_trace(row.source_trace)  # the delete_version marker is not carried
         return {"source_trace": f"{trace} | {audit_note}" if trace else audit_note}
 
+    def _unchanged(row: memory_repo.MemoryRow) -> bool:
+        expected = (expected_sha256 or {}).get(str(row.memory_id))
+        return expected is not None and str(row.content_sha256 or "") != expected
+
     # The tombstone must reach memory_embeddings too, or the losing side of a
     # conflict keeps surfacing in search.
     return await memory_repo.tombstone_cascade_by_ids(
@@ -254,6 +363,16 @@ async def tombstone_ids(
         memory_ids,
         when=when,
         update=_note,
+        skip=(
+            (lambda row: _unchanged(row) or skip(row))
+            if expected_sha256 is not None and skip is not None
+            else _unchanged
+            if expected_sha256 is not None
+            else skip
+        ),
+        strong=expected_sha256 is not None,
+        exact=expected_sha256 is not None,
+        guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
     )
@@ -407,12 +526,30 @@ async def namespace_write_row(
     namespace has no row)."""
     ch = ch or _default_client()
     row = await ch.query_one(
-        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy "
+        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
+        "captured_conflict_policy, captured_conflict_confidence "
         "FROM loom.namespaces FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
         params={"org": org, "ns": namespace},
     )
     return dict(row or {})
+
+
+async def has_live_captured_rows(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a namespace holds captured memory that a rollback resolver cannot read."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT count() AS n
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {ns:String}
+          AND capture_origin IN ('claude-code', 'codex')
+          AND tombstoned_at IS NULL
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return bool(row and int(row.get("n") or 0))
 
 
 async def allowlisted_peers(

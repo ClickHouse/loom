@@ -216,8 +216,13 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "conflicts.bulk_accept": (
+        "sdk_method",
+        "dashboard",
+    ),
     "conflicts.list": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "conflicts.propose_revision": (

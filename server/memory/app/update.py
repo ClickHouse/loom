@@ -1080,6 +1080,17 @@ async def _write_revision(
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,
+        **(
+            {
+                "capture_origin": app_provenance.revision_capture_origin(
+                    str(existing.content_sha256 or ""),
+                    new_sha,
+                    origin=await app_provenance.capture_origin_for_write(),
+                )
+            }
+            if existing.content_sha256 != new_sha
+            else {}
+        ),
         tags=new_tags,
         concepts=new_concepts,
         sensitivity=sensitivity,

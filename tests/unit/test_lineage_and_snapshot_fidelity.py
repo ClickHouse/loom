@@ -23,6 +23,7 @@ ATTESTATION = {
     "evidence",
     "tags",
     "valid_at",
+    "capture_origin",
 }
 
 
@@ -80,6 +81,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
         valid_at=None,
         content_sha256="ab" * 32,
         tags=["t"],
+        capture_origin="claude-code",
     )
     (out,) = restore_rows(
         [row],
@@ -90,9 +92,45 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
         actor="process:restore",
     )
     assert set(out) == set(MEMORY_PERSISTED_COLS)
-    for col in ("verified_by", "verified_sha256", "grounding", "evidence", "valid_at"):
+    for col in (
+        "verified_by",
+        "verified_sha256",
+        "grounding",
+        "evidence",
+        "valid_at",
+        "capture_origin",
+    ):
         assert out[col] == getattr(row, col), col
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
+
+
+def test_restore_replaces_payload_capture_origin_with_snapshot_record() -> None:
+    from server.core.hashing import sha256_value
+    from server.memory.app.snapshot_rows import authenticated_capture_origins
+
+    row = _SnapshotMemoryRow(
+        memory_id="55555555-5555-5555-5555-555555555555",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        run_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value='"v"',
+        confidence=1.0,
+        source_trace="",
+        pinned=False,
+        capture_origin="codex",
+    )
+    source = {"content_sha256": "", "value": row.value, "value_json": row.value_json}
+    record = {"origin": "claude-code", "row_hash": sha256_value(source)}
+    assert authenticated_capture_origins([row], {})[0].capture_origin == ""
+    assert (
+        authenticated_capture_origins([row], {row.memory_id: record})[0].capture_origin
+        == "claude-code"
+    )
+    changed = row.model_copy(update={"value": '"caller changed this"'})
+    assert authenticated_capture_origins([changed], {row.memory_id: record})[0].capture_origin == ""
 
 
 def test_a_restored_row_drops_a_copy_rules_marker() -> None:

@@ -100,6 +100,21 @@ function writableWhenNamed(ns: string, mine: readonly MyNamespaceEntry[] | null)
 
 /** What the token reads: everything you belong to, or only what is ticked. */
 type Reach = "everything" | "listed";
+type CaptureOrigin = "" | "claude-code" | "codex";
+
+const CAPTURE_OPTIONS = [
+  { value: "", label: "Standard token", hint: "Use the usual access rules for an agent, script or service." },
+  {
+    value: "claude-code",
+    label: "Claude Code capture",
+    hint: "Mark memories captured by this credential so the review queue can measure them.",
+  },
+  {
+    value: "codex",
+    label: "Codex capture",
+    hint: "Mark memories captured by this credential so the review queue can measure them.",
+  },
+] as const;
 
 const REACH_OPTIONS = [
   {
@@ -537,6 +552,7 @@ function TokenForm({
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
   const mine = useMemo(() => rows?.filter((r) => r.status !== "pending") ?? null, [rows]);
   const [reach, setReach] = useState<Reach>("everything");
+  const [captureOrigin, setCaptureOrigin] = useState<CaptureOrigin>("");
   const [name, setName] = useState("");
   const [ttlDays, setTtlDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -653,6 +669,7 @@ function TokenForm({
       setSelectedNs((prev) => prev.filter((x) => x !== ns));
       setNsRole(({ [ns]: _, ...rest }) => rest);
     } else {
+      if (captureOrigin && selectedNs.length > 0) return;
       setSelectedNs((prev) => [...prev, ns]);
       setNsRole((m) => ({ ...m, [ns]: grantRoleOf(mine, ns) }));
     }
@@ -729,17 +746,29 @@ function TokenForm({
       namespaces = [...(everythingHome ? [everythingHome] : []), "*", ...restricted];
     } else {
       if (selectedNs.length === 0) return;
+      if (captureOrigin && selectedNs.length !== 1) {
+        toast("Choose exactly one namespace for a capture token", "error");
+        return;
+      }
       // Ordered = read priority; repositories are read-only.
       namespaces = selectedNs.map((ns) => ({
         namespace: ns,
-        role: isRepo(ns) ? "viewer" : nsRole[ns],
+        role: captureOrigin ? "writer" : isRepo(ns) ? "viewer" : nsRole[ns],
       }));
     }
     // A list token's target goes as `saves_to`; with none, the field is left out.
     const savesTo = reach === "listed" && listSaves ? { saves_to: listSaves } : {};
     setBusy(true);
     try {
-      onCreated(await createToken({ name: name.trim() || undefined, namespaces, ttl_days: ttl, ...savesTo }));
+      onCreated(
+        await createToken({
+          name: name.trim() || undefined,
+          namespaces,
+          ttl_days: ttl,
+          ...savesTo,
+          ...(captureOrigin ? { capture_origin: captureOrigin } : {}),
+        }),
+      );
       setName("");
     } catch (e) {
       toastError("Failed", e);
@@ -776,6 +805,24 @@ function TokenForm({
       </div>
 
       <ChoiceGroup<Reach> label="Can read" value={reach} onChange={setReach} options={REACH_OPTIONS} />
+
+      <ChoiceGroup<CaptureOrigin>
+        label="Credential type"
+        value={captureOrigin}
+        onChange={(value) => {
+          setCaptureOrigin(value);
+          if (value) {
+            setReach("listed");
+            setSelectedNs((current) => current.slice(0, 1));
+          }
+        }}
+        options={CAPTURE_OPTIONS}
+      />
+      {captureOrigin && (
+        <p className="m-0 text-xs text-text-muted">
+          A capture token needs sign-in enabled, one namespace and writer access. A namespace admin issues it.
+        </p>
+      )}
 
       {reach === "everything" ? (
         <TokenReadScopePanel

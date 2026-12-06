@@ -318,6 +318,7 @@ async def handle_mentor_brief(inp: MentorBriefInput) -> MentorBriefOutput:
         sessions=profile.sessions,
         usage=dict(sorted(profile.usage.items(), key=lambda kv: (-kv[1], kv[0]))),
         planes=_planes(profile),
+        conflict_backlog=dict(profile.facts.get("conflict_backlog") or {}),
         hints=hints,
         adoption=await _adoption(profile),
         usage_evidence=ladder.rungs,

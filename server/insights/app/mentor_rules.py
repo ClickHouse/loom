@@ -660,17 +660,6 @@ def _rules_shapes(c: _Ctx) -> None:
             duplicate_sets=dup,
             sets=sets,
         )
-    conflicted = c.fact("conflicted_rows")
-    if conflicted > 0 and c.fact("ns_conflict_ops") == 0:
-        c.add(
-            "conflicts_pending",
-            "info",
-            f"{conflicted} facts in this namespace disagree with another and nobody has looked: "
-            f"conflicts.list shows the pairs, conflicts.resolve settles one; "
-            "search penalises them until then.",
-            ("conflicts.list", "conflicts.resolve"),
-            conflicted_rows=conflicted,
-        )
 
 
 def _coordination_sentence(c: _Ctx, hot_set: bool, hot_get: bool) -> tuple[str, str]:

@@ -33,6 +33,7 @@ class ConflictPeer:
     # retires the peer only if this is not later than the new row's own valid_at —
     # arrival order is the clock only when the calendar cannot tell.
     valid_at: datetime | None = None
+    capture_origin: str = ""
 
 
 @dataclass(frozen=True)

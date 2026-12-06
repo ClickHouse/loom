@@ -176,6 +176,9 @@ class AuthorizationClaims:
     # first); rows it stamps read `consumer_source = claimed`. '' = the
     # request's field, else the subject class, and the row reads self-reported.
     consumer: str = ""
+    # A server-issued, signed integration capture capability. It is deliberately
+    # absent from request models and delegated tokens.
+    capture_origin: str = ""
     # `traffic_class` claim: the operator's override of the
     # class every request under this token runs as — production |
     # interactive | bench. '' = the namespace row (then the request's hint,
@@ -303,6 +306,7 @@ def mint_token(
     read_user_id: str | None = None,
     traffic_class: str | None = None,
     consumer: str | None = None,
+    capture_origin: str | None = None,
     jti: str | None = None,
     session_id: str | None = None,
     first_party: bool = False,
@@ -347,6 +351,8 @@ def mint_token(
     if is_reserved_subject(subject):
         # Only an end-user issuer's tokens carry these.
         raise ValueError(f"{RESERVED_SUBJECT}: {subject!r}")
+    if capture_origin and not is_service_account:
+        raise TokenError("capture_origin is only valid on an approved service-account credential")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -387,6 +393,7 @@ def mint_token(
         if not c:
             raise TokenError(f"consumer must be a printable name, got {consumer!r}")
         payload["consumer"] = c
+    _add_capture_origin_claim(payload, capture_origin)
     if parents:
         payload["parents"] = list(parents)
     if parent_subjects:
@@ -480,23 +487,9 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
 
     _check_not_revoked(decoded)
 
-    roles: list[Role] = []
-    for name in _str_list(decoded, "roles"):
-        try:
-            roles.append(Role[name.upper()])
-        except KeyError as e:
-            raise TokenError(f"unknown role in token: {name!r}") from e
+    roles = _roles_claim(decoded)
 
-    ns_roles_claim = decoded.get("ns_roles") or {}
-    if not isinstance(ns_roles_claim, dict):
-        raise TokenError("claim 'ns_roles' must be an object")
-    org = decoded.get("org", "")
-    if not isinstance(org, str):
-        raise TokenError("claim 'org' must be a string")
-    if "\x00" in str(decoded["sub"]):
-        raise TokenError("claim 'sub' may not contain a NUL character")
-    if is_reserved_subject(str(decoded["sub"])):
-        raise TokenError(f"claim 'sub': {RESERVED_SUBJECT}")
+    ns_roles_claim, org = _identity_claims(decoded)
     exp = decoded.get("exp")
 
     return AuthInfo(
@@ -512,6 +505,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         token_id=token_id_of(token, decoded.get("jti")),
         traffic_class=_traffic_class_claim(decoded.get("traffic_class")),
         consumer=_consumer_claim(decoded.get("consumer")),
+        capture_origin=_capture_origin_claim(decoded.get("capture_origin")),
         parents=tuple(_str_list(decoded, "parents")),
         parent_subjects=tuple(_str_list(decoded, "parent_subjects")),
         parent_iats=tuple(_parent_iats(decoded)),
@@ -576,6 +570,7 @@ _NOT_FOR_END_USERS = (
     "creator",
     "saves_to",
     "parents",
+    "capture_origin",
 )
 
 
@@ -666,6 +661,7 @@ def _verify_end_user(token: str, issuer: str, spec: EndUserIssuer, public_key: A
         agent_principal=agent,
         token_id=token_id_of(token, decoded.get("jti")),
         consumer=_consumer_claim(decoded.get("consumer")),
+        capture_origin=_capture_origin_claim(decoded.get("capture_origin")),
         issued_at=iat,
         expires_at=int(exp),
     )
@@ -771,6 +767,31 @@ def _str_list(decoded: dict[str, Any], claim: str) -> list[str]:
     return value
 
 
+def _roles_claim(decoded: dict[str, Any]) -> list[Role]:
+    roles: list[Role] = []
+    for name in _str_list(decoded, "roles"):
+        try:
+            roles.append(Role[name.upper()])
+        except KeyError as e:
+            raise TokenError(f"unknown role in token: {name!r}") from e
+    return roles
+
+
+def _identity_claims(decoded: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    ns_roles_claim = decoded.get("ns_roles") or {}
+    if not isinstance(ns_roles_claim, dict):
+        raise TokenError("claim 'ns_roles' must be an object")
+    org = decoded.get("org", "")
+    if not isinstance(org, str):
+        raise TokenError("claim 'org' must be a string")
+    subject = str(decoded["sub"])
+    if "\x00" in subject:
+        raise TokenError("claim 'sub' may not contain a NUL character")
+    if is_reserved_subject(subject):
+        raise TokenError(f"claim 'sub': {RESERVED_SUBJECT}")
+    return ns_roles_claim, org
+
+
 def _parent_iats(decoded: dict[str, Any]) -> list[int]:
     """The `parent_iats` claim, one int per `parent_subjects` entry. A missing
     or misaligned list is refused: without it an ancestor's cutoff would be
@@ -818,6 +839,20 @@ def _consumer_claim(raw: Any) -> str:
     from server.observability.consumer import claim_consumer
 
     return claim_consumer(raw)
+
+
+def _capture_origin_claim(raw: Any) -> str:
+    """Only recognized signed claims establish captured plugin provenance."""
+    return raw if isinstance(raw, str) and raw in {"claude-code", "codex"} else ""
+
+
+def _add_capture_origin_claim(payload: dict[str, Any], raw: str | None) -> None:
+    if not raw:
+        return
+    origin = str(raw).strip()
+    if origin not in {"claude-code", "codex"}:
+        raise TokenError("capture_origin must be claude-code or codex")
+    payload["capture_origin"] = origin
 
 
 def _traffic_class_claim(raw: Any) -> str:

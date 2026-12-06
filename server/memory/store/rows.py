@@ -165,6 +165,7 @@ class MemoryRow(BaseModel):
     # observed | derived | imported | external).
     actor: str = ""
     source_class: str = ""
+    capture_origin: str = ""
     # Write-time lock. '' = unlocked; a past lock_until means
     # the lock lapsed. Read through
     # server/memory/domain/lock.effective_mode, never the raw column.
@@ -315,6 +316,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "locked_at",
     "on_expire",
     "expire_reason",
+    "capture_origin",
 )
 
 
@@ -340,6 +342,7 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "locked_by",
         "on_expire",
         "expire_reason",
+        "capture_origin",
     }
 )
 
@@ -481,7 +484,9 @@ _ATTESTATION_RESETS: dict[str, Any] = {
 }
 
 
-def build_revision_row(existing: MemoryRow, new: Mapping[str, Any]) -> dict[str, Any]:
+def build_revision_row(
+    existing: MemoryRow, new: Mapping[str, Any], *, capture_origin: str | None = None
+) -> dict[str, Any]:
     """The version row of a revision: `new` (the columns the write sets) over
     the live row `existing`, through `build_memory_version_row`, with
     REVISION_RESETS applied to every column `new` does not set. The
@@ -494,6 +499,8 @@ def build_revision_row(existing: MemoryRow, new: Mapping[str, Any]) -> dict[str,
         if c not in new
     }
     overrides.update(new)
+    if capture_origin is not None:
+        overrides["capture_origin"] = capture_origin
     return build_memory_version_row(existing, **overrides)
 
 
@@ -538,7 +545,9 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
 }
 
 
-def build_first_version_row(new: Mapping[str, Any], *, now: datetime) -> dict[str, Any]:
+def build_first_version_row(
+    new: Mapping[str, Any], *, now: datetime, capture_origin: str = ""
+) -> dict[str, Any]:
     """`new` completed to every persisted column with the DDL defaults of the
     ones it does not set (FIRST_VERSION_DEFAULTS; `updated_at` and
     `last_reinforced_at` = `now`)."""
@@ -551,6 +560,9 @@ def build_first_version_row(new: Mapping[str, Any], *, now: datetime) -> dict[st
     row.setdefault("last_reinforced_at", now)
     row.setdefault("created_at", now)
     row.update(new)
+    # The application layer passes this only from the verified token claim. Existing row
+    # updates use build_memory_version_row, which carries the stored value.
+    row["capture_origin"] = capture_origin
     row["requires_review"] = int(
         bool(row.get("requires_review")) or row.get("status") in {"proposed"}
     )
@@ -914,6 +926,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         grounding=row.get("grounding", "") or "",
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",
+        capture_origin=row.get("capture_origin", "") or "",
         evidence=row.get("evidence", "") or "",
         sensitivity=str(row.get("sensitivity", "") or ""),
         lock_mode=row.get("lock_mode", "") or "",

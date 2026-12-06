@@ -138,6 +138,13 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
     return verify_token(d.mint(kw.pop("subject", "sa:bot")))
 
 
+@pytest.mark.asyncio
+async def test_a_child_token_does_not_inherit_capture_origin(world) -> None:
+    parent = _login(capture_origin="claude-code")
+    child = await _child(parent, {"a": "writer"})
+    assert child.capture_origin == ""
+
+
 async def _reaches(token: AuthInfo, ns: str, role: Role = Role.VIEWER, org: str = ORG) -> bool:
     try:
         await authz.check_authorized(token, role, org, ns)

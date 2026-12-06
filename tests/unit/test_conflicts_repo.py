@@ -15,13 +15,33 @@ from server.memory.store.conflicts import (
     allowlist_insert,
     allowlist_list,
     allowlist_remove,
+    count_conflict_backlog,
+    has_live_captured_rows,
     ids_in_scope,
+    latest_resolver_pair_audit,
     list_conflicted,
     lookup_keys_for_ids,
     lookup_target,
     mark_active_by_ids,
     tombstone_ids,
 )
+
+
+@pytest.mark.asyncio
+async def test_latest_resolver_pair_audit_is_namespace_scoped_and_ordered() -> None:
+    ch = StubCH()
+    expected = {"row_hash": "h", "subject": "{}"}
+    ch.query_all_returns.append([expected])
+
+    row = await latest_resolver_pair_audit("o", "n", "new", "old", ch=ch)
+
+    assert row == expected
+    sql, params = ch.query_all_calls[0]
+    assert "event_type = 'memory.conflict_resolver'" in sql
+    assert "ORDER BY ts DESC, row_hash DESC" in sql
+    assert "LIMIT 1" in sql
+    assert "arrayExists" in sql
+    assert params == {"org": "o", "ns": "n", "mid": "new", "peer": "old"}
 
 
 class StubCH:
@@ -46,6 +66,60 @@ class StubCH:
 
     async def insert(self, table, rows, settings=None):
         self.insert_calls.append((table, rows, settings or {}))
+
+
+@pytest.mark.asyncio
+async def test_live_captured_row_probe_is_namespace_scoped() -> None:
+    ch = StubCH()
+    ch.query_one_returns.append({"n": 1})
+
+    assert await has_live_captured_rows("o", "n", ch=ch)
+    sql, params = ch.query_one_calls[0]
+    assert "capture_origin IN ('claude-code', 'codex')" in sql
+    assert "tombstoned_at IS NULL" in sql
+    assert params == {"org": "o", "ns": "n"}
+
+
+@pytest.mark.asyncio
+async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {"judgement": "pending_judgement", "provenance": "plugin_captured", "n": 2},
+            {"judgement": "resolver_judged", "provenance": "caller_written", "n": 1},
+            {"judgement": "cosine_only", "provenance": "unknown", "n": 3},
+        ]
+    )
+
+    out = await count_conflict_backlog("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
+
+    assert out["pending_judgement"] == {"plugin_captured": 2, "caller_written": 0, "unknown": 0}
+    assert out["resolver_judged"] == {"plugin_captured": 0, "caller_written": 1, "unknown": 0}
+    assert out["cosine_only"] == {"plugin_captured": 0, "caller_written": 0, "unknown": 3}
+    sql, params = ch.query_all_calls[0]
+    assert "FROM loom.memory FINAL" in sql
+    assert "FROM loom.memory_embeddings FINAL" in sql
+    assert "GROUP BY judgement, provenance" in sql
+    assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql
+    assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
+    assert "source_trace" not in sql
+    assert "m.capture_origin IN ('claude-code', 'codex')" in sql
+    assert "AS provenance" in sql
+    assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
+    assert params == {"org": "o", "ns": "n"}
+
+
+@pytest.mark.asyncio
+async def test_conflict_backlog_applies_narrow_read_scope() -> None:
+    from server.identity.domain.read_scope import ReadFilters
+
+    ch = StubCH()
+    await count_conflict_backlog(
+        "o", "n", scope=ReadFilters(scope="own_session", user_id="u1", session_id="s1"), ch=ch
+    )
+    sql, params = ch.query_all_calls[0]
+    assert "user_id = {scope_uid:String} AND session_id = {scope_sid:String}" in sql
+    assert params == {"org": "o", "ns": "n", "scope_uid": "u1", "scope_sid": "s1"}
 
 
 @pytest.mark.asyncio
@@ -160,7 +234,16 @@ async def test_tombstone_ids_writes_rmt_versions(
     monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
 
     async def fake_write_versions_by_ids(
-        org, memory_ids, update, *, ch=None, namespace=None, skip=None, strong=False
+        org,
+        memory_ids,
+        update,
+        *,
+        ch=None,
+        namespace=None,
+        skip=None,
+        strong=False,
+        exact=False,
+        guard_sha256=None,
     ):
         row = memory_repo.MemoryRow(
             memory_id="11111111-2222-3333-4444-555555555555",

@@ -31,6 +31,7 @@ One agent's usage profile and the store's hints.
 | `sessions` | `int` | Distinct client-named sessions of this agent in the window (`-` and `*` not counted). |
 | `usage` | `dict[str, int]` | Calls per operation by this agent in the window, leaving out a `memory.get` of a repository's test cost row (key `repo:<id>/test-cost/pytest`), which a coding-agent plugin's prompt hook sends under the agent. |
 | `planes` | `list[MentorPlane]` | Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage` counts) and whether it is available. |
+| `conflict_backlog` | `dict[str, dict[str, int]]` | Conflicted memory rows in this namespace, grouped by resolver state and trustworthy provenance. |
 | `hints` | `list[MentorHint]` | The rules that fired for this agent, each with the counts that fired it; empty when none. |
 | `adoption` | `list[MentorAdoption]` | Per hint code, sessions it was shown in and followed in, most shown first; empty when no hint reached the agent or the read failed. |
 | `usage_evidence` | `list[UsageRung]` | The agent's use of Loom in the window, one rung each, weakest claim first: from a call made to a graded run. |

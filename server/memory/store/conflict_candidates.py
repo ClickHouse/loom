@@ -50,7 +50,7 @@ def candidate_sql_many(n: int, in_scope: str = "") -> str:
         SELECT
             hit.1 - 1 AS qidx,
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at, m.capture_origin,
             hit.2 AS dist{_CANDIDATE_JOIN}
         ARRAY JOIN arrayFilter(
             x -> x.2 <= {{max_dists:Array(Float32)}}[x.1]
@@ -100,7 +100,7 @@ def _peer_candidates_sql(in_scope: str = "") -> str:
 # Stage B: the candidates' rows, by sort key, with the row filters.
 _PEER_ROWS_SQL = """
         SELECT memory_id, memory_key, value, pinned,
-               agent, user_id, session_id, run_id, valid_at
+               agent, user_id, session_id, run_id, valid_at, capture_origin
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
           AND namespace = {ns:String}
@@ -134,7 +134,7 @@ _PINNED_ROW_FILTER = _pinned_row_filter(
 PINNED_PEERS_SQL = f"""
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at, m.capture_origin,
             e.dist AS dist
         FROM loom.memory m FINAL
         JOIN (
@@ -176,7 +176,7 @@ def pinned_sql_many(n: int) -> str:
         SELECT
             hit.1 - 1 AS qidx,
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at, m.capture_origin,
             hit.2 AS dist
         FROM loom.memory m FINAL
         JOIN (

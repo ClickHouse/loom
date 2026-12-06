@@ -110,6 +110,9 @@ class MentorBriefOutput(BaseModel):
     # Every plane the mentor knows, with this agent's calls to it (the sum of its ops' `usage`
     # counts) and whether it is available.
     planes: list[MentorPlane] = Field(default_factory=list)
+    # Conflicted memory rows in this namespace, grouped by resolver state and
+    # trustworthy provenance. These are rows, not distinct conflict pairs.
+    conflict_backlog: dict[str, dict[str, int]] = Field(default_factory=dict)
     # The rules that fired for this agent, each with the counts that fired it; empty when none.
     hints: list[MentorHint] = Field(default_factory=list)
     # Per hint code, sessions it was shown in and followed in, most shown first; empty when

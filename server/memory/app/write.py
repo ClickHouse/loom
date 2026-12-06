@@ -622,11 +622,21 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # from the live row; the builder resets the ones about the old value.
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_revision_row(existing, memory_row)
+        memory_row = memory_repo.build_revision_row(
+            existing,
+            memory_row,
+            capture_origin=app_provenance.revision_capture_origin(
+                str(existing.content_sha256 or ""),
+                str(memory_row.get("content_sha256") or ""),
+                origin=w.capture_origin,
+            ),
+        )
     else:
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_first_version_row(memory_row, now=now_naive)
+        memory_row = memory_repo.build_first_version_row(
+            memory_row, now=now_naive, capture_origin=w.capture_origin
+        )
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor
@@ -740,6 +750,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # under Postgres the commit keeps the newer head, a delete's tombstone too.
     if head is not None:
         w.version = version_over(head, w.version)
+    w.capture_origin = await app_provenance.capture_origin_for_write()
     _set_build_memory_row(w)
 
     # Non-searchable type, or a 'high' sensitivity row: single insert is the
@@ -788,6 +799,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
                 raise AdmissionContendedError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
+            w.capture_origin = await app_provenance.capture_origin_for_write()
             _set_build_memory_row(w)  # the next verdict stamps a fresh row
     if conflict_result.verdict == "clear":
         peers_out = []  # a conflict the mark found no live peer for: none to resolve

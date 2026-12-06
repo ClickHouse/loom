@@ -2613,6 +2613,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `sensitivity` LowCardinality(String) DEFAULT '',
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
+    `capture_origin` LowCardinality(String) DEFAULT '',
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3375,6 +3376,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `sensitivity` LowCardinality(String) DEFAULT '',
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
+    `capture_origin` LowCardinality(String) DEFAULT '',
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -3561,7 +3563,8 @@ CREATE TABLE IF NOT EXISTS loom.namespace_snapshots
     `memory_count` UInt32 DEFAULT 0,
     `type_count` UInt32 DEFAULT 0,
     `grant_count` UInt32 DEFAULT 0,
-    `audit_tail_count` UInt32 DEFAULT 0
+    `audit_tail_count` UInt32 DEFAULT 0,
+    `captured_origin_map` String DEFAULT '{}'
 )
 ENGINE = MergeTree
 PARTITION BY org
@@ -3665,7 +3668,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `released_aliases` Array(String) DEFAULT [],
     `daily_user_cost_cap_usd` Float64 DEFAULT 0,
     `budget_alert_inbox` String DEFAULT '',
-    `curator_mode` LowCardinality(String) DEFAULT ''
+    `curator_mode` LowCardinality(String) DEFAULT '',
+    `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
+    `captured_conflict_confidence` Float64 DEFAULT 0.98
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -6284,7 +6289,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `locked_by` String,
     `locked_at` Nullable(DateTime),
     `on_expire` LowCardinality(String),
-    `expire_reason` String
+    `expire_reason` String,
+    `capture_origin` LowCardinality(String)
 )
 AS SELECT
     org,
@@ -6348,7 +6354,8 @@ AS SELECT
     locked_by,
     locked_at,
     on_expire,
-    expire_reason
+    expire_reason,
+    capture_origin
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

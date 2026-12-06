@@ -326,6 +326,66 @@ class ProfileReads:
             for k in ("live_rows", "entity_rows", "conflicted_rows", "coord_keys")
         }
 
+    async def conflict_backlog(self) -> dict[str, dict[str, int]]:
+        """Namespace-scoped conflicted rows by resolver state and trusted source.
+
+        Capture provenance is unknown unless a server-authenticated source exists;
+        operation traces identify a code path, not the client that invoked it.
+        """
+        rows = await self.ch.query_all(
+            """
+            SELECT judgement, provenance, count() AS n
+            FROM (
+                SELECT
+                    multiIf(
+                        e.embedding_model = '', 'cosine_only',
+                        e.conflict_checked_at < toDateTime(2, 'UTC')
+                            AND (toUnixTimestamp(e.conflict_checked_at) = 1
+                                 OR (toUnixTimestamp(e.conflict_checked_at) = 0
+                                     AND m.created_at < now() - INTERVAL 60 SECOND)),
+                            'pending_judgement',
+                        toUnixTimestamp(e.conflict_checked_at) = 2, 'resolver_judged',
+                        e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement',
+                        'cosine_only'
+                    ) AS judgement,
+                    multiIf(
+                        m.capture_origin IN ('claude-code', 'codex'), 'plugin_captured',
+                        m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
+                            'caller_written',
+                        'unknown'
+                    ) AS provenance
+                FROM (
+                    SELECT org, namespace, agent, user_id, session_id, memory_key, version,
+                           created_at, source_class, actor, capture_origin
+                    FROM loom.memory FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND status = 'conflicted' AND tombstoned_at IS NULL
+                ) AS m
+                LEFT JOIN (
+                    SELECT org, namespace, agent, user_id, session_id, memory_key, version,
+                           max(conflict_checked_at) AS conflict_checked_at,
+                           any(embedding_model) AS embedding_model
+                    FROM loom.memory_embeddings FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND scope = 'private' AND status = 'conflicted'
+                    GROUP BY org, namespace, agent, user_id, session_id, memory_key, version
+                ) AS e
+                USING (org, namespace, agent, user_id, session_id, memory_key, version)
+            )
+            GROUP BY judgement, provenance
+            """,
+            params={"org": self.params["org"], "ns": self.params["ns"]},
+        )
+        result = {
+            state: {source: 0 for source in ("plugin_captured", "caller_written", "unknown")}
+            for state in ("pending_judgement", "resolver_judged", "cosine_only")
+        }
+        for row in rows:
+            state, source = str(row.get("judgement") or ""), str(row.get("provenance") or "")
+            if state in result and source in result[state]:
+                result[state][source] = int(row.get("n") or 0)
+        return result
+
     async def live_documents(self) -> int:
         r = await self._one(
             f"SELECT count() AS n FROM loom.documents WHERE {_SCOPE} AND superseded_at IS NULL"

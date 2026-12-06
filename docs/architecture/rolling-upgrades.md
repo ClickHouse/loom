@@ -1367,6 +1367,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `frontend/src/flows/KnowledgeSourceDialog.test.tsx` checks N's side, and the
     mixed-version gate does not check this rule.
 
+87. **Captured-memory provenance** (migration `125_captured_conflict_provenance.sql`): a
+    captured service-account token is issued only when every live replica advertises the
+    resolver capability and its namespace uses `manual_review` as the general conflict
+    policy. Captured writes check the live capability again, so a mixed rollout pauses them.
+    Once a captured credential has been issued, N refuses a namespace policy change away
+    from `manual_review`; its name and service-account record remain reserved. Revocation
+    and expiry do not lift this fence. A replica can keep accepting a token until it refreshes
+    its revocation snapshot, and N-1 does not read `capture_origin` or the captured policy.
+    N-1 does honor `manual_review`, which keeps its resolver and inline `newest_wins` path
+    from retiring captured rows after a rollback. Captured resolver updates remain available
+    on N through the separate captured policy. `tests/unit/test_provenance.py` covers the
+    live resolver gate, and the captured conflict tests cover the policy fence.
+
 86. **Regression suites** (`loom.knowledge_suites`, migration
     `130_knowledge_suites.sql`): N-1 serves none of the `knowledge.suites.*` ops, and a
     namespace erasure it runs has no step for the table. So `knowledge.suites.publish`
