@@ -46,9 +46,11 @@ search once the embedding worker's next full pass embeds them
    ```
 
    With `--namespace`, the bundle carries that namespace's content, and the account rows
-   its grants and owner name, so the plan can place them. Those accounts' own content
-   moves with a later export that selects them, which the target reads as the same
-   landing. An org or namespace with nothing to export refuses the export.
+   its grants and owner name, so the plan can place them, each with its blacklist
+   entries and single sign-on links. Those accounts' own content, their per-type
+   settings, policies and guide included, moves with a later export that selects them,
+   which the target reads as the same landing. An org or namespace with nothing to
+   export refuses the export.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. Like a
@@ -114,9 +116,9 @@ subjects: # "<org>/<subject>": rule
   who asks. Its rows name their verifier and locker, and its policies and guide
   revisions their writer, under the mapped subject, and no one where the map drops or
   never planned it. Per-type settings, policies and the guide land with a created
-  namespace only. Its grants land before its memories, so each write of memories reads
-  the namespace's keys again just before it: a key someone writes there while the run
-  goes on stays theirs.
+  namespace only, from the bundle that brings its content. Its grants land before its
+  memories, so each write of memories reads the namespace's keys again just before it:
+  a key someone writes there while the run goes on stays theirs.
 - **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none

@@ -265,17 +265,17 @@ async def _identity_sections(
     p: dict[str, Any] = {"orgs": orgs}
     in_orgs = "org IN {orgs:Array(String)}"
     # The namespaces of the orgs, kept here: a list of them could pass what one parameter
-    # carries, and these tables hold an org's few rows per namespace. Settings, policies
-    # and guides come with a namespace's content, so the bundle that brings it lands them
-    # (`instance_import._carry`); refusals and single sign-on links with its row.
-    rows = {(org, ns) for org, names in selected.items() for ns in names}
-    full = {(org, ns) for org, names in content.items() for ns in names}
+    # carries, and these tables hold an org's few rows per namespace. Per-type settings,
+    # policies and guides come with a namespace's content, so the bundle that brings it
+    # lands them (`instance_import._carry`); refusals and single sign-on links with its row.
+    row_pairs = {(org, ns) for org, names in selected.items() for ns in names}
+    content_pairs = {(org, ns) for org, names in content.items() for ns in names}
 
-    def mine(r: Mapping[str, Any]) -> bool:
-        return (r["org"], r["namespace"]) in full
+    def with_row(r: Mapping[str, Any]) -> bool:
+        return (r["org"], r["namespace"]) in row_pairs
 
-    def row(r: Mapping[str, Any]) -> bool:
-        return (r["org"], r["namespace"]) in rows
+    def with_content(r: Mapping[str, Any]) -> bool:
+        return (r["org"], r["namespace"]) in content_pairs
 
     await _table(
         w,
@@ -283,7 +283,7 @@ async def _identity_sections(
         "namespace_types",
         f"SELECT * FROM loom.namespace_types FINAL WHERE {in_orgs}",
         p,
-        mine,
+        with_content,
     )
     # A policy only restricts: carried as written, it never widens what a caller may do.
     await _table(
@@ -292,10 +292,15 @@ async def _identity_sections(
         "namespace_policies",
         f"SELECT * FROM loom.namespace_policies FINAL WHERE {in_orgs} AND tombstoned_at IS NULL",
         p,
-        mine,
+        with_content,
     )
     await _table(
-        w, ch, "namespace_guides", f"SELECT * FROM loom.namespace_guides WHERE {in_orgs}", p, mine
+        w,
+        ch,
+        "namespace_guides",
+        f"SELECT * FROM loom.namespace_guides WHERE {in_orgs}",
+        p,
+        with_content,
     )
     await _table(
         w,
@@ -303,7 +308,7 @@ async def _identity_sections(
         "sso_links",
         f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
         p,
-        row,
+        with_row,
     )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
@@ -341,7 +346,7 @@ async def _identity_sections(
         f"SELECT * FROM loom.blacklist FINAL WHERE ({in_orgs} OR org = '*') "
         "AND tombstoned_at IS NULL",
         p,
-        lambda r: r["org"] == "*" or r["namespace"] == "*" or row(r),
+        lambda r: r["org"] == "*" or r["namespace"] == "*" or with_row(r),
     )
 
 

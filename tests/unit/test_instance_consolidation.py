@@ -2534,7 +2534,8 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The apply would stop at the same row at every run: the dry run builds each row it
-    writes and names the ones the target refuses, but not a row it leaves out."""
+    writes and names the ones the target refuses, but not a row it leaves out. A value
+    stored as raw text is read as the server reads it, and fits its limit as written."""
     from server.cli import instance_import as imp
     from server.cli.instance_plan import Plan
     from server.settings import settings
@@ -2553,6 +2554,7 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         sink.write(_head("team", "odd", valid_at=late))
         # memory.bulk_set measures json.dumps of the value, which escapes the é
         sink.write(_head("team", "long", value='"héllo"', char_limit=7))
+        sink.write(_head("team", "raw", value="Alice likes coffee", char_limit=20))  # with quotes
         sink.write(_head("team", "demoted", on_expire="demote", expires_at="2099-01-01T00:00:00"))
         sink.write(_head("team", "never", on_expire="demote"))  # never expires: nothing lost
         # The target's window, on a row the source never expires or deletes at its expiry.

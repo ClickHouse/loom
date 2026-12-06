@@ -657,8 +657,8 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
 ) -> None:
     """A `--namespace` export brings the accounts its grants name as rows only, and counts
     what it leaves behind of that namespace only. Their landings stay unfinished, so a
-    later export of the whole org brings their own content, and an account single sign-on
-    made, with its link."""
+    later export of the whole org brings their own content, their guide included, and an
+    account single sign-on made, with its link."""
     src_org, dst_org = unique_org("insrc"), unique_org("indst")
     src = _Api(control_plane_url, mint_test_token(org=src_org, roles=["admin"]), src_org)
     dst = _Api(control_plane_url, mint_test_token(org=dst_org, roles=["admin"]), dst_org)
@@ -676,6 +676,14 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     src.op("grants.create", namespace="team", subject=gus, role="viewer")
     src.set("team", "deploys", "the team's deploy rule")
     src.set("dana", "standup", "dana's own standup note")
+    src.op(
+        "namespace.guide_set",
+        namespace="dana",
+        content="# Dana\nStandups at ten.",
+        summary="dana's day",
+        expected_revision=0,
+        note="first guide",
+    )
     src.op("conversation.set_logging", namespace="dana", enabled=True)
     src.op(
         "conversation.append",
@@ -704,6 +712,14 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
         "AND event_type LIKE 'instance.import%' ORDER BY event_type, namespace" + SEQ
     )
 
+    async def guides() -> int:
+        n = await ch.query_one(
+            "SELECT count() AS n FROM loom.namespace_guides "
+            "WHERE org = {org:String} AND namespace = 'dana'" + SEQ,
+            params={"org": dst_org},
+        )
+        return int(n["n"]) if n else 0
+
     def imported(bundle: Path) -> str:
         dry = _cli("import", "--bundle", str(bundle), "--map", str(mapping))
         assert dry.returncode == 0, dry.stdout + dry.stderr
@@ -726,6 +742,7 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     assert "namespace " + src_org + "/dana → create " + dst_org + "/dana (account, claim) " in plan
     assert "(its row only" in plan
     assert dst.get("team", "deploys")["found"] and not dst.get("dana", "standup")["found"]
+    assert await guides() == 0  # comes with dana's content
     rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
     assert rows == [
         ("instance.import", "dana"),
@@ -755,6 +772,7 @@ async def test_a_namespace_bundle_leaves_its_accounts_content_to_a_later_one(
     team_line = next(ln for ln in plan.splitlines() if f"namespace {src_org}/team →" in ln)
     assert "(an earlier run finished it: skipped)" in team_line, plan
     assert dst.get("dana", "standup")["value"] == "dana's own standup note"
+    assert await guides() == 1
     assert dst.get("team", "deploys")["version"] == team  # finished: left alone
     rows = [tuple(r.values()) for r in await ch.query_all(audit, params={"org": dst_org})]
     assert rows == [
