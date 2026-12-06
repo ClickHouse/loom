@@ -208,24 +208,32 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
     if not invite_mail.can_send():
         return False
     try:
-        return await _may_mail(input.org, maker, to) and await invite_mail.send_notice(
+        if not await _may_mail(input.org, maker, to):
+            return False
+        row = await namespaces_repo.fetch_row(input.org, input.namespace)
+        return await invite_mail.send_notice(
             to,
             inviter=_inviter(maker),
             namespace=input.namespace,
             role=input.role,
-            url=invite_mail.link_base() + _opens(input.namespace),
+            url=invite_mail.link_base() + _opens(input.namespace, (row or {}).get("kind")),
         )
     except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
         log.warning("invite notice: not sent: %s", type(e).__name__)
         return False
 
 
-def _opens(namespace: str) -> str:
-    """The dashboard path that opens `namespace`: a collection in the Library, any other
-    as the namespace in use."""
+def _opens(namespace: str, kind: str | None) -> str:
+    """The dashboard path that opens `namespace`: a collection in the Library, a repository
+    in Repositories, a tracker namespace on its bug board, any other in Memories."""
+    name = quote(namespace, safe="")
     if is_collection(namespace):
-        return f"/library?collection={quote(namespace, safe='')}"
-    return f"/memories?namespace={quote(namespace, safe='')}"
+        return f"/library?collection={name}"
+    if kind == "code":
+        return f"/repositories?repo={name}"
+    if kind in ("tracker", "qa"):  # the tracker registry writes "qa"
+        return f"/graph?mode=patterns&namespace={name}"
+    return f"/memories?namespace={name}"
 
 
 async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> bool:

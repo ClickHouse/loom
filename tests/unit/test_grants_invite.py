@@ -74,6 +74,8 @@ class World:
         self.disabled: set[str] = set()
         self.revoked: set[str] = set()
         self.active = True
+        # Each namespace's kind; any other is a memory namespace.
+        self.kinds: dict[str, str] = {}
         self.mail: list[dict[str, Any]] = []
         self.notices: list[dict[str, Any]] = []
         # Addresses a password account of the org signs in with: the only ones a link is mailed to.
@@ -122,6 +124,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     async def is_active(org: str, namespace: str, **_: Any) -> bool:
         return w.active
+
+    async def fetch_row(org: str, namespace: str, **_: Any) -> dict[str, Any]:
+        return {"kind": w.kinds.get(namespace, "memory")}
 
     def canonical_of(subject: str) -> str:
         # As canonical_subject: an email moves only onto a handle that is no email.
@@ -206,6 +211,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.namespaces_repo, "account_handle", account_handle)
     monkeypatch.setattr(mod.grants_repo, "granted_spelling", granted_spelling)
     monkeypatch.setattr(mod.namespaces_repo, "is_active", is_active)
+    monkeypatch.setattr(mod.namespaces_repo, "fetch_row", fetch_row)
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "store_grant", store_grant)
@@ -506,10 +512,24 @@ async def test_an_email_granted_as_typed_or_with_no_token_is_not_told(
     assert world.notices == [] and world.mail_asked == []
 
 
-def test_a_notice_opens_a_collection_in_the_library_and_any_other_namespace_in_use() -> None:
-    assert mod._opens("col-q3") == "/library?collection=col-q3"
-    assert mod._opens("team") == "/memories?namespace=team"
-    assert mod._opens("a b/c") == "/memories?namespace=a%20b%2Fc"
+@pytest.mark.asyncio
+async def test_a_notice_for_a_repository_opens_it_in_repositories(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    world.kinds["ns"] = "code"
+    assert (await invite("sso@example.com", "viewer")).emailed is True
+    assert world.notices[0]["url"] == "https://loom.example/repositories?repo=ns"
+
+
+def test_a_notice_opens_each_kind_of_namespace_where_the_dashboard_shows_it() -> None:
+    assert mod._opens("col-q3", "memory") == "/library?collection=col-q3"
+    assert mod._opens("code-acme-api", "code") == "/repositories?repo=code-acme-api"
+    assert mod._opens("bugs", "tracker") == "/graph?mode=patterns&namespace=bugs"
+    assert mod._opens("qa-old", "qa") == "/graph?mode=patterns&namespace=qa-old"
+    assert mod._opens("team", "memory") == "/memories?namespace=team"
+    assert mod._opens("team", None) == "/memories?namespace=team"
+    assert mod._opens("a b/c", "memory") == "/memories?namespace=a%20b%2Fc"
 
 
 @pytest.mark.asyncio
