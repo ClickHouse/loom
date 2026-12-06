@@ -286,6 +286,18 @@ def is_account(row: Mapping[str, Any]) -> bool:
     )
 
 
+def exported_namespace(row: Mapping[str, Any]) -> bool:
+    """A memory namespace the organization holds: not a code index's or a benchmark's,
+    not a mirror's or a code store's (the index rebuilds them), not a collection (which does
+    not move), and not soft-deleted."""
+    name = str(row["namespace"])
+    return (
+        row.get("kind", "memory") == "memory"
+        and bool(row.get("active", True))
+        and not (is_reserved_name(name) or is_collection(name))
+    )
+
+
 def landed_row(row: Mapping[str, Any], created_at: Any) -> bool:
     """Whether a target namespace row is the one an import wrote from a source row created
     at `created_at`: it keeps that `created_at`, which a name registered since cannot have,
@@ -852,6 +864,11 @@ def plan(
             revoked=revoked,
         )
         rows = o.rows
+        # The rows an export writes, and no other: a checksum does not make a bundle's
+        # content trusted.
+        for name in o.selected:
+            if not exported_namespace(rows[name]):
+                o.problem(f"namespace {name!r}: an export writes no deleted or non-memory row")
         accounts = {n for n in o.selected if is_account(rows[n])}
         for name in sorted(accounts):
             _plan_account(o, name, rows[name])

@@ -545,6 +545,22 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
             assert len(got) == len(mine)  # one answer per part, all kept
 
 
+def test_a_row_no_export_writes_refuses_the_plan() -> None:
+    """A bundle row the export would not have written, a deleted one, a code index's or a
+    mirror's, refuses the plan: its checksum proves only that the files are the export's."""
+    mirror = new_mirror_name()
+    rows = [
+        _ns("acme", "team", "x"),
+        {**_ns("acme", "code", "x"), "kind": "code"},
+        {**_ns("acme", "gone", "x"), "active": False},
+        _ns("acme", mirror, "x"),
+    ]
+    p = _plan(rows, subjects={"x"}, rules={"subjects": {"acme/x": "drop"}})
+    refused = [x for x in p.problems if "an export writes no" in x]
+    assert [x.split("'")[1] for x in refused] == [mirror, "code", "gone"], p.problems
+    assert _plan(rows[:1], subjects={"x"}, rules={"subjects": {"acme/x": "drop"}}).problems == []
+
+
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
     rows = [_ns("acme", "team", "x")]
     rules = {"subjects": {"acme/x": "drop", "acme/user:a": "user:c", "acme/user:b": "user:c"}}
@@ -1255,8 +1271,9 @@ async def test_an_account_brought_for_its_row_brings_no_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An account a bundle brings only for the grants it holds (`alice`) brings its
-    refusals and single sign-on link, not its per-type settings, policies or guide: the
-    bundle that brings its content lands them, a guide its highest revision included."""
+    blacklist entries and single sign-on link, not its per-type settings, policies or
+    guide: the bundle that brings its content lands them, a guide its highest revision
+    included."""
     from server.cli import instance_export as exp
 
     def rows(*names: str, **row: Any) -> list[dict[str, Any]]:

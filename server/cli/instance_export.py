@@ -136,21 +136,6 @@ async def refuse_unpublished_documents(selected: dict[str, list[str]]) -> None:
         )
 
 
-def exported_namespace(row: dict[str, Any]) -> bool:
-    """A memory namespace the organization holds: not a code index's or a benchmark's,
-    not a mirror's or a code store's (the index rebuilds them), not a collection (which does
-    not move), and not soft-deleted."""
-    from server.auth.sharing import is_collection
-    from server.core.naming import is_reserved_name
-
-    name = str(row["namespace"])
-    return (
-        row.get("kind", "memory") == "memory"
-        and bool(row.get("active", True))
-        and not (is_reserved_name(name) or is_collection(name))
-    )
-
-
 def select_namespaces(
     rows: list[dict[str, Any]],
     grants: list[dict[str, Any]],
@@ -163,7 +148,7 @@ def select_namespaces(
     email is the contact of the account it links). A stored owner or subject is folded as
     the gate folds it (`gate_fold`), and matched to each spelling the gate holds for an
     account (`gate_keys`)."""
-    from server.cli.instance_plan import gate_fold, gate_keys, is_account
+    from server.cli.instance_plan import exported_namespace, gate_fold, gate_keys, is_account
 
     out: dict[str, set[str]] = {}
     for r in rows:
@@ -267,7 +252,8 @@ async def _identity_sections(
     # The namespaces of the orgs, kept here: a list of them could pass what one parameter
     # carries, and these tables hold an org's few rows per namespace. Per-type settings,
     # policies and guides come with a namespace's content, so the bundle that brings it
-    # lands them (`instance_import._carry`); refusals and single sign-on links with its row.
+    # lands them (`instance_import._carry`); blacklist entries and single sign-on links
+    # with its row.
     row_pairs = {(org, ns) for org, names in selected.items() for ns in names}
     content_pairs = {(org, ns) for org, names in content.items() for ns in names}
 
