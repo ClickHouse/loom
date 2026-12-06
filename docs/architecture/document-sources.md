@@ -538,15 +538,20 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   queues what it reaches in its 15 seconds, each expiry under its namespace's source
   lease, and the queue then retires 40 entries. An entry queued behind the queue's
   position is read by the next sweep, and an entry is cleared only by a pass that finds
-  it old enough. So N sources take at least N / 40 passes until no copy is served, more
-  when a pass's seconds end before its 40 entries (9 for the 200 below), and N / 40 more
-  to clear, a sync interval apart.
+  it old enough. So N sources take at least N / 40 passes, a sync interval apart, until
+  no copy is served, more when a pass's seconds end before its 40 entries (9 for the
+  200 below). Passes that run back to back, as the test's do, take N / 40 more to clear
+  the entries (5 below). Passes a sync interval apart at the defaults clear an entry as
+  they retire its copies, as stated under the table.
 - **A deep source is retired inside its removal.** The request retires pages of 500
   copies for up to 20 seconds, and the worker's pass takes what is left.
 
-`tests/integration/test_document_worker_load.py` measures the three with ClickHouse held
-to two cores, one server process and the fake embedder: the first test as it stands,
-and the last two rows with `LOOM_LOAD_LEG=deep`. Its wall-clock numbers are upper
+`tests/integration/test_document_worker_load.py` measures the three. Its first test runs
+80 sources of 5 documents by default, two pages of the retirement queue. The table is
+from runs with ClickHouse held to two cores, one server process and the fake embedder:
+its first five rows from one run of the first test with 200 sources
+(`LOOM_LOAD_SOURCES=200 pytest tests/integration/test_document_worker_load.py -q -s`),
+and its last two rows with `LOOM_LOAD_LEG=deep`. The wall-clock numbers are upper
 bounds: the machine ran other work. Rows, bytes and memory are each the largest over the
 statements, from `system.query_log`.
 
@@ -567,7 +572,10 @@ refused. The limits hold for every worker of the org together, so one team's sou
 empty the bucket the org's other sources draw from; another org draws its own. Nothing
 is raised for the expiry drain: its pace is at most 40 entries a sync interval
 (`knowledge_source_sync_interval_seconds`): at least 31 hours for 5,000 sources at the
-defaults until no copy is served, and as long again to clear.
+defaults until no copy is served. At the defaults a sync interval (900 s) is longer than
+the age that clears an entry (660 s), so the pass that retires the copies of an entry an
+earlier pass queued also clears it. An entry the queue reaches in the pass that queued
+it is read a second time, by the next sweep.
 
 The run embeds with the fake embedder, so it does not cover embedding latency or an
 embedding budget that refuses (`over_budget`). Two legs of the test run on request and

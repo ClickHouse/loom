@@ -8,8 +8,9 @@ beside the server. Each agent's home is seeded as its first exchange leaves it a
 source is assigned through the op's handler; a source's state and a queue entry are moved
 back in time through `ch_client`, as a silent worker and a waited-out entry leave them.
 
-`LOOM_LOAD_SOURCES` and `LOOM_LOAD_DOCUMENTS` size the first test (200 and 5 without
-them). `LOOM_LOAD_LEG=deep` or `saturation` runs one measured leg, which no CI job runs;
+`LOOM_LOAD_SOURCES` and `LOOM_LOAD_DOCUMENTS` size the first test (80 and 5 without
+them: two pages of the retirement queue, so each drain pages across passes).
+`LOOM_LOAD_LEG=deep` or `saturation` runs one measured leg, which no CI job runs;
 `LOOM_LOAD_BUSY`, `LOOM_LOAD_LATE` and `LOOM_LOAD_LISTED` size the saturation leg (50, 5
 and 200 without them). The first test and each leg print one `document-worker-load` line
 of JSON with what they measured."""
@@ -63,7 +64,7 @@ from server.workers import pass_context
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import unique_org
 
-SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "200"))
+SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "80"))
 DOCUMENTS = int(os.environ.get("LOOM_LOAD_DOCUMENTS", "5"))
 LEG = os.environ.get("LOOM_LOAD_LEG", "")
 HOST = "host-control"
@@ -636,6 +637,9 @@ async def test_every_source_imports_expires_and_imports_again(
     survives its source's expiry, a member's own document inside or outside a source's
     key range does not, a drain of the queue needs more passes than it is given or a
     pass outruns its bound, or an expired source's next turn is not a full import."""
+    if "LOOM_LOAD_SOURCES" not in os.environ:
+        # At one page of the queue or less no drain reads a second page across passes.
+        assert SOURCES > queue.PAGE_SIZE
     org = worker_source_org(unique_org("worker-load"))
     since = datetime.now(UTC)
     total = SOURCES * DOCUMENTS
