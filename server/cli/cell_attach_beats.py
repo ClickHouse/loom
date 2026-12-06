@@ -15,8 +15,7 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   where `serves` is true, refuses, naming the process and the router's cause;
 - then the fingerprint: each live process's matches `loom.cell_self`'s current or next;
 - and, in the final checks, the mode: a live process still reporting `recording` after the
-  commit is waited on (it serves from that read until its next refresh, and reports it
-  until the beat after), and one reporting any state but `recording` or `enforced` refuses.
+  commit is waited on, and one reporting any state but `recording` or `enforced` refuses.
 """
 
 from __future__ import annotations
@@ -177,8 +176,8 @@ def judge(
             out.refusals.append(
                 Refusal(
                     who,
-                    f"reports cell state {b.mode!r} after the mode commit: check that its "
-                    "LOOM_PG_DSN is this cell's Postgres",
+                    f"reports cell state {b.mode!r} after the mode commit: check its "
+                    "LOOM_PG_DSN and its log for 'cell state: read failed'",
                 )
             )
             continue
