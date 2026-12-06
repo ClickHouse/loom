@@ -299,6 +299,26 @@ function collectionDoc(view: View): string | null {
   return view === "knowledge" && isCollectionName(urlParam("collection")) ? urlParam("doc") : null;
 }
 
+/** A thread the entry opens in a namespace of its own (`openConversationThread` with the
+ *  namespace of the memory the thread is the source of): the entry names both, so it reopens
+ *  the thread there under whatever namespace the page shows. Null once the address names
+ *  another thread or none. */
+function entryThread(view: View): { threadId: string; namespace: string } | null {
+  const s = entryState();
+  const stamped = s && typeof s === "object" ? (s as Record<string, unknown>).loomThread : null;
+  const threadId = view === "sessions" ? urlParam("thread") : null;
+  const namespace = entryNamespace();
+  return threadId && namespace && stamped === threadId ? { threadId, namespace } : null;
+}
+
+/** Whether the current entry's address names a thread. A thread the drawer opens is a new
+ *  entry, of the same page when the drawer was open on Conversations: Back and Forward onto
+ *  it reopen the thread, though a move inside one view restores only what an entry
+ *  remembers. */
+export function entryNamesThread(view: View): boolean {
+  return view === "sessions" && urlParam("thread") !== null;
+}
+
 /** Whether what the current entry names belongs to `namespace`: an entry made in another
  *  reopens nothing (a memory, a document, a thread) under this one. */
 function entryHere(namespace: string | null): boolean {
@@ -311,6 +331,8 @@ function entryHere(namespace: string | null): boolean {
 export function addressPageNamespace(): void {
   const namespace = useStore.getState().identity?.namespace ?? null;
   const here = entryHere(namespace);
+  // A thread the entry opens in its own namespace is read there: its address stays as made.
+  if (!here && entryThread(useStore.getState().view)) return;
   const keepDoc = !here && collectionDoc(useStore.getState().view) !== null;
   const want = addressFor(pageNamespace(), here ? [] : SWITCH_CLEARS.filter((k) => !(keepDoc && k === "doc")));
   // An entry made in another namespace becomes this one's, so what is opened on it next
@@ -319,14 +341,40 @@ export function addressPageNamespace(): void {
     patchEntry(here ? {} : stampFor(namespace), want);
 }
 
+/** The open thread joins the address (Conversations opened its replay), in the entry as it
+ *  is. A thread read in another namespace than the page's (a search hit's) names that
+ *  namespace with it, as `openConversationThread` makes its entry: a reload reads the thread
+ *  there, and Back and Forward reopen it there (`entryThread`). */
+export function openEntryThread(threadId: string, namespace?: string): void {
+  if (!namespace || namespace === useStore.getState().identity?.namespace) return setViewParam("thread", threadId);
+  const params = new URLSearchParams(window.location.search);
+  for (const key of SWITCH_CLEARS) params.delete(key);
+  params.set("thread", threadId);
+  const qs = withNamespace(params, namespace);
+  patchEntry(
+    { loomNamespace: namespace, loomThread: threadId },
+    `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+  );
+}
+
+/** The open thread leaves the address (Conversations closed its replay). An entry made for a
+ *  thread of another namespace names the page's again: the next thread opened on it is one
+ *  of the page's, and a reload reads it there. */
+export function closeEntryThread(): void {
+  setViewParam("thread", null);
+  if (!entryHere(useStore.getState().identity?.namespace ?? null)) addressPageNamespace();
+}
+
 /** The entry state that makes the current entry `namespace`'s: stamped with it, and
- *  remembering no memory of the namespace it was made in. */
+ *  remembering no memory or thread of the namespace it was made in. */
 function stampFor(namespace: string | null): Record<string, unknown> {
   const place = readPlace(entryState());
+  const forgotten = { inspected: null, inspectedAgent: "", inspectedOwner: null, inspectedScope: null };
   return {
     loomNamespace: namespace,
     loomInspect: null,
-    ...(place ? { loomPlace: { ...place, inspected: null, inspectedAgent: "", inspectedOwner: null } } : {}),
+    loomThread: null,
+    ...(place ? { loomPlace: { ...place, ...forgotten } } : {}),
   };
 }
 
@@ -598,14 +646,24 @@ export const useStore = create<AppState>((set, get) => ({
     set({
       view,
       sessionHandoff: here ? linkedSessionHandoff(view) : null,
-      ...(here ? openedByUrl(view) : { inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null }),
+      ...(here
+        ? openedByUrl(view)
+        : { inspectedMemoryKey: null, inspectedAgent: "", inspectedOwner: null, inspectedScope: null }),
     });
   },
   arriveFromHistory: (view, place) => {
-    // An entry made in another namespace reopens nothing it names in this one.
+    // An entry made in another namespace reopens nothing it names in this one, but a
+    // collection's document and a thread the entry opens in its own namespace.
     const here = entryHere(get().identity?.namespace ?? null);
     const doc = collectionDoc(view);
-    const opened = here ? openedByUrl(view) : doc ? { pendingDocSourceUri: doc } : {};
+    const thread = entryThread(view);
+    const opened = here
+      ? openedByUrl(view)
+      : doc
+        ? { pendingDocSourceUri: doc }
+        : thread
+          ? { pendingConversationThread: thread }
+          : {};
     const inspected = here ? (place?.inspected ?? null) : null;
     set({
       view,
@@ -652,6 +710,9 @@ export const useStore = create<AppState>((set, get) => ({
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
   openConversationThread: (threadId, namespace) => {
     get().navigate("sessions", { query: { thread: threadId }, namespace });
+    // A thread read outside the page's namespace: its entry says which thread its namespace
+    // is for, so Back and Forward reopen it there (`entryThread`).
+    if (namespace && namespace !== get().identity?.namespace) patchEntry({ loomThread: threadId });
     set({ pendingConversationThread: { threadId, namespace } });
   },
   clearPendingConversationThread: () => set({ pendingConversationThread: null }),

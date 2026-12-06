@@ -48,6 +48,7 @@ import {
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
+  entryNamesThread,
   urlParam,
 } from "./lib/state";
 import { arriveAt, readPlace, restorePlace } from "./lib/place";
@@ -263,7 +264,7 @@ export default function App() {
   // Browser back/forward: the view from the URL, then the place the entry remembers — the
   // scroll of <main>, the memory in the drawer, the focused element. A move inside one
   // view (the Graph's walks) restores only what the entry remembers, and its address names
-  // the page's namespace after a switch made since.
+  // the page's namespace after a switch made since; an entry that names a thread reopens it.
   useEffect(() => {
     if (!authed) return;
     const sync = (e: PopStateEvent) => {
@@ -281,7 +282,7 @@ export default function App() {
       }
       const changed = v !== useStore.getState().view;
       const place = readPlace(e.state);
-      if (!changed && !place) return addressPageNamespace();
+      if (!changed && !place && !entryNamesThread(v)) return addressPageNamespace();
       arriveFromHistory(v, place);
       restorePlace(place, changed);
     };
