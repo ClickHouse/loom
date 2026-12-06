@@ -236,7 +236,8 @@ class GrantsInviteOutput(BaseModel):
     expires_at: datetime | None = None
     # True when the mail server took an email to `to`: the link, on "invited", or a notice
     # of the grant, on "granted" by a verified email. False when no one in the org holds the
-    # address, the server sends no mail, a mail limit was reached or the send failed.
+    # address, the request has no token, the server sends no mail, a mail limit was reached
+    # or the send failed.
     emailed: bool = False
 
 

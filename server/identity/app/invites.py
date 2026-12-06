@@ -190,7 +190,8 @@ async def _granted(
     input: GrantsInviteInput, subject: str, *, notify: str = ""
 ) -> GrantsInviteOutput:
     """Grant `subject`, and email `notify`, an address of someone in the org, where the
-    role is, as the server sends mail and the mail limits allow."""
+    role is, as the server sends mail and the mail limits allow; a request with no token
+    has no inviter to count them against, and emails nobody."""
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
     _, stored = await store_grant(

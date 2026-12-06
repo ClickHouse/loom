@@ -427,7 +427,9 @@ async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world
 
 
 @pytest.mark.asyncio
-async def test_a_link_is_mailed_only_to_someone_in_the_org(world: World) -> None:
+async def test_a_link_is_mailed_only_to_an_address_an_account_of_the_org_signs_in_with(
+    world: World,
+) -> None:
     """Whatever its domain: an address a password account of the org signs in with is
     mailed, and any other gets its link from the inviter, spending no mail limit."""
     world.login_emails = {"contractor@gmail.example"}
@@ -491,10 +493,12 @@ async def test_a_server_that_sends_no_mail_reads_no_membership(world: World) -> 
 
 
 @pytest.mark.asyncio
-async def test_an_email_granted_as_typed_is_not_told(
+async def test_an_email_granted_as_typed_or_with_no_token_is_not_told(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under single sign-on only, or with no token, the address is no one in the org yet."""
+    """Under single sign-on only, an address no account holds is granted as typed, no one
+    Loom knows yet; a request with no token, even for a verified email, has no inviter to
+    count the mail limits against."""
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     assert (await invite("new@example.com")).emailed is False
     set_current_auth(None)
