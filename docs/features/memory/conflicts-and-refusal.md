@@ -177,8 +177,12 @@ The rows a resolve changes go in one insert, committed over the rows as the reso
 them. A change another call makes in between refuses it, and no row is written: the
 answer is `resolved: false` when a row no longer awaits a decision, 423 `LOCKED` when a
 row it would tombstone was locked, and 503 `ADMISSION_CONTENDED` when the change lands
-as the insert is committed. A refused resolve changes no memory, and a 503 can be
-retried as it is.
+as the insert is committed. A refused resolve changes no memory and allowlists no pair,
+and a 503 can be retried as it is.
+
+`allow` writes its pairs once that insert is accepted. When the allowlist write fails,
+the call answers the error with the rows `active` and no pair: a retry answers
+`resolved: false`, and the next write that conflicts flags the rows again.
 
 ```python
 from loom import Agent

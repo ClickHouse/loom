@@ -356,6 +356,7 @@ async def handle_conflicts_resolve(
     Only rows that await a decision are written, in one write (`settle`): it reads
     every head current, a row that no longer awaits a decision leaves it unmade, a lock
     refuses the tombstone (423), and the rows are committed together, over those heads.
+    `allow` allowlists its pairs once that write is accepted.
     """
     from server.memory.store import conflicts as conflicts_repo
 
@@ -378,10 +379,6 @@ async def handle_conflicts_resolve(
         losing, kept = [own], flagged
     else:  # allow
         losing, kept = [], [own, *flagged]
-        # Record the pair in conflict_allowlist so check_on_commit skips them on future
-        # writes; every live peer's, flagged or not. The allowlist goes first: when the
-        # write below fails, the rows are still flagged and a retry completes.
-        await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
 
     tombstoned = await conflicts_repo.settle(
         input.org,
@@ -401,6 +398,13 @@ async def handle_conflicts_resolve(
 
     # The badge's cached counts are stale now.
     forget_review_counts(input.org, input.namespace)
+    if input.decision == "allow":
+        # Record the pair in conflict_allowlist so check_on_commit skips it on future
+        # writes; every live peer's, flagged or not. The pair follows the settlement: a
+        # resolve that is unmade, refused or failed allowlists nothing, since a pair
+        # hides the conflict from every later write. When this insert fails the rows are
+        # active with no pair, and the next write that conflicts flags them again.
+        await _allow_pairs(input, target, peers, now=now, by=by, reason=reason or audit_note)
     total: int | None = None
     try:
         # fresh reads with sequential consistency, so the count sees the writes above

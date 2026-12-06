@@ -20,6 +20,10 @@ read refuses it too. A resolve that is refused, or whose insert fails, leaves ev
 as it was, and a retry completes it. Each side is known by the id the store holds: a
 request may spell the target's id another way.
 
+`allow` allowlists its pairs once the rows are settled: a resolve that is unmade,
+refused or failed allowlists none, since a pair hides the conflict from every later
+write.
+
 The handler, `conflicts_repo.settle`, `tombstone_cascade_by_ids` and
 `write_versions_by_ids` are the real ones. The reads and the two inserts are faked, as
 in test_tombstone_cascade.py; the faked insert keeps the proposal fence every real
@@ -36,6 +40,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_conflicts import ConflictsResolveInput
 from server.memory.app import conflicts_ops as h
@@ -99,6 +104,7 @@ class _Store:
     before_insert: Callable[[], None] | None = None
     failing_inserts: set[int] = field(default_factory=set)  # counted from 1
     allowlist_fails: bool = False
+    count_reads: int = 0
 
     def change(self, mid: str, **update: Any) -> None:
         self.rows[mid] = self.rows[mid].model_copy(update=update)
@@ -149,6 +155,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return len(built)
 
     async def count(*_: Any, **__: Any) -> tuple[int, int]:
+        s.count_reads += 1
         return 0, 0
 
     async def allowlist(pairs: list[dict[str, Any]], **_: Any) -> None:
@@ -336,6 +343,7 @@ async def test_a_row_settled_before_the_write_reads_it_leaves_the_write_unmade(
     store.after_first_reads = lambda: store.change(settled, status="active")
     assert _unresolved(await _resolve(NEW, decision))
     assert store.written == []
+    assert store.allowlisted == []  # an unmade `allow` hides the pair from no later write
 
 
 @pytest.mark.parametrize(
@@ -361,7 +369,7 @@ async def test_a_write_that_lands_before_the_insert_refuses_it(
     store.before_insert = lambda: store.lock(moved)
     with pytest.raises(AdmissionContendedError):
         await _resolve(NEW, decision)
-    assert store.written == []
+    assert store.written == [] and store.allowlisted == []
 
 
 @pytest.mark.parametrize("decision", DECISIONS)
@@ -372,21 +380,30 @@ async def test_a_failed_write_changes_nothing_and_a_retry_completes(
     with pytest.raises(ConnectionError):
         await _resolve(NEW, decision)
     assert store.live() == {NEW: "conflicted", OLD: "conflicted"}
+    assert store.allowlisted == []  # the failed `allow` left no pair
     assert (await _resolve(NEW, decision)).resolved
     assert store.statuses() == SETTLED[decision]
+    assert store.allowlisted == [("deploy_day", "deploy_day_new")] * (decision == "allow")
 
 
-async def test_an_allow_that_fails_at_the_allowlist_writes_nothing_and_a_retry_completes(
+async def test_an_allow_whose_allowlist_write_fails_settles_the_rows_and_allowlists_no_pair(
     store: _Store,
 ) -> None:
+    # The pair is written after the rows. A failure there leaves the rows active with no
+    # pair, so the next write that conflicts flags them again; a pair with the rows still
+    # flagged would hide the conflict instead.
+    cached = (conflicts_repo, "acme", "fleet-a", WHOLE_NAMESPACE)
+    await h._review_counts_cached(*cached)  # the badge's count, cached before the decision
     store.allowlist_fails = True
     with pytest.raises(ConnectionError):
         await _resolve(NEW, "allow")
-    assert store.written == []  # still flagged, so the retry is not answered `resolved: false`
+    assert store.statuses() == SETTLED["allow"] and store.allowlisted == []
+    reads = store.count_reads
+    await h._review_counts_cached(*cached)
+    assert store.count_reads == reads + 1  # the cached count was dropped before the failure
     store.allowlist_fails = False
-    out = await _resolve(NEW, "allow")
-    assert out.resolved and store.statuses() == SETTLED["allow"]
-    assert store.allowlisted == [("deploy_day", "deploy_day_new")]
+    assert _unresolved(await _resolve(NEW, "allow"))  # both rows are active: nothing to decide
+    assert store.allowlisted == []
 
 
 # ---- A lock refuses the tombstone ----
