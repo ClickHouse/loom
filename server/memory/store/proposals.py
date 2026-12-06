@@ -10,7 +10,7 @@ the same page).
 The locate statement does read the two columns of a proposal's origin,
 `cross_promoted_from_namespace` and `source_trace`: a `high` row has an origin too, and
 the preview read names no `high` row. With a 49-byte trace on every row of such a
-namespace they add at most 0.7 MB to the 2.3 MB the statement reads, and a 1,024-byte
+namespace they add at most 0.7 MB to the 2.3 MB the statement reads, and a 1,023-byte
 trace on every row adds up to 12.4 MB.
 """
 

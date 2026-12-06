@@ -160,8 +160,8 @@ def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
 
     A run stores the source namespace with its marker, and the answer names both or
     neither. A row with the lineage alone holds text written at a copy's key, which
-    keeps the copy's lineage under the writer's trace. The marker on a row that names no
-    source is not a rule's."""
+    keeps the copy's lineage under the writer's trace, or is a restored copy, which is
+    the restorer's import. The marker on a row that names no source is not a rule's."""
     source, rule = str(row.get("copied_from") or ""), copy_rule_of(row.get("source_trace"))
     return (source, rule) if source and rule else ("", "")
 
