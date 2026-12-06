@@ -33,12 +33,38 @@ def test_manifests_name_their_producers() -> None:
     assert pi.infer_producers(["README.md", "docs/a.md"]) == []
 
 
-def test_explicit_producer_wins_and_empty_defers_to_the_tree() -> None:
-    assert pi.applies("clang", "clang", ["go"]) is True  # an .env entry's default
-    assert pi.applies("clang", "go", ["go"]) is False
-    assert pi.applies("", "go", ["go", "typescript"]) is True
-    assert pi.applies("", "typescript", ["go"]) is False
-    assert pi.applies("", "clang", []) is False
+def test_a_named_tier_runs_and_a_detected_one_runs_unless_excluded() -> None:
+    named = _Entry(scip_producer="clang", scip_extra_producers=("typescript",))
+    assert pi.selected_by(named, "clang", ["go"]) == "scip_producer"
+    assert pi.selected_by(named, "typescript", []) == "scip_extra_producers"
+    assert pi.selected_by(named, "go", ["go"]) == "tree"
+    assert pi.selected_by(named, "python", ["go"]) == ""
+    excluding = _Entry(scip_producer="clang", scip_excluded_producers=("python",))
+    assert pi.selected_by(excluding, "python", ["python"]) == ""
+    # naming a tier beats excluding it
+    both = _Entry(scip_producer="python", scip_excluded_producers=("python",))
+    assert pi.selected_by(both, "python", ["python"]) == "scip_producer"
+    # an entry naming none defers to its tree
+    assert pi.selected_by(_Entry(), "go", ["go", "typescript"]) == "tree"
+    assert pi.selected_by(_Entry(), "clang", []) == ""
+
+
+def test_the_status_names_the_rule_behind_each_tier() -> None:
+    cfg = _Entry(
+        scip_producer="python",
+        scip_extra_producers=("typescript",),
+        scip_excluded_producers=("clang",),
+    )
+    assert pi.tier_rules(cfg, ["go", "clang", "typescript", "python"]) == {
+        "python": "scip_producer",
+        "typescript": "scip_extra_producers",
+        "go": "tree",
+        "clang": "scip_excluded_producers",
+    }
+    assert pi.tier_rules(cfg, []) == {
+        "python": "scip_producer",
+        "typescript": "scip_extra_producers",
+    }
 
 
 @pytest.mark.asyncio
@@ -61,7 +87,7 @@ def _Entry(**kw: Any) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_worker_ownership_by_explicit_producer_or_by_marker() -> None:
+async def test_worker_ownership_by_name_or_by_marker() -> None:
     repo = AsyncMock()
     repo.live_paths_present.return_value = {"go.mod"}
     repo.live_paths_named.return_value = []
@@ -69,9 +95,96 @@ async def test_worker_ownership_by_explicit_producer_or_by_marker() -> None:
     assert await pi.worker_owns(repo, _Entry(), "typescript") is False
     assert await pi.worker_owns(repo, _Entry(), "clang") is False
 
-    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "clang") is True
-    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "go") is False
-    repo.live_paths_present.assert_awaited()  # only the inferred entry read the tree
+    # a named tier owns its entry without a tree read
+    quiet = AsyncMock()
+    assert await pi.worker_owns(quiet, _Entry(scip_producer="clang"), "clang") is True
+    quiet.live_paths_present.assert_not_awaited()
+    # a tier the tree calls for runs beside the named one
+    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "go") is True
+    assert await pi.worker_owns(repo, _Entry(scip_producer="clang"), "typescript") is False
+
+
+def test_the_tiers_an_entry_runs_follow_its_tree() -> None:
+    cfg = _Entry(scip_producer="clang", scip_excluded_producers=("python",))
+    assert pi.runnable_producers(cfg, ["go", "python"]) == ("clang", "go")
+    assert pi.runnable_producers(cfg, []) == ("clang",)
+    # the tree unknown: every tier the entry may run
+    assert pi.runnable_producers(cfg) == ("clang", "go", "typescript")
+
+
+@pytest.mark.asyncio
+async def test_an_unread_tree_is_none_not_an_empty_one() -> None:
+    """A status or coverage answer then waits on every tier the entry may run."""
+    repo = AsyncMock()
+    repo.live_paths_present.side_effect = RuntimeError("manifest read timed out")
+    assert await pi.read_tree(repo, _Entry(scip_producer="clang"), "b" * 40) is None
+
+
+@pytest.mark.asyncio
+async def test_a_tree_read_while_the_head_moves_is_not_kept_for_the_old_head() -> None:
+    """The next head is published while the read runs, so what it saw is that head's tree.
+    The old head gets no entry from it, and the caller judging on the old head is told the
+    tree is unread."""
+    cfg = _Entry(scip_producer="clang")
+    b, c = "b" * 40, "c" * 40
+
+    class HeadMoves:
+        head, paths, moves = b, {"go.mod"}, True
+
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return {"git_head": {"value": self.head}}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            if self.moves:
+                self.head, self.paths = c, set()  # c removes the go.mod
+            return {p for p in paths if p in self.paths}
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    repo = HeadMoves()
+    assert await pi.read_tree(repo, cfg, b) is None
+    repo.head, repo.moves = b, False
+    repo.paths = {"go.mod"}
+    assert await pi.read_tree(repo, cfg, b) == ["go"]
+
+
+@pytest.mark.asyncio
+async def test_a_tree_read_is_kept_but_a_failed_one_is_not() -> None:
+    """A tree with no build file is an answer and is kept for its head; a failed read is
+    retried, and so is a read at a new head."""
+    cfg = _Entry(scip_producer="clang")
+    b, c = "b" * 40, "c" * 40
+    failing = AsyncMock()
+    failing.live_paths_present.side_effect = RuntimeError("manifest read timed out")
+    assert await pi.read_tree(failing, cfg, b) is None
+    bare = AsyncMock()
+    bare.live_paths_present.return_value = set()
+    bare.live_paths_named.return_value = []
+    bare.all_state.return_value = {"git_head": {"value": b}}
+    assert await pi.read_tree(bare, cfg, b) == []
+    assert await pi.read_tree(bare, cfg, b) == []
+    assert bare.live_paths_present.await_count == 1
+    bare.all_state.return_value = {"git_head": {"value": c}}
+    assert await pi.read_tree(bare, cfg, c) == []
+    assert bare.live_paths_present.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_an_excluded_tier_does_not_run_though_the_tree_calls_for_it() -> None:
+    repo = AsyncMock()
+    repo.live_paths_present.return_value = {"go.mod", "pyproject.toml"}
+    repo.live_paths_named.return_value = []
+    cfg = _Entry(scip_producer="clang", scip_excluded_producers=("python",))
+    assert await pi.worker_owns(repo, cfg, "go") is True
+    repo.live_paths_present.reset_mock()
+    assert await pi.worker_owns(repo, cfg, "python") is False
+    repo.live_paths_present.assert_not_awaited()  # the entry's answer needs no tree read
+    # an entry naming no producer can exclude too
+    assert await pi.worker_owns(repo, _Entry(scip_excluded_producers=("go",)), "go") is False
+    # a tier the entry names runs even when it is also excluded
+    both = _Entry(scip_extra_producers=("python",), scip_excluded_producers=("python",))
+    assert await pi.worker_owns(repo, both, "python") is True
 
 
 def test_registry_row_carries_the_knobs_and_defaults_them_for_old_rows() -> None:

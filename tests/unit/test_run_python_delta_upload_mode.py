@@ -148,6 +148,15 @@ def test_a_tree_without_a_python_build_file_gets_no_python_pass(repos) -> None:
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
 
 
+def test_a_python_tier_the_entry_excludes_gets_no_pass(repos) -> None:
+    out, calls = _run(
+        repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]), owner="excluded"
+    )
+    assert "scip_excluded_producers drops the python tier" in out
+    assert calls == ""
+    assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c1"]
+
+
 def test_an_unseeded_git_head_indexes_nothing(repos) -> None:
     out, calls = _run(repos, wm="-", head="-", bare=str(repos["bare"]))
     assert "git_head not seeded" in out
@@ -178,26 +187,39 @@ def _ident_snippet() -> str:
 
 
 @pytest.mark.parametrize(
-    ("tree", "producer", "extras", "py_worker", "owner"),
+    ("tree", "producer", "extras", "excluded", "py_worker", "owner"),
     [
-        (["go.mod"], "", (), False, "none"),
-        (["go.mod", "pyproject.toml"], "", (), False, "manual"),
-        (["pyproject.toml"], "", (), False, "manual"),
-        (["CMakeLists.txt"], "", (), False, "none"),
-        (["go.mod", "pyproject.toml"], "go", (), False, "go"),
-        (["go.mod", "pyproject.toml"], "go", ("python",), False, "go"),
-        (["CMakeLists.txt"], "clang", (), False, "manual"),
-        (["go.mod"], "", (), True, "none"),
-        (["go.mod", "pyproject.toml"], "", (), True, "worker"),
-        (["go.mod", "pyproject.toml"], "go", ("python",), True, "worker"),
+        (["go.mod"], "", (), (), False, "none"),
+        (["go.mod", "pyproject.toml"], "", (), (), False, "manual"),
+        (["pyproject.toml"], "", (), (), False, "manual"),
+        (["CMakeLists.txt"], "", (), (), False, "none"),
+        (["go.mod", "pyproject.toml"], "go", (), (), False, "go"),
+        (["go.mod", "pyproject.toml"], "go", ("python",), (), False, "go"),
+        # a named entry runs a Python tier only when it names one or its tree calls for it
+        (["CMakeLists.txt"], "clang", (), (), False, "none"),
+        (["CMakeLists.txt"], "clang", (), (), True, "none"),
+        (["CMakeLists.txt"], "clang", ("python",), (), False, "manual"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), (), False, "manual"),
+        (["go.mod"], "", (), (), True, "none"),
+        (["go.mod", "pyproject.toml"], "", (), (), True, "worker"),
+        (["go.mod", "pyproject.toml"], "go", ("python",), (), True, "worker"),
+        # a tier the tree calls for runs beside the named one, unless the entry drops it
+        (["go.mod", "pyproject.toml"], "go", (), (), True, "worker"),
+        (["go.mod", "pyproject.toml"], "go", (), ("python",), True, "go"),
+        (["go.mod", "pyproject.toml"], "", (), ("python",), True, "excluded"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), True, "excluded"),
+        (["CMakeLists.txt", "pyproject.toml"], "clang", (), ("python",), False, "excluded"),
+        # naming the tier beats excluding it
+        (["CMakeLists.txt"], "clang", ("python",), ("python",), False, "manual"),
     ],
 )
 def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
-    monkeypatch, capsys, tree, producer, extras, py_worker, owner
+    monkeypatch, capsys, tree, producer, extras, excluded, py_worker, owner
 ) -> None:
     """The Python worker takes what it owns; a Go or TypeScript entry's worker moves its
-    checkout; an entry naming no producer gets the manual pass only where its tree has a
-    Python build file (its Go and TypeScript tiers work in their own trees)."""
+    checkout; any other entry gets the manual pass only for a Python tier it runs, one it
+    names or its tree has a build file for (its other tiers work in their own trees), and
+    no entry gets it for a Python tier it excludes."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
@@ -214,7 +236,11 @@ def test_the_manual_python_pass_goes_where_the_entry_and_its_tree_say(
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)
     cfg = repo_config(
-        org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+        org="org",
+        namespace="code-x",
+        scip_producer=producer,
+        scip_extra_producers=extras,
+        scip_excluded_producers=excluded,
     )
     monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
