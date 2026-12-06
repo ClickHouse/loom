@@ -1154,18 +1154,16 @@ async def _run_first_of(
     return dict(sec["rows"][0])
 
 
-def _answering(**extra: Any) -> Any:
-    """`_Calls` whose code.test_gate answer carries `extra`, and `ahead` the rows to put
-    ahead of its own `tests`."""
+def _answering(*, ahead: tuple[dict[str, Any], ...] = (), **gate: Any) -> Any:
+    """`_Calls` whose code.test_gate answer puts the rows `ahead` before its own `tests`
+    and then carries the fields `gate`."""
     calls = _Calls()
 
     async def answer(op: str, body: dict[str, Any]) -> Any:
         out = await calls(op, body)
         if op != "code.test_gate":
             return out
-        ahead = extra.get("ahead", [])
-        rest = {k: v for k, v in extra.items() if k != "ahead"}
-        return {**out, "tests": [*ahead, *out["tests"]], **rest}
+        return {**out, "tests": [*ahead, *out["tests"]], **gate}
 
     return answer
 
@@ -1202,8 +1200,8 @@ async def test_the_tests_to_run_first_say_cut_when_the_gate_read_a_cut_change() 
     """A changed file the gate did not read (past its file cap and outside the diff, a file
     the diff deletes there, or past the 200 paths it reads), a diff past its cap, a gate
     that cut its own walk, and a changed source file read on another revision each say the
-    list and counts are of a cut read. A gate that held more rows than it returned counts
-    them all, and a file past the cap whose hunks the diff carries is read."""
+    list and counts are of a cut read. A gate that held more rows than it returned is no
+    cut read, and a file past the cap whose hunks the diff carries is read."""
     calls = _Calls()
     wide = [f"tests/unit/test_{i}.py" for i in range(51)]
     gone = "--- a/src/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
@@ -1229,7 +1227,7 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
     empty file, with only `deleted file mode`; a gate whose rows are all deleted files
     still counts its other tests."""
     bare = "diff --git a/tests/unit/test_x.py b/tests/unit/test_x.py\ndeleted file mode 100644\n"
-    with_deleted = _answering(ahead=[_DELETED_ROW], tests_total=6, must_run_total=2)
+    with_deleted = _answering(ahead=(_DELETED_ROW,), tests_total=6, must_run_total=2)
     for deletion in (_DELETING, bare):
         row = await _run_first_of(with_deleted, dataclasses.replace(_OPEN, diff=deletion))
         assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]

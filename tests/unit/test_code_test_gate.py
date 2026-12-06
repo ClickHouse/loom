@@ -234,7 +234,7 @@ def _gate_row(path: str, why: str, must_run: bool) -> dict[str, Any]:
 def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     """A case's script and its expected output are one test, as are the files of one run
     command, under the stronger row; the list stops at `limit` and counts the test files it
-    leaves out."""
+    leaves out, the gate's cut leads and the rows it did not return among them."""
     rows = [
         _gate_row("tests/cases/a.expected", "changed_test", True),
         {**_gate_row("tests/cases/a.sh", "changed_test", True), "run": "sh tests/cases/a.sh"},
@@ -268,8 +268,12 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     # a gate cut by its own limit: the rows it did not return are left out too
     cut = tg.run_first(rows[:2], tests_total=7, must_run_total=4, tests_unnamed=3, limit=3)
     assert len(cut["tests"]) == 1 and cut["left_out"] == 8 and cut["must_run_left_out"] == 2
-    # a command-less row joins the test that runs a file of its name, wherever that file
-    # stands, and a row joins the test of its run command before one of its name
+
+
+def test_run_first_joins_a_command_less_file_to_the_test_of_its_name() -> None:
+    """A command-less row joins the test that runs a file of its name, wherever that file
+    stands, and a row joins the test of its run command before one of its name;
+    command-less files of one name with no test of a command are one test of their own."""
     order = [
         _gate_row("tests/cases/a.expected", "changed_test", True),
         {**_gate_row("tests/cases/b.sh", "coverage", True), "run": "run-cases tests/cases"},
@@ -283,12 +287,6 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
             "changed_test",
         )
     ]
-    # a row past the gate's `tests` is counted whatever its command: the gate's counts are
-    # all the brief has of it
-    pkg = [_gate_row(f"pkg/a/f{i}_test.go", "changed_test", True) for i in range(3)]
-    past = tg.run_first(pkg, tests_total=5, must_run_total=5, tests_unnamed=0)
-    assert len(past["tests"]) == 1 and past["left_out"] == 2 and past["must_run_left_out"] == 2
-    # command-less files of one name with no test of a command are one test of their own
     pair = [
         _gate_row("tests/cases/c.in", "test_map", False),
         _gate_row("tests/cases/c.out", "test_map", False),
@@ -297,17 +295,31 @@ def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
     assert [(t["test_paths"], t["run_unknown"]) for t in alone] == [
         (["tests/cases/c.in", "tests/cases/c.out"], True)
     ]
-    # a test of many files names the first five and counts them all
+
+
+def test_run_first_counts_a_row_past_the_gates_tests_whatever_its_command() -> None:
+    """The gate's counts are all the brief has of a row it did not return."""
+    pkg = [_gate_row(f"pkg/a/f{i}_test.go", "changed_test", True) for i in range(3)]
+    past = tg.run_first(pkg, tests_total=5, must_run_total=5, tests_unnamed=0)
+    assert len(past["tests"]) == 1 and past["left_out"] == 2 and past["must_run_left_out"] == 2
+
+
+def test_run_first_names_five_paths_of_a_test_and_counts_all() -> None:
     many = [_gate_row(f"pkg/b/f{i}_test.go", "coverage", True) for i in range(7)]
     one_test = tg.run_first(many, tests_total=7, must_run_total=7, tests_unnamed=0)["tests"]
     assert len(one_test[0]["test_paths"]) == 5 and one_test[0]["test_paths_total"] == 7
-    # two tests of one name with different commands stay two
+
+
+def test_run_first_keeps_tests_of_one_name_with_different_commands_apart() -> None:
     pair = [
         _gate_row("web/a.test.ts", "coverage", True),
         _gate_row("web/a.spec.ts", "coverage", True),
     ]
     assert len(tg.run_first(pair, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
-    # dotfiles of one directory share no name: each is its own test
+
+
+def test_run_first_keeps_dotfiles_of_one_directory_apart() -> None:
+    """A dotfile's name is its whole name, so `.env` and `.npmrc` share none."""
     dots = [
         {"test_path": "fixtures/.env", "why": "changed_test", "must_run": True, "run": ""},
         {"test_path": "fixtures/.npmrc", "why": "changed_test", "must_run": True, "run": ""},
