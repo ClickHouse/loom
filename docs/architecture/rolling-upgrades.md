@@ -1628,6 +1628,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     that copy. A rollback leaves the keys, `refused_at` and `retry_at` in place, and N-1
     reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
     and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
+    mixed-version gate does not check this rule.
 
 100. **Namespace invitations** (`loom.namespace_invites`, migration
      `136_namespace_invites.sql`): N-1 serves none of `grants.invite`,
