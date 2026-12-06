@@ -56,7 +56,7 @@ from server.code.app.symbol.test_links import (
     touched_of,
 )
 from server.code.app.ttl_cache import TtlCache
-from server.code.domain.extract.extractor_stamp import STAGES, stage_stamps
+from server.code.domain.extract.extractor_stamp import heal_stages, stage_stamps
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
@@ -166,10 +166,10 @@ _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.
 
 def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
     """Whether the state records a re-extraction of the symbol stage under way: the
-    `extractor_stamp` row names a target, and the stages it re-runs hold `symbol` (all
-    stages when it names no known one, as the ingest heals them). A detail that is no JSON
-    object reads as one under way. This sees a re-extraction only once its first batch is
-    recorded, and no row an older build writes as it ingests a commit."""
+    `extractor_stamp` row names a target, and the stages it re-runs hold `symbol`
+    (`heal_stages`, the ingest's own rule). A detail that is no JSON object reads as one
+    under way. This sees a re-extraction only once its first batch is recorded, and no
+    row an older build writes as it ingests a commit."""
     raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
     try:
         detail = json.loads(raw)
@@ -177,9 +177,7 @@ def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
         return True
     if not isinstance(detail, dict):
         return True
-    stages = detail.get("stages")
-    named = [s for s in stages if s in STAGES] if isinstance(stages, list) else []
-    return bool(detail.get("target")) and "symbol" in (named or STAGES)
+    return bool(detail.get("target")) and "symbol" in heal_stages(detail)
 
 
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
