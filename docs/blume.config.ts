@@ -44,7 +44,7 @@ export default defineConfig({
       details:
         "Use the [MCP installation runbook](https://loom.clickhouse.com/docs/llms-install.md) to install Loom for Cline or another MCP client.\n\n" +
         "Use the [coding-agent memory selector](https://loom.clickhouse.com/agent-memory-selector) to compare memory setups and copy an evaluation checklist.\n\n" +
-        "Use [Best memory tools for coding agents](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) for what each tool's own docs say it is for, and for where another tool fits.",
+        "Use [Memory tools for coding agents compared](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) for what each tool's own docs say it is for, and for where another tool fits.",
     },
     mcp: {
       enabled: true,

@@ -37,7 +37,7 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Evaluate a workflow
 
-- [Best memory tools for coding agents (2026): an honest comparison](compare-coding-agent-memory.md).
+- [Memory tools for coding agents compared (2026)](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
@@ -45,7 +45,7 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Differences, where the other tool fits, and the sources.
 - [Mem0 alternatives for coding agents](mem0-alternatives.md).
   Tools a coding agent can use instead of Mem0, and where Mem0 still fits.
-- The same comparison's [measured fixture](compare-coding-agent-memory.md#a-measured-comparison-of-three-self-hosted-setups)
+- The [measured fixture](self-hosted-memory-setups.md)
   runs one handoff, source change and audit across Git instructions, a file-backed MCP server and ClickHouse Loom.
 - [Choose AI software factory tools](software-factory-tools.md). Run a pilot on one
   repository to measure handoffs, required checks, rework, and cost.

@@ -53,7 +53,7 @@ into one place.
   at session start and capture the session as it runs.
   [Memory for coding agents](https://loom.clickhouse.com/docs/use-cases/agent-memory) ·
   [Choose a memory setup](https://loom.clickhouse.com/agent-memory-selector) ·
-  [Compare memory tools for coding agents](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
+  [Compare memory options](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
   [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
 - **Memory for an agent application**, per user, from the Python or TypeScript
   SDK. [Your first agent](./docs/getting-started/first-agent.md)
