@@ -8,6 +8,7 @@ names, so a test says who saved a revision and who decides it.
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from typing import Any
 
@@ -101,3 +102,20 @@ class Space:
             parameters={"org": self.org, "ns": self.ns, "name": name},
         )
         return list(found.named_results())
+
+    def receipts(self, ch_client: Any, name: str, count: int) -> list[tuple[int, str, str]]:
+        """The skill's fetch receipts, `(version, content_sha256, operation)` in the
+        order served, once `count` are stored: a receipt is written after the answer."""
+        deadline = time.monotonic() + 20
+        while True:
+            found = ch_client.query(
+                "SELECT version, content_sha256, operation FROM loom.read_receipts "
+                "WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'skill' "
+                "AND item_key = {name:String} ORDER BY ts, version DESC",
+                parameters={"org": self.org, "ns": self.ns, "name": name},
+            )
+            rows = [tuple(row) for row in found.result_rows]
+            if len(rows) >= count:
+                return rows
+            assert time.monotonic() < deadline, f"{count} receipts of {name} never landed: {rows}"
+            time.sleep(0.2)
