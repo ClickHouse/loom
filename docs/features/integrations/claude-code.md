@@ -2092,9 +2092,14 @@ In a call that is read:
   `_+-`;
 - or it is the module of `python -m` or `pypy -m`. The interpreter is named by its bare
   name, with or without a version, and `-m` is its first word;
-- a path is no program, so a script never is one. A name with a dot is no program
-  either: a module named with one (`python -m scripts.sync`) is a file of the checkout.
-  Nor is a name that every JavaScript object has, such as `constructor`;
+- a path is no program, so a script named by its path never is one. A name with a dot
+  is no program either: a module named with one (`python -m scripts.sync`) is a file
+  inside a package. Nor is a name that every JavaScript object has, such as
+  `constructor`;
+- a module with no dot is a program wherever its file lies. One at the root of the
+  checkout (`python -m sync`, with a `sync.py` there) is counted like an installed one:
+  the command does not say which it is, and a tool run in its own checkout is such a
+  module;
 - a word that starts another command is no program, since the flags after it are not
   its own: `time`, `env`, `exec`, `command`, `nohup`, `nice`, `timeout`, `gtimeout`,
   `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `uv`, `poetry`, `pipx`, `npx`, `pdm`,

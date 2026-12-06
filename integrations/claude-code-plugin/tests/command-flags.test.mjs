@@ -273,7 +273,7 @@ test("a refused program is never a run", () => {
     "swift x.swift --pretty",
     "awk -f x.awk --pretty",
     "groovy x.groovy --pretty",
-    // A module named with a dot is a file of the checkout, and so is a program named with one.
+    // A module named with a dot is a file inside a package, and a program named with one is a file.
     "python -m scripts.codegen.sync --pretty",
     "python -m scripts.deploy --pretty",
     "pip3.12 install --pre x",
@@ -287,6 +287,11 @@ test("a refused program is never a run", () => {
   ]) {
     assert.deepEqual(runs(command), [], command);
   }
+});
+
+test("a module with no dot is a program wherever its file lies", () => {
+  // The command does not say whether `sync` is installed or a `sync.py` at the checkout's root.
+  assert.deepEqual(runs("python -m sync --pretty x"), [run("sync", ["--pretty", "x"], ["--pretty"])]);
 });
 
 test("only a long flag written as its word alone is counted", () => {

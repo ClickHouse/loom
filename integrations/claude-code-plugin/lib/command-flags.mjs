@@ -41,9 +41,11 @@
 // The program is the first word after the variable assignments: a bare name
 // with no dot, or the module of `python -m` or `pypy -m`, where the
 // interpreter is named by its bare name and `-m` is its first word. A path
-// is no program, and neither is a module named with a dot, so a script never
-// is. A program of `OTHER_COMMAND`, of `OUTSIDE` or of `READ_PROGRAMS` is no
-// run. A wrapper or an interpreter that `OTHER_COMMAND` does not hold is a
+// is no program, so a script named by its path never is, and neither is a
+// module named with a dot, a file inside a package. A module with no dot is a
+// program wherever its file lies, at the checkout's root too: the command
+// does not say where. A program of `OTHER_COMMAND`, of `OUTSIDE` or of
+// `READ_PROGRAMS` is no run. A wrapper or an interpreter that `OTHER_COMMAND` does not hold is a
 // program, and a flag after the script it runs is counted as its own.
 //
 // A flag is a word of the run that is two dashes and lower-case words joined

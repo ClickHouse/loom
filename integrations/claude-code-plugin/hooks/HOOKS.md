@@ -1781,10 +1781,12 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     assignments. It is a bare name of 40 characters at most, or the module
     of `python -m` or `pypy -m`, where the interpreter is named by its bare
     name, with or without a version, and `-m` is its first word. A path is
-    no program, so a script never is one. A name with a dot is no program
-    either: a module named with one is a file of the checkout (`PROGRAM`).
-    Nor is a name every JavaScript object has, such as `constructor`
-    (`counted`). A word that starts another command, an interpreter that is
+    no program, so a script named by its path never is one. A name with a
+    dot is no program either: a module named with one is a file inside a
+    package (`PROGRAM`). Nor is a name every JavaScript object has, such as
+    `constructor` (`counted`). A module with no dot is a program wherever
+    its file lies, at the checkout's root too: the command does not say
+    where. A word that starts another command, an interpreter that is
     given a script and a module that runs one are no programs
     (`OTHER_COMMAND`). An interpreter or a wrapper that is not on that list
     is a program, and a flag after the script it runs is counted as its
