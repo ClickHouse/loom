@@ -146,8 +146,8 @@ async def test_a_call_the_compiler_gives_to_a_destructor_is_the_test_bodys(intel
 
 
 async def test_a_python_teardown_method_ties_no_test_in_any_layout(intel) -> None:
-    """A repository with none of ClickHouse's conventions: a unittest `tearDown` that calls
-    the changed method is a lead beside the test that calls it, and a walk that reaches no
+    """A `lib/` module with its tests under `t/`: a unittest `tearDown` that calls the
+    changed method is a lead beside the test that calls it, and a walk that reaches no
     teardown reads no parser rows."""
     repo = _TeardownRepo()
     repo.symbols = [_sym("sA", "lib.cache::Cache::close", "lib/cache.py", 10, 20)]
@@ -203,3 +203,25 @@ async def test_a_python_teardown_method_ties_no_test_in_any_layout(intel) -> Non
     none.callers = {"sA": repo.callers["sA"][2:]}
     await _gate(intel, none, diff=diff, depth=1)
     assert none.parser_reads == []
+
+
+def test_a_file_whose_test_uses_the_change_through_a_helper_is_no_teardown_row() -> None:
+    """A file with a teardown and a test that uses the change through a helper names the
+    test, and ranks among the leads that use the change through a helper."""
+    inp = tg.GateInputs(
+        changed_paths=["lib/cache.py"],
+        touched=[_touched("s1", "lib/cache.py", "Cache::close")],
+        impacted={
+            "d": _node("CacheTest::tearDown", "tests/test_cache.py", 1, ["s1"], teardown=True),
+            "h": _node("_make", "tests/test_cache.py", 1, ["s1"]),
+            "x": _node("CacheTest::test_x", "tests/test_cache.py", 2, ["s1"], callees=["h"]),
+            "o": _node("Other::tearDown", "tests/test_other.py", 1, ["s1"], teardown=True),
+        },
+        test_map=[],
+    )
+    g = tg.build_gate(inp)
+    assert [(r["test_path"], r["must_run"]) for r in g.tests] == [
+        ("tests/test_cache.py", False),
+        ("tests/test_other.py", False),
+    ]
+    assert g.tests[0]["evidence"] == "CacheTest::test_x reaches the change in 2 hop(s)"

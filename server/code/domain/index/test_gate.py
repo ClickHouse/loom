@@ -322,15 +322,14 @@ def run_first(
     """The first `RUN_FIRST` tests of a gate's `tests` rows (`_test_groups`) that hold a
     `must_run` row, in the gate's order, the strongest evidence first: the order puts every
     `must_run` row first, so such a test's first row says `must_run`, and a lead it holds
-    runs by the same command. A test carries its first row's path, `why` and `evidence`,
-    and its run command; a test of several files names the first `_PATHS_SHOWN` and counts
-    them all. `must_run_left_out` counts the gate's `must_run` files under no listed test,
-    and `leads_left_out` its other test files under none, every one that does not say
+    runs by the same command. A test carries its first row's path, `why` and `evidence`, and
+    its run command; a test of several files names the first `_PATHS_SHOWN` and counts them
+    all. `must_run_left_out` counts the gate's `must_run` files under no listed test, and
+    `leads_left_out` its other test files under none, every one that does not say
     `must_run`, which `code.test_gate` lists or counts; `note` says both, and says plainly
-    when no test is tied to the change. `tests_total`,
-    `must_run_total` and `tests_unnamed` are the gate's counts of the rows `tests` was cut
-    from: a row past `tests` and a lead the gate cut are counted, and the cut leads are a
-    lower bound."""
+    when no test is tied to the change. `tests_total`, `must_run_total` and `tests_unnamed`
+    are the gate's counts of the rows `tests` was cut from: a row past `tests` and a lead
+    the gate cut are counted, and the cut leads are a lower bound."""
     listed = [g for g in _test_groups(tests) if g[0].get("must_run")][:RUN_FIRST]
     shown = [r for rows in listed for r in rows]
     tied = sum(1 for r in shown if r.get("must_run"))
@@ -392,12 +391,16 @@ def static_test_files(
     def must(s: str, v: dict[str, Any]) -> bool:
         return s in uses and bool(v.get("direct")) and not v.get("teardown")
 
-    # A test that uses the change itself first, then one that uses it (`use_nodes`), then
-    # the nearest hop; within that the walk's own order stands (the surest edge first), so
-    # the test a file's row names is the one the index is surest of.
+    # A test that uses the change itself first, then one that uses it (`use_nodes`) and is
+    # no teardown, then the nearest hop; within that the walk's own order stands (the surest
+    # edge first), so the test a file's row names is the one the index is surest of.
     nodes = sorted(
         ((s, v) for s, v in impacted.items() if is_test_path(str(v.get("path") or ""))),
-        key=lambda kv: (not must(*kv), kv[0] not in uses, int(kv[1].get("hop") or 0)),
+        key=lambda kv: (
+            not must(*kv),
+            kv[0] not in uses or bool(kv[1].get("teardown")),
+            int(kv[1].get("hop") or 0),
+        ),
     )
     for s, v in nodes:
         roots = set(v.get("roots") or ())

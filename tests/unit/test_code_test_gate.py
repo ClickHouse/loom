@@ -299,7 +299,8 @@ def test_run_first_of_leads_only_names_none_and_says_so() -> None:
 
 def test_run_first_joins_a_command_less_file_to_the_test_of_its_name() -> None:
     """A command-less row joins the test that runs a file of its name, wherever that file
-    stands, and a row joins the test of its run command before one of its name."""
+    stands, and a row joins the test of its run command before one of its name;
+    command-less files of one name with no test of a command are one test of their own."""
     order = [
         _gate_row("tests/cases/a.expected", "changed_test", True),
         {**_gate_row("tests/cases/b.sh", "coverage", True), "run": "run-cases tests/cases"},
