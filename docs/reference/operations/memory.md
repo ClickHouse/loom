@@ -489,7 +489,7 @@ List the namespace's copy rules by id, or the one named.
 
 ## `memory.copy_rule.run`
 
-Evaluate a copy rule memory by memory: a preview that writes nothing, or with `dry_run: false` a run that proposes each new match.
+Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
 
 `POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
 
@@ -499,7 +499,7 @@ Evaluate a copy rule memory by memory: a preview that writes nothing, or with `d
 | `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
 | `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
 | `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
-| `dry_run` | `bool` | `True` | True previews. |
+| `dry_run` | `bool` | `True` | True, the default, previews and writes nothing; false writes each new match as a proposal, and needs the owner's token, an enabled rule and `revision`. |
 | `revision` | `int \| None` | `None` | The rule's revision the caller previewed, required when `dry_run` is false: a run of a rule that changed since answers 409. |
 
 | Output field | Type | Meaning |

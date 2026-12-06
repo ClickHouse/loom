@@ -15144,7 +15144,7 @@ class CopyRule(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
-    "Evaluate a copy rule memory by memory: a preview that writes nothing, or with"
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
 
     org: Required[str]
     namespace: Required[str]
@@ -15155,7 +15155,7 @@ class MemoryCopyRuleRunInput(TypedDict, total=False):
 
 
 class MemoryCopyRuleRunBody(TypedDict, total=False):
-    "Evaluate a copy rule memory by memory: a preview that writes nothing, or with"
+    "Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

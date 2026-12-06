@@ -135,6 +135,8 @@ A copy is filed under the identity `(org, namespace, '-', '-', '-', source key)`
 | This source's copy, `proposed`                                | `noop`, `pending`                   | `would_apply`: it replaces the undecided proposal |
 | This source's copy, any other status                          | Counted in `already_copied`         | `noop`, `diverged`: the copy is kept              |
 
+A source memory stored without a content hash is not known to hold another text than its copy. While the destination holds its deleted, rejected or undecided copy, it is `refused` with `removed`, `refused` with `rejected` or `noop` with `pending`, whatever hash the copy carries, and its served copy is `noop` with `diverged`.
+
 When the destination holds this source's copy and another live row at the key, the copy answers first where a run would write nothing, and a run that would write is refused with `collision`. When two candidates share a key, the first in candidate order that a run would write keeps the key, and every later one is refused with `collision`.
 
 A preview judges exclusions and outcomes from what the statements read, and probes no row again.
@@ -182,7 +184,9 @@ Each `would_apply` candidate is written by itself, in candidate order, through t
 
 The copy is one row at `(org, namespace, '-', '-', '-', source key)` with `status = 'proposed'` and `requires_review = 1`. Its `actor` is the owner (`human:<subject>`), its `source_trace` is `copy_rule:<rule_id>@<revision>`, and `cross_promoted_from_memory_id` and `cross_promoted_from_namespace` name the source. It keeps the source's value, type, tags, sensitivity, validity anchors, grounding and attestation, and resets what `memory.copy_to` resets. A copy over this source's undecided or rejected copy keeps that copy's `memory_id`; a copy over a deleted one takes a new id.
 
-The insert holds the key to the head it read, under the fences every memory insert takes. Two runs of one rule at once write one copy of each source: the second finds the head moved and its row is `failed`, or reads the first's proposal and answers `noop`, `pending`.
+Runs of one rule write one at a time. A run holds a claim on the rule from before the evaluation until its last write, so it counts the undecided proposals after every earlier run wrote, and the bound of 25 holds when two runs start together. A run that finds the claim held does not wait: it answers 503 `OVERLOADED` and writes nothing. The claim is not renewed. A run that has not ended 48 seconds after it took the claim is stopped with 503 `BACKEND_UNAVAILABLE`; the proposals it wrote stay, each with its audit row, and the next run counts them.
+
+The insert holds the key to the head it read, under the fences every memory insert takes. Runs of two rules over one source at once write one copy of it: the second finds the head moved and its row is `failed`, or reads the first's proposal and answers `noop`, `pending`.
 
 Each written copy leaves a `memory.copy_to` audit row with the source and copy ids, `proposed: true` and `copy_rule: <rule_id>@<revision>`. The run's own audit row lists the same copies.
 
@@ -194,7 +198,6 @@ A run's write is a copy, not a `memory.set`. It runs these checks of the write p
 - The refusal of a deleted value: a text deleted from the destination is not written again (`refused`, `removed`).
 - The hold of an unfinished erasure of the destination, and the review fence of the insert.
 - The lock on a row the write would replace (`refused`, `held`).
-- The capacity admission of a bulk write, once for the call.
 
 It does not run conflict surfacing, duplicate detection or the pinned-peer check: the reviewer who accepts the proposal decides whether it belongs beside what the destination holds.
 
@@ -234,7 +237,7 @@ Removing a copy does not undo what was read while it was served. An erasure of t
 
 `loom.memory_copy_rules` is a `ReplacingMergeTree(version)` keyed by `(org, namespace, rule_id)`, with no partition and no TTL. It is in ClickHouse under both storage authorities. A row holds the revision, the owner, `enabled`, the source namespace, the conditions, when the rule was saved first and when it last changed, and a tombstone time for a deleted rule.
 
-Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read. A preview is one read of the rule and three reads of `loom.memory`, and no insert. A run adds, for each proposal it writes, two point reads, one insert and one audit row, for at most 25 proposals a call. The candidate read and the read of the rule's copies each cover the whole `(org, namespace)` range of their namespace, less what a sort-key column or a skip index on a condition leaves out, so their cost follows the size of that namespace. With lazy materialization, which ClickHouse applies by default on local disks and, from 26.8, on object storage, the source read takes the sort and filter columns of every row in the range and whole rows only for the 1,001 candidates it returns. Without it, the source read takes whole rows for the range.
+Every read is a `FINAL` read on the full sort-key prefix with sequential consistency, and no read is cached, so a pause or a delete holds at the next call on every replica. A namespace holds at most 100 live rules. A save is three reads and one insert, four reads for a new rule, which also counts the namespace's live rules. A list is one read. A preview is one read of the rule and three reads of `loom.memory`, and no insert. A run adds a claim on the rule and, for each proposal it writes, two point reads, one insert and one audit row, for at most 25 proposals a call. The capacity reading of `loom doctor --capacity` counts the operation's requests with the bulk writes, since one request writes many rows. The candidate read and the read of the rule's copies each cover the whole `(org, namespace)` range of their namespace, less what a sort-key column or a skip index on a condition leaves out, so their cost follows the size of that namespace. With lazy materialization, which ClickHouse applies by default on local disks and, from 26.8, on object storage, the source read takes the sort and filter columns of every row in the range and whole rows only for the 1,001 candidates it returns. Without it, the source read takes whole rows for the range.
 
 The table is not counted when a namespace's name is checked for reuse. A rule a later owner of the name finds copies nothing, and any administrator of the namespace deletes it.
 

@@ -1876,7 +1876,7 @@ module ClickHouse
         end
 
         # `memory.copy_rule.run` (writer, writes, experimental).
-        # Evaluate a copy rule memory by memory: a preview that writes nothing, or with
+        # Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
         # Required: org, namespace, rule_id.
         def copy_rule_run(body = nil, request_options: nil, **fields)
           call_op("memory.copy_rule.run", body, fields, request_options)

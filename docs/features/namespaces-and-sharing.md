@@ -302,7 +302,8 @@ A run is refused before any memory is read when:
 
 A rule holds at most 25 undecided proposals. A run writes up to that bound in key order
 and reports the rest as `noop` with `deferred`; run the rule again after a reviewer has
-decided some.
+decided some. One run of a rule writes at a time: a run sent while another is writing
+answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
 evaluation and the write is `refused` with `changed`, a text on the destination's

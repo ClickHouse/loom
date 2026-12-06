@@ -9,6 +9,7 @@ may write and fails when another is written.
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +19,7 @@ from fastapi import HTTPException
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -55,9 +57,11 @@ ROBOT = principal("admin", subject="alice", namespaces=BOTH, service_account=Tru
 @pytest.fixture
 def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """An enabled rule at revision 3 and a `copy_one` that records the key it is asked
-    to copy and answers `applied`, or raises what `stubbed.raises` holds for the key."""
+    to copy and answers `applied`, or raises what `stubbed.raises` holds for the key.
+    The rule's claim is recorded in `stubbed.claims` and held while `stubbed.claimed`."""
     stubbed.rules["runbooks"] = _rule(enabled=True)
     stubbed.written, stubbed.raises = [], {}
+    stubbed.claims, stubbed.claimed = [], True
 
     async def copy_one(row: Any, **named: Any) -> Outcome:
         stubbed.written.append((row.memory_key, named["namespace"], named["origin"]))
@@ -65,7 +69,13 @@ def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             raise stubbed.raises[row.memory_key]
         return Outcome("applied", "", f"copy-of-{row.memory_key}")
 
+    @asynccontextmanager
+    async def holding(name: str, **named: Any) -> Any:
+        stubbed.claims.append((name, named))
+        yield stubbed.claimed
+
     monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    monkeypatch.setattr(copy_rules.leases, "holding", holding)
     return stubbed
 
 
@@ -172,6 +182,42 @@ async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any
     writes.copies["pending"], writes.written = MAX_PENDING, []
     full = await real()
     assert (full.applied, full.noop, writes.written) == (0, 8, [])
+
+
+async def test_a_second_run_of_a_rule_at_once_writes_nothing(writes: Any) -> None:
+    """Runs of one rule write one at a time, so each reads the proposals the one before
+    it wrote: a run that finds the rule's claim held answers 503 before a memory is
+    read. A preview takes no claim."""
+    writes.read = [_memory("a")]
+    writes.claimed = False
+    with pytest.raises(OverloadedError, match="another run of this copy rule is writing"):
+        await real()
+    assert (writes.calls, writes.written) == ([], [])
+    name = 'copy-rule-run:["acme", "team", "runbooks"]'
+    assert writes.claims == [(name, {"ttl_s": copy_rules.RUN_CLAIM_TTL_S})]
+    assert (await run(ALICE)).would_apply == 1
+    assert len(writes.claims) == 1
+    writes.claimed = True
+    assert ((await real()).applied, len(writes.claims)) == (1, 2)
+
+
+@pytest.mark.parametrize("read", ["rows_at_keys", "copies"])
+async def test_a_read_that_fails_fails_the_run_and_nothing_is_written(
+    writes: Any, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """The destination's rows and the rule's copies are read before the first write. A
+    read that fails is the call's failure: no answer and no write come from the reads
+    that did answer."""
+    writes.read = [_memory("a"), _memory("b")]
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("the read did not answer")
+
+    owner = copy_rules.memory_repo if read == "rows_at_keys" else copy_rules.repo
+    monkeypatch.setattr(owner, read, down)
+    with pytest.raises(BackendUnavailableError):
+        await real()
+    assert writes.written == []
 
 
 async def test_one_refused_row_does_not_fail_the_run(writes: Any) -> None:

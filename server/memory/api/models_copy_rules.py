@@ -122,8 +122,7 @@ class CopyRuleRow(BaseModel):
 
 
 class MemoryCopyRuleRunInput(BaseModel):
-    """Evaluate a copy rule memory by memory: a preview that writes nothing, or with
-    `dry_run: false` a run that proposes each new match."""
+    """Preview a copy rule memory by memory, or with `dry_run: false` propose each new match."""
 
     org: str
     # The destination: the namespace that keeps the rule.
@@ -134,8 +133,8 @@ class MemoryCopyRuleRunInput(BaseModel):
     # The most rows in the answer, 1 to 1000, default 100; the counts cover every
     # memory evaluated, whatever the limit.
     limit: int = Field(default=100, ge=1, le=1000)
-    # True previews. False writes each new match as a proposal: the caller is the
-    # rule's owner, the rule is enabled, and `revision` names the revision previewed.
+    # True, the default, previews and writes nothing; false writes each new match as a
+    # proposal, and needs the owner's token, an enabled rule and `revision`.
     dry_run: bool = True
     # The rule's revision the caller previewed, required when `dry_run` is false: a run
     # of a rule that changed since answers 409. A preview does not read it.

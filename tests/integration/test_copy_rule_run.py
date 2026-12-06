@@ -460,9 +460,10 @@ def test_a_rule_holds_at_most_25_undecided_proposals(
 def test_two_runs_of_one_rule_at_once_copy_each_source_once(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    """Two runs of one rule start together over 45 candidates. Each source has one copy
-    row, the rule holds at most 25 undecided proposals, and every row a run answered
-    `applied` exists under the id it named."""
+    """Two runs of one rule start together over 45 candidates. One holds the rule's
+    claim; the other is refused with 503 and writes nothing, or runs after the first
+    ended. Each source has one copy row, the rule holds at most 25 undecided proposals,
+    and every row a run answered `applied` exists under the id it named."""
     pair = _Run(control_plane_url, ch_client)
     _many(pair, 45)
     pair.enable()
@@ -478,13 +479,17 @@ def test_two_runs_of_one_rule_at_once_copy_each_source_once(
         thread.start()
     for thread in threads:
         thread.join()
-    assert [r.status_code for r in answers] == [200, 200], [r.text[:200] for r in answers]
+    codes = sorted(r.status_code for r in answers)
+    assert codes in ([200, 200], [200, 503]), [r.text[:200] for r in answers]
+    ran = [r for r in answers if r.status_code == 200]
+    for refused in (r for r in answers if r.status_code == 503):
+        assert refused.json()["detail"]["code"] == "OVERLOADED", refused.text
     held = pair.copies()
     assert 0 < len(held) <= 25
     assert all(row["status"] == "proposed" and row["deleted"] == 0 for row in held.values())
     scope = {"org": pair.org, "ns": pair.team}
     assert {int(r[1]) for r in ch_client.query(_IDS, parameters=scope).result_rows} == {1}
-    applied = [row for r in answers for row in r.json()["rows"] if row["status"] == "applied"]
+    applied = [row for r in ran for row in r.json()["rows"] if row["status"] == "applied"]
     assert len(applied) == len({row["memory_key"] for row in applied}) == len(held)
     for row in applied:
         assert held[row["memory_key"]]["memory_id"] == row["target_memory_id"]

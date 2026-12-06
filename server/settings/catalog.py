@@ -6819,8 +6819,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # index leaves out: the sort and filter columns of every row there, whole rows for
     # the 1001 returned while ClickHouse's lazy materialization applies (whole rows for
     # the range without it), and two rows a key from the destination. A run that writes
-    # adds four statements a proposal (the source, the head, the fenced insert and the
-    # audit row), for at most 25 proposals.
+    # adds a claim on the rule and four statements a proposal (the source, the head, the
+    # fenced insert and the audit row), for at most 25 proposals.
     "memory.copy_rule.run": 8000,
     "memory.copy_rule.set": 400,
     "memory.copy_to": 400,

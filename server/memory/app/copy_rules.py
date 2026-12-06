@@ -11,7 +11,7 @@ conditions select, the destination's rows at their keys and the copies the rule'
 proposed. A preview writes nothing. A run by the rule's owner writes each new match as a
 proposal under the owner's name (`copy_ops.copy_one`), up to the rule's bound of
 undecided proposals, so the destination's review decides every copy and the owner cannot
-accept their own.
+accept their own. Runs of one rule write one at a time, under a claim on the rule.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -90,6 +91,16 @@ def _claim(org: str, namespace: str) -> str:
 
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
+
+# A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals, four
+# statements each, end within the share of the TTL a claim's work gets (48 s), and one
+# statement within 18 s.
+# not a setting: it follows from the bound of proposals one run writes
+RUN_CLAIM_TTL_S = 120
+
+
+def _run_claim(org: str, namespace: str, rule_id: str) -> str:
+    return "copy-rule-run:" + json.dumps([org, namespace, rule_id])
 
 
 async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
@@ -221,24 +232,37 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
         current_auth(), op="memory.copy_rule.run", org=input.org, namespace=source, transport="op"
     )
     now, ch = naive_utc_now(), get_client()
-    judged = await _evaluate(input, source, conditions, now=now, ch=ch)
-    outcomes = judged.outcomes
-    if not input.dry_run:
-        origin = copy_rule_trace(input.rule_id, int(stored["revision"]))
-        outcomes = [
-            await _propose(
-                row,
-                outcome,
-                namespace=input.namespace,
-                origin=origin,
-                selects=lambda src: matches(conditions, src, now),
-                now=now,
-                ch=ch,
-            )
-            if outcome.status == "would_apply"
-            else outcome
-            for row, outcome in zip(judged.rows, outcomes, strict=True)
-        ]
+    # Runs of one rule write one at a time: each counts the undecided proposals after
+    # the run before it wrote, so two runs at once cannot both fill the rule's bound. A
+    # second run does not wait. A preview writes nothing and takes no claim.
+    claim = (
+        nullcontext(True)
+        if input.dry_run
+        else leases.holding(
+            _run_claim(input.org, input.namespace, input.rule_id), ttl_s=RUN_CLAIM_TTL_S
+        )
+    )
+    async with claim as held:
+        if not held:
+            raise OverloadedError("another run of this copy rule is writing; retry shortly")
+        judged = await _evaluate(input, source, conditions, now=now, ch=ch)
+        outcomes = judged.outcomes
+        if not input.dry_run:
+            origin = copy_rule_trace(input.rule_id, int(stored["revision"]))
+            outcomes = [
+                await _propose(
+                    row,
+                    outcome,
+                    namespace=input.namespace,
+                    origin=origin,
+                    selects=lambda src: matches(conditions, src, now),
+                    now=now,
+                    ch=ch,
+                )
+                if outcome.status == "would_apply"
+                else outcome
+                for row, outcome in zip(judged.rows, outcomes, strict=True)
+            ]
     counts = Counter(outcome.status for outcome in outcomes)
     reasons = Counter(o.reason for o in outcomes if o.reason)
     if judged.stopped:
@@ -379,12 +403,14 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
         )
     except HTTPException as e:
         detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
-        status, code, why = e.status_code, str(detail.get("code") or e.status_code), ""
+        status, code, why = e.status_code, str(detail.get("code") or ""), ""
     except LoomServerError as e:
         status, code, why = e.status_code, e.code, str(e.extra.get("reason") or "")
     except Exception:  # one row's failure must not fail the run
         log.exception("memory.copy_rule.run: the copy of %s failed", row.memory_key)
         status, code, why = 500, "INTERNAL_ERROR", ""
+    # An error that names no code is reported by its HTTP status.
+    code = code or str(status)
     if status not in _REFUSED_STATUS:
         log.warning(
             "memory.copy_rule.run: the copy of %s failed with %s (request %s)",
