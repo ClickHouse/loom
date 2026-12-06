@@ -63,11 +63,12 @@
 // stays until the read has settled or the exit grace has passed. A row whose
 // file the checkout does not hold prints nothing.
 //
-// Below that go at most two command conventions lines, under the same
-// conditions: for each flag that three or more earlier sessions in the
-// repository added to a command of a program they had already run, the
-// sessions that did, the ones that had it on their first run of the program
-// and the ones that ran the program
+// Below that go at most two command conventions lines, for a bug report in a
+// Claude Code session on a POSIX host, with or without the test report, where
+// the memory plane runs (LOOM_TEST_REPORT=off stops them too): for each flag
+// that three or more earlier sessions in the repository added to a command of
+// a program they had already run, the sessions that did, the ones that had it
+// on their first run of the program and the ones that ran the program
 // (lib/command-flags.mjs). Its row is a second read by key, sent and waited
 // for as the test cost row's is.
 //
@@ -159,15 +160,16 @@ const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5
 const PICK_TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_PICK_TIMEOUT_MS", 6000, { min: 200 }));
 // The test line is the test gate's: sent in the modes that name a test at edit time.
 const TEST_LINE = gateAdvises();
-// The test cost line and the command conventions lines are read from memory:
-// only where that plane runs too. The test report's switch is read with each
-// line (`costLine`, `flagsLine`), in the library a bug report loads.
-const COST_LINE = planeEnabled("memory");
-// The libraries of those lines and the function of each that reads its row.
-const ROW_LINES = [
-  ["../lib/test-cost.mjs", "costLine"],
-  ["../lib/command-flags.mjs", "flagsLine"],
-];
+// The test cost line and the command conventions lines are read from memory,
+// only where that plane runs: the library of each and its function that reads
+// the row. The test report's switch is read with each line, in the library a
+// bug report loads.
+const ROW_LINES = planeEnabled("memory")
+  ? [
+      ["../lib/test-cost.mjs", "costLine"],
+      ["../lib/command-flags.mjs", "flagsLine"],
+    ]
+  : [];
 
 const CONSUMER = "claude-code-prompt-pack";
 // The lookups a session makes as it starts: SessionStart's, and the MCP headers helper's.
@@ -317,7 +319,7 @@ async function main() {
   // Started beside the search, once that is sent, and not waited for after it.
   let scope = null;
   const scopeOf = () => (scope ??= resolveScope(cwd));
-  const rows = COST_LINE && pick && payload.session_id ? ROW_LINES : [];
+  const rows = pick && payload.session_id ? ROW_LINES : [];
   const lines = rows.map((row) => rowNote(row, payload, root, scopeOf, options));
   const res = await asked;
   // A search answer sends its places to edit, and the test line reads the same ones.

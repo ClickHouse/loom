@@ -254,12 +254,17 @@ async function hook(script, event, client) {
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(raw, names, payload, waits) : null;
-  // The runs of a shell command, failed or not, where the session's end may store their counts.
+  // The runs of a shell command, failed or not, where the session's end may
+  // store their counts and a prompt reads the row (`flagsOn` in the library).
+  // With no credential neither happens, and no state is written.
   if (
+    event.startsWith("PostToolUse") &&
     payload.tool_name === "Bash" &&
+    process.platform !== "win32" &&
     planeEnabled("memory") &&
     testReportOn() &&
-    envSwitch("LOOM_SESSION_MEMORY", true)
+    envSwitch("LOOM_SESSION_MEMORY", true) &&
+    (agentMode() || resolveToken())
   ) {
     const { noteRuns } = await import("../lib/command-flags.mjs");
     noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);

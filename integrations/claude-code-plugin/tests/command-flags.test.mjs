@@ -19,6 +19,7 @@ import {
   claim,
   flagsKey,
   handed,
+  names,
   noted,
   parseClaim,
   renderFlag,
@@ -28,7 +29,7 @@ import {
 } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
-import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WINDOWS = process.platform === "win32";
@@ -46,7 +47,8 @@ const pair = (converged, first, ran, program = "mypy", flag = FLAG) => ({ progra
 const hash = (program, flag) =>
   `flag:${crypto.createHash("sha1").update(`${program}\0${flag}`).digest("hex").slice(0, 12)}`;
 /** What a session of `commands`, in order, says of the programs it ran. */
-const session = (...commands) => sessionCounts(commands.reduce((state, command) => noted(state, runs(command)), {}));
+const session = (...commands) =>
+  sessionCounts(commands.reduce((state, command) => noted(state, runs(command), names(command)), {}));
 
 // A session that reruns a command with the flag and keeps it, one that starts
 // with the flag, and one that never has it.
@@ -217,6 +219,23 @@ test("a refused program is never a run", () => {
     "deno run x.ts --pretty",
     "pypy3 run.py --pretty",
     "python -m cProfile run.py --pretty",
+    "dash run.sh --pretty",
+    "ksh run.ksh --pretty",
+    "fish x.fish --pretty",
+    "pwsh x.ps1 --pretty",
+    "Rscript x.R --pretty",
+    "julia x.jl --pretty",
+    "swift x.swift --pretty",
+    "awk -f x.awk --pretty",
+    "groovy x.groovy --pretty",
+    // A module named with a dot is a file of the checkout, and so is a program named with one.
+    "python -m scripts.codegen.sync --pretty",
+    "python -m scripts.deploy --pretty",
+    "pip3.12 install --pre x",
+    "py.test --pretty",
+    // A name every object has is no key of the session's state.
+    "constructor --pretty x",
+    "__proto__ --pretty x",
     // Programs that only read.
     "grep --count needle file",
     "ls --all",
@@ -313,6 +332,51 @@ test("only a long flag written as its word alone is counted", () => {
     "--write",
     "--bypass-hooks",
     "--dangerously-skip-permissions",
+    // A trial run made a real one.
+    "--execute",
+    "--commit",
+    "--no-dry-run",
+    "--run",
+    "--for-real",
+    "--live",
+    // No question asked.
+    "--no-prompt",
+    "--no-ask",
+    "--auto",
+    // Files or data rewritten.
+    "--truncate",
+    "--recreate",
+    "--replace",
+    "--discard-changes",
+    "--revert",
+    "--rollback",
+    "--migrate",
+    "--format",
+    "--save",
+    "--generate",
+    // A check left out or let through.
+    "--no-test",
+    "--no-tests",
+    "--no-lint",
+    "--no-validate",
+    "--continue-on-error",
+    "--continue",
+    "--keep-going",
+    "--no-audit",
+    "--no-gpg-sign",
+    "--no-hooks",
+    "--no-lock",
+    "--lax",
+    // Outside the checkout, or waiting for a person.
+    "--send",
+    "--submit",
+    "--download",
+    "--fetch",
+    "--pull",
+    "--sync",
+    "--wait",
+    "--pause",
+    "--shell",
   ]) {
     none(`mytool ${flag} x`);
   }
@@ -348,6 +412,18 @@ test("a flag on the session's first run of the program is no convergence", () =>
   assert.deepEqual(session(...PLAIN), { mypy: {} });
 });
 
+test("a first run that holds the flag where it is not counted as added still had the flag", () => {
+  const rest = ["mypy t.py", `mypy ${FLAG} t.py`, `mypy ${FLAG} t.py`];
+  // After a bare word, and after a lone `--`.
+  assert.deepEqual(session(`mypy pkg ${FLAG}`, ...rest), { mypy: { [FLAG]: "first" } });
+  assert.deepEqual(session(`mypy -- ${FLAG} t.py`, ...rest), { mypy: { [FLAG]: "first" } });
+  // Such a run carries the flag, and is no run the flag was added to.
+  assert.deepEqual(session("mypy pkg", `mypy pkg ${FLAG}`, `mypy pkg ${FLAG}`), { mypy: {} });
+  assert.deepEqual(session("mypy t.py", `mypy ${FLAG} t.py`, "mypy pkg", `mypy pkg ${FLAG}`), {
+    mypy: { [FLAG]: "converged" },
+  });
+});
+
 test("a flag added to no command the session had run is no convergence", () => {
   // No earlier run with the same words but for the flag.
   assert.deepEqual(session("mypy t.py", `mypy ${FLAG} other.py`, `mypy ${FLAG} other.py`), { mypy: {} });
@@ -359,6 +435,56 @@ test("a flag added to no command the session had run is no convergence", () => {
   assert.deepEqual(session("mytool src/", "mytool --only src/", "mytool --only src/"), {
     mytool: { "--only": "converged" },
   });
+});
+
+test("a program a command names before its first noted run is not counted", () => {
+  const rest = ["mypy src", `mypy ${FLAG} src`, `mypy ${FLAG} src`];
+  assert.deepEqual(session(...rest), { mypy: { [FLAG]: "converged" } });
+  // The first run was in a shape that is not read, and may have had the flag.
+  for (const first of [
+    `timeout 600 mypy ${FLAG} src`,
+    `uv run mypy ${FLAG} src`,
+    `.venv/bin/mypy ${FLAG} src`,
+    `mypy ${FLAG} src > out.txt`,
+    `ls $(mypy ${FLAG} src)`,
+    `bash -c "mypy ${FLAG} src"`,
+    `cat <<EOF | sh\nmypy ${FLAG} src\nEOF`,
+    `python -W error -m mypy ${FLAG} src`,
+    // A run in a folder this does not follow, and a name that is no run at all.
+    `cd ~/other; mypy ${FLAG} src`,
+    "pip install mypy",
+    "grep -rn Final mypy",
+  ]) {
+    assert.deepEqual(session(first, ...rest), {}, first);
+  }
+  // So is a program its first call names more often than it runs it.
+  assert.deepEqual(session(`timeout 600 mypy ${FLAG} src; mypy src`, ...rest.slice(1)), {});
+  assert.deepEqual(session("mypy -p mypy", ...rest), {});
+  // A name after the program's first noted run changes nothing, and neither does another program's.
+  assert.deepEqual(session(rest[0], `timeout 600 mypy ${FLAG} src`, ...rest.slice(1)), {
+    mypy: { [FLAG]: "converged" },
+  });
+  assert.deepEqual(session("which pytest", ...rest), { mypy: { [FLAG]: "converged" } });
+  // The name is a word of the call, or the last part of a path: not a part of a longer name.
+  assert.deepEqual(session("cat mypy.ini mypy/checker.py; ls mypy/ .mypy_cache; echo no-mypy", ...rest), {
+    mypy: { [FLAG]: "converged" },
+  });
+});
+
+test("the names of a call are its words and the last parts of its paths that could be a counted program", () => {
+  assert.deepEqual(
+    [...names(`cd /a/b && A=1 .venv/bin/mypy ${FLAG} t.py "$(tool-x)" | grep -c error; git log; x=mypy`)],
+    [
+      ["b", 1],
+      ["A", 1],
+      ["mypy", 2],
+      ["tool-x", 1],
+      ["error", 1],
+      ["log", 1],
+      ["x", 1],
+    ],
+  );
+  assert.deepEqual([...names("ls -la src/ t.py 123 --pretty")], []);
 });
 
 test("a flag with a value, a short flag, a script, a refused flag and a refused program are never counted", () => {
@@ -387,7 +513,7 @@ test("the session's state holds a program's name, its flag words and hashes, and
     "API_TOKEN=hunter2 mypy /home/someone/secret-project/t.py",
     `mypy ${FLAG} /home/someone/secret-project/t.py`,
     "mypy --config-file=/home/someone/mypy.ini --junit-xml /home/someone/out.xml t.py",
-  ].reduce((held, command) => noted(held, runs(command)), {});
+  ].reduce((held, command) => noted(held, runs(command), names(command)), {});
   const text = JSON.stringify(state);
   for (const word of ["hunter2", "API_TOKEN", "someone", "secret-project", "t.py", "mypy.ini", "out.xml"]) {
     assert.equal(text.includes(word), false, word);
@@ -395,11 +521,25 @@ test("the session's state holds a program's name, its flag words and hashes, and
   assert.deepEqual(Object.keys(state.programs), ["mypy"]);
   assert.equal(state.programs.mypy.length, 3);
   assert.deepEqual(Object.keys(state.programs.mypy[1][1]), [FLAG]);
+  // A name that is no run is kept as a hash, once: the variable and its value, then the folder.
+  assert.equal(state.named.length, 2);
+  const named = noted(state, [], names("grep -rn hunter2 secretdir"));
+  assert.equal(named.named.length, 3);
+  assert.equal(/hunter2|secretdir/.test(JSON.stringify(named)), false);
+  // A call that changes nothing gives the state back.
+  assert.equal(noted(named, [], names("grep -rn hunter2 secretdir; ls t.py")), named);
   // A program's first 48 runs and the first 32 programs are kept.
   let full = {};
-  for (let i = 0; i < 60; i++) full = noted(full, runs(`mypy t${i}.py; tool${i} x`));
+  for (let i = 0; i < 60; i++)
+    full = noted(full, runs(`mypy t${i}.py; tool${i} x`), names(`mypy t${i}.py; tool${i} x`));
   assert.equal(full.programs.mypy.length, 48);
   assert.equal(Object.keys(full.programs).length, 32);
+  // No program starts once 512 names are kept.
+  let many = noted({}, runs("mypy t.py"), names("mypy t.py"));
+  for (let i = 0; i < 520; i++) many = noted(many, [], names(`ls dir${i}`));
+  assert.equal(many.named.length, 512);
+  many = noted(many, runs("mypy a.py; pytest a.py"), names("mypy a.py; pytest a.py"));
+  assert.deepEqual([Object.keys(many.programs), many.programs.mypy.length], [["mypy"], 2]);
 });
 
 // --- the repository's row -------------------------------------------------------
@@ -425,7 +565,7 @@ test("a pair is handed only where more sessions converged than started with the 
   assert.deepEqual(handed([pair(3, 0, 31)]), []);
   assert.deepEqual(handed([pair(2, 0, 2)]), []);
   // A session that started with the flag counts against a pair the row holds.
-  assert.deepEqual(revised(session(...STARTS), [pair(2, 2, 30)]), [pair(2, 3, 31)]);
+  assert.deepEqual(revised(session(...STARTS), [pair(2, 2, 20)]), [pair(2, 3, 21)]);
 });
 
 test("at most two pairs are handed, the ones with the most converged sessions", () => {
@@ -457,6 +597,19 @@ test("a session that ran none of a row's programs and converged on nothing chang
   assert.equal(revised({}, []), null);
 });
 
+test("a pair counts no session once thirty ran its program", () => {
+  // One the row does not hand by then stays as it is: no session writes the row for it.
+  for (const stays of [pair(2, 0, 30), pair(1, 0, 30), pair(5, 6, 30), pair(2, 0, 31)]) {
+    for (const commands of [ADDS, STARTS, PLAIN]) assert.equal(revised(session(...commands), [stays]), null);
+  }
+  // The thirtieth session is counted, and can be the one that hands the pair.
+  assert.deepEqual(revised(session(...ADDS), [pair(2, 0, 29)]), [pair(3, 0, 30)]);
+  assert.deepEqual(handed([pair(3, 0, 30)]), [pair(3, 0, 30)]);
+  // The pair does not enter the row again, and another pair still does.
+  const other = session("pytest t.py", "pytest --no-header t.py", ...PLAIN);
+  assert.deepEqual(revised(other, [pair(2, 0, 30)]), [pair(2, 0, 30), pair(1, 0, 1, "pytest", "--no-header")]);
+});
+
 test("a full row gives a new pair the place of the pair one session converged on that the most sessions ran since", () => {
   const eight = Array.from({ length: 8 }, (_, i) =>
     pair(i === 3 || i === 5 ? 1 : 2, 0, 10 + i, `tool${i}`, "--pretty"),
@@ -466,6 +619,14 @@ test("a full row gives a new pair the place of the pair one session converged on
   // No pair of one converged session: the row takes no new pair.
   const kept = eight.map((held) => ({ ...held, converged: 2 }));
   assert.equal(revised(session(...ADDS), kept), null);
+  // But the place of a pair that counts no more and is not handed, before one of fewer sessions.
+  const spent = kept.map((held, i) =>
+    i === 2 ? { ...held, first: 4, ran: 30 } : i === 6 ? { ...held, converged: 1 } : held,
+  );
+  assert.deepEqual(revised(session(...ADDS), spent), [...spent.slice(0, 2), pair(1, 0, 1), ...spent.slice(3)]);
+  // Not the place of one that counts no more and that its counts hand.
+  const enough = kept.map((held, i) => (i === 2 ? { ...held, converged: 3, ran: 30 } : held));
+  assert.equal(revised(session(...ADDS), enough), null);
 });
 
 test("the row's value is one sentence of the pairs' counts, and reads back as them", () => {
@@ -495,6 +656,8 @@ test("the row's value is one sentence of the pairs' counts, and reads back as th
     one.replace(FLAG, "-x"),
     one.replaceAll("mypy", "git"),
     one.replaceAll("mypy", "/usr/bin/mypy"),
+    one.replaceAll("mypy", "scripts.sync"),
+    one.replaceAll("mypy", "constructor"),
     // A flag's word for a pair the row does not hand.
     one.replace("in 3 of 5", "in 2 of 5"),
     one.replace("in 3 of 5", "in 3 of 31"),
@@ -627,9 +790,6 @@ function sandbox(t, server) {
       prefixes: [],
     }),
   );
-  // The session has the test report.
-  box.report = sessionStatePath("test-report", SESSION, { tmp: box.tmp });
-  writeJsonFile(box.report, { mtimeMs: 1, size: 0 });
   box.runs = sessionStatePath("command-flags", SESSION, { tmp: box.tmp });
   box.row = sessionStatePath("command-flags-row", SESSION, { tmp: box.tmp });
   box.env = (extra = {}) =>
@@ -648,9 +808,10 @@ function sandbox(t, server) {
   return box;
 }
 
-function start(script, event, env, payload) {
+function start(script, event, env, payload, client = "") {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(root, "hooks", script), event], { env, cwd: os.tmpdir() });
+    const argv = [path.join(root, "hooks", script), event, ...(client ? [client] : [])];
+    const child = spawn(process.execPath, argv, { env, cwd: os.tmpdir() });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (c) => (stdout += c));
@@ -675,11 +836,14 @@ const endSession = (box, extra) =>
   start("loom-record.mjs", "SessionEnd", box.env(extra), { cwd: box.cwd, reason: "exit" });
 
 /** The prompt hook on `prompt`: alone, or in the launcher as Claude Code runs it. */
-const ask = (box, { prompt = BUG, extra, launcher = false } = {}) =>
-  start(launcher ? "loom-record.mjs" : "loom-prompt-pack.mjs", "UserPromptSubmit", box.env(extra), {
-    cwd: box.cwd,
-    prompt,
-  });
+const ask = (box, { prompt = BUG, extra, launcher = false, client = "" } = {}) =>
+  start(
+    launcher ? "loom-record.mjs" : "loom-prompt-pack.mjs",
+    "UserPromptSubmit",
+    box.env(extra),
+    { cwd: box.cwd, prompt },
+    client,
+  );
 const context = (r) => JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
 
 /** Every detached job of the sandbox is done. */
@@ -782,13 +946,13 @@ test("a row that is not the claim's text prints nothing and is left as it is", {
   assert.deepEqual(server.sent("memory.set"), []);
 });
 
-test("a session that ran a counted program before a prompt read the row stores nothing", {
+test("a session that ran a shell command before a prompt read the row stores nothing", {
   skip: WINDOWS,
 }, async (t) => {
   const server = await loom(t);
   const box = sandbox(t, server);
-  // No bug report yet: the run is not kept, and the session is marked.
-  await afterCommand(box, `mypy ${FLAG} t.py`);
+  // No bug report yet: nothing of the command is kept, read as a run or not, and the session is marked.
+  await afterCommand(box, `timeout 600 mypy ${FLAG} t.py`);
   assert.deepEqual(readJsonFile(box.runs, null), { unsure: true });
   await ask(box);
   // The mark is written again after the row, so the day-old sweep removes it no sooner.
@@ -863,12 +1027,6 @@ test("a run in a folder outside the checkout of the row is not noted", { skip: W
   const server = await loom(t);
   const box = sandbox(t, server);
   await ask(box);
-  for (const command of ADDS) await afterCommand(box, command, { cwd: box.home });
-  assert.equal(fs.existsSync(box.runs), false);
-  // Nor is a run after a cd to one, from a folder of the checkout.
-  for (const command of ADDS) await afterCommand(box, `cd ${box.home} && ${command}`);
-  for (const command of ADDS) await afterCommand(box, `cd ../home; ${command}`);
-  assert.equal(fs.existsSync(box.runs), false);
   // A folder of the checkout is in it, as the command's own or after a cd.
   fs.mkdirSync(path.join(box.cwd, "pkg"));
   await afterCommand(box, "mypy t.py", { cwd: path.join(box.cwd, "pkg") });
@@ -877,6 +1035,34 @@ test("a run in a folder outside the checkout of the row is not noted", { skip: W
   const state = readJsonFile(box.runs, null);
   assert.equal(state.programs.mypy.length, 3);
   assert.deepEqual(sessionCounts(state), { mypy: { [FLAG]: "converged" } });
+  // A run in a folder outside it is another repository's: in the command's own folder, or after a cd.
+  const other = ["pytest t.py", "pytest --no-header t.py", "pytest --no-header t.py"];
+  await afterCommand(box, other[0], { cwd: box.home });
+  await afterCommand(box, `cd ${box.home} && ${other[1]}`);
+  await afterCommand(box, `cd ../home; ${other[2]}`);
+  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+  // The program's first run was not noted, so no later run of it in the checkout is.
+  for (const command of other) await afterCommand(box, command);
+  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+});
+
+test("a row whose value the secret redaction would change is not sent", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await ask(box);
+  // A program named as a token is: the name would leave the machine in the row.
+  const token = `ghp_${"abcdefghijklmnopqrstuvwxyz0123"}`;
+  for (const command of [`${token} x.py`, `${token} --pretty x.py`, `${token} --pretty x.py`]) {
+    await afterCommand(box, command);
+  }
+  assert.deepEqual(sessionCounts(readJsonFile(box.runs, null)), { [token]: { "--pretty": "converged" } });
+  await endSession(box);
+  await settled(box);
+  assert.deepEqual(server.sent("memory.set"), []);
+  assert.equal(
+    server.requests.some((r) => JSON.stringify(r.body).includes(token)),
+    false,
+  );
 });
 
 test("the test report's switch, session memory's and code mode stop the note, and the first one the line", {
@@ -887,13 +1073,12 @@ test("the test report's switch, session memory's and code mode stop the note, an
   const box = sandbox(t, server);
   assert.equal(context(await ask(box, { extra: { LOOM_TEST_REPORT: "off" } })), BLOCK);
   assert.equal(context(await ask(box, { extra: { LOOM_MODE: "code" } })), BLOCK);
-  // A session without the test report reads no row either.
-  fs.rmSync(box.report);
-  assert.equal(context(await ask(box)), BLOCK);
+  // The launcher that reads the shell commands is Claude Code's: another client reads no row.
+  assert.equal((await ask(box, { client: "codex" })).stdout.includes("Command conventions"), false);
   assert.deepEqual(server.sent("memory.get"), []);
-  writeJsonFile(box.report, { mtimeMs: 1, size: 0 });
-  // A session that read the row notes no run with a switch off.
+  // The session needs no test report: the checkout configures no pytest.
   assert.equal(context(await ask(box)), `${BLOCK}\n${renderFlag(row[0])}`);
+  // A session that read the row notes no run with a switch off.
   for (const extra of [{ LOOM_TEST_REPORT: "off" }, { LOOM_SESSION_MEMORY: "off" }, { LOOM_MODE: "code" }]) {
     await afterCommand(box, "pytest t.py", { extra });
   }

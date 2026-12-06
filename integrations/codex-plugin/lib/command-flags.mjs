@@ -4,8 +4,9 @@
 // know the convention runs the command, reads a result it cannot use, and
 // runs it again with the flag.
 //
-// It is counted from the session's shell commands, with no model call. The
-// launcher (hooks/loom-record.mjs) notes the runs of each shell command in the
+// It is counted from the session's shell commands, with no model call, in a
+// Claude Code session on a POSIX host (`flagsOn`). The launcher
+// (hooks/loom-record.mjs) notes the runs of each shell command in the
 // session's private state (`noteRuns`), from the prompt that read the
 // repository's row on. hooks/loom-prompt-pack.mjs reads that one memory row
 // by its key beside a bug report's search and prints a line for at most two
@@ -30,25 +31,34 @@
 // are that folder's (`dir`); after any other `cd`, a `pushd` or a `popd` the
 // rest of the call is not read.
 //
-// The program is the first word after the variable assignments: a bare name,
-// or the module of `python -m` or `pypy -m`, where the interpreter is named
-// by its bare name and `-m` is its first word. A path is no program, so a
-// script never is. A program of `OTHER_COMMAND`, of `OUTSIDE` or of
-// `READ_PROGRAMS` is no run.
+// The program is the first word after the variable assignments: a bare name
+// with no dot, or the module of `python -m` or `pypy -m`, where the
+// interpreter is named by its bare name and `-m` is its first word. A path
+// is no program, and neither is a module named with a dot, so a script never
+// is. A program of `OTHER_COMMAND`, of `OUTSIDE` or of `READ_PROGRAMS` is no
+// run.
 //
 // A flag is a word of the run that is two dashes and lower-case words joined
-// by dashes, 40 characters at most, and stands before the run's first bare
-// word (one that starts with no dash and holds no dot and no slash) and
-// before a lone `--`. A bare word can be a subcommand or the command a
-// wrapper runs, and the flags after it are that one's. A flag written with
-// its value (`--name=value`) and a short flag are not flags. A flag whose
-// word holds one of `REFUSED` is never counted.
+// by dashes, 40 characters at most. A flag written with its value
+// (`--name=value`) and a short flag are not flags. A flag whose word holds
+// one of `REFUSED` is never counted. A flag is counted as added only before
+// the run's first bare word (one that starts with no dash and holds no dot
+// and no slash) and before a lone `--`: a bare word can be a subcommand or
+// the command a wrapper runs, and the flags after it are that one's. A run
+// that holds the flag's word after that still carries the flag.
+//
+// A program has no first run the session knows where a call names it before
+// the first run that is noted (`names`): the name is a word of the call's
+// text, or the last part of a path there, and no program of a run noted from
+// that call. Every call is read for its names, whether or not its runs are.
+// The run may have been in a shape this does not read, with the flag. Such a
+// program is not counted.
 //
 // The state holds, for each program, a hash of each run's words and, for each
-// of its flags, a hash of the words without the flag: no other text of a
-// command. What leaves the machine is the program's name, three counts and,
-// for a pair the row hands, the flag's word (a hash of it before), under the
-// repository's id.
+// of its flags, a hash of the words without the flag, and a hash of each name
+// that is not counted: no other text of a command. What leaves the machine
+// is the program's name, three counts and, for a pair the row hands, the
+// flag's word (a hash of it before), under the repository's id.
 
 import crypto from "node:crypto";
 import path from "node:path";
@@ -61,7 +71,7 @@ import {
   splitOutsideQuotes,
   unquotedText,
 } from "./shell-command.mjs";
-import { seenReport, testReportOn } from "./test-report.mjs";
+import { testReportOn } from "./test-report.mjs";
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The words of `lines`, each a list of words with a space between them. */
@@ -74,9 +84,12 @@ const KEYWORDS = new Set(wordList("if then else elif fi for while until do done 
 // module that runs one: the flags after it are not its own.
 const OTHER_COMMAND = new Set(
   wordList(
-    "time env exec command nohup nice timeout gtimeout xargs eval watch sudo doas su bash sh zsh",
+    "time env exec command nohup nice timeout gtimeout xargs eval watch sudo doas su",
     "uv poetry pipx npx pdm hatch pipenv bunx stdbuf strace ltrace parallel",
-    "node deno bun tsx ts-node ruby perl php lua java",
+    "bash sh zsh dash ksh csh tcsh fish ash busybox pwsh powershell",
+    "node nodejs deno bun tsx ts-node coffee ruby jruby perl php lua luajit java kotlin scala groovy",
+    "Rscript R julia swift dart elixir escript erl racket guile clojure clj bb tclsh wish expect",
+    "awk gawk mawk nawk osascript raku octave runghc runhaskell ipython jython py",
     "cProfile profile pdb trace timeit runpy",
   ),
 );
@@ -92,20 +105,25 @@ const OUTSIDE = new Set(
   ),
 );
 // What the word of a refused flag holds: it forces or confirms, destroys or
-// rewrites, skips or weakens a check, reaches outside the checkout, waits for
-// a person, or only prints what the program is.
+// rewrites, turns a trial run into a real one, skips or weakens a check,
+// reaches outside the checkout, waits for a person, or only prints what the
+// program is. The list is the rule: a word that holds none of these can be
+// counted, whatever its flag does.
 const REFUSED = wordList(
-  "force yes confirm accept approve assume input interactive",
+  "force yes confirm accept approve assume input interactive prompt ask auto",
   "hard delete remove purge prune destroy overwrite reset clear clean clobber wipe erase drop zero",
-  "update fix write place correct regen refresh apply noqa",
+  "truncate create replace discard revert rollback migrat",
+  "update fix write place correct gen refresh apply noqa format save commit",
+  "execute dry run real live",
   "skip ignore verify check strict unsafe insecure allow disable bypass danger",
-  "exit fail never warn quiet silent fast notest cov sandbox privileged trust",
-  "install upgrade prod deploy publish push upload release remote global",
-  "pdb watch serve daemon follow open edit",
+  "exit fail never warn quiet silent fast test lint valid error continue keep audit sign hook lock lax",
+  "cov sandbox privileged trust",
+  "install upgrade prod deploy publish push upload release remote global send submit download fetch pull sync",
+  "pdb watch serve daemon follow open edit wait pause shell",
   "help version verbose debug trace usage",
 );
 
-const PROGRAM = /^[A-Za-z_][\w.+-]{0,39}$/;
+const PROGRAM = /^[A-Za-z_][\w+-]{0,39}$/;
 const FLAG = /^--[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const MAX_FLAG = 40;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
@@ -118,19 +136,25 @@ const BODY_WORD = /^[A-Za-z_][\w.-]*$/;
 const PLAIN_PATH = /^[\w./][\w./+@-]*$/;
 const MAX_CALL = 64 * 1024;
 const MAX_WORDS = 24;
-// The programs a session's state holds, and the runs of each.
+// The programs a session's state holds, the runs of each, and the names that
+// are not counted.
 const MAX_PROGRAMS = 32;
 const MAX_RUNS = 48;
+const MAX_NAMES = 512;
 // The pairs a row holds, and the lines a prompt gets.
 const MAX_PAIRS = 8;
 const MAX_LINES = 2;
 // A pair is handed from this many sessions that converged on it.
 const MIN_CONVERGED = 3;
-const MAX_COUNT = 999999;
+// A pair counts sessions until this many ran its program: the most among
+// which `MIN_CONVERGED` are a tenth.
+const MAX_RAN = 30;
 const MAX_VALUE = 4096;
 
-// The session's runs: `{ programs, unsure }`, each program's runs in order as
-// `[hash of the words, { flag: hash of the words without it }]`. `unsure`
+// The session's runs: `{ programs, named, unsure }`, each program's runs in
+// order as `[hash of the words, { flag: hash of the words without it }]`,
+// with "" for a flag that stands where it is not counted as added. `named`
+// holds a hash of each name whose program is not counted (`noted`). `unsure`
 // marks a session whose first run of a program may not be among them: it
 // stores nothing.
 const RUNS = "command-flags";
@@ -140,9 +164,14 @@ const RUNS = "command-flags";
 // for a miss, and its `pairs` are null for a value that is not `claim`'s text.
 const ROW = "command-flags-row";
 
-/** Whether runs of `program` are counted. */
+/** Whether runs of `program` are counted. A name every object has
+ *  (`constructor`) is none: programs are the keys of the state's objects. */
 const counted = (program) =>
-  PROGRAM.test(program) && !OTHER_COMMAND.has(program) && !OUTSIDE.has(program) && !READ_PROGRAMS.has(program);
+  PROGRAM.test(program) &&
+  !(program in Object.prototype) &&
+  !OTHER_COMMAND.has(program) &&
+  !OUTSIDE.has(program) &&
+  !READ_PROGRAMS.has(program);
 
 /** Whether `word` is a flag that is counted. */
 const countedFlag = (word) =>
@@ -252,6 +281,20 @@ export function runs(command) {
   return found;
 }
 
+/** The names the text of the shell call `command` holds, each with how often:
+ *  a word of letters, digits and `_+-`, alone or as the last part of a path,
+ *  that could be a counted program. The text is cut at every other
+ *  character, so a name in quotes, in a substitution, after a wrapper or in
+ *  a here-document's body is one too. */
+export function names(command) {
+  const found = new Map();
+  for (const word of String(command || "").split(/[^\w.+/-]+/)) {
+    const name = word.slice(word.lastIndexOf("/") + 1);
+    if (counted(name)) found.set(name, (found.get(name) || 0) + 1);
+  }
+  return found;
+}
+
 /** What two runs are compared by: a hash of their words. */
 const digest = (words) => crypto.createHash("sha1").update(words.join("\0")).digest("hex").slice(0, 12);
 
@@ -260,46 +303,72 @@ const digest = (words) => crypto.createHash("sha1").update(words.join("\0")).dig
 const hidden = (program, flag) => `flag:${digest([program, flag])}`;
 const HIDDEN = /^flag:[0-9a-f]{12}$/;
 
-/** `state` with the runs `found` (`runs`) added: a program's first `MAX_RUNS`
- *  runs and the first `MAX_PROGRAMS` programs are kept. */
-export function noted(state, found) {
-  if (!found.length) return state;
+/** `state` after a shell call whose runs to note are `found` (`runs`) and
+ *  whose text holds the names `held` (`names`), or `state` itself for no
+ *  change. A program with no run yet that the call names more often than
+ *  `found` runs it has no first run the session knows: its name is kept, and
+ *  no run of it is noted from then on. A program's first `MAX_RUNS` runs and
+ *  the first `MAX_PROGRAMS` programs are kept, and no program starts once
+ *  `MAX_NAMES` names are. A run carries each counted flag it holds: one
+ *  that stands where it is not counted as added has no hash. */
+export function noted(state, found, held) {
   const programs = { ...state.programs };
+  const named = new Set(state.named);
+  const before = named.size;
+  for (const [name, times] of held) {
+    const ran = found.filter((run) => run.program === name).length;
+    if (!programs[name] && times > ran && named.size < MAX_NAMES) named.add(digest([name]));
+  }
+  let added = false;
   for (const { program, words, flags } of found) {
     const history = programs[program] || [];
-    const full = history.length >= MAX_RUNS || (!history.length && Object.keys(programs).length >= MAX_PROGRAMS);
-    if (full) continue;
-    const less = Object.fromEntries(flags.map((flag) => [flag, digest(words.filter((word) => word !== flag))]));
-    programs[program] = [...history, flags.length ? [digest(words), less] : [digest(words)]];
+    const closed =
+      named.has(digest([program])) || named.size >= MAX_NAMES || Object.keys(programs).length >= MAX_PROGRAMS;
+    if (history.length >= MAX_RUNS || (!history.length && closed)) continue;
+    const less = Object.fromEntries([
+      ...words.filter(countedFlag).map((flag) => [flag, ""]),
+      ...flags.map((flag) => [flag, digest(words.filter((word) => word !== flag))]),
+    ]);
+    programs[program] = [...history, Object.keys(less).length ? [digest(words), less] : [digest(words)]];
+    added = true;
   }
-  return { ...state, programs };
+  return added || named.size > before ? { ...state, programs, named: [...named] } : state;
 }
 
+/** Whether this session's commands are counted and its prompts told: the
+ *  switch is on, the client is Claude Code, whose launcher reads the shell
+ *  commands, and the host is not Windows, where a `cd` names a folder by a
+ *  path this does not resolve. */
+const flagsOn = () => testReportOn() && hookClient() === "claude-code" && process.platform !== "win32";
+
 /**
- * Note the runs of the shell command `command`, run in `cwd`, in the state of
- * a session whose prompt has read the repository's row. A run is noted where
- * its folder, `cwd` or the one a `cd` of the call changed to, is in that
- * row's checkout: a run in another folder is another repository's. A session
- * that runs a counted program before a prompt read the row is marked
- * `unsure`, and notes nothing after: its first run of a program is unknown.
- * A command with no run reads and writes no state. Two commands whose hooks
- * run at the same time can lose the runs of one.
+ * Note the runs and the names (`noted`) of the shell command `command`, run
+ * in `cwd`, in the state of a session whose prompt has read the repository's
+ * row. A run is noted where its folder, `cwd` or the one a `cd` of the call
+ * changed to, is in that row's checkout: a run in another folder is another
+ * repository's, and only names its program. A session that runs a shell
+ * command before a prompt read the row is marked `unsure`, and notes nothing
+ * after: its first run of a program is unknown. So is one that runs a
+ * command over `MAX_CALL`, whose names are not read. A command that changes
+ * nothing writes no state. Two commands whose hooks run at the same time can
+ * lose what one of them noted.
  */
 export function noteRuns(sessionId, command, cwd) {
   try {
-    const found = runs(command);
-    if (!found.length) return;
+    if (!flagsOn()) return;
     const state = readSessionState(RUNS, sessionId);
     if (state.unsure) return;
     const held = readSessionState(ROW, sessionId);
-    if (!held.read) {
+    const text = String(command || "");
+    if (!held.read || text.length > MAX_CALL) {
       writeSessionState(RUNS, sessionId, { unsure: true });
       return;
     }
-    const inside = found.filter(
+    const inside = runs(text).filter(
       (run) => pathUnder(held.root, path.resolve(cwd || process.cwd(), run.dir || "")) !== null,
     );
-    if (inside.length) writeSessionState(RUNS, sessionId, noted(state, inside));
+    const next = noted(state, inside, names(text));
+    if (next !== state) writeSessionState(RUNS, sessionId, next);
   } catch {
     /* nothing noted */
   }
@@ -308,18 +377,20 @@ export function noteRuns(sessionId, command, cwd) {
 /** Mark a session that is resumed `unsure`: it knows what its earlier part
  *  learned, so its first run from here on is no first run. */
 export function resumeFlags(sessionId) {
-  writeSessionState(RUNS, sessionId, { unsure: true });
+  if (flagsOn()) writeSessionState(RUNS, sessionId, { unsure: true });
 }
 
 /**
  * What the session's runs say of each program it ran, `{ program: { flag:
- * "first" | "converged" } }`. A flag is `first` when the session's first run
+ * "first" | "converged" } }`. A run carries a flag when it holds the flag's
+ * word, wherever it stands. A flag is `first` when the session's first run
  * of the program carries it. It has `converged` when it is not, a run that
- * carries it has an earlier run without it whose words are the same but for
- * the flag's word, and from the first run that carries it more than half of
- * the session's runs of the program carry it. A flag followed by its value
- * converges only where an earlier run held that value as a word of its own:
- * the run without the flag's word still holds the value.
+ * carries it where it is counted as added has an earlier run without it
+ * whose words are the same but for the flag's word, and from the first run
+ * that carries it more than half of the session's runs of the program carry
+ * it. A flag followed by its value converges only where an earlier run held
+ * that value as a word of its own: the run without the flag's word still
+ * holds the value.
  */
 export function sessionCounts(state) {
   const counts = {};
@@ -340,20 +411,18 @@ export function sessionCounts(state) {
   return counts;
 }
 
-/** The pairs of a row a prompt is handed: the row names the flag's word,
- *  `MIN_CONVERGED` sessions or more converged, more of them than had the flag
- *  on their first run, and at least a tenth of the sessions that ran the
- *  program. At most `MAX_LINES`, the ones with the most converged sessions,
- *  in the row's order among equals. */
+/** Whether the counts of `pair` hand it: `MIN_CONVERGED` sessions or more
+ *  converged, more of them than had the flag on their first run, and at least
+ *  a tenth of the sessions that ran the program. */
+const enough = (pair) =>
+  pair.converged >= MIN_CONVERGED && pair.converged > pair.first && pair.converged * 10 >= pair.ran;
+
+/** The pairs of a row a prompt is handed: the row names the flag's word and
+ *  the counts are `enough`. At most `MAX_LINES`, the ones with the most
+ *  converged sessions, in the row's order among equals. */
 export function handed(pairs) {
   return pairs
-    .filter(
-      (pair) =>
-        countedFlag(pair.flag) &&
-        pair.converged >= MIN_CONVERGED &&
-        pair.converged > pair.first &&
-        pair.converged * 10 >= pair.ran,
-    )
+    .filter((pair) => countedFlag(pair.flag) && enough(pair))
     .sort((a, b) => b.converged - a.converged)
     .slice(0, MAX_LINES);
 }
@@ -367,19 +436,22 @@ export function handed(pairs) {
  * the first run and end the line. Any other pair whose program the session
  * ran counts one more session that ran it, and one more that converged or had
  * the flag on its first run; a pair the row names by a hash is the session's
- * flag with that hash. A pair the row does not hold enters it with the
- * session that converged on it, so its counts start there. A row of
- * `MAX_PAIRS` gives such a pair the place of the pair one session converged
- * on whose program the most sessions ran, and takes none where it has no
- * pair of one session.
+ * flag with that hash. A pair counts no session once `MAX_RAN` ran its
+ * program: one the row does not hand by then stays as it is, so no later
+ * session writes the row for it, and it does not enter again. A pair the row
+ * does not hold enters it with the session that converged on it, so its
+ * counts start there. A row of `MAX_PAIRS` gives such a pair the place of a
+ * pair that one session converged on, or that counts no more and is not
+ * `enough`: the one whose program the most sessions ran. It takes none where
+ * it has no such pair.
  */
 export function revised(counts, pairs) {
   const told = handed(pairs);
-  const add = (n, one) => Math.min(MAX_COUNT, n + (one ? 1 : 0));
+  const add = (n, one) => n + (one ? 1 : 0);
   let changed = false;
   const next = pairs.map((pair) => {
     const seen = counts[pair.program];
-    if (!seen || told.includes(pair)) return pair;
+    if (!seen || told.includes(pair) || pair.ran >= MAX_RAN) return pair;
     changed = true;
     const flag = Object.keys(seen).find((word) => hidden(pair.program, word) === pair.flag) || pair.flag;
     return {
@@ -392,11 +464,12 @@ export function revised(counts, pairs) {
   });
   const held = (program, flag) =>
     pairs.some((pair) => pair.program === program && [flag, hidden(program, flag)].includes(pair.flag));
+  const spent = (pair) => pair.converged === 1 || (pair.ran >= MAX_RAN && !enough(pair));
   // The place a full row gives a new pair, -1 for none.
   const place = () =>
     next.reduce(
       (top, pair, at) =>
-        pair.converged === 1 && held(pair.program, pair.flag) && (top < 0 || pair.ran > next[top].ran) ? at : top,
+        spent(pair) && held(pair.program, pair.flag) && (top < 0 || pair.ran > next[top].ran) ? at : top,
       -1,
     );
   for (const [program, seen] of Object.entries(counts)) {
@@ -477,6 +550,11 @@ export function renderFlag({ program, flag, converged, first, ran }) {
  *  checkout with no remote: `<scope>/<kind>/<id>`. */
 export const flagsKey = (scope) => (scope?.repo?.id ? `repo:${scope.repo.id}/command-flags/shell` : "");
 
+// The row's read, its copy in the session's state and its conditional write
+// (`identity`, `flagsLine`, `flagsPost`, `endFlags`) are the test cost row's
+// (lib/test-cost.mjs), written here for this row's key and value: a change to
+// how one is read or written is a change to both.
+
 /** The identity a read of the row of `scope` names. The read finds another
  *  agent's row too, and a write to a row names the agent that wrote it. */
 const identity = (scope) => ({
@@ -487,7 +565,7 @@ const identity = (scope) => ({
 });
 
 /**
- * The lines for a prompt of a session that has the test report, in the
+ * The lines for a prompt of a session that is counted (`flagsOn`), in the
  * checkout at `root`, or "": one for each pair the repository's row hands
  * (`handed`). They go where the test cost line goes. The row is read with
  * `memory.get` by key (bounded by `options.timeoutMs`) and kept in the
@@ -500,7 +578,7 @@ const identity = (scope) => ({
  */
 export async function flagsLine(sessionId, root, scopeOf, options) {
   try {
-    if (!testReportOn() || !seenReport(sessionId)) return "";
+    if (!flagsOn()) return "";
     let held = readSessionState(ROW, sessionId);
     if (!held.read || held.root !== root) {
       const scope = scopeOf();

@@ -100,10 +100,10 @@ end of this section are the exceptions. The plugin sends:
   `LOOM_SESSION_MEMORY=off` the write; Claude Code only);
 - for a flag a session added to a command it had already run, the program's name, three
   counts of sessions and the flag's word or a hash of it, to `memory.set` at the
-  session's end, as one memory row a repository; a session that has the test report
-  reads that row with one
+  session's end, as one memory row a repository; a session reads that row with one
   `memory.get` at a bug report, unless it keeps the row it read in that checkout
-  ([command conventions](#command-conventions); the same switches; Claude Code only);
+  ([command conventions](#command-conventions); the same switches; Claude Code on a
+  POSIX host only);
 - a run record (the first prompt as its goal, the last reply) and a working-memory note
   (goal, git status, files edited, last reply);
 - a session brief at each compaction and at session end: the client's compaction summary
@@ -1937,14 +1937,15 @@ checker that must be run without its incremental cache. A session that does not 
 runs the command, reads a result it cannot use, and runs it again with the flag. With the
 memory plane on and session memory not switched off, the plugin counts the flags that
 sessions add this way from their shell commands, with no model call, and a later session
-in the repository is told before its first run.
+in the repository is told before its first run. It does so in a Claude Code session on a
+POSIX host, in any checkout: the session needs no test report.
 
 The reader refuses a shape it does not know. A missed convention costs nothing. A wrong
 line is read by every later session.
 
 **What is read.** After each shell command, failed or not, the launcher reads the
-command's text and notes its runs in the session's private state. A call is not read at
-all where it holds one of these:
+command's text and notes its runs in the session's private state. No run of a call is
+read where the call holds one of these:
 
 - a backquote, `$(` or `$'` outside single quotes;
 - a backslash outside quotes, or before a double quote inside double quotes;
@@ -1972,18 +1973,26 @@ In a call that is read:
 **The program.** The program of a run is the first word after its variable assignments:
 
 - it is a bare name of 40 characters at most: a letter or `_`, then letters, digits and
-  `._+-`;
+  `_+-`;
 - or it is the module of `python -m` or `pypy -m`. The interpreter is named by its bare
   name, with or without a version, and `-m` is its first word;
-- a path is no program, so a script never is one;
+- a path is no program, so a script never is one. A name with a dot is no program
+  either: a module named with one (`python -m scripts.sync`) is a file of the checkout.
+  Nor is a name that every JavaScript object has, such as `constructor`;
 - a word that starts another command is no program, since the flags after it are not
   its own: `time`, `env`, `exec`, `command`, `nohup`, `nice`, `timeout`, `gtimeout`,
-  `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `bash`, `sh`, `zsh`, `uv`, `poetry`,
-  `pipx`, `npx`, `pdm`, `hatch`, `pipenv`, `bunx`, `stdbuf`, `strace`, `ltrace` and
-  `parallel`;
-- an interpreter that is given a script is no program: `node`, `deno`, `bun`, `tsx`,
-  `ts-node`, `ruby`, `perl`, `php`, `lua` and `java`. Nor is a module that runs one:
-  `cProfile`, `profile`, `pdb`, `trace`, `timeit` and `runpy`;
+  `xargs`, `eval`, `watch`, `sudo`, `doas`, `su`, `uv`, `poetry`, `pipx`, `npx`, `pdm`,
+  `hatch`, `pipenv`, `bunx`, `stdbuf`, `strace`, `ltrace` and `parallel`;
+- an interpreter that is given a script is no program: `bash`, `sh`, `zsh`, `dash`,
+  `ksh`, `csh`, `tcsh`, `fish`, `ash`, `busybox`, `pwsh`, `powershell`, `node`,
+  `nodejs`, `deno`, `bun`, `tsx`, `ts-node`, `coffee`, `ruby`, `jruby`, `perl`, `php`,
+  `lua`, `luajit`, `java`, `kotlin`, `scala`, `groovy`, `Rscript`, `R`, `julia`,
+  `swift`, `dart`, `elixir`, `escript`, `erl`, `racket`, `guile`, `clojure`, `clj`,
+  `bb`, `tclsh`, `wish`, `expect`, `awk`, `gawk`, `mawk`, `nawk`, `osascript`, `raku`,
+  `octave`, `runghc`, `runhaskell`, `ipython`, `jython` and `py`. Nor is a module that
+  runs one: `cProfile`, `profile`, `pdb`, `trace`, `timeit` and `runpy`. An interpreter
+  that is not on this list is a program, and a flag after its script is counted as its
+  own;
 - a program of this list is never counted. It acts outside the checkout, or runs what a
   file of recipes names: `git`, `gh`, `hg`, `svn`, `rm`, `rmdir`, `mv`, `dd`, `shred`,
   `truncate`, `chmod`, `chown`, `kill`, `pkill`, `killall`, `ssh`, `scp`, `rsync`,
@@ -2003,25 +2012,33 @@ In a call that is read:
 - it is two dashes and lower-case words joined by dashes, 40 characters at most;
 - a flag written with its value (`--name=value`) is no flag, and neither is a short flag
   (`-x`);
-- it stands before the run's first bare word, and before a lone `--`. A bare word starts
-  with no dash and holds no dot and no slash. It can be a subcommand, or the command a
-  wrapper runs, and the flags after it are that one's: `--locked` in
-  `cargo build --locked` is not counted;
+- it is counted as added only before the run's first bare word, and before a lone `--`.
+  A bare word starts with no dash and holds no dot and no slash. It can be a subcommand,
+  or the command a wrapper runs, and the flags after it are that one's: `--locked` in
+  `cargo build --locked` is not counted as added to `cargo`;
+- a run that holds the flag's word after that still carries the flag. A session whose
+  first run holds it there had the flag on its first run;
 - a flag whose word holds one of these words is never counted: `force`, `yes`,
-  `confirm`, `accept`, `approve`, `assume`, `input`, `interactive`, `hard`, `delete`,
-  `remove`, `purge`, `prune`, `destroy`, `overwrite`, `reset`, `clear`, `clean`,
-  `clobber`, `wipe`, `erase`, `drop`, `zero`, `update`, `fix`, `write`, `place`,
-  `correct`, `regen`, `refresh`, `apply`, `noqa`, `skip`, `ignore`, `verify`, `check`,
+  `confirm`, `accept`, `approve`, `assume`, `input`, `interactive`, `prompt`, `ask`,
+  `auto`, `hard`, `delete`, `remove`, `purge`, `prune`, `destroy`, `overwrite`, `reset`,
+  `clear`, `clean`, `clobber`, `wipe`, `erase`, `drop`, `zero`, `truncate`, `create`,
+  `replace`, `discard`, `revert`, `rollback`, `migrat`, `update`, `fix`, `write`,
+  `place`, `correct`, `gen`, `refresh`, `apply`, `noqa`, `format`, `save`, `commit`,
+  `execute`, `dry`, `run`, `real`, `live`, `skip`, `ignore`, `verify`, `check`,
   `strict`, `unsafe`, `insecure`, `allow`, `disable`, `bypass`, `danger`, `exit`, `fail`,
-  `never`, `warn`, `quiet`, `silent`, `fast`, `notest`, `cov`, `sandbox`, `privileged`,
-  `trust`, `install`, `upgrade`, `prod`, `deploy`, `publish`, `push`, `upload`,
-  `release`, `remote`, `global`, `pdb`, `watch`, `serve`, `daemon`, `follow`, `open`,
-  `edit`, `help`, `version`, `verbose`, `debug`, `trace` and `usage`. Such a flag forces
-  or confirms, destroys or rewrites, skips or weakens a check, reaches outside the
-  checkout, waits for a person, or only prints what the program is;
+  `never`, `warn`, `quiet`, `silent`, `fast`, `test`, `lint`, `valid`, `error`,
+  `continue`, `keep`, `audit`, `sign`, `hook`, `lock`, `lax`, `cov`, `sandbox`,
+  `privileged`, `trust`, `install`, `upgrade`, `prod`, `deploy`, `publish`, `push`,
+  `upload`, `release`, `remote`, `global`, `send`, `submit`, `download`, `fetch`, `pull`,
+  `sync`, `pdb`, `watch`, `serve`, `daemon`, `follow`, `open`, `edit`, `wait`, `pause`,
+  `shell`, `help`, `version`, `verbose`, `debug`, `trace` and `usage`. Such a flag
+  forces or confirms, destroys or rewrites, turns a trial run into a real one, skips or
+  weakens a check, reaches outside the checkout, waits for a person, or only prints what
+  the program is;
 - the lists of programs and of words are the whole of that rule. A flag of a program
-  that is on neither list can be counted, whatever it does. The line states what earlier
-  sessions did and gives no instruction;
+  that is on neither list can be counted, whatever it does: a session that reruns a
+  command with one more flag may be making a trial run real. The line states what
+  earlier sessions did and gives no instruction;
 - a flag followed by its value is counted only where an earlier run held that value as a
   word of its own: the command without the flag's word still holds the value. The value
   is never kept.
@@ -2031,22 +2048,40 @@ three:
 
 - it had the flag on its first run, when its first run of the program carries the flag;
 - it converged on the flag, when its first run of the program does not carry it, a run
-  that carries it has an earlier run with the same words but for the flag's word, and
-  from the first run that carries it more than half of its runs of the program carry it;
+  that carries it where it is counted as added has an earlier run with the same words
+  but for the flag's word, and from the first run that carries it more than half of its
+  runs of the program carry it;
 - it only ran the program.
 
 Runs are compared by a hash of their words. The state holds the program's name, the
 flag's word and those hashes, and no other text of a command. It holds the session's
 first 32 programs and the first 48 runs of each.
 
-A session stores nothing where its first run of a program may be unknown:
+A program is not counted where its first run may be unknown:
 
-- runs are noted from the prompt that read the repository's row on. A session that ran a
-  counted program before that prompt stores nothing;
+- the session may have run it in a shape that is not read, such as after `timeout`, by
+  its path, with its output in a file or inside a `$(`. So every shell command is read
+  for the names it holds, whether or not its runs are read. A name is a word of letters,
+  digits and `_+-`, alone or as the last part of a path, in any place of the command's
+  text: in quotes, in a here-document's body or after another command;
+- a program is not counted when a command names it before its first noted run, or names
+  it more often than it runs it in the command of that run. `pip install mypy`,
+  `grep -rn Final mypy` and a `mypy` run in a folder outside the checkout each end the
+  count of `mypy` for the session;
+- the state holds a hash of each such name, 512 at most. Once it holds 512, no program
+  the session has not run yet is counted;
+- a run the session starts another way, such as through a script or a build target, is
+  not seen.
+
+A session stores nothing where it cannot tell at all:
+
+- runs and names are noted from the prompt that read the repository's row on. A session
+  that ran a shell command before that prompt stores nothing;
+- a session that ran a shell command of more than 64 KiB stores nothing;
 - a session that read the row of a second checkout stores nothing;
 - a session that is resumed stores nothing: it knows what its earlier part learned;
-- two shell commands whose hooks run at the same time can lose the runs of one. A
-  session that loses its first run of a program so can read as one that converged.
+- two shell commands whose hooks run at the same time can lose what one of them noted.
+  A session that loses its first run of a program so can read as one that converged.
 
 **What is stored.** When the session ends, its counts go to the repository's one memory
 row, in the hand-off that carries the session's turns (`memory.set`, key
@@ -2069,12 +2104,17 @@ In the repository tagged repo:<id>, flags that sessions added to a command they 
 - a session that was handed a pair's line adds nothing to that pair's counts: it starts
   with the flag because it was told to. The counts of a pair stay as they were when it
   was first handed;
-- the row holds eight pairs. A new pair takes the place of the pair one session
-  converged on whose program the most sessions ran, and is not stored where the row has
-  no such pair;
+- a pair counts sessions until 30 have run its program. A pair the row does not hand by
+  then stays as it is: no later session writes the row for it, and it does not enter the
+  row again;
+- the row holds eight pairs. A new pair takes the place of a pair that one session
+  converged on, or that counts no more and is not handed: the one whose program the most
+  sessions ran. It is not stored where the row has no such pair;
 - the write names the value the session read (`if_match_sha256`), is create-only after a
   miss, and goes under the agent that wrote the row. A row that another session wrote
-  since refuses it, and the session's counts are dropped;
+  after this one read it refuses the write, and the session's counts are dropped. A
+  session reads the row at its first bug report, so a long session loses its counts more
+  often than a short one;
 - a row whose value is not that sentence is left as it is.
 
 What leaves the machine is the program's name, three counts and, for a pair the row
@@ -2089,7 +2129,8 @@ cost line, for each pair the row hands:
 Command conventions in this repository (counted in earlier sessions, from the first that added the flag): of the 5 sessions that ran mypy, 3 first ran it without --no-incremental and then added that flag to a mypy command they had already run; none had the flag on its first mypy run.
 ```
 
-- the lines go to a session that has the test report, as the test cost line does;
+- the lines go to a Claude Code session on a POSIX host, with or without the test
+  report;
 - a pair is handed when three sessions or more converged on it, more converged on it
   than had the flag on their first run, and they are a tenth or more of the sessions
   that ran the program. Those counts start at the first session that converged on the
@@ -2110,15 +2151,18 @@ What it does not do:
 
 - the line names no time. The hooks hold no duration of a shell call;
 - a session none of whose prompts read the row stores nothing: one with no bug report,
-  one without the test report, and every session in `memory` mode, with the prompt
-  pointers off or in a repository this Loom does not index;
+  and every session in `memory` mode, with the prompt pointers off or in a repository
+  this Loom does not index;
 - a convention that no longer holds stays in the row, since the sessions that are handed
-  it do not count. `memory.delete` on the row's key removes the row;
+  it do not count. So does a pair that 30 sessions did not hand: a convention that
+  starts to hold later is not counted. `memory.delete` on the row's key removes the row;
 - the row is an ordinary memory row, so recall can serve its sentence and the server's
   conflict check reads it, as with the test cost row. The sentence names the flags of
   the pairs the row hands, and no other;
-- it is Claude Code only, in a checkout that configures pytest: a session without the
-  test report reads no row, so it gets no line and stores nothing.
+- it is Claude Code only: the launcher that reads the shell commands is Claude Code's,
+  and a Codex session reads no row and notes no run;
+- it does nothing on Windows: a `cd` there can name a folder by a path the reader does
+  not resolve (`/c/...`), so no run is noted and no row is read.
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
 and the write, and [`code` mode](#modes) all three. What a session noted and the row it
