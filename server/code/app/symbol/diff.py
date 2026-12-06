@@ -259,17 +259,33 @@ def _parse_unified_diff_full(
 
 def changed_line_names(diff: str) -> list[str]:
     """One `path:line` per run of changed lines of a unified diff, on its old side (the
-    revision the index holds, or a commit it is read at): the first line a run removes
-    or rewrites, or for lines it adds the old line they follow (line 1 at the top of the
-    file). In the diff's order, each name once. A file the diff deletes names no line."""
+    revision the index holds, or a commit it is read at), the file under its old path:
+    the first line a run removes or rewrites, or for lines it adds the old line they
+    follow (line 1 at the top of the file). In the diff's order, each name once. A file
+    the diff adds or deletes names no line."""
+    old_paths = _old_paths(diff)
     names: dict[str, None] = {}
-    for path, hunks in _parse_unified_diff_full(diff)[2].items():
+    for new_path, hunks in _parse_unified_diff_full(diff)[2].items():
+        path = old_paths.get(new_path, new_path)
+        if path == "/dev/null":
+            continue
         for hunk in hunks:
             lines = [start for start, _ in hunk.removed]
             lines += [max(insertion.after, 1) for insertion in hunk.inserted]
             for line in sorted(lines):
                 names.setdefault(f"{path}:{line}")
     return list(names)
+
+
+def _old_paths(diff: str) -> dict[str, str]:
+    """For each file header pair (`--- a/old`, `+++ b/new`), new path -> old path, as
+    `_parse_unified_diff_full` spells the new one."""
+    lines = [x.removesuffix("\r") for x in diff.removesuffix("\n").split("\n")]
+    out: dict[str, str] = {}
+    for old, new in zip(lines, lines[1:], strict=False):
+        if old.startswith("--- ") and new.startswith("+++ "):
+            out[new[4:].strip().removeprefix("b/")] = old[4:].strip().removeprefix("a/")
+    return out
 
 
 def _file_header_at(lines: list[str], i: int, *, body_seen: bool) -> bool:

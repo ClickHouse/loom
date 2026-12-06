@@ -47,12 +47,20 @@ def test_a_zero_context_diff_sent_as_headers_names_its_ranges() -> None:
     assert changed_line_names(headers) == ["src/f.cc:40", "src/f.cc:90"]
 
 
-def test_two_runs_in_one_line_are_one_name_and_a_rename_names_the_new_path() -> None:
+def test_two_runs_of_a_hunk_are_two_names_and_a_rename_names_the_old_path() -> None:
+    # the lines are the old side's, and so is the path that holds them
     diff = (
         "--- a/old/x.py\n+++ b/new/x.py\n@@ -5,4 +5,4 @@\n-a\n+b\n c\n-d\n+e\n"
         "--- a/y.py\n+++ b/y.py\n@@ -5,1 +5,1 @@\n-a\n+b\n"
     )
-    assert changed_line_names(diff) == ["new/x.py:5", "new/x.py:7", "y.py:5"]
+    assert changed_line_names(diff) == ["old/x.py:5", "old/x.py:7", "y.py:5"]
+
+
+def test_a_file_the_diff_adds_names_no_line() -> None:
+    added = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,2 @@\n+a\n+b\n"
+    assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == [
+        "y.py:3"
+    ]
 
 
 def test_the_diff_reads_its_changed_lines_as_names() -> None:
