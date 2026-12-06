@@ -239,9 +239,12 @@ class _SymbolLegs:
             else None
         )
         # the compact block: asked for; one declaration only; an explicit `uses`
-        # (the full list) wins
+        # (the full list) wins. An overload row's lent compiler ids are every
+        # overload's of its file, so its callers would be theirs too.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and not _uses_brief.single_declaration(head)
+        self.brief_declined = want_brief and (
+            not _uses_brief.single_declaration(head) or any(r.get("overload_ids") for r in head)
+        )
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(
@@ -640,6 +643,30 @@ def _apply_enrichment(units: list[Any], enrichment: dict[str, Any]) -> None:
         setattr(units[0], field, value)
 
 
+def _alternatives(input: CodeSymbolInput, units: list[Any]) -> set[tuple[str, str]]:
+    """The distinct definitions the answer leaves the caller to choose between. A
+    `path:line` answers the definition at the line, served with the ones around it: a
+    definition whose span holds another one of another name in the same file, such as the
+    function around a lambda or an inner function, is that one's context, not an
+    alternative to it. Overloads of one name stay alternatives, and a name's matches are
+    all alternatives."""
+    if input.symbol_id or _parse_location(input.name) is None:
+        return {(u.symbol, u.signature) for u in units}
+
+    def encloses(outer: Any, inner: Any) -> bool:
+        return (
+            outer.path == inner.path
+            and outer.symbol != inner.symbol
+            and outer.start_line <= inner.start_line
+            and inner.end_line <= outer.end_line
+            and (outer.start_line, outer.end_line) != (inner.start_line, inner.end_line)
+        )
+
+    return {
+        (u.symbol, u.signature) for u in units if not any(encloses(u, other) for other in units)
+    }
+
+
 def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any], int, int]:
     """Reserve definitions and site metadata before optional context and lessons."""
     from server.code.domain.units import budget_units, estimate_unit_tokens
@@ -688,10 +715,47 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
-        return await _batched_edit_context(input)
-    if not input.name and not input.clues:
+    elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
-    return await _single_edit_context(input)
+    if input.at_commit:
+        return await _edit_context_at_commit(input)
+    return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+
+
+async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for names read at `at_commit`: each name as the head reads it
+    (`lines_at`), the targets under the caller's own names."""
+    from server.code.app import at_commit
+    from server.code.app.symbol.lines_at import names_at_head
+
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    if input.clues:
+        raise ValidationError(
+            "code.edit_context at_commit reads `names` or a `path:line` / `path:symbol` "
+            "name; clues are text of the indexed head"
+        )
+    at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op="code.edit_context")
+    assert at is not None  # resolve answers None only for an empty at_commit
+    asked = input.names or [input.name]
+    at_head, differs = await names_at_head(at, asked)
+    # a name of a file the head no longer holds ('') is answered not found, unresolved
+    kept = [name for name in at_head if name]
+    out = CodeSymbolOutput(definitions=[])
+    if kept and input.names:
+        out = await _batched_edit_context(input.model_copy(update={"names": kept}))
+    elif kept:
+        out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+    if input.names:
+        answered = iter(out.edit_targets)
+        out.edit_targets = [
+            CodeEditContextTarget(name=name, status="not_found")
+            if not head
+            else next(answered).model_copy(update={"name": name})
+            for name, head in zip(asked, at_head, strict=True)
+        ]
+    if differs:
+        out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
+    return out
 
 
 async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -716,7 +780,9 @@ async def _edit_context_for_target(
         )
     out = await handle_code_symbol(
         CodeSymbolInput(
-            **input.model_dump(exclude={"name", "clues", "names", "include_related_source"}),
+            **input.model_dump(
+                exclude={"name", "clues", "names", "include_related_source", "at_commit"}
+            ),
             name=target.name,
             include_history=False,
             lead=False,
@@ -1124,7 +1190,7 @@ async def handle_code_symbol(
     if documented_in:
         tokens += estimate_json_tokens(documented_in)
     tokens += block_tokens
-    ambiguous = not matched_members and len({(u.symbol, u.signature) for u in budgeted}) > 1
+    ambiguous = not matched_members and len(_alternatives(input, budgeted)) > 1
     read_sources = (
         await read_sources_for_definitions(org, ns, budgeted, set(range(len(budgeted))))
         if standalone_edit and include_related_source and not ambiguous

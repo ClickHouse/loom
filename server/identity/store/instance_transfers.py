@@ -1,4 +1,4 @@
-"""Repository for instance transfers (migration 140): the ledger `loom.instance_transfers`,
+"""Repository for instance transfers (migration 141): the ledger `loom.instance_transfers`,
 one row per transfer version read with FINAL; the bytes of a stored bundle,
 `loom.instance_transfer_parts`; and `loom.instance_transfer_orgs`, the orgs each
 transfer's bundle or plan names, which an erasure of an org reads to drop it."""

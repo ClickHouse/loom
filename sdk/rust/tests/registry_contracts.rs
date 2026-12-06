@@ -4304,6 +4304,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:max_documents"
     );
     assert_eq!(
+        encoded["uri_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:uri_prefix"
+    );
+    assert_eq!(
         encoded["worker"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:worker"
@@ -6080,6 +6085,11 @@ fn conflicts_resolve() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "conflicts.resolve:total"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "conflicts.resolve:ignored_args"
     );
 }
 #[test]
@@ -9560,6 +9570,11 @@ fn code_symbol() {
         "code.symbol:edit_targets"
     );
     assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.symbol:at_commit"
+    );
+    assert_eq!(
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
@@ -9673,6 +9688,11 @@ fn code_edit_context() {
         encoded["edit_targets"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.edit_context:edit_targets"
+    );
+    assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.edit_context:at_commit"
     );
     assert_eq!(
         encoded["read_sources"],
