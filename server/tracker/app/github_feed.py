@@ -440,10 +440,8 @@ async def _scan(
             except provider.FeedTokenRefused:
                 if access.renew is None:
                     raise
-                # The refused token's observation publishes nothing: with the run's one
-                # further token the stream is observed and scanned again from its cursor.
-                # If the mint or that observation fails, the refused token's observation
-                # still counts for hiding, as for any rejected scan.
+                # `proof` is kept: the second observation replaces it before any publish, and it
+                # still counts for hiding when the mint or the second observation fails.
                 renew, access.renew = access.renew, None
                 access.token = await renew()
     except (Exception, asyncio.CancelledError):  # rejected scans invalidate visibility

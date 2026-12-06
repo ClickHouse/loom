@@ -463,7 +463,7 @@ async def test_a_refused_token_mid_sync_is_minted_once_and_the_run_resumes_from_
         assert pages == dict(items=["1", "1"], comments=["1", "2"], review_comments=["1"])
     else:
         assert pages == dict(items=["1"], comments=["1", "2", "1", "2"], review_comments=["1"])
-    # The refused token's observation publishes nothing: the stream is observed again.
+    # The refused token's observation publishes nothing: the repository is observed again.
     assert len(env.host.gets("/repos/widgets/repo")) == len(client.STREAMS) + 1
 
     assert [row["number"] for row in env.ch.inserted("feed_issues")] == [1]

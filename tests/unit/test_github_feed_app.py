@@ -443,9 +443,9 @@ def _failure(status):
     return app.provider.FeedProviderError(f"GitHub feed http_{status}")
 
 
-def _refuse_first_scan(env, monkeypatch, *, observations, mints):
-    """Script an application-key run's observations and mints. Its first scan answers
-    401 while another turn replaces the stored row."""
+def _refuse_scans(env, monkeypatch, *, observations, mints):
+    """Script an application-key run's observations and mints. Every scan answers 401
+    while another turn replaces the stored row."""
 
     async def refuse(*args, **kwargs):
         env.row.update(REPLACED, revision=uuid.uuid4())
@@ -463,9 +463,7 @@ async def test_refused_token_private_observation_hides_replaced_row_when_the_min
 ):
     """Fails when a 401 drops the refused token's observation: after a failed mint, the
     replaced row would stay available for a repository this run read as private."""
-    _refuse_first_scan(
-        env, monkeypatch, observations=[_seen(True)], mints=["token-1", _failure(403)]
-    )
+    _refuse_scans(env, monkeypatch, observations=[_seen(True)], mints=["token-1", _failure(403)])
     with pytest.raises(app.provider.FeedProviderError, match="http_403"):
         await sync(APPLICATION)
     assert env.row["available"] == 0 and env.row["visible_until"] == app.domain.EPOCH
@@ -485,7 +483,7 @@ async def test_refused_token_private_observation_hides_replaced_row_when_the_sec
 ):
     """Fails when a 401 drops the refused token's observation: after a second observation
     that fails, the replaced row would stay available for a repository read as private."""
-    _refuse_first_scan(
+    _refuse_scans(
         env, monkeypatch, observations=[_seen(True), _failure(503)], mints=["token-1", "token-2"]
     )
     with pytest.raises(app.provider.FeedProviderError, match="http_503"):
@@ -498,9 +496,7 @@ async def test_refused_token_private_observation_hides_replaced_row_when_the_sec
 async def test_refused_token_public_observation_leaves_replaced_row_available(env, monkeypatch):
     """Fails when a refused token followed by a failed mint hides the replaced row
     whatever was observed: a public observation restricts nothing."""
-    _refuse_first_scan(
-        env, monkeypatch, observations=[_seen(False)], mints=["token-1", _failure(403)]
-    )
+    _refuse_scans(env, monkeypatch, observations=[_seen(False)], mints=["token-1", _failure(403)])
     with pytest.raises(app.provider.FeedProviderError, match="http_403"):
         await sync(APPLICATION)
     assert env.row["available"] == 1 and REPLACED.items() <= env.row.items() and not env.writes
