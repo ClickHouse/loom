@@ -1,0 +1,360 @@
+"""Knowledge reports against a real ClickHouse: a report version stored and read back with
+every column, the latest version winning, the queue's filters, the handlers' submit,
+update and evidence under the per-report claim, and both erasure steps. The handlers run
+in-process with auth off, where the reporter is the identity's agent."""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from server.core.ch import get_client  # noqa: E402
+from server.erasure.store import steps_ledgers  # noqa: E402
+from server.erasure.store.predicates import REPORT_PERSON  # noqa: E402
+from server.knowledge.api.models_reports import (  # noqa: E402
+    KnowledgeReportsEvidenceInput,
+    KnowledgeReportsGetInput,
+    KnowledgeReportsSubmitInput,
+    KnowledgeReportsUpdateInput,
+)
+from server.knowledge.app import reports as reports_app  # noqa: E402
+from server.knowledge.store import reports as reports_store  # noqa: E402
+from server.memory.api.models_crud import MemoryGetInput, MemorySetInput  # noqa: E402
+from server.memory.app.handlers import handle_memory_get  # noqa: E402
+from server.memory.app.write import handle_memory_set  # noqa: E402
+from server.tasks.api.models_run import RunBeginInput  # noqa: E402
+from server.tasks.app.run import handle_run_begin  # noqa: E402
+from tests.integration._resources import unique_org  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures("ch_target_required")
+
+NS = "reports"
+T0 = datetime(2026, 1, 5, 9, 30, 0, 123000)
+
+
+@pytest.fixture(autouse=True)
+async def _ch_connected():
+    ch = get_client()
+    await ch.connect()
+    yield
+    await ch.disconnect()
+
+
+def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": NS,
+        "agent": "claude-code",
+        "user_id": "bob",
+        "session_id": "s1",
+        "report_id": report_id,
+        "version": 1,
+        "kind": "outdated",
+        "state": "open",
+        "target_kind": "document",
+        "target_key": "docs/pricing.md",
+        "target_version": 3,
+        "target_sha256": "a" * 64,
+        "target_copy": "acl-0123456789abcdef01234567/11111111-1111-4111-8111-111111111111",
+        "problem": "The price changed.",
+        "suggested_correction": "It is $20.",
+        "run_id": "r1",
+        "evidence": ["run:r1", "gap:g1"],
+        "related": ["other"],
+        "reporter": "alice",
+        "assignee": "",
+        "reason": "",
+        "reason_by": "",
+        "resolution_revision": "",
+        "actor": "human:alice",
+        "written_by": "alice",
+        "source_class": "asserted",
+        "created_at": T0,
+        "updated_at": T0,
+        **kw,
+    }
+
+
+async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
+    org = unique_org("reportsi")
+    first = _row(org, "r-1")
+    await reports_store.insert_version(first)
+    got = await reports_store.latest(org, NS, "r-1")
+    assert got == first
+
+    taken = _row(
+        org,
+        "r-1",
+        version=2,
+        state="taken",
+        assignee="maria",
+        actor="human:maria",
+        written_by="maria",
+        updated_at=T0 + timedelta(minutes=1),
+    )
+    await reports_store.insert_version(taken)
+    assert await reports_store.latest(org, NS, "r-1") == taken
+    assert [r["report_id"] for r in await reports_store.latest_many(org, NS, ["r-1", "x"])] == [
+        "r-1"
+    ]
+    assert await reports_store.latest(org, "other", "r-1") is None
+
+
+async def test_the_queue_filters_and_orders_by_the_latest_change() -> None:
+    org = unique_org("reportsq")
+    await reports_store.insert_version(
+        _row(org, "a", kind="missing", target_kind="", target_key="")
+    )
+    await reports_store.insert_version(
+        _row(org, "b", state="taken", assignee="maria", updated_at=T0 + timedelta(minutes=5))
+    )
+
+    async def ids(**kw: Any) -> list[str]:
+        base: dict[str, Any] = {
+            "states": [],
+            "kinds": [],
+            "target_kind": "",
+            "target_key": "",
+            "assignee": "",
+            "reporter": "",
+            "limit": 50,
+        }
+        rows = await reports_store.list_reports(org, NS, **{**base, **kw})
+        return [r["report_id"] for r in rows]
+
+    assert await ids() == ["b", "a"]
+    assert await ids(states=["open"]) == ["a"]
+    assert await ids(kinds=["missing"]) == ["a"]
+    assert await ids(target_kind="document", target_key="docs/pricing.md") == ["b"]
+    assert await ids(assignee="maria") == ["b"]
+    assert await ids(reporter="nobody") == []
+    # An older report on the namespace's own copy of b's address: a copy filter applies
+    # before the limit, and keeps every report that is not about a document.
+    mirrored = _row(org, "b")["target_copy"]
+    await reports_store.insert_version(
+        _row(org, "c", target_copy="", updated_at=T0 + timedelta(minutes=1))
+    )
+    assert sorted(await reports_store.copies_at(org, NS, "docs/pricing.md")) == ["", mirrored]
+    assert await ids(target_key="docs/pricing.md", limit=1) == ["b"]
+    assert await ids(target_key="docs/pricing.md", copies=[""], limit=1) == ["c"]
+    assert await ids(copies=[]) == ["a"]
+
+
+async def test_handlers_file_take_and_add_evidence_under_the_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("reportsh")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    body = {"org": org, "namespace": NS, "agent": "cli"}
+    out = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(**body, kind="missing", problem="No refund policy.")
+    )
+    again = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(**body, kind="missing", problem="No  refund policy.")
+    )
+    assert again.report_id == out.report_id and again.version == 1
+
+    async def writer() -> tuple[str, str, str]:
+        row = await reports_store.latest(org, NS, out.report_id)
+        assert row is not None
+        return row["actor"], row["written_by"], row["source_class"]
+
+    # Each version names its own writer; with auth off, the identity's agent or "-".
+    assert await writer() == ("cli", "cli", "asserted")
+
+    upd = {"org": org, "namespace": NS, "report_id": out.report_id}
+    taken = await reports_app.handle_knowledge_reports_update(
+        KnowledgeReportsUpdateInput(**upd, action="take")
+    )
+    asked = await reports_app.handle_knowledge_reports_update(
+        KnowledgeReportsUpdateInput(**upd, action="request_evidence", reason="Which runs?")
+    )
+    assert (taken.version, asked.state, asked.version) == (2, "needs_evidence", 3)
+    assert await writer() == ("-", "-", "asserted")
+    # A run the report cites must exist in the namespace.
+    await handle_run_begin(RunBeginInput(**body, run_id="r9", goal="Find the refund policy."))
+    added = await reports_app.handle_knowledge_reports_evidence(
+        KnowledgeReportsEvidenceInput(**upd, evidence=["run:r9"])
+    )
+    assert (added.state, added.version) == ("taken", 4)
+    assert await writer() == ("cli", "cli", "asserted")
+
+    got = await reports_app.handle_knowledge_reports_get(KnowledgeReportsGetInput(**upd))
+    assert got.found and got.report is not None
+    report = got.report
+    # With auth off no person stands behind the maintainer: the identity's sentinel.
+    assert (report.reporter, report.assignee, report.evidence) == ("cli", "-", ["run:r9"])
+    assert report.problem == "No refund policy." and report.target_readable
+
+
+async def test_a_memory_version_above_2_53_is_filed_and_read_back_exactly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = unique_org("reportsv")
+    monkeypatch.setattr(reports_app, "every_replica_stores_reports", AsyncMock(return_value=True))
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/plan"}
+    await handle_memory_set(MemorySetInput(**key, value="The plan is $20 a month."))
+    read = await handle_memory_get(MemoryGetInput(**key))
+    # A nanosecond version, which a JavaScript number rounds: the client sends the text.
+    assert read.version_text is not None and int(read.version_text) > 2**53
+    out = await reports_app.handle_knowledge_reports_submit(
+        KnowledgeReportsSubmitInput(
+            org=org,
+            namespace=NS,
+            agent="cli",
+            kind="outdated",
+            target_kind="memory",
+            target_key="pricing/plan",
+            target_version=read.version_text,
+            problem="The plan is $25 a month now.",
+        )
+    )
+    row = await reports_store.latest(org, NS, out.report_id)
+    assert row is not None and row["target_version"] == int(read.version_text)
+    got = await reports_app.handle_knowledge_reports_get(
+        KnowledgeReportsGetInput(org=org, namespace=NS, report_id=out.report_id)
+    )
+    assert got.report is not None
+    report = got.report
+    assert (report.target_version_text, report.target_changed) == (read.version_text, False)
+
+
+async def test_a_user_erasure_deletes_filed_reports_and_clears_the_taker() -> None:
+    org = unique_org("reportse")
+    await reports_store.insert_version(_row(org, "filed", reporter="alice"))
+    await reports_store.insert_version(_row(org, "as-user", reporter="carol", user_id="Alice"))
+    await reports_store.insert_version(_row(org, "taken", reporter="carol", assignee="alice"))
+    await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
+    assert await reports_store.latest(org, NS, "filed") is None
+    assert await reports_store.latest(org, NS, "as-user") is None
+    kept = await reports_store.latest(org, NS, "taken")
+    assert kept is not None and kept["assignee"] == "" and kept["reporter"] == "carol"
+
+
+async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() -> None:
+    org = unique_org("reportsm")
+    asked = {"reporter": "carol", "reason": "Which run?", "reason_by": "alice"}
+    carol = {"actor": "human:carol", "written_by": "carol"}
+    await reports_store.insert_version(_row(org, "asked", **carol))
+    # alice asked for evidence without taking the report; carol's evidence carried it on.
+    await reports_store.insert_version(
+        _row(org, "asked", version=2, state="needs_evidence", actor="human:Alice", **asked)
+    )
+    await reports_store.insert_version(
+        _row(org, "asked", version=3, evidence=["run:r1", "run:r2"], **carol, **asked)
+    )
+    # alice resolved a missing-knowledge report in her own words; mark's link carried them.
+    missing = {
+        "reporter": "carol",
+        "kind": "missing",
+        "target_kind": "",
+        "target_key": "",
+        "target_version": 0,
+        "target_sha256": "",
+    }
+    resolved = {**missing, "state": "resolved", "resolution_revision": "See the FAQ."}
+    await reports_store.insert_version(_row(org, "missing", **carol, **missing))
+    await reports_store.insert_version(
+        _row(org, "missing", version=2, actor="human:Alice", reason_by="alice", **resolved)
+    )
+    await reports_store.insert_version(
+        _row(
+            org,
+            "missing",
+            version=3,
+            related=["other", "asked"],
+            actor="human:mark",
+            written_by="mark",
+            reason_by="alice",
+            **resolved,
+        )
+    )
+    census = (
+        "SELECT count() AS n FROM loom.knowledge_reports FINAL"
+        f" WHERE org = {{org:String}} AND {REPORT_PERSON}"
+    )
+    params = {"org": org, "spellings": ["alice"]}
+    assert (await get_client().query_one(census, params))["n"] == 2
+    await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
+    assert (await get_client().query_one(census, params))["n"] == 0
+    # No version, merged or not, still names alice or holds her words.
+    left = await get_client().query_one(
+        "SELECT count() AS n FROM loom.knowledge_reports WHERE org = {org:String}"
+        " AND (reason_by != '' OR reason != '' OR resolution_revision != ''"
+        " OR lowerUTF8(actor) = 'human:alice' OR written_by = 'alice')",
+        {"org": org},
+    )
+    assert left["n"] == 0
+    kept = await reports_store.latest(org, NS, "asked")
+    assert kept is not None
+    assert (kept["reporter"], kept["problem"], kept["actor"]) == (
+        "carol",
+        "The price changed.",
+        "human:carol",
+    )
+    assert kept["evidence"] == ["run:r1", "run:r2"]
+    linked = await reports_store.latest(org, NS, "missing")
+    assert linked is not None
+    assert (linked["state"], linked["actor"], linked["related"]) == (
+        "resolved",
+        "human:mark",
+        ["other", "asked"],
+    )
+
+
+async def test_a_user_erasure_finds_the_versions_their_service_account_wrote() -> None:
+    org = unique_org("reportss")
+    carol = {"reporter": "carol", "actor": "human:carol", "written_by": "carol"}
+    await reports_store.insert_version(_row(org, "linked", **carol))
+    # alice linked a related report through her service account, whose principal is not her
+    # name: the version's writer is all that ties it to her.
+    await reports_store.insert_version(
+        _row(
+            org,
+            "linked",
+            version=2,
+            reporter="carol",
+            related=["other", "x"],
+            actor="process:sa:alice-bot",
+            written_by="alice",
+        )
+    )
+    census = (
+        "SELECT count() AS n FROM loom.knowledge_reports FINAL"
+        f" WHERE org = {{org:String}} AND {REPORT_PERSON}"
+    )
+    params = {"org": org, "spellings": ["alice"]}
+    assert (await get_client().query_one(census, params))["n"] == 1
+    await steps_ledgers.delete_knowledge_reports_by_user(org, ["alice"])
+    assert (await get_client().query_one(census, params))["n"] == 0
+    kept = await reports_store.latest(org, NS, "linked")
+    assert kept is not None
+    assert (kept["actor"], kept["written_by"], kept["reporter"], kept["related"]) == (
+        "",
+        "",
+        "carol",
+        ["other", "x"],
+    )
+
+
+async def test_a_namespace_erasure_deletes_the_namespace_s_reports() -> None:
+    org = unique_org("reportsn")
+    await reports_store.insert_version(_row(org, "r"))
+    await reports_store.insert_version({**_row(org, "kept"), "namespace": "other"})
+    await steps_ledgers.delete_knowledge_reports_by_namespace(org, NS)
+    assert await reports_store.latest(org, NS, "r") is None
+    assert await reports_store.latest(org, "other", "kept") is not None
+    rows = await get_client().query_all(
+        "SELECT count() AS n FROM loom.knowledge_reports WHERE org = {org:String}"
+        " AND namespace = {ns:String}",
+        {"org": org, "ns": NS},
+    )
+    assert rows[0]["n"] == 0
