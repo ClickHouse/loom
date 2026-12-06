@@ -342,6 +342,10 @@ async def test_a_request_with_no_token_grants_a_person_as_typed(world: World) ->
     assert (out.outcome, out.subject) == ("granted", "new@example.com")
     # Answered under the subject the grant is written under.
     assert (await invite("sso@example.com")).subject == "sso-handle"
+    # A handle no account or grant holds is granted, not refused; a held one keeps its
+    # stored spelling.
+    assert (await invite("robinn")).subject == "robinn"
+    assert (await invite("carol")).subject == "Carol"
     assert world.invites == {}
 
 

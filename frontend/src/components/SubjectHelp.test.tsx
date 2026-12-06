@@ -16,10 +16,12 @@ describe("SubjectHelp", () => {
     expect(screen.getByText(/any other email gets an invitation link/)).toBeInTheDocument();
   });
 
-  it("says a person is granted as typed where sign-in is off", () => {
+  it("says a person nothing holds is granted as typed where sign-in is off", () => {
     auth.off = true;
     render(<SubjectHelp id="h" />);
-    expect(screen.getByText(/a login handle or an email is granted at once: .*, else as typed/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/granted under its stored spelling, .* and any other handle or email as typed/),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/invitation link/)).toBeNull();
   });
 });
