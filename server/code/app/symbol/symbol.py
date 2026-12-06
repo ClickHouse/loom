@@ -710,7 +710,7 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
     at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op="code.edit_context")
     assert at is not None  # resolve answers None only for an empty at_commit
     asked = input.names or [input.name]
-    at_head, moved = await names_at_head(at, asked)
+    at_head, differs = await names_at_head(at, asked)
     # a name of a file the head no longer holds ('') is answered not found, unresolved
     kept = [name for name in at_head if name]
     out = CodeSymbolOutput(definitions=[])
@@ -726,8 +726,8 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
             else next(answered).model_copy(update={"name": name})
             for name, head in zip(asked, at_head, strict=True)
         ]
-    if moved:
-        out.at_commit = {"sha": at.sha, "head": at.head, "names": moved}
+    if differs:
+        out.at_commit = {"sha": at.sha, "head": at.head, "names": differs}
     return out
 
 

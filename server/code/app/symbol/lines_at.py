@@ -86,7 +86,7 @@ async def names_at_head(
             raise first from first.__cause__  # its own cause (git's error), not the group
     hunks_by_path = {path: read.result() for path, read in zip(lined, reads, strict=True)}
     out: list[str] = []
-    moved: list[dict[str, Any]] = []
+    differs: list[dict[str, Any]] = []
     for name in names:
         parts = spelled.get(name)
         if parts is None or parts[0] not in since:
@@ -97,7 +97,7 @@ async def names_at_head(
         status, head_path = since[path]
         if status in _GONE:
             out.append("")
-            moved.append({"name": name, "at_head": "", "line_changed_since_at": bool(line)})
+            differs.append({"name": name, "at_head": "", "line_changed_since_at": bool(line)})
             continue
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
@@ -107,8 +107,8 @@ async def names_at_head(
         # a symbol anchored: the head path is the file's own, not a suffix to place
         out.append(f"./{at_head}" if local else at_head)
         if at_head != spelled_at or changed:
-            moved.append({"name": name, "at_head": at_head, "line_changed_since_at": changed})
-    return out, moved
+            differs.append({"name": name, "at_head": at_head, "line_changed_since_at": changed})
+    return out, differs
 
 
 async def _hunks(at: at_commit.AtCommit, path: str, head_path: str) -> list[Hunk]:

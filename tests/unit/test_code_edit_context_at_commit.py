@@ -97,7 +97,7 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
         "steady.cc:1",  # the same at both
         "Thing::run",  # a name without a file
     ]
-    at_head, moved = asyncio.run(lines_at.names_at_head(_at(mirror), names))
+    at_head, differs = asyncio.run(lines_at.names_at_head(_at(mirror), names))
     assert at_head == [
         "app/jobs.cc:5",
         "app/jobs.cc:7",
@@ -107,7 +107,7 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
         "steady.cc:1",
         "Thing::run",
     ]
-    assert moved == [
+    assert differs == [
         {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False},
         {"name": "app/jobs.cc:5", "at_head": "app/jobs.cc:7", "line_changed_since_at": True},
         {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "line_changed_since_at": False},
@@ -159,11 +159,11 @@ def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
 
 
 def test_a_name_spelled_with_a_leading_dot_slash_that_did_not_move_is_not_listed(mirror) -> None:
-    at_head, moved = asyncio.run(
+    at_head, differs = asyncio.run(
         lines_at.names_at_head(_at(mirror), ["./steady.cc:1", "./app/jobs.cc:3"])
     )
     assert at_head == ["./steady.cc:1", "app/jobs.cc:5"]
-    assert [row["name"] for row in moved] == ["./app/jobs.cc:3"]
+    assert [row["name"] for row in differs] == ["./app/jobs.cc:3"]
 
 
 def test_a_refused_name_runs_no_diff_of_the_range(mirror, monkeypatch) -> None:
@@ -488,9 +488,9 @@ def test_a_file_that_became_a_symlink_reads_as_gone_and_symbols_are_anchored(
     _git(wt, "add", ".")
     _git(wt, "commit", "-q", "-m", "two")
     at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
-    out, moved = asyncio.run(lines_at.names_at_head(at, ["link.cc:1", "kept.cc:k"]))
+    out, differs = asyncio.run(lines_at.names_at_head(at, ["link.cc:1", "kept.cc:k"]))
     assert out == ["", "./kept.cc:k"]
-    assert moved == [{"name": "link.cc:1", "at_head": "", "line_changed_since_at": True}]
+    assert differs == [{"name": "link.cc:1", "at_head": "", "line_changed_since_at": True}]
 
 
 def _gitlink(wt: Path, path: str) -> None:
@@ -517,9 +517,9 @@ def test_a_path_that_is_a_submodule_is_refused_at_the_commit_and_gone_at_the_hea
     at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
     with pytest.raises(ValidationError, match="holds no file at vendor/lib.cc [(]none there, a"):
         asyncio.run(lines_at.names_at_head(at, ["vendor/lib.cc:1"]))
-    out, moved = asyncio.run(lines_at.names_at_head(at, ["b.cc:1", "a.cc:1"]))
+    out, differs = asyncio.run(lines_at.names_at_head(at, ["b.cc:1", "a.cc:1"]))
     assert out == ["", "a.cc:1"]
-    assert moved == [{"name": "b.cc:1", "at_head": "", "line_changed_since_at": True}]
+    assert differs == [{"name": "b.cc:1", "at_head": "", "line_changed_since_at": True}]
 
 
 def test_a_line_rewritten_where_it_stands_is_listed_by_its_flag(
@@ -533,6 +533,6 @@ def test_a_line_rewritten_where_it_stands_is_listed_by_its_flag(
     (wt / "a.cc").write_text("x\nY\nz\n")
     _git(wt, "commit", "-qam", "two")
     at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
-    out, moved = asyncio.run(lines_at.names_at_head(at, ["a.cc:2", "a.cc:3"]))
+    out, differs = asyncio.run(lines_at.names_at_head(at, ["a.cc:2", "a.cc:3"]))
     assert out == ["a.cc:2", "a.cc:3"]
-    assert moved == [{"name": "a.cc:2", "at_head": "a.cc:2", "line_changed_since_at": True}]
+    assert differs == [{"name": "a.cc:2", "at_head": "a.cc:2", "line_changed_since_at": True}]
