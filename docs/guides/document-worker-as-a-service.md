@@ -26,8 +26,10 @@ A profile is a JSON file: the reader to run and that reader's configuration.
 ```
 
 - `reader` names a reader class the worker runs. A reader is registered under its name
-  in `READERS` (`source_worker/loom_source_worker/service_backend.py`); the package
-  registers none, so a deployment adds its own there. The other keys are the reader's.
+  in `READERS` (`source_worker/loom_source_worker/service_backend.py`). The package
+  registers `sitemap`, for
+  [a public documentation site](#a-public-documentation-site-from-its-sitemap); a
+  deployment adds its own there, as `pages` is here. The other keys are the reader's.
 - `origin` and `credential_file` are the same for every reader: the upstream's
   `https://host[:port]`, and a file that holds its bearer credential. The worker sends
   the credential only to `origin` and follows no redirect. Leave both out for a reader
@@ -175,6 +177,146 @@ token Loom does not accept, such as one that expired, `UNAVAILABLE` when Loom ca
 reached or the token file cannot be read, and `UNREADABLE` for an answer that is not
 Loom's, such as a proxy's error page. Any other code is the error code Loom answered
 the claim with.
+
+## A public documentation site from its sitemap
+
+The `sitemap` reader keeps a searchable copy of a public documentation site. It needs
+no credential: it lists the pages the site's sitemap names and reads each page as any
+visitor of the site would. The copy is ranked with everything else in the namespace and
+answers while the site is down.
+
+### The profile
+
+```json
+{
+  "reader": "sitemap",
+  "origin": "https://docs.example.com",
+  "sitemap_path": "/sitemap.xml",
+  "include_prefixes": ["/guide/", "/reference/"],
+  "exclude_prefixes": ["/guide/archive/"],
+  "max_pages": 5000,
+  "max_page_bytes": 1000000,
+  "delay_ms": 200
+}
+```
+
+| Key                | Value                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------- |
+| `origin`           | The site's `https://host[:port]`. Required. A profile with a `credential_file` is refused.  |
+| `sitemap_path`     | The path of the sitemap or of the sitemap index. Default `/sitemap.xml`.                    |
+| `include_prefixes` | A page is listed when its path starts with one of these. Default `["/"]`.                   |
+| `exclude_prefixes` | A page whose path starts with one of these is not listed. Default none.                     |
+| `max_pages`        | The pages one listing names at most, 1 to 50,000. Required.                                 |
+| `max_page_bytes`   | The bytes read of one page, 1 to 4,000,000. Required.                                       |
+| `delay_ms`         | The wait before each request after a turn's first, 200 to 60,000 milliseconds. Default 200. |
+
+Every path starts with one `/`. An unknown key, a value outside its range and a missing
+bound stop the process when it starts, as for any profile its reader does not admit.
+
+Print the profile's digest as in step 1, then assign the source with one item, the
+origin, which is the name a person reads in Loom. The reader asks the profile's origin,
+never the item:
+
+```bash
+loom knowledge source assign --namespace team-docs --name product-docs \
+  --worker-subject sa:docs-sync --reader sitemap --ref docs --generation 1 \
+  --profile-digest <the digest> --selection listed --item https://docs.example.com
+```
+
+### What a turn does
+
+- **It lists the sitemap.** The reader reads `/robots.txt`, then the file at
+  `sitemap_path`. A sitemap index is followed one level. Each `<loc>` is one document
+  when it is on the profile's origin, under an include prefix and no exclude prefix,
+  and left to the reader by `robots.txt`. The document's id is the URL's path and query,
+  its link is the URL, and its revision is its `<lastmod>`.
+- **It reads what changed.** A page whose copy has the listed `<lastmod>` is not
+  requested. Any other page is fetched with one GET and converted to Markdown text. The
+  title is the page's `<title>`. The text is that of `<main>`, of the `<article>`
+  elements in a page without `<main>`, and of the body otherwise, without scripts,
+  styles, navigation, page headers and footers, asides and forms. Headings, lists, code
+  blocks, table rows and link texts are kept. A page without a `<lastmod>`, or with one
+  that is not a date, is fetched every turn and uploaded when the SHA-256 of its text
+  changed.
+- **It retires what the site removed.** A copy is retired when its page answers 404 or
+  410 while the sitemap answers before and after that answer, or when a sitemap that
+  one turn read whole no longer names the page. A sitemap file that answered an error,
+  ended before its last tag, was cut at a bound or names no page is not read whole, and
+  neither is a listing that reached `max_pages` or took more than one turn. A turn
+  reads 50 files of a sitemap index at most, so an index of more files is never read
+  whole: a page it no longer names keeps its copy, and a copy is retired only when a
+  page the index still names answers 404 or 410. A fetch that failed retires nothing.
+
+The first import uploads `documents_per_turn` pages a turn and goes on from the
+checkpoint, which holds a position in the sitemap and no address or text.
+
+A sitemap source is listed whole each turn. Assigned as above, without
+`changed_since`, it is due once every
+`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (a day at the default). To copy a
+change sooner, call `knowledge.source.sync_now` from the job that deploys the site.
+
+### The reader's network rules
+
+These hold for every profile. No profile key, setting or environment variable relaxes
+one, and a test in `source_worker/tests/test_sitemap_reader.py` fails for each when it
+does not hold.
+
+- **One origin.** Every request goes to the profile's `https` origin. A `<loc>` on
+  another host, scheme or port is not listed, and a path that names another host or
+  holds a `..` segment is refused before a request. No redirect is followed: a page
+  that redirects is counted as unconverted.
+- **One public address a turn.** The origin's name is resolved once a turn, every
+  request of the turn goes to that address, and the certificate is verified for the
+  origin's name. An origin with a private, loopback or link-local address is not asked:
+  the turn ends `failed` with `upstream_unavailable`.
+- **One request at a time.** The next request waits `delay_ms`, and no profile sets
+  less than 200.
+- **Bounded reads.** A page is read up to `max_page_bytes`, `robots.txt` up to 500 KiB,
+  and a sitemap file up to 50 MiB and 50,000 entries. The reader stops at the bound: a
+  longer page is not copied, and a longer sitemap file is not read whole. A turn reads
+  50 files of a sitemap index at most, and the next turn goes on from the checkpoint.
+  A compressed answer is refused, so each bound counts the bytes that are parsed.
+- **No declarations in XML.** A sitemap with a document type declaration or an entity
+  declaration ends the turn at the declaration, before the parser reads what it
+  declares.
+- **`robots.txt` is honoured.** The reader follows the group that names
+  `loom-source-worker`, even one that sets no rule, or the `*` group when none does.
+  The longest matching `Allow` or `Disallow` decides, with `*` and a closing `$` read
+  as wildcards. A page the rules disallow is neither listed nor fetched, and a sitemap
+  file they disallow is not requested: a disallowed `sitemap_path` ends the turn, and
+  a disallowed file of a sitemap index is left unread. A `robots.txt` that answers a
+  4xx status other than 429 sets no rule; one that fails, redirects or is over its
+  bound ends the turn.
+- **No identity.** A request carries `User-Agent: loom-source-worker`, and no
+  credential and no cookie.
+
+### What the reader does not read
+
+- A page the sitemap does not name. The reader follows no link.
+- A page behind a sign-in. The reader sends no credential and follows no redirect to a
+  sign-in page.
+- A PDF, or any other answer that is not `text/html`.
+- A page whose `Content-Type` header names a character set other than UTF-8, US-ASCII,
+  ISO-8859-1 or Windows-1252. A page whose header names none is read as UTF-8, whatever
+  its `<meta charset>` says.
+- A compressed sitemap file such as `sitemap.xml.gz`, a sitemap file on another origin,
+  a sitemap file `robots.txt` disallows, and a sitemap index below the first. A listing
+  that leaves a file unread retires nothing.
+
+### What ends a turn and what is counted
+
+| At the origin                                                                    | Result                                                          |
+| -------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                   | The turn ends `failed` with `rate_limited`.                     |
+| 500 from `robots.txt` or a sitemap file, another 5xx, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.             |
+| No sitemap at `sitemap_path`                                                     | Every turn ends `failed` with `upstream_unavailable`.           |
+| A `sitemap_path` that `robots.txt` disallows                                     | Every turn ends `failed` with `protocol`.                       |
+| A page that answers 500, redirects or is not `text/html`                         | The page is counted in `sync.unconverted` and the turn goes on. |
+| A page over `max_page_bytes`                                                     | The page is counted in `sync.unconverted_reasons.too_large`.    |
+| A file of a sitemap index that is not found                                      | The other files are listed, and the listing retires nothing.    |
+
+A turn that failed retires no copy. It is retried from the committed checkpoint, after
+six hours at the default full-listing interval.
 
 ## Related
 

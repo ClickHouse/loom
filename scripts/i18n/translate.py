@@ -612,7 +612,9 @@ def link_problems() -> list[str]:
 
 
 def untranslated_pages() -> list[str]:
-    """Translations that kept a heading, link text, alt text or table cell in English."""
+    """Translations that kept a heading, link text, alt text or table cell in English, or
+    changed a protected source string. A page stamped with another English blob is not
+    compared: its labels answer to the page it was translated from."""
     problems = []
     discovered = sources()
     inventory = frozenset(discovered)
@@ -626,8 +628,12 @@ def untranslated_pages() -> list[str]:
                 raise SystemExit(f"{rel}: not a regular generated Markdown page")
             english = "\n".join(english_requests(prepare(source, lang, inventory=inventory)[0]))
             text = path.read_text()
-            # Generated banner links must not shift the source body's node identities.
             if (stamp := STAMP.match(text)) and stamp[1] == source:
+                # Labels pair with the English page's by position and by spelling, so an
+                # English edit would fail a page that has not seen it.
+                if stamp[2] != blob(source):
+                    continue
+                # Generated banner links must not shift the source body's node identities.
                 prefix = header(source, lang, stamp[3], stamp[2])
                 if text.startswith(prefix):
                     text = text[len(prefix) :]

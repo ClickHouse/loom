@@ -1203,7 +1203,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        250,
+        1000,
         False,
         True,
     ),
@@ -11770,6 +11770,8 @@ class KnowledgeAddInput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]
@@ -11787,6 +11789,8 @@ class KnowledgeAddBody(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]
@@ -11822,6 +11826,8 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
 
 
 class KnowledgeBulkAddBody(TypedDict, total=False):
@@ -12232,6 +12238,8 @@ class KnowledgeIngestInput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
@@ -12257,6 +12265,8 @@ class KnowledgeIngestBody(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     allow_partial: NotRequired[bool]
     options: NotRequired["KnowledgeIngestOptions"]
@@ -14646,6 +14656,8 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]
@@ -14665,6 +14677,8 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     metadata: NotRequired[dict[str, Any]]
+    source_link: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
     original_bytes_b64: NotRequired[Optional[str]]
     original_filename: NotRequired[str]
     blob_content_type: NotRequired[str]

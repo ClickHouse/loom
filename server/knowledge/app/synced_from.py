@@ -20,11 +20,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.knowledge.api.models_knowledge import _SearchHit, _SyncedFrom
-from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.mcp_worker_source import copied_at
+from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
