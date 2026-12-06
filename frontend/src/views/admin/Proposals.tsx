@@ -197,17 +197,17 @@ export function ProposalsPanel() {
 
   // What the deployment's model answered about the rows listed, by proposal: one read
   // beside the list's, for a role that reaches the curator's report. Any other role makes
-  // no call, and a read that fails leaves the rows without the line.
+  // no call, and a read that fails leaves the rows without the line. The lines on screen
+  // stay until the read answers, so a row changes height once when the list is read again.
   const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
   const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
   useAbortableEffect(
     (signal, live) => {
-      setOpinions(new Map());
       const ids = (rows ?? []).map((p) => p.memory_id);
-      if (!readsOpinions || ids.length === 0) return;
+      if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
       curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
         .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
-        .catch(() => {});
+        .catch(() => live() && setOpinions(new Map()));
     },
     [rows, readsOpinions],
   );

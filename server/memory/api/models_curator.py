@@ -163,8 +163,8 @@ class CuratorOpinions(BaseModel):
 
 
 class CuratorSetup(BaseModel):
-    """One thing the curator needs before it runs in the namespace, and who can change
-    it. Read on every call, in every mode; one that cannot be read is not met."""
+    """One thing the curator needs in the namespace, and who can change it.
+    Read on every call, in every mode; one that cannot be read is not met."""
 
     # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's

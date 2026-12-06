@@ -10249,7 +10249,7 @@ class CuratorLastPass(TypedDict, total=False):
 
 
 class CuratorSetup(TypedDict, total=False):
-    "One thing the curator needs before it runs in the namespace, and who can change"
+    "One thing the curator needs in the namespace, and who can change it."
 
     code: Required[str]
     title: Required[str]

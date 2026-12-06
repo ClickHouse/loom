@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -45,7 +46,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.tasks.app import run
 from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
-from server.workers.registry import _WORKERS
+from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
 from tests.unit.switch_state import switch_off, switch_stale
@@ -516,16 +517,21 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
     assert len({entry["title"] for entry in _SETUP_WORDS}) == len(_SETUP_WORDS)
     # One read an entry, and each read is one the worker's tick and pass or the model
     # step calls. The deployment's switch is the exception: the supervisor starts the
-    # worker by it, from the worker's registry row.
+    # worker by its registry row, and the entry is whether that row is enabled.
     assert list(gates.GATES) == [p.code for p in codes.SETUP]
     reads = {read.__name__ for read in gates.GATES.values()}
     assert len(reads) == len(gates.GATES)
     assert _gates_called(worker) | _gates_called(curator_opinions) == reads - {"deployment_on"}
-    (row,) = [w for w in _WORKERS if w.name == "curator"]
-    assert (row.module, row.enabled) == (worker.__name__, "curator_enabled")
-    for switch in (True, False):
+    (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
+    assert row.module == worker.__name__
+    for switch in (False, True):
         monkeypatch.setattr(settings, "curator_enabled", switch)
         assert await gates.deployment_on() is switch
+    # A second flag on the row stops the worker, and the entry with it.
+    monkeypatch.setattr(registry, "_WORKERS", (replace(row, also_requires="restricted_serve"),))
+    for second in (True, False):
+        monkeypatch.setattr(settings, "restricted_serve", second)
+        assert await gates.deployment_on() is second
     # Neither holds a read of its own beside the one the list reports.
     for name in (
         "fleet_at",
@@ -614,12 +620,27 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         noted[code] = degradations.current()
     # The two left read a setting of this process, which is always there.
     assert set(unread) == {p.code for p in codes.SETUP} - {"deployment_on", "provider"}
-    # A read that raised is named in the answer's `degraded`, which tells it from a
-    # prerequisite read as unmet; the others end in their own gate, as the worker's do.
+    # A read that raised is noted for `degraded`, which tells it from a prerequisite
+    # read as unmet; the others end in their own gate, as the worker's do.
     assert {code: notes for code, notes in noted.items() if notes} == {
         "mode": ["curator.status: prerequisite_unread (mode)"],
         "guide": ["curator.status: prerequisite_unread (guide)"],
     }
+    # The guide's note reaches the answer of a call whose sections do not read the guide
+    # themselves. One that asks for the primer reads it again and fails, and so does any
+    # call over a registry row that cannot be read: the state reads the row too.
+    _store(monkeypatch, mode="assist", guide=GUIDE)
+    monkeypatch.setattr(gates, "current_guide", failing)
+    degradations.begin()
+    out = await _status(sections=["flagged"])
+    assert [s.code for s in out.setup if not s.met] == ["guide"]
+    assert degradations.current() == ["curator.status: prerequisite_unread (guide)"]
+    monkeypatch.setattr(curator_status, "current_guide", failing)
+    with pytest.raises(ConnectionError):
+        await _status(sections=["primer"])
+    monkeypatch.setattr(store, "pass_mode", failing)
+    with pytest.raises(ConnectionError):
+        await _status(sections=["flagged"])
 
 
 async def test_the_budget_is_the_share_of_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -756,7 +777,7 @@ async def test_each_state_has_one_cause(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_overdue_is_two_ticks_of_the_worker() -> None:
-    (tick,) = [w.cadence_seconds() for w in _WORKERS if w.name == "curator"]
+    (tick,) = [w.cadence_seconds() for w in registry._WORKERS if w.name == "curator"]
     assert codes.OVERDUE_SECONDS == 2 * tick
 
 

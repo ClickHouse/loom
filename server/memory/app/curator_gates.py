@@ -30,6 +30,7 @@ from server.memory.store import curator as store
 from server.observability import degradations
 from server.observability.budget import namespace_over_cap
 from server.settings import settings
+from server.workers.registry import enabled_worker_names
 
 log = logging.getLogger(__name__)
 
@@ -42,8 +43,9 @@ RESTRICTED = "restricted"
 
 
 async def deployment_on(org: str = "", namespace: str = "") -> bool:
-    """The operator's switch, which the worker supervisor starts the curator by."""
-    return bool(settings.curator_enabled)
+    """The worker supervisor starts the curator: its row of the worker registry is
+    enabled, which the operator's switch decides."""
+    return "curator" in enabled_worker_names()
 
 
 async def fleet_ready(org: str = "", namespace: str = "") -> bool:

@@ -557,6 +557,41 @@ describe("ProposalsPanel", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
+  it("keeps the opinion lines while the list is read again", async () => {
+    // Fails when a new read of the list removes the lines before the opinions answer: the
+    // rows would change height twice under the pointer.
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    listed = [P, plain];
+    vi.mocked(api.listProposals).mockImplementation(async () => ({ proposals: [P, plain], total: 2 }));
+    type Answer = Awaited<ReturnType<typeof curatorStatus>>;
+    let answer: (said: Answer) => void = () => {};
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockImplementationOnce(() => new Promise<Answer>((resolve) => (answer = resolve)))
+      .mockImplementationOnce(() => new Promise<Answer>((_, reject) => (fail = reject)));
+    render(<ProposalsPanel />);
+    await waitFor(() => expect(opinionLine("deploy_window")).not.toBeNull());
+
+    // The list answers again and the opinions on its rows are asked for.
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(opinionLine("deploy_window")).not.toBeNull();
+    // The answer is what the rows then show.
+    await act(async () => answer({ opinions: { items: [opinion("m2")] } }));
+    expect(opinionLine("deploy_window")).toBeNull();
+    expect(opinionLine("standup_time")).not.toBeNull();
+
+    // A read that fails leaves the rows without the line.
+    await userEvent.click(screen.getByRole("button", { name: "Newest first" }));
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(opinionLine("standup_time")).not.toBeNull();
+    await act(async () => fail(new Error("no answer")));
+    expect(opinionLine("standup_time")).toBeNull();
+  });
+
   it("shows no advice for an answer without the fields", async () => {
     // A server a release behind: `ready` alone, which the tab does not turn into advice.
     await show([P]);
