@@ -835,6 +835,8 @@ def plan(
             plan=p,
             taken=taken.setdefault(target_org, {}),
             emails=emails,
+            # Any name the import did not land, a deleted one or an alias included: the org's
+            # end-user ids and their erasures outlive a namespace.
             shared=len(landing[target_org]) > 1 or bool(set(target.namespaces) - ours),
             revoked=revoked,
         )
