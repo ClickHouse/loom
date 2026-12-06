@@ -281,15 +281,16 @@ every changed path. The `rationale` section is never stored, so a read that does
 serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
 `rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
 `sections` (or `sections` empty) on the standard or full tier. A brief one of whose
-reads raised is served and not stored, and the next read builds it again (the test home
-is advice: a read of it that raised or was refused decides no verdict, though one that
-raised still keeps the brief unstored); so is an open PR's brief built without its diff,
-or from an overlay that was off (`overlay:error` when git could not read its diff), left
-a changed file unreached when its parse time was spent or its parse could not run here,
-or parsed another head. A parse of a file that raised or ran past its limits does the
-same on every build of that file, at an open PR's head and at a merged PR's parent
-alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
-the file, and an open PR's `overlay_note` counts it.
+reads raised is served and not stored, and the next read builds it again (one that
+replaces a brief of an older version is tried once, below; the test home is advice: a
+read of it that raised or was refused decides no verdict, though one that raised still
+keeps the brief unstored); so is an open PR's brief built without its diff, or from an
+overlay that was off (`overlay:error` when git could not read its diff), left a changed
+file unreached when its parse time was spent or its parse could not run here, or parsed
+another head. A parse of a file that raised or ran past its limits does the same on
+every build of that file, at an open PR's head and at a merged PR's parent alike, so
+that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the file,
+and an open PR's `overlay_note` counts it.
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.
@@ -304,8 +305,8 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing, was not stored, or was stored under another merge
   commit the mirror names for the PR. The stored row then records the version that
-  tried and the cause, and a later read by a build of the same version serves it
-  without a build.
+  tried and the cause, and a later read by a build of the same or a lower version
+  serves it without a build.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.

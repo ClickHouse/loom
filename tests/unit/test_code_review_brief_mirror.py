@@ -805,6 +805,25 @@ async def test_a_rebuild_whose_ledger_read_raises_serves_the_stored_brief(
 
 
 @pytest.mark.asyncio
+async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries_again(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    cause = _diff_fails(monkeypatch)
+
+    async def _store_down(table: str, rows: list[dict[str, Any]]) -> None:
+        raise TimeoutError("insert timed out")
+
+    monkeypatch.setattr(repo, "insert_rows", _store_down)
+    for builds in (1, 2):
+        out, notes = await _read()
+        assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+        assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+        assert len(demo["mirror"]) == builds  # unmarked, the next read builds again
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_stale_row(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
