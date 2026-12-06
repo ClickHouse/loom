@@ -14,6 +14,7 @@ from unittest.mock import patch
 from server.code.domain.extract import extractor_stamp as es
 from server.code.domain.extract.extractor_stamp import (
     EXTRACTOR_MODULES,
+    LANGUAGE_FAMILIES,
     STAGE_INPUTS,
     STAGE_MODULES,
     STAGES,
@@ -653,7 +654,9 @@ def test_a_chunker_only_move_heals_the_chunk_stage_only() -> None:
         "cursor": 2,
         "total": 5,
         "stages": ["chunk"],
+        "languages": sorted(LANGUAGE_FAMILIES),
         "identical": 1,
+        "through": "src/b.cpp",
     }
     last = repo.stamp_writes()[-1][2]
     assert last["completed"] is True and last["from"] == "s1" and last["stages"] == ["chunk"]
@@ -663,6 +666,29 @@ def test_a_chunker_only_move_heals_the_chunk_stage_only() -> None:
     assert stage_writes and all(w[2].get("completed") for w in stage_writes), (
         "stage keys are rewritten at completion, never while the cursor is moving"
     )
+
+
+def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
+    """A file deleted before the heal's place moves no path past it unhealed: each pass
+    starts after the path the last one healed through, which code.impact places the lines
+    of a file up to."""
+    repo = _Repo(
+        ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e1", "guard": "g1"}),
+    )
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert repo.stamp_writes()[-1][2]["through"] == "src/b.cpp"
+    repo.paths = ["src/b.cpp", "src/c.cpp", "src/d.cpp", "src/e.cpp"]
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert batches == [(["src/c.cpp", "src/d.cpp"], frozenset({"chunk"}))]
+    assert repo.stamp_writes()[-1][2]["through"] == "src/d.cpp"
+    # a detail an older build wrote names no path: the heal goes on at its index
+    repo.state["extractor_stamp"]["detail"] = json.dumps(
+        {"target": "s2", "cursor": 3, "total": 4, "stages": ["chunk"]}
+    )
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert batches == [(["src/e.cpp"], frozenset({"chunk"}))]
+    assert repo.state["extractor_stamp"]["value"] == "s2"
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

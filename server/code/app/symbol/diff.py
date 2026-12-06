@@ -8,7 +8,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any, Literal, NamedTuple
 
 from server.code.domain.extract.registration import is_registration_caller
@@ -734,18 +734,19 @@ def touched_by_diff(
     new_side: NewSide | None = None,
     added: list[dict[str, Any]] | None = None,
     placing: bool = True,
+    held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
-    sits in included, as code.test_gate reads them itself; whether a changed line is
+    sits in included, as code.test_gate reads them itself; the files with a changed line
     placed on no definition). A function is touched by a line it holds
     (`_touched_rows_for_diff`), a class or a function by a member line or a C++
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
     `place_lines` alone, and so are the functions an open PR adds (`added`). With
-    `placing` off (the rows of the diff's files were not all read) no line is placed.
-    `signatures` are `place_lines`'."""
+    `placing` off (the rows of the diff's files were not all read) no line is placed, and
+    none of a file in `held`. `signatures` are `place_lines`'."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
     placement = place_lines(
@@ -754,6 +755,7 @@ def touched_by_diff(
         new_side=new_side,
         added_functions=added,
         placing=placing,
+        held=held,
         signatures=signatures,
     )
     placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
@@ -762,13 +764,13 @@ def touched_by_diff(
         for r in gate
         if str(r.get("kind")) != "class" or (str(r["path"]), str(r["symbol_id"])) in placed
     ]
-    held = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
+    in_gate = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
     seeds += [
         {**r, "via": r.get("via", "hunk"), "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
         for r in placement.rows
-        if (str(r["path"]), str(r["symbol_id"])) not in held
+        if (str(r["path"]), str(r["symbol_id"])) not in in_gate
     ]
-    return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
+    return sorted(seeds, key=_touched_rank), gate, set(placement.unmapped)
 
 
 class Placement(NamedTuple):
@@ -813,6 +815,7 @@ def place_lines(
     new_side: NewSide | None = None,
     added_functions: list[dict[str, Any]] | None = None,
     placing: bool = True,
+    held: Collection[str] = (),
     signatures: dict[str, str] | None = None,
 ) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
@@ -849,7 +852,8 @@ def place_lines(
     PR adds with them declares: one is placed on them as on a definition the index holds.
     A prototype is placed by its parameter types, read off a row's `signature`, or off
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
-    row's `tier_ids`): a compiler-tier row's signature names no parameter."""
+    row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
+    off no line is placed this way, and none of a file in `held`."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
@@ -931,7 +935,7 @@ def place_lines(
             first, last, side = item.lines
             rows = (
                 _place_member(first, item.holder, p, functions, context[side])
-                if placing and item.placeable and first == last
+                if placing and p not in held and item.placeable and first == last
                 else []
             )
             if rows:

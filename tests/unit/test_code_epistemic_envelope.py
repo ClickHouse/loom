@@ -4,13 +4,14 @@ code.impact pages its radius per hop and reports the true per-hop counts."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from server.code.app.symbol import dispatch, gate, graph, impact
-from server.code.domain.extract.extractor_stamp import stage_stamps
+from server.code.domain.extract.extractor_stamp import extractor_stamp, stage_stamps
 from server.code.domain.index import epistemic as ep
 from server.settings import settings
 
@@ -531,15 +532,63 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     # the cause rests on the stage read that held placement back, not on a second one that
     # may answer otherwise once the cached answer expires
-    answers = iter([False, True])
+    answers = iter([impact.SymbolStage(False), impact.SymbolStage(True)])
     reads: list[str] = []
 
-    async def converged(repo: Any, org: str, ns: str) -> bool:
+    async def stage(repo: Any, org: str, ns: str) -> Any:
         reads.append(ns)
         return next(answers)
 
-    monkeypatch.setattr(impact, "_symbol_stage_converged", converged)
+    monkeypatch.setattr(impact, "_symbol_stage", stage)
     assert await causes(member) == pending and len(reads) == 1
+
+
+async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
+    intel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the ingest re-extracts onto the running stamps, a file's rows are the running
+    parser's once the heal passed it (`through`, in sorted path order) or when its
+    language family is not healed, and its lines are placed; the rest of the namespace's
+    files stay held. A detail of another target, or one that names no path or families (an
+    older build's), holds every file."""
+
+    async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
+        return {p: [] for p in paths}, False
+
+    monkeypatch.setattr(impact, "_parsed_at", parsed_at)
+    member = (
+        "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
+        "@@ -11,2 +11,2 @@\n     int a;\n-    int w = 0;\n+    int w = 1;\n"
+    )
+    # a line in function `g0`, which needs no placement
+    inside = "diff --git a/src/g0.cpp b/src/g0.cpp\n--- a/src/g0.cpp\n+++ b/src/g0.cpp\n"
+    inside += "@@ -2,1 +1,0 @@\n-a();\n"
+
+    async def causes(diff: str, **detail: Any) -> list[str]:
+        impact._SYMBOL_STAGE_CACHE.clear()
+        heal = {"target": extractor_stamp(), "stages": ["symbol"], **detail}
+        repo = _ClassRepo(stamp="an older parser", detail=json.dumps(heal))
+        out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
+        return [c for c in out.causes if c in ("unmapped_changes", "placement_pending")]
+
+    pending = ["unmapped_changes", "placement_pending"]
+    cpp = {"languages": ["cpp"]}
+    assert await causes(member, through="src/W.h", **cpp) == []
+    assert await causes(member, through="src/X.cpp", **cpp) == []
+    assert await causes(member, through="src/V.h", **cpp) == pending
+    assert await causes(member, through="src/V.h", languages=["python"]) == []
+    # a held file whose lines are all in functions holds nothing back
+    assert await causes(member + inside, through="src/W.h", **cpp) == []
+    assert await causes(member + inside, through="src/V.h", **cpp) == pending
+    for detail in (
+        {"through": "", **cpp},
+        {"through": "src/W.h"},
+        {"through": "src/W.h", "languages": []},
+        {"through": "src/W.h", "languages": "cpp"},
+        {"through": 3, **cpp},
+        {"through": "src/W.h", "target": "another build", **cpp},
+    ):
+        assert await causes(member, **detail) == pending, detail
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

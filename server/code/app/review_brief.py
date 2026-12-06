@@ -38,6 +38,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.memory.app.recall_credit import is_measurement_label
@@ -314,9 +315,10 @@ async def _build_at(
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
 REBUILD_FAILED = "rebuild failed"
-# `code.impact` places no line in the namespace now (`placement_pending`): a build then is
-# not stored, and the marker it writes would stop the rebuild once placement runs
+# `code.impact` may place no line of the PR's files now (`placement_pending`): a build then
+# is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
+_HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
 
 
 async def _rebuild(
@@ -347,7 +349,8 @@ async def _rebuild(
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
         return _stale_served(stale, gap)
-    if await placement_held(repo, org, ns):  # nor here, until placement runs
+    # nor here, until placement runs on the PR's files
+    if await placement_held(repo, org, ns, _brief_paths(stale)):
         return _stale_served(stale, PLACEMENT_PENDING)
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
@@ -371,6 +374,9 @@ async def _rebuild(
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
+    if fresh is not None and _HELD_BUILD in _symbols_failed(fresh):
+        # a file the stored brief does not list was held: no marker, as above
+        return _stale_served(stale, PLACEMENT_PENDING)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
@@ -395,6 +401,17 @@ async def _rebuild(
     except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
         logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
     return _stale_served(stale, REBUILD_FAILED, notes)
+
+
+def _brief_paths(payload: dict[str, Any]) -> list[str]:
+    """The changed paths a stored brief lists: the first `PATHS_ROWS` of them."""
+    rows = ((payload.get("sections") or {}).get("paths") or {}).get("rows") or []
+    return [str(r["path"]) for r in rows if r.get("path")]
+
+
+def _symbols_failed(payload: dict[str, Any]) -> list[str]:
+    """The reads a brief's symbols section names as failed."""
+    return list(((payload.get("sections") or {}).get("symbols") or {}).get("failed") or [])
 
 
 async def _merge_gap(git_dir: str, sha: str) -> str:

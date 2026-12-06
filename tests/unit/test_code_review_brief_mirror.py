@@ -19,7 +19,7 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import commit_coverage, review_brief_build, review_brief_sources
 from server.code.app.index import review_brief as rb
-from server.code.domain.extract.extractor_stamp import stage_stamps
+from server.code.domain.extract.extractor_stamp import extractor_stamp, stage_stamps
 from server.settings import settings
 from tests.unit.test_code_review_brief_sections import (
     DIFF,
@@ -243,10 +243,14 @@ class _LedgerlessRepo:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.stored: dict[str, Any] | None = None
         self.symbol_stamp = stage_stamps()["symbol"]
+        self.stamp_detail = ""
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         # the rows are the running parser's unless a test says otherwise
-        return {"extractor_stamp_symbol": {"value": self.symbol_stamp}}
+        state = {"extractor_stamp_symbol": {"value": self.symbol_stamp}}
+        if self.stamp_detail:
+            state["extractor_stamp"] = {"value": "x", "detail": self.stamp_detail}
+        return state
 
     async def review_brief(
         self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
@@ -1244,6 +1248,49 @@ async def test_a_rebuild_waits_while_placement_is_held_back(demo: dict[str, Any]
         assert repo.inserted == [] and len(demo["mirror"]) == builds
     impact._SYMBOL_STAGE_CACHE.clear()
     repo.symbol_stamp = stage_stamps()["symbol"]
+    out, _ = await _read()
+    assert "brief:v2" not in out.verdict_causes
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_waits_for_the_heal_to_pass_the_files_of_the_pr(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the ingest re-extracts onto the running stamps, an older brief is rebuilt once
+    the heal passed the files it lists, whatever the rest of the namespace holds; before
+    that it is served with no build and no marker. A build that finds a file it does not
+    list held back (`placement_pending`) is not stored and marks nothing either."""
+    from server.code.app.symbol import impact
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    builds = len(demo["mirror"])
+    repo.symbol_stamp = "an older parser"
+    heal = {"target": extractor_stamp(), "stages": ["symbol"], "languages": ["python"]}
+    repo.stamp_detail = json.dumps({**heal, "through": "greeter/a.py"})
+    impact._SYMBOL_STAGE_CACHE.clear()
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes == [f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"]
+    assert repo.inserted == [] and len(demo["mirror"]) == builds
+
+    async def held(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await _demo_calls(op, body)
+        if op == "code.impact":
+            out["causes"] = ["unmapped_changes", "placement_pending"]
+            out["epistemic"] = "lower_bound"
+        return out
+
+    repo.stamp_detail = json.dumps({**heal, "through": "greeter/core.py"})
+    impact._SYMBOL_STAGE_CACHE.clear()
+    with monkeypatch.context() as m:
+        m.setattr(h, "call_code_op", held)
+        out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes[0] == f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"
+    assert repo.inserted == [] and len(demo["mirror"]) > builds
     out, _ = await _read()
     assert "brief:v2" not in out.verdict_causes
     [(_table, [row])] = repo.inserted

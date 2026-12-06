@@ -16,6 +16,7 @@ code_embed_recovery worker retries.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import time
 from collections.abc import Mapping
@@ -908,10 +909,12 @@ async def _maybe_rechunk(
     namespace is fully at; detail = JSON. Keys `extractor_stamp_chunk` /
     `_symbol` / `_edge`: the per-stage stamps it is fully
     at. While migrating, `extractor_stamp`'s detail carries {target, cursor,
-    total, stages} and each pass re-ingests the next
-    `code_extractor_rechunk_per_pass` live paths (sorted, so the cursor is
-    stable across passes) through the reconcile heal path — same code as a
-    content repair, and it never touches the git_head watermark — scoped to
+    total, stages, languages, through} and each pass re-ingests the next
+    `code_extractor_rechunk_per_pass` live paths of those language families
+    in sorted order, after `through`, the last path healed (`code.impact`
+    places the lines of a file up to it), through the reconcile heal path —
+    same code as a content repair, and it never touches the git_head
+    watermark — scoped to
     the stages whose stamp moved, so an unchanged file skips the blocks whose
     extractor did not. When the cursor reaches the end the value becomes the
     target and the stage keys are rewritten. A new stamp appearing
@@ -969,12 +972,15 @@ async def _maybe_rechunk(
             return
         if action != "heal":
             return  # converged
-        cursor = int(detail.get("cursor") or 0)
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
-        detail["languages"] = sorted(langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
         paths = _scope_paths(sorted(hashes), langs)
+        # The heal goes on after the last path it healed, so a file added or deleted
+        # between passes moves no path past it unhealed; a detail an older build wrote
+        # names no path and continues at its index.
+        through = str(detail.get("through") or "")
+        cursor = bisect.bisect_right(paths, through) if through else int(detail.get("cursor") or 0)
         batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
         identical = int(detail.get("identical") or 0)
         attempted, identical_now = await _rechunk_batch(
@@ -991,7 +997,14 @@ async def _maybe_rechunk(
         )
         identical += identical_now
         cursor += attempted
-        progress = {"at": int(time.time()), "stages": sorted(stages), "identical": identical}
+        if attempted:
+            through = batch[attempted - 1]
+        progress = {
+            "at": int(time.time()),
+            "stages": sorted(stages),
+            "languages": sorted(langs),
+            "identical": identical,
+        }
         if cursor >= len(paths):
             await repo.set_state(
                 cfg.org,
@@ -1021,7 +1034,13 @@ async def _maybe_rechunk(
                 "extractor_stamp",
                 value,
                 detail=json.dumps(
-                    {**progress, "target": current, "cursor": cursor, "total": len(paths)}
+                    {
+                        **progress,
+                        "target": current,
+                        "cursor": cursor,
+                        "total": len(paths),
+                        "through": through,
+                    }
                 ),
             )
             logger.warning(

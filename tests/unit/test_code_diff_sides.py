@@ -1472,7 +1472,7 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         rows = _rows(path, WIDGET_H)
         seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
         names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
-        assert (*names, unmapped) == want, case
+        assert (*names, bool(unmapped)) == want, case
     # the class of one name in two files, whose rows share an id: each is a seed
     other = "src/ui/other.h"
     after = WIDGET_H.replace("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n")
@@ -1482,7 +1482,7 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
     _, _, changes = _parse_unified_diff_full(diff)
     rows = [*_rows(path, WIDGET_H), *_rows(other, WIDGET_H)]
     seeds, _, unmapped = touched_by_diff(rows, changes, new_side={path: [], other: []})
-    assert (sorted(r["path"] for r in seeds), unmapped) == ([other, path], False)
+    assert (sorted(r["path"] for r in seeds), unmapped) == ([other, path], set())
 
 
 @pytest.mark.parametrize(
