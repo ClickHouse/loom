@@ -5519,11 +5519,11 @@ export interface KnowledgeSourceAssignedItem {
 export interface KnowledgeSourceWorkerAssignInput {
   /** The org. */
   org: string;
-  /** The worker subject's own namespace. */
+  /** The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. */
   namespace: string;
   /** The source name, unique in the namespace. */
   name: string;
-  /** The agent's subject (sa:<trust>:<agent>) whose token syncs the source. */
+  /** The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. */
   worker_subject: string;
   /** The reader the worker runs: a lower-case letter, then letters, digits or _. */
   reader: string;

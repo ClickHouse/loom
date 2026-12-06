@@ -612,7 +612,10 @@ with several live copies lists each copy. In the dashboard, the Ask AI panel's s
 "What waits for a decision here?" shows the answer as its
 [Worklist card](dashboard.md#ask-ai).
 
-An admin settles a conflict or a proposal. A writer settles a stale verification with
+An admin settles a conflict or a proposal; an agent of a workload trust also settles the
+conflicts of its own namespace
+([resolving conflicts](memory/conflicts-and-refusal.md#resolving-conflicts)). A writer
+settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
 again stands behind the content as it is, `revoke=true` withdraws the verification, and
 either way the row leaves the kind. One row stays listed after it is verified again: a

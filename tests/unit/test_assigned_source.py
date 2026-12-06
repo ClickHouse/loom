@@ -17,7 +17,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import agents, machines
+from server.auth import agents, claim_codes, machines
 from server.core.errors import LoomServerError
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
@@ -65,6 +65,9 @@ ORG = "acme"
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
 HOST = "sa:host-control"
+# A service account that is no agent's, and a namespace no trust made.
+SERVICE = "sa:docs-sync"
+SHARED = "team-docs"
 DIGEST = "ab" * 32
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
@@ -159,6 +162,12 @@ class _Registry:
     async def is_agent_home(self, org: str, namespace: str, *, tag: str, agent: str) -> bool:
         return (namespace, tag, agent) in self.homes
 
+    async def trust_made(self, org: str, namespace: str, *, prefix: str, claim_tag: str) -> bool:
+        return any(
+            home == namespace and tag.startswith(prefix) and tag != claim_tag
+            for home, tag, _ in self.homes
+        )
+
     async def lent_by(self, org: str, namespace: str, subject: str) -> bool:
         return (namespace, subject) in self.lent
 
@@ -196,7 +205,9 @@ class _Registry:
     async def directory_row(self, org: str, namespace: str) -> Any:
         from server.knowledge.store.sources import DirectoryRow
 
-        return DirectoryRow(inactive=False, claimed_at_signup=False)
+        # Sign-up writes the namespace itself as its owner.
+        claimed = any(home == namespace == owner for home, _, owner in self.homes)
+        return DirectoryRow(inactive=False, claimed_at_signup=claimed)
 
     async def insert_assigned_source(self, src: KnowledgeSource) -> None:
         # The real writer decodes before it writes; a row it would refuse fails here too.
@@ -383,19 +394,69 @@ def test_a_worker_subject_cannot_assign_itself(registry: _Registry) -> None:
     [
         ("team-docs", WORKER),  # a shared namespace
         ("fleet-other", WORKER),  # another agent's home
-        ("fleet-scout", "sa:fleet"),  # a trust's own subject, no agent
-        ("fleet-scout", "pat@example.com"),  # a person
         ("fleet-scout", "sa:fleet:other"),  # an agent, but not this namespace's
         ("fleet-scout", ""),  # no subject
+        ("team-docs", " "),  # a blank one
     ],
 )
-def test_an_assigned_source_lives_only_in_its_subjects_home(
+def test_an_agents_source_lives_only_in_its_own_home(
     registry: _Registry, namespace: str, worker: str
 ) -> None:
     refused = _refusal(namespace=namespace, worker_subject=worker)
     assert refused == (422, "SOURCE_WORKER_NAMESPACE")
     # The subject and the namespace's name say so; the lease is not taken for it.
     assert registry.written == [] and registry.leases == []
+
+
+def test_a_service_subject_is_assigned_only_outside_agent_homes(registry: _Registry) -> None:
+    """Fails when a subject that is no agent's is accepted in an agent's namespace, or an
+    agent's subject in a shared one."""
+    # A trust's own subject, a service account and a person: none is an agent's subject,
+    # and the namespace is the one a trust made for its agent.
+    for subject in ("sa:fleet", SERVICE, "pat@example.com"):
+        assert _refusal(worker_subject=subject) == (422, "SOURCE_WORKER_NAMESPACE"), subject
+    # The directory row says whose the namespace is, read under the lease the row would
+    # be written under; an agent's subject is refused by its name alone.
+    assert registry.leases == [HOME] * 3
+    assert _refusal(namespace=SHARED) == (422, "SOURCE_WORKER_NAMESPACE")
+    # A namespace a trust made and released keeps the trust's tag.
+    registry.homes.add(("fleet-retired", agents.tag("fleet"), "sa:fleet:retired"))
+    refused = _refusal(namespace="fleet-retired", worker_subject=SERVICE)
+    assert refused == (422, "SOURCE_WORKER_NAMESPACE")
+    # A person's own place takes no source, as for `knowledge.source.add`.
+    refused = _refusal(namespace="personal-pat", worker_subject=SERVICE)
+    assert refused == (422, "PERSONAL_NAMESPACE")
+    # So is a namespace claimed at sign-up: the claim's mark starts as a trust's tag
+    # does and names no trust.
+    registry.homes.add(("agent-quill", claim_codes.CLAIMED_TAG, "agent-quill"))
+    refused = _refusal(namespace="agent-quill", worker_subject=SERVICE)
+    assert refused == (422, "PERSONAL_NAMESPACE")
+    assert registry.written == []
+
+    made = _assign(namespace=SHARED, worker_subject=SERVICE)
+    assert (made.created, made.changed) == (True, True)
+    (row,) = registry.written
+    assert (row.namespace, row.worker_subject, row.access) == (SHARED, SERVICE, "namespace")
+    assert (row.owner_subject, row.registrant_subject) == ("", HOST)
+    assert domain.is_assigned(row)
+    # The service subject cannot assign itself either.
+    assert _refusal(SERVICE, namespace=SHARED, worker_subject=SERVICE) == (
+        403,
+        "SOURCE_WORKER_SELF_ASSIGNED",
+    )
+
+
+def test_a_shared_namespace_takes_a_service_subjects_source_whoever_holds_grants(
+    registry: _Registry,
+) -> None:
+    """Fails when the share rule of an agent's own namespace refuses a shared one, whose
+    readers are the audience by design."""
+    registry.lent.add((SHARED, SERVICE))
+    assert _assign(namespace=SHARED, worker_subject=SERVICE).created is True
+    # The subject string does not prove its kind: a person named as worker subject is
+    # stored, and no token of that person is ever answered a turn.
+    registry.rows.clear()
+    assert _assign(namespace=SHARED, worker_subject="pat@example.com").created is True
 
 
 def test_a_namespace_another_trust_made_is_not_the_subjects_home(registry: _Registry) -> None:

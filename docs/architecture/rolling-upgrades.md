@@ -1297,6 +1297,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     never reads it and it waits for a retirement pass of N, and `copies_expired_at` is a
     key of the state row N-1 never reads for a worker row. The scan's position in the
     worker's resume cursor is an exception to rule 4, described there.
+    N assigns a source to a subject that is no agent's, in a shared namespace
+    ([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)),
+    and offers that subject its sources across the org. The row has the shape of every
+    assigned row, so N-1 lists it, retires it on `remove` and expires its copies as it
+    does an agent's. N-1 refuses to make or change one with 422
+    `SOURCE_WORKER_NAMESPACE` and answers that subject's claim `none`, since it reads
+    only an agent's own namespace; a worker routed to N-1 polls again, and its `stored`,
+    `put` and `commit` on a turn N opened are served by both builds. No gate holds the
+    rollout. After a rollback below N such a source is never claimed: its copies are
+    served until the copy age bound retires them, or until its registrant removes it.
     The mixed-version gate does not check this rule.
 
 82. **The `primer`, `pin` and `unpin` sections of `curator.status`** (no migration): N
