@@ -101,7 +101,7 @@ test("a run is a simple command that starts a program by its bare name, or a mod
   assert.deepEqual(runs(`A=1 B=2 mytool ${"x ".repeat(23)}`), [run("mytool", Array(23).fill("x"))]);
   assert.deepEqual(runs(`python -m mypy ${"x ".repeat(22)}`), []);
   // A flag is counted once a run, and a comment is not read.
-  assert.deepEqual(runs("mytool --pretty x --pretty # --slow\n# don't\nmytool y"), [
+  assert.deepEqual(runs("mytool --pretty x --pretty # --slow ${X}\n# don't $[1]\nmytool y"), [
     run("mytool", ["--pretty", "x", "--pretty"], ["--pretty"]),
     run("mytool", ["y"]),
   ]);
@@ -133,6 +133,7 @@ test("a run after the cd that starts a call names its folder, and no other chang
   // A call with any other cd, a pushd, a popd or a chdir is not read: at its start or later.
   for (const change of [
     "cd",
+    '$"cd" pkg',
     "cd -",
     "cd ~/work",
     "cd $HOME",
@@ -186,7 +187,7 @@ test("a run after the cd that starts a call names its folder, and no other chang
 });
 
 test("the body of a here-document is not read", () => {
-  const body = "x: int = 'a'  # don't\nmypy --strict | tail\n$(mytool) `mytool`";
+  const body = "x: int = 'a'  # don't\nmypy --strict | tail\n$(mytool) `mytool` ${X} $[1]";
   assert.deepEqual(runs(`cat > /tmp/t.py <<'EOF'\n${body}\nEOF\npython -m mypy /tmp/t.py`), [
     run("mypy", ["/tmp/t.py"]),
   ]);

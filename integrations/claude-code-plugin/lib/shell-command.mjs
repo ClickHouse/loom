@@ -563,8 +563,8 @@ export const NO_FILE_REDIRECT = /(?:(?<![^ \t\n;&|])\d+)?(?:>>?[ \t]*\/dev\/null
 
 /** `command` without its quoted text, or null where it holds what the shell
  *  runs or what the quote rules here do not read: a substitution or an escape
- *  outside single quotes (an escaped quote inside double ones), and a quote
- *  left open. */
+ *  outside single quotes (an escaped quote inside double ones), a `$"` string
+ *  outside quotes, and a quote left open. */
 export function unquotedText(command) {
   let out = "";
   let quote = "";
@@ -572,7 +572,7 @@ export function unquotedText(command) {
     const ch = command[i];
     const next = command[i + 1];
     if (quote !== "'") {
-      if (ch === "`" || (ch === "$" && (next === "(" || next === "'"))) return null;
+      if (ch === "`" || (ch === "$" && (next === "(" || next === "'" || (next === '"' && !quote)))) return null;
       if (ch === "\\" && (!quote || next === '"')) return null;
     }
     if (quote) {

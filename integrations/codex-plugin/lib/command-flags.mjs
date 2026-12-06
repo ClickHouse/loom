@@ -22,17 +22,18 @@
 // nothing, and a wrong line is read by every later session.
 //
 // A call is not read (`runs`) where it holds a backquote, `$(` or `$'` outside
-// single quotes, a backslash outside quotes, before a double quote inside them
-// or at a line's end, a quote left open, a parenthesis or a brace outside
-// quotes, a `${` or a `$[` inside quotes too (the quotes inside one nest), a
-// `[` outside quotes that is joined to unquoted text before it (`[[`, `$[`,
-// `a[1]`: the `||` and `&&` inside a test, an arithmetic form or a subscript
-// join no commands), a `|` at a line's end, a shell keyword as a word of a
-// simple command, or a here-document whose word is not a plain one, whose body
-// has no end line, whose opener stands after a `#` that starts a word on its
-// line or inside quotes, or whose opener's line ends inside quotes. A
-// here-document's body and a comment are left out before the other shapes are
-// looked for, but for the backslash at a line's end.
+// single quotes, a `$"` outside quotes, a backslash outside quotes, before a
+// double quote inside them or at a line's end, a quote left open, a
+// parenthesis or a brace outside quotes, a `${` or a `$[` inside quotes too
+// (the quotes inside one nest), a `[` outside quotes that is joined to
+// unquoted text before it (`[[`, `$[`, `a[1]`: the `||` and `&&` inside a
+// test, an arithmetic form or a subscript join no commands), a `|` at a line's
+// end, a shell keyword as a word of a simple command, or a here-document whose
+// word is not a plain one, whose body has no end line, whose opener stands
+// after a `#` that starts a word on its line or inside quotes, or whose
+// opener's line ends inside quotes. A here-document's body and a comment are
+// left out before the other shapes are looked for, but for the backslash at a
+// line's end.
 //
 // Only the `cd` that starts a call is followed: `cd` and one plain path,
 // ended by `&&`, `;` or a line end. Its runs are that folder's (`dir`). A

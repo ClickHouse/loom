@@ -2062,7 +2062,7 @@ command's text and notes its runs in the session's private state. No run of a ca
 read where the call holds one of these, outside its comments and the bodies of its
 here-documents:
 
-- a backquote, `$(` or `$'` outside single quotes;
+- a backquote, `$(` or `$'` outside single quotes, or a `$"` outside quotes;
 - a backslash outside quotes, before a double quote inside double quotes, or at a
   line's end anywhere;
 - a quote left open;
