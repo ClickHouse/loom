@@ -327,6 +327,9 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
 - the read does not store (`store: false`, a measurement consumer, a posted diff);
 - the host has no mirror of the repository, its mirror does not hold the merge commit
   or git cannot read it; a later read builds the brief once a mirror holds the merge;
+- `code.impact` places no line in the namespace (`placement pending`: its rows may not be
+  the running parser's, below); the read builds nothing and marks nothing, and a later
+  read builds the brief once placement runs;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing (a merge commit whose subject names another PR
   included) or was not stored.
@@ -338,8 +341,7 @@ the same notes and without a build. That holds whatever the cause, a passing fai
 one host (a timed-out read, a git call that failed) included: the cost stays at one
 build per stored row and version, and the old brief answers until a build of a higher
 version tries again. Only a row whose marker could not be written is built again by the
-next read, and one whose build's only failed read is
-`symbols:code.impact:placement_pending` is marked by no build (below).
+next read.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.
@@ -542,9 +544,8 @@ uncovered one answers `gaps`.
   the state records a re-extraction of the symbol stage under way; the state is read at
   most five minutes late). It then names `placement_pending` beside `unmapped_changes`,
   and a review brief built then is served and not stored, so a read after the
-  re-extraction builds it again; a rebuild of a brief of an older payload version whose
-  only failed read is that one serves the stored brief and marks no row, so it is built
-  again by a later read too (`stale_brief_served` names `rows re-extracting`). An older
+  re-extraction builds it again; a brief of an older payload version is not rebuilt
+  then (`placement pending`, above). An older
   build serving beside this one during an upgrade is a known gap: the rows it writes
   before it records a re-extraction, and those of the commits it ingests, are its parser's
   under this build's stamp, so in those files a line of a nested type's body may be placed

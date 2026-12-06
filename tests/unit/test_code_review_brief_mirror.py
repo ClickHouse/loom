@@ -19,6 +19,7 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import commit_coverage, review_brief_build, review_brief_sources
 from server.code.app.index import review_brief as rb
+from server.code.domain.extract.extractor_stamp import stage_stamps
 from server.settings import settings
 from tests.unit.test_code_review_brief_sections import (
     DIFF,
@@ -241,6 +242,11 @@ class _LedgerlessRepo:
         self.reads: list[tuple[int, str]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.stored: dict[str, Any] | None = None
+        self.symbol_stamp = stage_stamps()["symbol"]
+
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        # the rows are the running parser's unless a test says otherwise
+        return {"extractor_stamp_symbol": {"value": self.symbol_stamp}}
 
     async def review_brief(
         self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
@@ -288,6 +294,9 @@ MIRROR_FACTS = {
 
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from server.code.app.symbol import impact
+
+    impact._SYMBOL_STAGE_CACHE.clear()  # each test reads the stage state it sets
     state: dict[str, Any] = {
         "repo": _LedgerlessRepo(),
         "mirror": [],
@@ -1217,31 +1226,46 @@ def test_sdk_body_is_unchanged_unless_store_is_false() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_held_back_for_a_re_extraction_marks_no_row(
+async def test_a_rebuild_waits_while_placement_is_held_back(
     demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """While the namespace's rows are re-extracted, impact names `placement_pending` and the
-    rebuild is not stored: the stale brief is served and its row left unmarked, so a read
-    after the re-extraction builds and stores it."""
+    """While `code.impact` places no line in the namespace (its rows are not the running
+    parser's), a read of an older brief serves it with no build and no marker; the first
+    read once placement runs builds it and stores it in its place."""
+    from server.code.app.symbol import impact
+
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
-    real = h.call_code_op
-    pending = True
-
-    async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        out = await real(op, body)
-        if op == "code.impact" and pending:
-            out["causes"] = [*out["causes"], "unmapped_changes", "placement_pending"]
-        return out
-
-    monkeypatch.setattr(h, "call_code_op", _call)
-    for builds in (1, 2):
+    builds = len(demo["mirror"])
+    impact._SYMBOL_STAGE_CACHE.clear()
+    repo.symbol_stamp = "an older parser"
+    for _ in (1, 2):
         out, notes = await _read()
         assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-        assert notes[0] == "code.review_brief: stale_brief_served (rows re-extracting)"
+        assert notes == [f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"]
         assert repo.inserted == [] and len(demo["mirror"]) == builds
-    pending = False
-    out, notes = await _read()
+    impact._SYMBOL_STAGE_CACHE.clear()
+    repo.symbol_stamp = stage_stamps()["symbol"]
+    out, _ = await _read()
+    assert "brief:v2" not in out.verdict_causes
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_with_re_extraction_off_builds_as_before(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `code_extractor_rechunk_enabled` off the rows never change, so an older parser's
+    rows hold nothing back: the read builds the brief and stores it."""
+    from server.code.app.symbol import impact
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    impact._SYMBOL_STAGE_CACHE.clear()
+    repo.symbol_stamp = "an older parser"
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
+    out, _ = await _read()
     assert "brief:v2" not in out.verdict_causes
     [(_table, [row])] = repo.inserted
     assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION

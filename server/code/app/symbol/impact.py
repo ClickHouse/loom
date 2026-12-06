@@ -181,6 +181,16 @@ def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
     return bool(detail.get("target")) and "symbol" in heal_stages(detail)
 
 
+async def placement_held(repo: CodeRepo, org: str, ns: str) -> bool:
+    """Whether `code.impact` places no line in the namespace now and a later call may:
+    the recorded `symbol` stage stamp is not the running one, a re-extraction of that
+    stage is under way or the state was not read, and `code_extractor_rechunk_enabled`
+    is on (`placement_pending`)."""
+    if not settings.code_extractor_rechunk_enabled:
+        return False
+    return not await _symbol_stage_converged(repo, org, ns)
+
+
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
     """Whether the namespace's recorded `symbol` stage stamp is the running one. While
     the ingest re-extracts after a parser change, the index's rows are the old parser's:
@@ -282,7 +292,7 @@ async def _diff_seeds(
     # functions are then a floor
     if unmapped:
         causes.append(CAUSE_UNMAPPED)
-        if not current and settings.code_extractor_rechunk_enabled:
+        if not current and await placement_held(repo, org, ns):
             causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.

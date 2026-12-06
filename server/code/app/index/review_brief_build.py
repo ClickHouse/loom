@@ -438,8 +438,8 @@ async def _symbols_section(
         else await _collapse(rows, fn_rows, ids, facts.added, inp, repo, shown_failed)
     )
     causes = [str(c) for c in (impact.get("causes") or [])]
-    # a read of the new side that failed, or a placement held back while the rows are
-    # re-extracted, is a read a later build may make
+    # a read of the new side that failed, or a placement held back while the rows may not
+    # be the running parser's, is a read a later build may make
     for cause in (CAUSE_NEW_SIDE_FAILED, CAUSE_PLACEMENT_PENDING):
         if cause in causes:
             causes.remove(cause)

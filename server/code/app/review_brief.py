@@ -38,7 +38,6 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.domain.index.blame_range import sha_text
-from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.memory.app.recall_credit import is_measurement_label
@@ -315,9 +314,9 @@ async def _build_at(
 REBUILT_FOR = "rebuilt_for"
 REBUILD_NOTES = "rebuild_notes"
 REBUILD_FAILED = "rebuild failed"
-# A rebuild whose only failed read is a placement `code.impact` held back while the rows
-# are re-extracted: no marker, so a read after the re-extraction builds it again
-PLACEMENT_PENDING_READ = f"symbols:code.impact:{CAUSE_PLACEMENT_PENDING}"
+# `code.impact` places no line in the namespace now (`placement_pending`): a rebuild
+# then would only store the answer the rows give before they are the running parser's
+PLACEMENT_PENDING = "placement pending"
 
 
 async def _rebuild(
@@ -334,6 +333,7 @@ async def _rebuild(
     open PR's head or the merge commit), and store it in its place, at most once per row
     and version; docs/features/code-index/history-and-prs.md says when the stored one is
     served instead."""
+    from server.code.app.symbol.impact import placement_held
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -347,6 +347,8 @@ async def _rebuild(
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
         return _stale_served(stale, gap)
+    if await placement_held(repo, org, ns):  # nor here, until placement runs
+        return _stale_served(stale, PLACEMENT_PENDING)
     with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
             fresh, source = await _build_at(
@@ -369,10 +371,6 @@ async def _rebuild(
     if fresh is not None and fresh.get("stored", True):
         degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
         return fresh, source
-    if fresh is not None and rb.failed_reads(fresh.get("sections") or {}) == [
-        PLACEMENT_PENDING_READ
-    ]:
-        return _stale_served(stale, "rows re-extracting", notes)
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
