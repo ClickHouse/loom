@@ -559,7 +559,12 @@ async def load_posted_overlay(
     ov.changed_paths = list(dict.fromkeys([*img.files, *diff_paths(ov.diff)]))
 
     async def from_request(path: str) -> bytes | None:
+        from server.code.app.index import gitrepo
+
         text = img.files.get(path)
+        cap = settings.code_ingest_max_file_bytes
+        if text is not None and cap and len(text) > cap:  # more characters, more bytes
+            raise gitrepo.BlobTooLarge(path, len(text), "", cap, b"")
         return None if text is None else text.encode()
 
     with degradations.unit():
@@ -799,11 +804,12 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = oversized = 0
-    placed = functools.cache(lambda: _placed_paths(ov.diff))  # parsed for an over-cap file
+    # the diff is parsed again only once a file is over the cap
+    placed = functools.cache(lambda: _placed_paths(ov.diff))
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source, over_cap = await _capped_read(read, p)
-        oversized += over_cap and p in placed()
+        oversized += int(over_cap and p in placed())
         if source is None:
             continue
         digest = _digest(source)
@@ -875,9 +881,9 @@ def _placed_paths(diff: str) -> set[str]:
 async def _capped_read(
     read: Callable[[str], Awaitable[bytes | None]], path: str
 ) -> tuple[bytes | None, bool]:
-    """(the post-image of `path`, or None when there is none or it is over
-    `code_ingest_max_file_bytes` (0: no cap); whether it is over). A mirror read raises
-    BlobTooLarge for such a file; a posted one is measured here."""
+    """The post-image of `path` and whether it is over `code_ingest_max_file_bytes` (0: no
+    cap); the text is None when there is none or it is over. A read raises BlobTooLarge
+    for a file it can tell is over; any other is measured here."""
     from server.code.app.index import gitrepo
 
     cap = settings.code_ingest_max_file_bytes
