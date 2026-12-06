@@ -283,9 +283,18 @@ def _fix_by(row: PrRow, kinds: list[str]) -> str:
 
 def _test_files(row: PrRow, run_templates: str) -> list[str]:
     """The PR's test files, those code.test_gate has a run recipe for first, then those
-    named as tests before fixtures that are tests only by their directory."""
-    tests = [f for f in row.files if is_test_path(f)]
-    tests.sort(key=lambda p: (run_command_for(p, run_templates)[1], not is_test_named(p)))
+    named as tests before fixtures that are tests only by their directory; within that
+    order one file of each run command (a suite's directory) before a second of it, so the
+    files of one suite cannot crowd out another the PR changed."""
+    runs = {p: run_command_for(p, run_templates) for p in row.files if is_test_path(p)}
+    tests = sorted(runs, key=lambda p: (runs[p][1], not is_test_named(p)))
+    seen: set[str] = set()
+    repeat: dict[str, bool] = {}
+    for p in tests:
+        run = runs[p][0] or p  # a file with no recipe is its own
+        repeat[p] = run in seen
+        seen.add(run)
+    tests.sort(key=lambda p: repeat[p])
     return tests[:EVIDENCE_TEST_FILES]
 
 

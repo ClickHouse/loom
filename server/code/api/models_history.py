@@ -626,8 +626,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     # caused_issues[] (with caused_issue), test_gate (only when the PR changed test files:
     # the code.test_gate arguments {org, namespace, files} that list how to run them,
     # files ≤4 of the ledger's test paths: those code.test_gate has a run recipe for, then
-    # those named as tests, then fixtures under a test directory; a path the PR deleted
-    # or a later PR renamed may be gone)}
+    # those named as tests, then fixtures under a test directory, one file of each run
+    # command before a second of it; a path the PR deleted or a later PR renamed may be
+    # gone)}
     regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or
     # its read failed.

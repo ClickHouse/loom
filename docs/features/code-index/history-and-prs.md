@@ -182,7 +182,8 @@ PR issues trace back to, then the newest. When the PR changed test files, `test_
 the `code.test_gate` arguments (`org`, `namespace`, `files`) that list how to run up to
 four of them in the namespace the history was read from: first those `code.test_gate` has
 a run recipe for (its built-in ones and `code_test_gate_run_templates`), then files named
-as tests, then fixtures that are tests only by their directory. They are the paths the
+as tests, then fixtures that are tests only by their directory, with one file of each run
+command (such as one suite's directory) before a second of it. They are the paths the
 ledger lists for the PR, so one it deleted or a later PR renamed may be gone. The record
 is the PR ledger's; a test file is one `code.test_gate` counts as a test (a test
 directory, or a test file name in the languages it lists).
