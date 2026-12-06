@@ -1367,10 +1367,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that
     erasure again once N serves
     ([regression suites](regression-suites.md#rolling-upgrades), the
-    [rollback note](../operations/upgrades.md#rollback)). The three case kinds ship
+    [rollback note](../operations/upgrades.md#rollback)). Draft cases
+    (`loom.knowledge_suite_drafts`, migration `135_knowledge_suite_drafts.sql`) are held
+    the same way at schema version 135: the `knowledge_suites.delete` step of a build
+    below it leaves the drafts, so `knowledge.suites.add_draft` and
+    `knowledge.suites.dismiss_drafts` answer 503 `OVERLOADED` with `retry_after_s: 30`
+    until every live replica is at it, and a rollback leaves the draft rows as it leaves
+    the suites. A build without draft cases refuses to publish a draft's id that the
+    suite's current revision does not hold, and publishes a suite that already holds
+    one: a draft is taken through a replica of N, and the suite it is in then publishes
+    on either build. N-1 answers `knowledge.suites.get` and `knowledge.suites.list`
+    without drafts. The three case kinds ship
     together: a later kind is a value N-1 would refuse to read back, so it takes two
-    releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
-    mixed-version gate does not.
+    releases under rule 3. `tests/unit/test_knowledge_suites.py` and
+    `tests/unit/test_knowledge_suite_drafts.py` check the gates; the mixed-version gate
+    does not.
 
 87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
     N-1's erasure saga has no step for the table. So while any live replica's schema
@@ -1596,7 +1607,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     check N's side, and the mixed-version gate does not check this rule.
 
 99. **Namespace invitations** (`loom.namespace_invites`, migration
-    `135_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
+    `136_namespace_invites.sql`): N-1 serves none of `grants.invite`, `grants.list_invites`,
     `grants.cancel_invite` and `grants.accept_invite`, and answers one routed to it as an
     unknown operation. N's dashboard sends a person's add to `grants.invite`, so while N-1
     serves, an add or an acceptance can fail on an N-1 replica and succeed on a retry that

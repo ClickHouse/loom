@@ -437,7 +437,8 @@ build without regression suites leaves the suites stored and unserved, and a nam
 erasure that build runs leaves the namespace's suites; run the erasure again once the
 newer build serves (rule 86). The same holds for the result sets recorded for a suite's
 cases, when the rollback is to a build without `knowledge.suites.submit_results`
-(rule 91). A namespace erasure
+(rule 91), and for the draft cases filed for a suite, when the rollback is to a build
+without `knowledge.suites.add_draft` (rule 86). A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,

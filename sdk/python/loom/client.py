@@ -1839,6 +1839,24 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_unlink", body, **options),
         )
 
+    async def suites_add_draft(
+        self, body: _ops.KnowledgeSuitesAddDraftBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesAddDraftOutput:
+        """`knowledge.suites.add_draft`."""
+        return cast(
+            "_ops.KnowledgeSuitesAddDraftOutput",
+            await self._agent.call("knowledge.suites.add_draft", body, **options),
+        )
+
+    async def suites_dismiss_drafts(
+        self, body: _ops.KnowledgeSuitesDismissDraftsBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSuitesDismissDraftsOutput:
+        """`knowledge.suites.dismiss_drafts`."""
+        return cast(
+            "_ops.KnowledgeSuitesDismissDraftsOutput",
+            await self._agent.call("knowledge.suites.dismiss_drafts", body, **options),
+        )
+
     async def suites_get(
         self, body: _ops.KnowledgeSuitesGetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSuitesGetOutput:

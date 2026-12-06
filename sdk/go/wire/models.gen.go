@@ -6604,6 +6604,40 @@ type KnowledgeSourceWorkerUnlinkInput = WorkerUnlinkInput
 // KnowledgeSourceWorkerUnlinkOutput is the response from knowledge.source.worker_unlink.
 type KnowledgeSourceWorkerUnlinkOutput = WorkerUnlinkOutput
 
+// KnowledgeSuitesAddDraftInput is the request to knowledge.suites.add_draft.
+type KnowledgeSuitesAddDraftInput struct {
+	Org       string         `json:"org"`
+	Namespace string         `json:"namespace"`
+	MemoryKey string         `json:"memory_key"`
+	Case      SuiteCaseDraft `json:"case"`
+}
+
+// KnowledgeSuitesAddDraftOutput is the response from knowledge.suites.add_draft.
+type KnowledgeSuitesAddDraftOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	CaseID      string             `json:"case_id"`
+}
+
+// KnowledgeSuitesDismissDraftsInput is the request to knowledge.suites.dismiss_drafts.
+type KnowledgeSuitesDismissDraftsInput struct {
+	Org       string   `json:"org"`
+	Namespace string   `json:"namespace"`
+	Suite     string   `json:"suite"`
+	CaseIds   []string `json:"case_ids"`
+}
+
+// KnowledgeSuitesDismissDraftsOutput is the response from knowledge.suites.dismiss_drafts.
+type KnowledgeSuitesDismissDraftsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Dismissed   int64              `json:"dismissed"`
+}
+
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput struct {
 	Org       string `json:"org"`
@@ -6625,6 +6659,7 @@ type KnowledgeSuitesGetOutput struct {
 	Cases             *[]SuiteCase       `json:"cases,omitempty"`
 	WrittenBy         *string            `json:"written_by,omitempty"`
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
+	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -13334,6 +13369,15 @@ type SuiteCase struct {
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
 }
 
+// SuiteCaseDraft is a model used by Loom operations.
+type SuiteCaseDraft struct {
+	Kind        string         `json:"kind"`
+	Prompt      string         `json:"prompt"`
+	Expectation *string        `json:"expectation,omitempty"`
+	Withdrawn   *string        `json:"withdrawn,omitempty"`
+	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+}
+
 // SuiteCaseOutcome is a model used by Loom operations.
 type SuiteCaseOutcome struct {
 	CaseID    string           `json:"case_id"`
@@ -13350,6 +13394,14 @@ type SuiteCaseResult struct {
 	Change    string `json:"change"`
 }
 
+// SuiteDraft is a model used by Loom operations.
+type SuiteDraft struct {
+	CaseID    string    `json:"case_id"`
+	Case      SuiteCase `json:"case"`
+	DraftedBy string    `json:"drafted_by"`
+	DraftedAt string    `json:"drafted_at"`
+}
+
 // SuiteHead is a model used by Loom operations.
 type SuiteHead struct {
 	Suite             string           `json:"suite"`
@@ -13359,6 +13411,7 @@ type SuiteHead struct {
 	CaseCounts        map[string]int64 `json:"case_counts"`
 	WrittenBy         string           `json:"written_by"`
 	WrittenAt         string           `json:"written_at"`
+	PendingDrafts     *int64           `json:"pending_drafts,omitempty"`
 }
 
 // SuiteOrigin is a model used by Loom operations.

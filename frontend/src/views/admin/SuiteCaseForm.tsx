@@ -63,11 +63,16 @@ export function CaseFields({
   value: SuiteCase;
   onChange: (next: SuiteCase) => void;
   errors: CaseErrors;
-  /** A published revision holds the case: a result names its case by this id. */
-  idFixed: boolean;
+  /** Why the id cannot be changed: a published revision holds the case and a result names
+   *  it by this id, or the case is a draft, which the server holds under this id. */
+  idFixed: false | "published" | "draft";
 }) {
   const id = useId();
   const set = (patch: Partial<SuiteCase>) => onChange({ ...value, ...patch });
+  const idHint = {
+    published: "The id of a published case cannot be changed: a result names its case by it.",
+    draft: "The id of a draft case cannot be changed: the server keeps the runs it was drafted from under it.",
+  };
   return (
     <div className="space-y-4">
       <div>
@@ -76,12 +81,12 @@ export function CaseFields({
           label="Case id"
           value={value.case_id}
           onChange={(v) => set({ case_id: v })}
-          readOnly={idFixed}
+          readOnly={idFixed !== false}
           {...described(`${id}id-hint`, fieldError(`${id}id-error`, errors.case_id))}
         />
         <p id={`${id}id-hint`} className="mt-1 text-xs text-text-muted">
           {idFixed
-            ? "The id of a published case cannot be changed: a result names its case by it."
+            ? idHint[idFixed]
             : "Letters, digits, _ . : and -. The id cannot be changed once the case is published."}
         </p>
       </div>
@@ -139,6 +144,7 @@ function OriginRuns({ origin }: { origin: SuiteCase["origin"] }) {
 export function SuiteCaseForm({
   suiteCase,
   published,
+  drafted = false,
   others,
   onSave,
   onClose,
@@ -147,6 +153,8 @@ export function SuiteCaseForm({
   suiteCase: SuiteCase | null;
   /** A published revision holds the case, so its id is fixed. */
   published: boolean;
+  /** The case is a draft added to the suite: its id is the draft's, and fixed. */
+  drafted?: boolean;
   /** The ids of the suite's other cases. */
   others: readonly string[];
   onSave: (next: SuiteCase) => void;
@@ -186,7 +194,12 @@ export function SuiteCaseForm({
           if (Object.keys(errors).length === 0) onSave(next);
         }}
       >
-        <CaseFields value={draft} onChange={setDraft} errors={checked ? errors : {}} idFixed={published} />
+        <CaseFields
+          value={draft}
+          onChange={setDraft}
+          errors={checked ? errors : {}}
+          idFixed={published ? "published" : drafted && "draft"}
+        />
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={onClose}>
             Cancel
