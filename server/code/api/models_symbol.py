@@ -549,8 +549,8 @@ class CodeCallersOutput(_LessonsOut):
     overlay_added: int = 0
     # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
     # when it is on, "" or how many changed files it did not fully read (a file over
-    # `code_ingest_max_file_bytes` only when the diff adds lines to it and it is a
-    # source file the call graph is built for, not a test).
+    # `code_ingest_max_file_bytes` only when the diff adds lines to it and it is a source
+    # file the call graph is built for, not a test).
     overlay_note: str = ""
     # How a read-side name spelling bound —
     # `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a
@@ -789,8 +789,8 @@ class CodeImpactOutput(_LessonsOut):
     overlay_added: int = 0
     # Why the overlay is off: `head_not_in_mirror`, `no_merge_base` or `no_repo_entry`;
     # when it is on, "" or how many changed files it did not fully read (a file over
-    # `code_ingest_max_file_bytes` only when the diff adds lines to it and it is a
-    # source file the call graph is built for, not a test).
+    # `code_ingest_max_file_bytes` only when the diff adds lines to it and it is a source
+    # file the call graph is built for, not a test).
     overlay_note: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""

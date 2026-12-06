@@ -866,8 +866,8 @@ async def _capped_read(
     read: Callable[[str], Awaitable[bytes | None]], path: str, over_cap: set[str]
 ) -> bytes | None:
     """The post-image of `path`, or None when there is none or it is over
-    `code_ingest_max_file_bytes` (0: no cap), which adds `path` to `over_cap`. A mirror
-    read raises BlobTooLarge for such a file; a posted one is measured here."""
+    `code_ingest_max_file_bytes` (0: no cap), which adds `path` to `over_cap`. A mirror read
+    raises BlobTooLarge for such a file; a posted one is measured here."""
     from server.code.app.index import gitrepo
 
     cap = settings.code_ingest_max_file_bytes

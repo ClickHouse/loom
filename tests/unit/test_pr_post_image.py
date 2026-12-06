@@ -235,8 +235,8 @@ def test_an_over_cap_file_with_no_placed_lines_adds_no_note(
 ) -> None:
     """A file over the cap beside a small source change whose new side no brief places: a
     lockfile, a test, a file in a language the call graph is not built for, a source file
-    the PR only deletes lines from, or one sent without a hunk. It leaves the note empty
-    and the brief free to settle."""
+    the PR only deletes lines from, or one sent without a hunk. It leaves the note empty and
+    the brief free to settle."""
     text = "".join(f'name = "pkg{i}"\n' for i in range(200))
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
     for big, hunk in (
