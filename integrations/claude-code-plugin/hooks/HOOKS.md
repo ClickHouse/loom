@@ -1505,7 +1505,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     (`edit &&`, then `# check`, then the run). So does one at the end of
     a line that holds `<<`: `git apply <<'P' &&` joins the run after the
     patch to `git apply`. Where a heredoc ends is not read, so a line of
-    an inline script's text counts too.
+    an inline script's text counts too. So does one at the end of a line
+    that starts with `#`, which may be the end of a quoted argument.
     Third, the shell does not read the `;` before the run: a backslash
     stands before it, or a `#` that starts a word stands before the run
     on its line, ahead of the line's first quote
@@ -1516,7 +1517,10 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     Fourth, the run and what follows it close a parenthesis or a quote
     opened before them: the run is in a group that waits on an earlier
     command (`edit && (git diff; pytest <file>)`), or it is the text of a
-    quoted argument (`git commit -m "fix; pytest <file>"`).
+    quoted argument (`git commit -m "fix; pytest <file>"`). Quotes are
+    counted, not paired, so a quoted run is not told where a quote of the
+    same kind stands inside a later one
+    (`git commit -m 'fix; pytest <file>' && echo "it's in"`).
     Fifth, a `&` puts the run in the background, alone or with what reads
     its output (`tail -5 out.txt; pytest <file> > out2.txt 2>&1 &`): the
     call does not wait for the run, so a last line its output shows may

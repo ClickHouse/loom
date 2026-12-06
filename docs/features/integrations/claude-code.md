@@ -1792,7 +1792,9 @@ session's private state, by the file:
     above the run). So does one at the end of a line that holds `<<`: under
     `git apply <<'P' &&`, the run after the patch waits on `git apply`. Where a
     heredoc ends is not read, so a line of an inline script's text that holds `<<` and
-    ends in one of them counts too. A list that ended before the run decides nothing:
+    ends in one of them counts too. So does one at the end of a line that starts with
+    `#`, which may be the end of a quoted argument. A list that ended before the run
+    decides nothing:
     `git stash pop || true; pytest tests/test_big.py` counts;
   - the shell does not read the `;` before the run: a backslash stands before it, or a
     `#` that starts a word stands before the run on its line, ahead of the line's
@@ -1971,7 +1973,9 @@ What it does not do:
 - a run that never starts because the shell ends in a way the command's text does not
   name, such as an `exec` before it, is kept as one that outlives its call. So is a run
   in a comment that starts after a quote on its line
-  (`echo 'done' # then; pytest tests/test_big.py`);
+  (`echo 'done' # then; pytest tests/test_big.py`), and a run in a quoted argument
+  where a quote of the same kind stands inside a later one
+  (`git commit -m 'fix; pytest tests/test_big.py' && echo "it's in"`);
 - the session keeps one run that outlives its call. A later one of another test file
   takes its place, and the earlier run is not counted. A later one of the same file and
   the other kind, whole after `-k` or `-k` after whole, drops both, since the earlier

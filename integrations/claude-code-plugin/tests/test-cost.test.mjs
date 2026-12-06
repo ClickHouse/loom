@@ -409,6 +409,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `make run-testsuite; pytest ${FILE}`,
     `go build ./internal/testutil/...; pytest ${FILE}`,
     `npm run build:testdata; pytest ${FILE}`,
+    `npm install test-utils; pytest ${FILE}`,
     // The run may not start where `&&` or `||` joins it to a command that is no set-up, and after `&`
     // or a pipe that command runs beside it: on the run's line or at the end of the line before it,
     // with or without a comment between them.
@@ -439,6 +440,8 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `python - <<E ||\nimport sys\nsys.exit(1)\nE\npytest ${FILE}`,
     `cat <<E | # the names\ntests\nE\npytest ${FILE}`,
     `git apply <<'P' &&\n-a\n+b\nP\n# check the edit\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
+    // So does one at the end of a line that starts with `#`, which may end a quoted argument.
+    `git commit -qm "parser: keep the prefix\n#12" &&\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
     // Or in a group that waits on an earlier command, or in a shell that a failed command ends.
     `python /tmp/edit.py && (git diff --stat; pytest ${FILE})`,
     `set -e\npython /tmp/edit.py\npython -m pytest -q ${FILE} 2>&1 | tail -5`,
@@ -463,6 +466,7 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `docker exec app pytest ${FILE}`,
     // What follows `ssh`, `docker`, `podman` or `kubectl` anywhere before the run may run elsewhere.
     `docker compose up -d db; pytest ${FILE}`,
+    `podman build -q .; pytest ${FILE}`,
     `ssh build 'make assets'; pytest ${FILE}`,
     `export NOTE="see kubectl logs"; pytest ${FILE}`,
     `echo "pytest ${FILE}"`,

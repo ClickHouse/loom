@@ -1402,7 +1402,8 @@ const startsNoRun = (head, tail) => {
     return false;
   // The last line before the run that is no comment, up to the end of its
   // last command: the shell reads past a comment line.
-  const before = head.slice(0, start).replace(/^[ \t]*#[^\n]*$/gm, "");
+  const lines = head.slice(0, start).split("\n");
+  const before = lines.filter((text) => !/^[ \t]*#/.test(text)).join("\n");
   let end = before.length;
   while (end > 0 && /[;\s]/.test(before[end - 1])) end -= 1;
   const line = before.slice(before.lastIndexOf("\n", end - 1) + 1, end);
@@ -1416,8 +1417,9 @@ const startsNoRun = (head, tail) => {
     // Nor does a line that opens a heredoc: the run under the heredoc's text
     // waits on that line's command (`git apply <<'P' &&`, the patch, `P`, the
     // run). Where a heredoc ends is not read, so a line of an inline script's
-    // text that holds `<<` counts too.
-    !before.split("\n").some((opens) => opens.includes("<<") && JOINS.test(opens)) &&
+    // text that holds `<<` counts too. Nor does a line that starts with `#`:
+    // it may be the end of a quoted argument that spans lines (`#12" &&`).
+    !lines.some((text) => /<<|^[ \t]*#/.test(text) && JOINS.test(text)) &&
     // `head` names no pytest (`pytest.main` in an inline script): a command
     // that starts pytest prints a last line and writes the result file, and
     // both are read as the run's where the run outlives its call.
