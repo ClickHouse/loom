@@ -133,6 +133,15 @@ nothing when that changed or could not be read. A source added elsewhere than th
 in view is reported with that place's title and an **Open** action. See
 [document sources](knowledge.md#document-sources).
 
+A source's details show a **Permissions** row under Access for a connected source whose
+copies the provider's permissions decide. Its owner reads there whether a current
+listing of those permissions stands behind the copies: current; not listed yet, until
+the first sync completes; not current, with a warning badge, when nobody can read the
+copies and **Sync now** on the source's row starts a listing; or that the state could
+not be read. Any other reader is told the row is shown to the source's owner. A state
+this dashboard does not know reads as one that could not be read. See
+[whether a source's permissions are current](knowledge.md#whether-a-sources-permissions-are-current).
+
 **Documentation** opens the [Loom docs site](../index.md) in a new tab. The
 site describes the latest `main`, which can be ahead of the running release.
 
