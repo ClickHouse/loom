@@ -280,7 +280,12 @@ async def test_initializer_resumes_an_interrupted_owner_insert(env, monkeypatch)
     monkeypatch.setattr(
         app.store,
         "owner",
-        AsyncMock(side_effect=[None, dict(org="team", owner_uuid=OWNER, schema_version=2)]),
+        AsyncMock(
+            side_effect=[
+                None,
+                dict(org="team", owner_uuid=OWNER, schema_version=app.SCHEMA_VERSION),
+            ]
+        ),
     )
     await app.initialize(ch, "team", OWNER)
     assert ch.insert.await_count == 1
@@ -580,17 +585,17 @@ async def test_an_upgrade_that_does_not_take_is_refused(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version,upgrades", [(1, True), (2, False)])
+@pytest.mark.parametrize("version,upgrades", [(1, True), (2, True), (3, False)])
 async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
     env, monkeypatch, version, upgrades
 ):
     ch, events = _upgrading(monkeypatch, version)
     await app.initialize(ch, "team", OWNER)
     assert "CREATE TABLE IF NOT EXISTS feed_providers" in events
-    assert events.count(2) == int(upgrades)
+    assert events.count(app.SCHEMA_VERSION) == int(upgrades)
     if upgrades:
-        # The version-2 marker follows every table, feed_providers included.
-        assert events[-1] == 2
+        # The current version's marker follows every table, feed_providers included.
+        assert events[-1] == app.SCHEMA_VERSION == 3
     assert env.marks[-1] is False
 
 
@@ -599,7 +604,9 @@ async def test_unknown_schema_version_is_refused(env, monkeypatch):
     monkeypatch.setattr(
         app.store,
         "owner",
-        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=3)),
+        AsyncMock(
+            return_value=dict(org="team", owner_uuid=OWNER, schema_version=app.SCHEMA_VERSION + 1)
+        ),
     )
     with pytest.raises(FeedInputError, match="another deployment or schema"):
         await sync()
