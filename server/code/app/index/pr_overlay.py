@@ -866,8 +866,9 @@ async def _parse_post_image(
 
 def _placed_paths(diff: str) -> set[str]:
     """The changed files whose added lines a brief places (`impact._new_side`). Another file
-    left unparsed leaves no brief line unplaced, so it adds no note, though a test's added
-    functions are then missing from the overlay's seeds and edges."""
+    left unparsed (outside C++, Python and shell, a test, or one the diff only deletes lines
+    from) leaves no brief line unplaced, so it adds no note, though the functions it adds
+    are then missing from the overlay's seeds and edges."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 
     return set(new_side_paths(_parse_unified_diff_full(diff)[2]))
