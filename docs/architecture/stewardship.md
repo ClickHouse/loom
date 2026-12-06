@@ -84,7 +84,9 @@ groups by; stewardship computes no hash of a document. A head is reviewable when
 document is live, belongs to the namespace itself and stores a hash. Under the Postgres
 authority the newer of the committed head and the ClickHouse row answers, so a document
 committed and not yet delivered reads as it was committed and the call has nothing to
-wait for.
+wait for. A head keeps the whole document row, text included, in one value, and Postgres
+reads all of it to answer one key. The statement is therefore sent the version
+ClickHouse holds of each document and reads the hash only of a head newer than that.
 
 The first rule that holds is the state:
 

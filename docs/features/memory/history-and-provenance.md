@@ -318,7 +318,10 @@ row whatever `agent` the call carries.
 A document target is `target_kind=document` with the document's `source_uri` as
 `target_key`; `agent` is not read. It names a document of the namespace itself, the kind
 every reader of the namespace sees. A document that belongs to one user takes no steward
-and answers 404, as a missing one does.
+and answers 404, as a missing one does. A copy of a
+[connected source](../knowledge.md#document-sources) takes no steward either and answers
+the same 404: `knowledge.list` shows it among the namespace's documents, and Loom stores
+it apart from them.
 
 ```bash
 loom call stewardship.assign namespace=<ns> target_kind=document \

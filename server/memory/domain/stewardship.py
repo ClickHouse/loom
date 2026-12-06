@@ -185,11 +185,12 @@ def state_of(head: Head, review: Review | None, review_every_days: int, now: dat
 
 
 def listing_order(
-    state: State, problem: Problem | None, due_at: datetime | None, key: str, agent: str
-) -> tuple[int, int, datetime, str, str]:
+    state: State, problem: Problem | None, due_at: datetime | None, key: str, agent: str, kind: str
+) -> tuple[int, int, datetime, str, str, str]:
     """Sort key of the list: items with a problem first, then by state as `State` orders
-    them (`current` last), then the earliest next review."""
-    return (problem is None, STATES.index(state), due_at or datetime.max, key, agent)
+    them (`current` last), then the earliest next review. The item's whole address ends
+    it, so no two items compare equal: a memory and a document can share a key."""
+    return (problem is None, STATES.index(state), due_at or datetime.max, key, agent, kind)
 
 
 def next_at(now: datetime, newest: datetime | None) -> datetime:

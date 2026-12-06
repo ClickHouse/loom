@@ -319,7 +319,7 @@ describe("the item dialog of a document", () => {
       }),
     );
     expect(await within(box).findByRole("alert")).toHaveTextContent(
-      "This document takes no steward: it is not live any more, or it belongs to one user.",
+      "This document takes no steward: it is not live any more, it belongs to one user, or it is a copy from a connected source.",
     );
     const gone = new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no live memory k in team" });
     expect(assignRefusal(gone).text).toMatch(/^This memory is not live any more/);

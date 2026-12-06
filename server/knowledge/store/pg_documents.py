@@ -373,7 +373,8 @@ async def head_revisions(
 
 
 class HeadHash(NamedTuple):
-    """A head's version, the `content_sha256` its row stores and the user it belongs to."""
+    """A head's version, the user it belongs to and, when it was read, the
+    `content_sha256` its row stores."""
 
     version: int
     deleted: bool
@@ -381,19 +382,24 @@ class HeadHash(NamedTuple):
     user_id: str
 
 
-async def head_hashes(org: str, namespace: str, uris: Sequence[str]) -> dict[str, HeadHash]:
-    """The stored content hash and the user of each head among these sources (deleted
-    ones included), read without the title or the text of the row."""
-    uris = [u for u in uris if not pg.unstorable(u)]
+async def head_hashes(org: str, namespace: str, held: Mapping[str, int]) -> dict[str, HeadHash]:
+    """The version and the user of each head among the sources of `held` (deleted ones
+    included). `held` gives the version ClickHouse holds of each source (0 for none):
+    the stored content hash is read only for a head newer than that, and is '' otherwise.
+    Postgres reads a head's whole row, title and text included, to answer one key of it."""
+    uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
     got = await pg.fetch(
-        "SELECT source_uri, version, deleted, user_id, "
-        "row->>'content_sha256' AS content_sha256 FROM loom.knowledge_heads "
-        "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[])",
+        "SELECT h.source_uri, h.version, h.deleted, h.user_id, "
+        "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END "
+        "AS content_sha256 FROM loom.knowledge_heads h "
+        "JOIN unnest($3::text[], $4::bigint[]) AS s(source_uri, version) "
+        "ON h.source_uri = s.source_uri WHERE h.org = $1 AND h.namespace = $2",
         org,
         namespace,
-        sorted(set(uris)),
+        uris,
+        [int(held[u]) for u in uris],
     )
     return {
         str(r["source_uri"]): HeadHash(

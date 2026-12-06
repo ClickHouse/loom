@@ -494,7 +494,7 @@ export interface KnowledgeIngestStatus {
   error_message: string;
   format: string;
   /** How much of the file made it into the document (`lost`: capabilities it could not serve). */
-  coverage: { unit?: string; total?: number; extracted?: number; failed?: unknown[]; lost?: string[] } | null;
+  coverage: KnowledgeCoverage | null;
   warnings: string[];
   chunks: number;
   revision: number;

@@ -266,12 +266,13 @@ async def test_a_memory_and_a_document_of_one_name_are_two_items(
             review_every_days=60,
         )
     )
-    items = await _listed()
-    assert sorted((i.target_kind, i.review_every_days) for i in items) == [
-        ("document", 90),
-        ("memory", 60),
-    ]
+    two = [("document", 90), ("memory", 60)]
+    assert [(i.target_kind, i.review_every_days) for i in await _listed()] == two
     assert library.read[-1] == [URI] and world.asked[-1] == ("-", "-", "-", URI)
+    # The two differ in kind alone, and the list orders them by it: the same answer
+    # whichever the store returns first, so a cut at `limit` keeps the same item.
+    world.rows.reverse()
+    assert [(i.target_kind, i.review_every_days) for i in await _listed()] == two
 
 
 async def test_an_agent_on_a_document_call_is_not_part_of_its_address(
@@ -336,9 +337,12 @@ async def test_the_heads_statement_reads_no_content(monkeypatch: pytest.MonkeyPa
     assert "org = {org:String} AND namespace = {ns:String}" in statement.sql
     assert statement.params == {"org": ORG, "ns": NS, "uris": [URI], "n": 1}
     ((sql, args),) = fetched
-    assert "row->>'content_sha256'" in sql and "row->>'content'" not in sql
-    assert not re.search(r"\brow\b(?!->>'content_sha256')", sql), sql
-    assert args == (ORG, NS, [URI])
+    # Postgres reads a head's whole row, text included, to answer one key of it, so the
+    # statement names the row once, for a head newer than the version ClickHouse holds:
+    # no other head's hash is used.
+    assert "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END" in sql
+    assert len(re.findall(r"\brow\b", sql)) == 1, sql
+    assert args == (ORG, NS, [URI], [7])
 
 
 async def test_the_heads_read_takes_the_newer_of_the_two_stores(
@@ -358,9 +362,13 @@ async def test_the_heads_read_takes_the_newer_of_the_two_stores(
         ],
     )
 
-    async def head_hashes(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+    asked: list[dict[str, int]] = []
+
+    async def head_hashes(org: str, namespace: str, held: dict[str, int]) -> dict[str, Any]:
+        asked.append(dict(held))
         return {
-            "published": pg_documents.HeadHash(20, False, new, "u-1"),
+            # Not newer than ClickHouse's row: Postgres answers no hash for it.
+            "published": pg_documents.HeadHash(20, False, "", "u-1"),
             "behind": pg_documents.HeadHash(30, False, new, "-"),
             "unpublished": pg_documents.HeadHash(40, False, new, "u-7"),
             "deleted-head": pg_documents.HeadHash(50, True, new, "-"),
@@ -377,6 +385,16 @@ async def test_the_heads_read_takes_the_newer_of_the_two_stores(
     }
     # Superseded rows are read too: a deleted row's version is what a head is newer than.
     assert "superseded_at IS NULL" not in ch.statements(_HEADS_SQL)[0].sql
+    assert asked == [
+        {
+            "published": 20,
+            "behind": 10,
+            "unpublished": 0,
+            "deleted-head": 0,
+            "deleted-in-ch": 10,
+            "absent": 0,
+        }
+    ]
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     alone = RecordingCH().on(_HEADS_SQL, [_head_row("published", 20, old)])
@@ -385,6 +403,36 @@ async def test_the_heads_read_takes_the_newer_of_the_two_stores(
     }
     assert "AND superseded_at IS NULL" in alone.statements(_HEADS_SQL)[0].sql
     assert await documents_repo.document_heads(ORG, NS, [], ch=alone) == {}
+
+
+async def test_postgres_reads_the_row_only_of_a_head_newer_than_clickhouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`head_hashes` is sent the version ClickHouse holds of each source and answers a
+    hash only for a newer head, so a list of documents ClickHouse already holds makes
+    Postgres read no row."""
+    sha = "c" * 64
+    sent: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, *args))
+        return [
+            _head_row("a", 30, sha, deleted=0),
+            {**_head_row("b", 10, "", "u-7", deleted=1), "content_sha256": None},
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    heads = await pg_documents.head_hashes(ORG, NS, {"b": 10, "a": 20, "bad\x00key": 0})
+    assert heads == {
+        "a": pg_documents.HeadHash(30, False, sha, "-"),
+        "b": pg_documents.HeadHash(10, True, "", "u-7"),
+    }
+    sql, *args = sent[0]
+    assert "CASE WHEN h.version > s.version THEN h.row->>'content_sha256' END " in sql
+    assert "WHERE h.org = $1 AND h.namespace = $2" in sql
+    # A key Postgres cannot store holds no head and is not sent.
+    assert args == [ORG, NS, ["a", "b"], [20, 10]]
+    assert await pg_documents.head_hashes(ORG, NS, {}) == {} and len(sent) == 1
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

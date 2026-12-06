@@ -34,7 +34,6 @@ import {
   stateLabel,
   stateTone,
   stewardName,
-  targetName,
   UNAVAILABLE_WHY,
 } from "../../lib/stewardship";
 import { useOpReason } from "../../lib/useOpReason";
@@ -78,8 +77,12 @@ const targetOf = (i: StewardshipItem): ItemTarget =>
   isDocument(i)
     ? { kind: "document", uri: i.target_key }
     : { kind: "memory", key: i.target_key, agent: i.agent ?? "-" };
-/** One dialog per target: a draft never carries over to another item. */
-const targetKey = (t: StewardTarget) => (t.kind === "namespace" ? "namespace" : `${t.kind}/${targetName(t)}`);
+/** One dialog per target: a draft never carries over to another item. Two memories of one
+ *  key differ by their agent. */
+function targetKey(t: StewardTarget): string {
+  if (t.kind === "namespace") return "namespace";
+  return t.kind === "memory" ? `memory/${t.agent}/${t.key}` : `document/${t.uri}`;
+}
 
 const NONE_YET = <span className="text-text-muted">—</span>;
 
@@ -398,7 +401,7 @@ export function StewardshipPanel() {
       {editing && (
         <Suspense fallback={null}>
           <StewardshipDialog
-            key={editing.kind === "memory" ? `${editing.agent}/${editing.key}` : targetKey(editing)}
+            key={targetKey(editing)}
             org={identity.org}
             namespace={identity.namespace}
             target={editing}

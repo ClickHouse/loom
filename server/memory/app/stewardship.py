@@ -353,6 +353,7 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
             to_naive_utc(i.next_review_at),
             i.target_key,
             i.agent,
+            i.target_kind,
         ),
     )
     return StewardshipListOutput(

@@ -391,8 +391,8 @@ async def document_heads(
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
-    have yet counts. A head that ClickHouse no longer backs is not dropped here: the
-    text read drops it."""
+    have yet counts, and Postgres reads the row of such a head alone. A head that
+    ClickHouse no longer backs is not dropped here: the text read drops it."""
     from server.core import pg
 
     if not source_uris:
@@ -418,7 +418,10 @@ async def document_heads(
     if authority:
         from server.knowledge.store import pg_documents
 
-        for uri, head in (await pg_documents.head_hashes(org, namespace, source_uris)).items():
+        heads = await pg_documents.head_hashes(
+            org, namespace, {u: newest[u][0].version if u in newest else 0 for u in source_uris}
+        )
+        for uri, head in heads.items():
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri][0].version < head.version:
                 newest[uri] = (

@@ -117,14 +117,15 @@ export interface AssignRefusal {
  *  every other refusal (a sensitive or oversized memory, the namespace's ceiling, a rollout
  *  in progress, a role the server refuses) go over the form. `groups` is false for the
  *  fallback steward, which is a person: its line does not suggest a group. `document` says
- *  the target is a document, which is not found when one user owns it. */
+ *  the target is a document, which is not found when one user owns it or when it is a copy
+ *  from a connected source, which the Library lists with the namespace's own. */
 export function assignRefusal(e: unknown, groups = true, document = false): AssignRefusal {
   if (!(e instanceof ApiError)) return { field: null, text: errorLine(e) };
   if (e.code === "RESOURCE_NOT_FOUND")
     return {
       field: null,
       text: document
-        ? "This document takes no steward: it is not live any more, or it belongs to one user."
+        ? "This document takes no steward: it is not live any more, it belongs to one user, or it is a copy from a connected source."
         : "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
     };
   if (isOpAbsent(e)) return { field: null, text: ABSENT };
