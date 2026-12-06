@@ -841,10 +841,12 @@ async def _run_first_row(
     call: CallOp, inp: BriefInputs, paths: list[str], diff: str
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """(the `run_first` row of the tests section, the read of it that raised): the first
-    tests code.test_gate lists for the PR's diff (`run_first`), None when it holds none. The
-    gate reads a diff's old side as the revision the index holds, so `diff` is the one
-    code.impact reads: a merged PR's reversed, an open PR's as written. A read that raised
-    only keeps the brief unstored, and a refused one leaves the row out."""
+    tests code.test_gate lists for the PR's diff (`run_first`), None when it lists and
+    counts none. The gate reads a diff's old side as the revision the index holds, so
+    `diff` is the one code.impact reads: a merged PR's reversed, an open PR's as written. A
+    test file the PR deletes is no test to run, and its row is neither listed nor counted.
+    A read that raised only keeps the brief unstored, and a refused one leaves the row
+    out."""
     if not (paths or diff):
         return None, []
     try:
@@ -863,15 +865,21 @@ async def _run_first_row(
             return None, []
         degradations.partial("code.review_brief", "test_gate_failed", e)
         return None, [failure_cause("test_gate", e)]
-    # a gate that cuts leads keeps four of them, so one that lists no test holds none
-    tests = list(gate.get("tests") or [])
-    if not tests:
+    deleted = set(whole_files(inp.diff))
+    every = list(gate.get("tests") or [])
+    tests = [t for t in every if t.get("test_path") not in deleted]
+    # a gate can list none and still count the leads it cut (file neighbours it could not
+    # tell apart): the row then names no test and counts them
+    unnamed = int(gate.get("tests_unnamed") or 0)
+    if not (tests or unnamed):
         return None, []
+    gone = [t for t in every if t.get("test_path") in deleted]
     picked = run_first(
         tests,
-        tests_total=int(gate.get("tests_total") or 0),
-        must_run_total=int(gate.get("must_run_total") or 0),
-        tests_unnamed=int(gate.get("tests_unnamed") or 0),
+        tests_total=int(gate.get("tests_total") or 0) - len(gone),
+        must_run_total=int(gate.get("must_run_total") or 0)
+        - sum(1 for t in gone if t.get("must_run")),
+        tests_unnamed=unnamed,
     )
     # the gate read a cut change (a changed file it did not read), cut its own walk or
     # coverage read, or held more rows than it returned: the counts are of what it read

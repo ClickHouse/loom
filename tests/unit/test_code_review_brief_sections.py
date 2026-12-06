@@ -830,7 +830,8 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     # Settings::dump is uncovered
     first = secs["tests"]["rows"][0]
     assert first["kind"] == "run_first" and "cut" not in first
-    # the integration test's config is under its test: four tests, the six cut leads left out
+    # the integration test's config is under its test: four tests, the six cut leads are
+    # left out
     assert [t["test_path"] for t in first["tests"]] == [
         "tests/integration/test_parts/test.py",
         "tests/unit/test_a.py",
@@ -1128,8 +1129,9 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
     assert body["diff"] == diff and body["limit"] == 200
     assert "cut" not in out["rows"][0]
     # a changed file the gate did not read (past its file cap and outside the diff, a file
-    # the diff deletes there, or past the 200 paths it reads), a diff past its cap, a gate that cut its own walk and
-    # one that held more rows than it returned each say the counts are of a cut read
+    # the diff deletes there, or past the 200 paths it reads), a diff past its cap, a gate
+    # that cut its own walk and one that held more rows than it returned each say the
+    # counts are of a cut read
     wide = [f"tests/unit/test_{i}.py" for i in range(51)]
     gone = "--- a/src/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
     long_diff = diff + "+" * rb.MAX_DIFF_CHARS
@@ -1150,6 +1152,30 @@ async def test_the_tests_to_run_first_alone_leave_the_section_a_lower_bound() ->
 
         sec = await review_brief_build._tests_section(answer, inp, [], [], [], paths=[], diff=diff)
         assert sec["rows"][0]["cut"] is True
+    # a test file the PR deletes is neither listed nor counted
+    deleting = "--- a/tests/unit/test_x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+
+    async def with_deleted(op: str, body: dict[str, Any]) -> Any:
+        out = await calls(op, body)
+        gone = {"test_path": "tests/unit/test_x.py", "why": "changed_test", "must_run": True}
+        return {**out, "tests": [gone, *out["tests"]], "tests_total": 6, "must_run_total": 2}
+
+    sec = await review_brief_build._tests_section(
+        with_deleted, dataclasses.replace(inp, diff=deleting), [], [], [], paths=[], diff=diff
+    )
+    row = sec["rows"][0]
+    assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
+    assert row["left_out"] == 6 and row["must_run_left_out"] == 0
+
+    # a gate that names no test but counts the leads it cut gives a row of the count
+    async def unnamed_only(op: str, body: dict[str, Any]) -> Any:
+        out = await calls(op, body)
+        return {**out, "tests": [], "tests_total": 0, "must_run_total": 0, "tests_unnamed": 7}
+
+    sec = await review_brief_build._tests_section(
+        unnamed_only, inp, [], [], [], paths=[], diff=diff
+    )
+    assert sec["rows"][0]["tests"] == [] and sec["rows"][0]["left_out"] == 7
     # a file past the cap whose hunks the diff carries is read
     covered = await review_brief_build._tests_section(
         calls, inp, [], [], [], paths=[*wide[:50], "tests/unit/test_x.py"], diff=diff

@@ -270,27 +270,27 @@ values are tried in this order:
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
-settings, regression records for the first six touched definitions (a name in two files
-is two), facts for the first eight settings, and the first 30 touched functions. Each
-cap that leaves a subject out is a cause of its section, so the verdict stays
-`unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
-field's 300 characters, since every build refuses it the same way. The paths section
-stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
-every changed path. The `rationale` section is never stored, so a read that does not
-serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
-`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
-`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
-reads raised is served and not stored, and the next read builds it again (the test home
-and the tests to run first are advice: a read of one that raised or was refused decides no
-verdict, though one that raised still keeps the brief unstored); so is an open PR's brief built without its diff,
-or from an overlay that was off (`overlay:error` when git could not read its diff), left
-a changed file unreached when its parse time was spent or its parse could not run here,
-or parsed another head. A parse of a file that raised or ran past its limits does the
-same on every build of that file, at an open PR's head and at a merged PR's parent
-alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
-the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
-built: one of an older payload version (`v` in the payload) records no cap or failed
-read, so its verdict is `gaps` or `unsettled`.
+settings, regression records for the first six touched definitions (a name in two files is
+two), facts for the first eight settings, and the first 30 touched functions. Each cap that
+leaves a subject out is a cause of its section, so the verdict stays `unsettled`; so is a
+subject an op refuses to read, such as a compiler-tier name past a field's 300 characters,
+since every build refuses it the same way. The paths section stores its first 200 changed
+paths as rows; its `rows_total`, verdict and causes count every changed path. The
+`rationale` section is never stored, so a read that does not serve it (the trivial tier, or
+`sections` without it) answers `gaps`, `unsettled` with `rationale:not_requested`, or
+`no_source_change`: `covered_no_gaps` needs `rationale` in `sections` (or `sections` empty)
+on the standard or full tier. A brief one of whose reads raised is served and not stored,
+and the next read builds it again (the test home and the tests to run first are advice: a
+read of one that raised or was refused decides no verdict, though one that raised still
+keeps the brief unstored); so is an open PR's brief built without its diff, or from an
+overlay that was off (`overlay:error` when git could not read its diff), left a changed file
+unreached when its parse time was spent or its parse could not run here, or parsed another
+head. A parse of a file that raised or ran past its limits does the same on every build of
+that file, at an open PR's head and at a merged PR's parent alike, so that brief is stored,
+`unsettled`: `code.impact` names `new_side_unread` for the file, and an open PR's
+`overlay_note` counts it. A stored brief is served as it was built: one of an older payload
+version (`v` in the payload) records no cap or failed read, so its verdict is `gaps` or
+`unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves
@@ -422,12 +422,15 @@ of the five, and `must_run_left_out` how many of them say `must_run`. A file pas
 rows and a lead the gate cut are counted whatever their run command, and the gate's count of
 cut leads is a lower bound. `code.test_gate` lists up to 200 rows and counts the leads it
 cuts. The row says `cut: true` when the gate did not read the whole change or all its tests:
-a changed file is missing from the gate's `changed_files` (past the 50 files it is sent and
-outside the first 200,000 characters of the diff, or past the 200 changed paths it reads),
-the diff is longer than that, the gate's causes say `truncated` (its call-graph walk or
-coverage read was cut), or it held more rows than it returned. Its counts are then of what
-it read. The row is advice no verdict rests on: a read of the gate that raised keeps the
-brief unstored, and a refused read or a gate that holds no test leaves the row out.
+a changed file is missing from the gate's `changed_files` (one it was not sent, past the
+first 50, whose hunks the diff it reads does not carry, or one past the 200 changed paths it
+reads), the diff is longer than that, the gate's causes say `truncated` (its call-graph walk
+or coverage read was cut), or it held more rows than it returned. Its counts are then of
+what it read. A test file the PR deletes is no test to run: its row is neither listed nor
+counted. The row is advice no verdict rests on: a read of the gate that raised keeps the
+brief unstored, and a refused read, or a gate that lists and counts no test, leaves the row
+out. A gate that names no test but counts the leads it cut gives a row with no tests and
+their count in `left_out`.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
