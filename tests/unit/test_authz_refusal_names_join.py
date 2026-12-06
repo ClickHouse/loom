@@ -161,14 +161,23 @@ def test_hint_is_one_sentence_appended_to_the_original_text(plane) -> None:
             "there, which does not allow WRITER. An admin of the namespace can raise the grant.",
             id="capped",
         ),
+        pytest.param(
+            _scoped(MEMORY_NS, "viewer"),
+            "writer",
+            f"this token's claim on {ORG}/{MEMORY_NS} goes no further than the grant held "
+            "there, which does not allow WRITER. To hold it, the grant held there and the "
+            "token's own role must both allow WRITER.",
+            id="scoped_with_a_grant",
+        ),
     ],
 )
 async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     plane, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, grant: str | None, said: str
 ) -> None:
     """A refusal that ends at the role leaves the caller to find the remedy by failing
-    again. No grant raises a scoped token's role, so offering one there would send the
-    caller to ask for a change that admits nothing."""
+    again. A grant never lifts a scoped token above its own role, so offering one there
+    would send the caller to ask for a change that admits nothing: where the subject
+    holds a grant, the scoped refusal names both limits, as either may be the lower."""
 
     async def _cap(auth: AuthInfo, org: str, namespace: str) -> int | None:
         return None if grant is None else grant_rank(grant)
@@ -176,6 +185,4 @@ async def test_each_namespace_role_refusal_says_how_to_hold_the_role(
     monkeypatch.setattr(authz, "claim_cap", _cap)
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=MEMORY_NS)
-    msg = str(ei.value)
-    assert msg == said
-    assert not (auth.has_ns_roles() and "a grant from" in msg)
+    assert str(ei.value) == said
