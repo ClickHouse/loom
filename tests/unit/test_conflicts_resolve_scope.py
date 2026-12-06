@@ -521,6 +521,81 @@ async def test_a_caller_below_admin_of_the_namespace_reads_an_unknown_memory(
     assert out.resolved is False and table.allowlisted == [] and len(table.head_reads) == 1
 
 
+@pytest.fixture
+def owning_agent(monkeypatch: pytest.MonkeyPatch) -> Iterator[AuthInfo]:
+    """Agent `a` of trust `fleet`, as its exchange mints it: its own namespace as a
+    writer's, while the owner's admin grant there is live."""
+    from server.core import grant_cache
+    from server.operations.base import grant_rank
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = {HOME: grant_rank("admin")} if subject == "sa:fleet:a" else {}
+        return grant_cache.GrantMap(ranks=ranks)
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    auth = AuthInfo(
+        subject="sa:fleet:a",
+        org="acme",
+        namespaces=(HOME,),
+        roles=(),
+        is_service_account=True,
+        ns_roles=((HOME, "writer"),),
+        parent_subjects=("sa:fleet",),
+    )
+    set_current_auth(auth)
+    try:
+        yield auth
+    finally:
+        set_current_auth(None)
+
+
+def _flag_as_peers(table: _Table, first: str, second: str, *, status: str) -> None:
+    """Make the two definitions name each other in `conflict_with`, with `status`."""
+    for own, peer in ((first, second), (second, first)):
+        marked = {"status": status, "conflict_with": [peer]}
+        table.rows[own]["head"] = table.rows[own]["head"].model_copy(update=marked)
+
+
+async def test_the_owning_agent_records_no_decision_about_two_definitions(
+    table: _Table, owning_agent: AuthInfo
+) -> None:
+    """Fails when the agent of a workload trust, which the transports admit to
+    conflicts.resolve on its own namespace with a writer's token, records that two
+    unmarked definitions both apply, or when the pair it allows while settling a
+    conflict between the same two holds a hash a dispute would read."""
+    from server.code.app.member_writes import authorize_op
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    # The transports' gate admits the call, so only the decision's own check refuses it.
+    resolve = OPERATIONS_BY_NAME["conflicts.resolve"]
+    await authorize_op(owning_agent, resolve, org="acme", namespace=HOME)
+    out = await _allow_both(H_EARLY, H_LATE, namespace=HOME)
+    assert (out.resolved, out.affected_memory_ids, out.total) == (False, [], None)
+    assert table.allowlisted == [] and table.activated == []
+
+    # Flagged against each other, the two are a conflict the agent settles. The pair
+    # holds no hash, so it allows no definition dispute.
+    _flag_as_peers(table, H_EARLY, H_LATE, status="conflicted")
+    settled = await _allow_both(H_EARLY, H_LATE, namespace=HOME)
+    assert settled.resolved is True and table.activated == [H_EARLY, H_LATE]
+    [pair] = table.allowlisted
+    assert "content_sha256_a" not in pair and "content_sha256_b" not in pair
+    assert (pair["namespace"], pair["allowed_by"]) == (HOME, "process:sa:fleet:a")
+    assert settled.ignored_args == ["resolved_by", "approved_sha256", "peer_approved_sha256"]
+
+
+async def test_a_peer_the_target_names_stays_on_the_conflict_path(
+    table: _Table, admin_of_a: None
+) -> None:
+    """Fails when an allow that names a peer of the target's `conflict_with` is taken
+    for a decision about two definitions: the two were a conflict, it is settled, and
+    the resolve answers for the conflict and records nothing."""
+    _flag_as_peers(table, D_EARLY, D_LATE, status="active")
+    out = await _allow_both()
+    assert out.resolved is False and out.ignored_args == []
+    assert table.allowlisted == [] and table.activated == []
+
+
 async def test_an_allow_waits_for_every_replica_to_read_the_hashes(
     table: _Table, admin_of_a: None
 ) -> None:

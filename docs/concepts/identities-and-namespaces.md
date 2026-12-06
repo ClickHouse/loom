@@ -517,8 +517,12 @@ or `allowed` when they are meant to differ. A dispute is settled with one of fou
   share no name or that say the same, and an empty `reason`, are refused (422
   `VALIDATION_FAILED`). The call changes neither definition and is recorded under the
   caller's token as `allowed_by`. It answers `resolved: false` when either id names no
-  memory of the namespace. `conflicts.allowlist_remove` with the two keys ends the
-  decision.
+  memory of the namespace, and when the token itself holds no `admin` role there: an
+  agent of a workload trust settles the conflicts of its own namespace and records no
+  such decision. Two definitions a conflict joined, where the first lists the second in
+  `conflict_with`, are that conflict's to resolve: its `allow` records the pair without
+  hashes, the dispute stays `suspected`, and one of the other three calls settles it.
+  `conflicts.allowlist_remove` with the two keys ends the decision.
 
 The read compares at most `memory_shared_definitions_max` definitions, in key order, and
 sets `capped` when it left some out. Raising `memory_shared_definitions_max` compares

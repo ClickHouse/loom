@@ -47,6 +47,8 @@ async def allow_definitions(
     marks, are definitions that both apply. None when the caller is no admin of the
     namespace or either row is not live in it: the caller answers as for an unknown
     memory. Any other cause refuses by name, and nothing is written."""
+    # The token's own role, not the transports' admission: they also pass the agent that
+    # owns the namespace (`agents.owns`), which settles conflicts and decides no dispute.
     if not await row_in_scope(input.org, input.namespace, Role.ADMIN):
         return None
     found, first = await _claim(input, input.memory_id, now)
