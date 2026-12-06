@@ -361,6 +361,11 @@ def test_a_deleted_files_names_resolve_nothing(mirror, monkeypatch) -> None:
         ("steady.cc:1", "resolved"),
         ("gone.cc:1", "not_found"),
     ]
+    # a symbol has no line the head rewrote: only the line's name carries the flag
+    assert [(r["name"], r["line_changed_since_at"]) for r in out.at_commit["names"]] == [
+        ("gone.cc:f", False),
+        ("gone.cc:1", True),
+    ]
     one = query.model_copy(update={"names": [], "name": "gone.cc:f"})
     out = asyncio.run(handler._edit_context_at_commit(one))
     assert out.definitions == [] and out.at_commit["names"][0]["at_head"] == ""
@@ -515,3 +520,19 @@ def test_a_path_that_is_a_submodule_is_refused_at_the_commit_and_gone_at_the_hea
     out, moved = asyncio.run(lines_at.names_at_head(at, ["b.cc:1", "a.cc:1"]))
     assert out == ["", "a.cc:1"]
     assert moved == [{"name": "b.cc:1", "at_head": "", "line_changed_since_at": True}]
+
+
+def test_a_line_rewritten_where_it_stands_is_listed_by_its_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "a.cc").write_text("x\ny\nz\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "a.cc").write_text("x\nY\nz\n")
+    _git(wt, "commit", "-qam", "two")
+    at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
+    out, moved = asyncio.run(lines_at.names_at_head(at, ["a.cc:2", "a.cc:3"]))
+    assert out == ["a.cc:2", "a.cc:3"]
+    assert moved == [{"name": "a.cc:2", "at_head": "a.cc:2", "line_changed_since_at": True}]

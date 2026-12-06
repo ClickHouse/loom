@@ -97,7 +97,7 @@ async def names_at_head(
         status, head_path = since[path]
         if status in _GONE:
             out.append("")
-            moved.append({"name": name, "at_head": "", "line_changed_since_at": True})
+            moved.append({"name": name, "at_head": "", "line_changed_since_at": bool(line)})
             continue
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
