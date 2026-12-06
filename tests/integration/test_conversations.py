@@ -336,28 +336,32 @@ def _save_body(tid: str, mid: str, content: str) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_saving_a_turn_another_agent_also_logged_indexes_it(agent, ch_client) -> None:
+@pytest.mark.parametrize("short_peer_row", [False, True], ids=["as-written", "earlier-build"])
+async def test_saving_a_turn_another_agent_also_logged_indexes_it(
+    agent, ch_client, short_peer_row: bool
+) -> None:
     """Two agents that logged the identical turn share its embedding row. When the
-    peer's copy holds that row, even one an earlier build wrote with the shorter
-    excerpt, saving the first agent's copy indexes it instead of refusing with
-    EMBEDDING_KEY_CONFLICT."""
+    peer's copy holds that row, as this build writes it or with the shorter excerpt
+    an earlier build wrote, saving the first agent's copy indexes it instead of
+    refusing with EMBEDDING_KEY_CONFLICT."""
     tid = f"thr-{uuid.uuid4().hex[:6]}"
     mid = uuid.uuid4().hex
     content = f"tapir handoff {uuid.uuid4().hex[:10]} " + "and the long tail " * 30
     await _log_under_two_agents(agent, tid, mid, content, content)
-    ch_client.command(
-        "ALTER TABLE loom.conversation_embeddings "
-        "UPDATE content_excerpt = substringUTF8(content_excerpt, 1, 240) "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
-        "AND msg_id = {mid:String} AND agent = {peer:String} SETTINGS mutations_sync = 2",
-        parameters={
-            "org": agent.org,
-            "ns": agent.namespace,
-            "tid": tid,
-            "mid": mid,
-            "peer": f"{agent.agent}-peer",
-        },
-    )
+    if short_peer_row:
+        ch_client.command(
+            "ALTER TABLE loom.conversation_embeddings "
+            "UPDATE content_excerpt = substringUTF8(content_excerpt, 1, 240) "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+            "AND msg_id = {mid:String} AND agent = {peer:String} SETTINGS mutations_sync = 2",
+            parameters={
+                "org": agent.org,
+                "ns": agent.namespace,
+                "tid": tid,
+                "mid": mid,
+                "peer": f"{agent.agent}-peer",
+            },
+        )
 
     out = await agent.call(
         "conversation.save_message",

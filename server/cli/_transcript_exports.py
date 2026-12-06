@@ -106,7 +106,8 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
             idx += 2
             continue
         if ch == q:
-            if q == "'" and any(c.isspace() for c in line[:idx]):
+            # Indentation is a wrapped value's (a YAML scalar's), not prose spacing.
+            if q == "'" and any(c.isspace() for c in line[:idx].lstrip()):
                 return None
             after = line[idx + 1 : idx + 2]
             if after and after not in (" ", "\t", ",", ";", ".", ":", ">", "}", "]", ")"):

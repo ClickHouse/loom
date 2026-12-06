@@ -1441,6 +1441,10 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     s17 = redact_secrets('Set password="abc\ndef". Then restart.')
     assert "abc" not in s17 and "def" not in s17
     assert "Then restart." in s17
+    # A single-quoted value wrapped onto an indented line (YAML) is redacted whole.
+    s18 = redact_secrets("password: 'abc\n  def'\nnext: ok")
+    assert "abc" not in s18 and "def" not in s18
+    assert "next: ok" in s18
 
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(

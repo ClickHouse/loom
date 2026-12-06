@@ -338,7 +338,10 @@ class StoredEmbedding(BaseModel):
     key_foreign: int = 0
     # Another agent's live row under this key that holds a different turn. Two
     # agents that logged the identical turn share one row, which is no conflict;
-    # the row matches at either excerpt length, as the peer reconcile does.
+    # the row matches at either excerpt length, as the peer reconcile does. A peer's
+    # different turn that is exactly this turn's first 240 characters under the
+    # same msg_id reads as the same turn too: msg_ids are client-chosen, and that
+    # collision is accepted rather than refusing every pre-upgrade shared turn.
     key_other_agent: int = 0
 
 
