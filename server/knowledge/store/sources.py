@@ -587,15 +587,19 @@ async def is_agent_home(
     return row is not None
 
 
-async def trust_made(org: str, namespace: str, *, prefix: str, ch: _CHClient | None = None) -> bool:
+async def trust_made(
+    org: str, namespace: str, *, prefix: str, claim_tag: str, ch: _CHClient | None = None
+) -> bool:
     """Whether the namespace's directory row, active or released, carries a tag that
-    starts with `prefix`: the mark a workload trust leaves on each agent's own
-    namespace (`auth.agents.tag`), which no caller can set."""
+    starts with `prefix` and is not `claim_tag`: the mark a workload trust leaves on
+    each agent's own namespace (`auth.agents.tag`), which no caller can set. An agent
+    claim's mark starts the same way and names no trust."""
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS x FROM loom.namespaces FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND arrayExists(t -> startsWith(t, {prefix:String}), tags) LIMIT 1",
-        params={"org": org, "ns": namespace, "prefix": prefix},
+        "AND arrayExists(t -> startsWith(t, {prefix:String}) AND t != {claim:String}, tags) "
+        "LIMIT 1",
+        params={"org": org, "ns": namespace, "prefix": prefix, "claim": claim_tag},
     )
     return row is not None
 

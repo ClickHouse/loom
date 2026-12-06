@@ -25,7 +25,7 @@ from typing import Any
 
 import pydantic
 
-from server.auth import agents, machines
+from server.auth import agents, claim_codes, machines
 from server.auth.context import current_caller
 from server.core import ch
 from server.core.ch import sequential_reads
@@ -135,7 +135,11 @@ async def _require_place(org: str, namespace: str, worker_subject: str, trust: s
                 "is assigned once it has taken its shares back"
             )
         return
-    if await store.trust_made(org, namespace, prefix=agents.TAG_PREFIX):
+    # A namespace claimed at sign-up carries the claim's mark, not a trust's: it is a
+    # person's own place, which the shared-source check refuses.
+    if await store.trust_made(
+        org, namespace, prefix=agents.TAG_PREFIX, claim_tag=claim_codes.CLAIMED_TAG
+    ):
         raise ValidationError(
             f"{namespace!r} is an agent's own namespace; only that agent's subject syncs "
             "a source there",

@@ -17,7 +17,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import agents, machines
+from server.auth import agents, claim_codes, machines
 from server.core.errors import LoomServerError
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
@@ -162,8 +162,11 @@ class _Registry:
     async def is_agent_home(self, org: str, namespace: str, *, tag: str, agent: str) -> bool:
         return (namespace, tag, agent) in self.homes
 
-    async def trust_made(self, org: str, namespace: str, *, prefix: str) -> bool:
-        return any(home == namespace and tag.startswith(prefix) for home, tag, _ in self.homes)
+    async def trust_made(self, org: str, namespace: str, *, prefix: str, claim_tag: str) -> bool:
+        return any(
+            home == namespace and tag.startswith(prefix) and tag != claim_tag
+            for home, tag, _ in self.homes
+        )
 
     async def lent_by(self, org: str, namespace: str, subject: str) -> bool:
         return (namespace, subject) in self.lent
@@ -202,7 +205,9 @@ class _Registry:
     async def directory_row(self, org: str, namespace: str) -> Any:
         from server.knowledge.store.sources import DirectoryRow
 
-        return DirectoryRow(inactive=False, claimed_at_signup=False)
+        # Sign-up writes the namespace itself as its owner.
+        claimed = any(home == namespace == owner for home, _, owner in self.homes)
+        return DirectoryRow(inactive=False, claimed_at_signup=claimed)
 
     async def insert_assigned_source(self, src: KnowledgeSource) -> None:
         # The real writer decodes before it writes; a row it would refuse fails here too.
@@ -420,6 +425,11 @@ def test_a_service_subject_is_assigned_only_outside_agent_homes(registry: _Regis
     assert refused == (422, "SOURCE_WORKER_NAMESPACE")
     # A person's own place takes no source, as for `knowledge.source.add`.
     refused = _refusal(namespace="personal-pat", worker_subject=SERVICE)
+    assert refused == (422, "PERSONAL_NAMESPACE")
+    # So is a namespace claimed at sign-up: the claim's mark starts as a trust's tag
+    # does and names no trust.
+    registry.homes.add(("agent-quill", claim_codes.CLAIMED_TAG, "agent-quill"))
+    refused = _refusal(namespace="agent-quill", worker_subject=SERVICE)
     assert refused == (422, "PERSONAL_NAMESPACE")
     assert registry.written == []
 

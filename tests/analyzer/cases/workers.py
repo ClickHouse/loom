@@ -471,7 +471,9 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
     await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
-    await sources.trust_made(ORG, NS, prefix="machine:", ch=ch)
+    await sources.trust_made(
+        ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
+    )
     # The copies behind a page of search hits, by their addresses.
     await sources.uploaded_copies(ORG, [(NS, f"source-doc:{item.source_id}:" + "a" * 64)], ch=ch)
 
