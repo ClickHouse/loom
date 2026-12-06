@@ -9,12 +9,14 @@ applies complete batches idempotently.
 
 Run it per merge or nightly. The C/C++ harness configures CMake (compile
 database only) when `build/compile_commands.json` or `build/CMakeCache.txt` is
-missing, or the cache was made in another directory or names a compiler the
-host no longer has, and reconfigures on the existing `build/` cache before a
-full index and for a window that adds a translation unit or edits a
-`CMakeLists.txt` or `.cmake` file; a configure that fails fails the run. A CI
-job that builds with clang can reuse its build tree only when it configured
-this checkout's own `build/` directory.
+missing, or the cache was made in another directory or names a compiler other
+than the one it picks (`CC` and `CXX`, or else the first of `clang-22`,
+`clang-21`, `clang-18` and `clang` on `PATH`), and reconfigures on the existing
+`build/` cache before a full index and for a window that adds a translation
+unit or edits a `CMakeLists.txt` or `.cmake` file; a configure that fails fails
+the run. A CI job that builds with clang can reuse its build tree only when it
+configured this checkout's own `build/` directory with the compiler the harness
+picks.
 
 ## Contract
 
@@ -158,7 +160,7 @@ bazel build //indexer:scip-clang --config=release
 cp bazel-bin/indexer/scip-clang <loom checkout>/var/bin/scip-clang
 ```
 
-ClickHouse checkout prerequisites for a full index: clang >= 21
+ClickHouse checkout prerequisites for a full index: clang 22
 (apt.llvm.org), then a configure-only cmake for compile_commands.json:
 `cmake -DCOMPILER_CACHE=disabled -DENABLE_RUST=0 ...` (no build needed).
 

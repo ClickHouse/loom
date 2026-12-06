@@ -7100,6 +7100,7 @@ class CodeEditContextInput(TypedDict, total=False):
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7114,6 +7115,7 @@ class CodeEditContextBody(TypedDict, total=False):
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -7138,6 +7140,7 @@ class CodeSymbolOutput(TypedDict, total=False):
     presence: NotRequired[list[dict[str, Any]]]
     summary: NotRequired[dict[str, list[str]]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
+    at_commit: NotRequired[dict[str, Any]]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
 
 
