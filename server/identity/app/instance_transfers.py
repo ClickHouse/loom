@@ -249,7 +249,10 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     await store.put_part(row["id"], inp.seq, data, row["expires_at"])
     # The last part queues the upload for the worker's check, once every part is stored.
     last = {"status": "queued", "sha256": inp.sha256} if inp.last else {}
-    row = store.next_row(row, parts=max(int(row["parts"]), inp.seq + 1), **last)
+    # One version past the row read, not the clock's: a part slow to land, or retried, built
+    # its row from an older read, and loses to the queued, checked or failed row since.
+    later = store.next_row(row, parts=max(int(row["parts"]), inp.seq + 1), **last)
+    row = {**later, "version": int(row["version"]) + 1}
     await store.write(row)
     if (now := await store.get(row["id"])) is None or now["status"] == "deleted":
         await store.drop_parts(row["id"])  # deleted while this part was stored

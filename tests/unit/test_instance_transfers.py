@@ -437,6 +437,28 @@ async def test_an_upload_refused_for_a_long_member_name_keeps_its_first_2000_cha
     assert row["status"] == "failed" and row["error"] == f"'{'x' * 3000}'"[:2000]
 
 
+async def test_a_part_that_lands_after_its_upload_ended_does_not_revert_it(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part slow to land, or retried, writes its row from a read taken before the upload's
+    last part: the queued row stays, whatever the clocks."""
+    one = base64.b64encode(b"x").decode()
+    t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    read_before = dict(ledger.rows[t.id])  # what a slow part 1 read
+    await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+    sha = hashlib.sha256(b"xxx").hexdigest()
+    end = BundlePutPartInput(transfer_id=t.id, seq=2, data_b64=one, last=True, sha256=sha)
+    await h.handle_put_part(end)
+
+    async def stale(transfer_id: str) -> dict[str, Any]:
+        return read_before
+
+    monkeypatch.setattr(h, "_get", stale)
+    await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+    row = ledger.rows[t.id]
+    assert (row["status"], row["parts"], row["sha256"]) == ("queued", 3, sha)
+
+
 async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _Store) -> None:
     one = base64.b64encode(b"x").decode()
     with pytest.raises(ValidationError, match="starts at part 0"):
@@ -573,10 +595,11 @@ async def _imported(
     planned: Any,
     *,
     erase: bool = False,
+    erase_org: str = "t",
     **inp: Any,
 ) -> dict[str, Any]:
     """The import transfer of an uploaded bundle once the worker ran it; with `erase`, an
-    erasure of the target org is requested while the run plans."""
+    erasure of `erase_org` (the target org) is requested while the run plans."""
     from server.auth import tenancy
     from server.cli import instance_import
 
@@ -585,7 +608,7 @@ async def _imported(
     async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
         assert bundle.manifest["orgs"] == ["a"] and rules.orgs == {"a": "t"}
         if erase:
-            ledger.erase("e1", orgs=["t"])
+            ledger.erase("e1", orgs=[erase_org])
         return planned
 
     async def apply(ch: Any, bundle: Any, p: Any, targets: Any) -> dict[str, Any]:
@@ -637,6 +660,21 @@ async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     assert "requested since the import was queued (e1)" in row["error"]
     # Nor an older version holding the map; the outcome itself stays.
     assert ledger.pruned[row["id"]] == row["version"] and row["id"] not in ledger.mapped
+    assert ledger.rows[row["bundle_id"]]["status"] == "ready"  # it holds no target org
+
+
+async def test_an_import_an_erasure_of_its_source_ended_drops_the_bundle_too(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An erasure run by a build without the step that drops bundles leaves the bundle
+    stored: the import it ends drops it."""
+    row = await _imported(
+        ledger, monkeypatch, tmp_path, _planned([]), erase=True, erase_org="a", apply=True
+    )
+    assert (row["status"], row["map_yaml"]) == ("failed", "")
+    bundle = ledger.rows[row["bundle_id"]]
+    assert bundle["status"] == "failed" and "(e1)" in bundle["error"]
+    assert not [k for k in ledger.parts if k[0] == bundle["id"]]
 
 
 async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_could_not(
@@ -692,6 +730,12 @@ async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_o
     # One nested deeper than the parser reads is refused, not a server error.
     with pytest.raises(ValidationError, match="not YAML: it nests deeper than the parser"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="[" * 100_000))
+    # A value the parser cannot convert: a number past 4300 digits, a 13th month.
+    for value in ("1" * 5000, "2026-13-45"):
+        with pytest.raises(ValidationError, match="holds a number or a date it cannot read"):
+            await h.handle_import(
+                InstanceImportInput(bundle_id=bundle, map_yaml=f"orgs: {{a: {value}}}")
+            )
 
 
 def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:

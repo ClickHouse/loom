@@ -136,6 +136,8 @@ def load_map(text: str) -> MapFile:
         raise MapError(f"the map is not YAML: {', in what starts at '.join(at)}") from None
     except RecursionError:
         raise MapError("the map is not YAML: it nests deeper than the parser reads") from None
+    except ValueError:  # a number past 4300 digits, a date no calendar holds
+        raise MapError("the map is not YAML: it holds a number or a date it cannot read") from None
     return parse_map(raw)
 
 

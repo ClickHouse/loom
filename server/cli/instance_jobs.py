@@ -11,13 +11,14 @@ import hashlib
 import json
 import logging
 import tempfile
+from contextlib import suppress
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, pack, unpack
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import LoomServerError, caller_text
+from server.core.errors import LoomServerError, PreconditionFailedError, caller_text
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
     BUNDLES,
@@ -232,10 +233,16 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     }
 
 
-def _erased(erased: list[str]) -> dict[str, Any]:
+async def _erased(erased: list[str], bundle_id: str) -> dict[str, Any]:
     """The end of an import an erasure in its orgs reached: unapplied, keeping no map or
-    plan, as the bundle may carry what the erasure deletes. The erasures are named by id:
-    the orgs the import names include prefixes of its map's keys."""
+    plan, as the bundle may carry what the erasure deletes. The bundle goes too when the
+    erasure reached its orgs, for one run by a build without the step that drops bundles.
+    The erasures are named by id: the orgs the import names include prefixes of its map's
+    keys."""
+    source = await store.get(bundle_id)
+    if source is not None and status_of(source) == "ready":
+        with suppress(PreconditionFailedError):  # raised once it has dropped the bundle
+            await refuse_erased(source)
     error = (
         "erasures in orgs it names were requested since the import was queued "
         f"({', '.join(erased)}): import it again once they complete"
@@ -256,7 +263,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     named = named_orgs(row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
-        return _erased(erased)
+        return await _erased(erased, row["bundle_id"])
     source = await store.get(row["bundle_id"])
     if source is None or status_of(source) != "ready":
         state = "gone" if source is None else status_of(source)
@@ -272,7 +279,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         # An erasure asked for while it planned, whose step found the import but cannot
         # stop a run under way: the transfer ends before it applies, keeping no map or plan.
         if erased := await store.erased_since(named, row["created_at"]):
-            return _erased(erased)
+            return await _erased(erased, row["bundle_id"])
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:
