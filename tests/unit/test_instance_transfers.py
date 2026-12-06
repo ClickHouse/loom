@@ -70,7 +70,7 @@ class _Store:
         held = self.rows.get(row["id"])
         if held is not None and held["map_yaml"]:
             self.mapped.add(row["id"])
-        if held is None or row["version"] > held["version"]:
+        if held is None or row["version"] >= held["version"]:  # a tie: the last insert
             self.rows[row["id"]] = dict(row)
 
     async def get(self, transfer_id: str) -> dict[str, Any] | None:
@@ -441,22 +441,25 @@ async def test_a_part_that_lands_after_its_upload_ended_does_not_revert_it(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A part slow to land, or retried, writes its row from a read taken before the upload's
-    last part: the queued row stays, whatever the clocks."""
+    last part, or from the row the last part read: the queued row stays, whatever the
+    clocks and whichever insert lands last."""
     one = base64.b64encode(b"x").decode()
     t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
-    read_before = dict(ledger.rows[t.id])  # what a slow part 1 read
+    reads = [dict(ledger.rows[t.id])]  # what a slow part 1 read
     await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+    reads.append(dict(ledger.rows[t.id]))  # what the last part, and a stalled part 1, read
     sha = hashlib.sha256(b"xxx").hexdigest()
     end = BundlePutPartInput(transfer_id=t.id, seq=2, data_b64=one, last=True, sha256=sha)
     await h.handle_put_part(end)
+    for read in reads:
 
-    async def stale(transfer_id: str) -> dict[str, Any]:
-        return read_before
+        async def stale(transfer_id: str, read: dict[str, Any] = read) -> dict[str, Any]:
+            return read
 
-    monkeypatch.setattr(h, "_get", stale)
-    await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
-    row = ledger.rows[t.id]
-    assert (row["status"], row["parts"], row["sha256"]) == ("queued", 3, sha)
+        monkeypatch.setattr(h, "_get", stale)
+        await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+        row = ledger.rows[t.id]
+        assert (row["status"], row["parts"], row["sha256"]) == ("queued", 3, sha)
 
 
 async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _Store) -> None:
@@ -599,7 +602,7 @@ async def _imported(
     **inp: Any,
 ) -> dict[str, Any]:
     """The import transfer of an uploaded bundle once the worker ran it; with `erase`, an
-    erasure of `erase_org` (the target org) is requested while the run plans."""
+    erasure of `erase_org` (by default the target org) is requested while the run plans."""
     from server.auth import tenancy
     from server.cli import instance_import
 
@@ -669,7 +672,14 @@ async def test_an_import_an_erasure_of_its_source_ended_drops_the_bundle_too(
     """An erasure run by a build without the step that drops bundles leaves the bundle
     stored: the import it ends drops it."""
     row = await _imported(
-        ledger, monkeypatch, tmp_path, _planned([]), erase=True, erase_org="a", apply=True
+        ledger,
+        monkeypatch,
+        tmp_path,
+        _planned([]),
+        erase=True,
+        erase_org="a",
+        apply=True,
+        expect_plan="d1",
     )
     assert (row["status"], row["map_yaml"]) == ("failed", "")
     bundle = ledger.rows[row["bundle_id"]]
