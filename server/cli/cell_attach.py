@@ -195,12 +195,18 @@ class Run:
             raise _refused("postgres loom.cell_self", "absent: run loom cell prepare first")
         self.own_fp = (cell.json_object(own["current_fp"]), cell.json_object(own["next_fp"]))
 
-    def judge_beats(self, stopped_unset: str) -> Callable[[list[beats.Beat]], beats.Verdict]:
+    def judge_beats(
+        self, stopped_unset: str, *, enforced: bool = False
+    ) -> Callable[[list[beats.Beat]], beats.Verdict]:
         def _judge(found: list[beats.Beat]) -> beats.Verdict:
             if stopped_unset == "ignore":
                 found = [b for b in found if b.live or b.cell == self.name]
             return beats.judge(
-                found, self.name, self.own_fp, "wait" if stopped_unset == "wait" else "refuse"
+                found,
+                self.name,
+                self.own_fp,
+                "wait" if stopped_unset == "wait" else "refuse",
+                enforced=enforced,
             )
 
         return _judge
@@ -511,8 +517,13 @@ class Run:
             # A cell-correct process whose cell row alone was swept.
             return [b for b in found if not (b.cell is None and b.instance_id in watch.cell_ids)]
 
+        # Every live process reads `enforced` before attach returns: one still serving from
+        # its `recording` read refuses cell administration and reports `recording`.
         verdict = await beats.settle(
-            _read, self.judge_beats("refuse"), floor, extend_s=instances.boot_allowance_s()
+            _read,
+            self.judge_beats("refuse", enforced=True),
+            floor,
+            extend_s=instances.boot_allowance_s(),
         )
         await self.scim_precondition()
         if verdict.keys_fps != {self.begun_keys_fp}:

@@ -10,8 +10,9 @@ prepare does, stopped rows included (`instances.read_recent`), and judges in one
   out, as the caller's `stopped_unset` says;
 - then the keys a current build reports (`serves`, `marked`, `router`): a cell row
   without them refuses, even while booting;
-- then booting: a live instance with no cell row yet, no tenancy mode yet, `marked` null,
-  or `router` null where `serves` is true, is waited on; `marked` false, or `router` false
+- then booting: a live instance with no cell row yet, no tenancy mode yet (or, once the
+  mode is committed, a mode other than `enforced`), `marked` null, or `router` null where
+  `serves` is true, is waited on; `marked` false, or `router` false
   where `serves` is true, refuses, naming the process and the router's cause;
 - and the fingerprint: each live process's matches `loom.cell_self`'s current or next.
 """
@@ -110,9 +111,13 @@ def judge(
     name: str,
     accepted: Iterable[Mapping[str, Any] | None],
     stopped_unset: StoppedUnset,
+    *,
+    enforced: bool = False,
 ) -> Verdict:
     """The verdict on `beats` for the cell `name`, whose processes run `accepted` (its
-    `loom.cell_self` current and next)."""
+    `loom.cell_self` current and next). With `enforced` (the mode is committed), a live
+    process that still reports another mode is waited on, as booting: it serves from that
+    read until its next refresh (`LOOM_TENANCY_MODE_CACHE_S`) and beat."""
     values = [v for v in accepted if v is not None]
     out = Verdict()
     for b in beats:
@@ -152,7 +157,12 @@ def judge(
             why = value.get("router_why") or "no cause reported"
             out.refusals.append(Refusal(who, f"cannot read its router: {why}"))
             continue
-        if value["marked"] is None or (serves and value["router"] is None) or not b.mode:
+        if (
+            value["marked"] is None
+            or (serves and value["router"] is None)
+            or not b.mode
+            or (enforced and b.mode != "enforced")
+        ):
             out.booting.append(b.instance_id)
             continue
         fields = value.get("fields")

@@ -1451,7 +1451,9 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   floor of their own (the larger of
   what `--wait` left and `instances.boot_allowance_s()`): the heartbeats, read through the
   rescan every half of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`),
-  refusing any process that ran with `LOOM_CELL` unset during it, `loom.cell_self` equal to
+  refusing any process that ran with `LOOM_CELL` unset during it, and waiting on a live
+  process that still reports a mode other than `enforced` (it serves from its last read
+  until its next refresh, `LOOM_TENANCY_MODE_CACHE_S`, and beat), `loom.cell_self` equal to
   the directory's fingerprints, one `keys_fp` equal to the one `begin` wrote, the mode
   `enforced`; then `attach/serving`.
 

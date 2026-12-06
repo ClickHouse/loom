@@ -136,6 +136,15 @@ def test_no_tenancy_mode_yet_is_booting() -> None:
     assert (verdict.refusals, verdict.booting) == ([], ["a"])
 
 
+def test_once_the_mode_is_committed_a_process_still_reading_recording_is_waited_on() -> None:
+    # It serves from its last read until its next refresh and beat.
+    found = [_beat("a", mode="recording"), _beat("b", mode="enforced")]
+    before = beats.judge(found, "first", (CURRENT, NEXT), "refuse")
+    after = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
+    assert (before.refusals, before.booting, before.live) == ([], [], 2)
+    assert (after.refusals, after.booting, after.live) == ([], ["a"], 1)
+
+
 def test_a_fingerprint_on_neither_current_nor_next_refuses() -> None:
     drifted = {**_value(), **cell.as_value({**FIELDS, "oidc_client_id": "drifted"})}
     assert _reasons(_judge([_beat("a", value=drifted)])) == [
@@ -1014,6 +1023,25 @@ async def test_a_root_secret_change_during_attach_refuses_at_the_end(
         await run.final_checks(beats.Watch(None, "", "first"))
     run.begun_keys_fp = "after"
     await run.final_checks(beats.Watch(None, "", "first"))
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = cell_attach.Run(None, _args(), None, lambda _t: None)  # type: ignore[arg-type]
+    run.owner = _owner(FakeConn())
+    run.begun_keys_fp = "k"
+    run.own_fp = (CURRENT, NEXT)
+    judged: list[beats.Verdict] = []
+
+    async def settle(_read: Any, judge: Any, *_a: Any, **_kw: Any) -> beats.Verdict:
+        judged.append(judge([_beat("a", mode="recording"), _beat("b", mode="enforced")]))
+        return beats.Verdict(live=1, keys_fps={"k"})
+
+    monkeypatch.setattr(beats, "settle", settle)
+    await run.final_checks(beats.Watch(None, "", "first"))
+    assert [(v.booting, v.live) for v in judged] == [(["a"], 1)]
 
 
 @pytest.mark.asyncio
