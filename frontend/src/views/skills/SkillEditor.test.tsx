@@ -88,7 +88,7 @@ const SAVED: SkillSaveResponse = {
 
 const TEAM = { org: "dev", namespace: "team" };
 const field = () => screen.getByLabelText("SKILL.md") as HTMLTextAreaElement;
-const saveButton = () => screen.getByRole("button", { name: "Save draft" });
+const saveButton = () => screen.getByRole("button", { name: "Send for review" });
 const type = (text: string) => fireEvent.change(field(), { target: { value: text } });
 const live = () => waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
 
@@ -622,7 +622,7 @@ describe("The skill editor", () => {
     const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
     expect(await within(dialog).findByText("No skill with this name on this server.")).toBeInTheDocument();
     expect(screen.queryByLabelText("SKILL.md")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send for review" })).toBeNull();
     expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
   });
 });

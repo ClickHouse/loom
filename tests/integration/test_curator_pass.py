@@ -6,7 +6,9 @@ says whether the pass runs in the namespace, when the next is due and how the ne
 ended. A namespace whose mode is `assist` also gets a model's opinion on each pending
 proposal a model may be sent, stored in the pass row and served by `curator.status`
 while the proposal's content is the one the model read, and the calls are recorded as
-the namespace's spend.
+the namespace's spend, which `curator.status` shows against the curator's share of the
+namespace's daily cost cap. A namespace in `assist` mode without a guide gets no call,
+and the `setup` list of `curator.status` says the guide is what it lacks.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
@@ -34,7 +36,7 @@ import httpx
 import pytest
 
 from server.memory.api.models_curator import CuratorStatusInput
-from server.memory.app import curator_opinions, curator_status
+from server.memory.app import curator_gates, curator_opinions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.workers import curator as worker
 from server.observability import cost_accumulator
@@ -168,6 +170,16 @@ async def _with_the_switch_on(
     return out.model_dump()
 
 
+def _setup_served(answer: dict[str, Any], switch: bool) -> dict[str, Any]:
+    """`answer` of a replica with the switch on, as the server under test answers it:
+    the entry of the deployment's switch follows that server's own."""
+    setup = [
+        {**entry, "met": switch} if entry["code"] == "deployment_on" else entry
+        for entry in answer["setup"]
+    ]
+    return {**answer, "setup": setup}
+
+
 def _served(state: str, switch: bool) -> str:
     """The state the server under test answers for a namespace a replica with the switch
     on answers `state` for."""
@@ -264,7 +276,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         None,
         None,
     )
-    assert await _with_the_switch_on(org, team, monkeypatch) == off
+    assert _setup_served(await _with_the_switch_on(org, team, monkeypatch), switch) == off
 
     await org.call("namespace.register", namespace=team, owner_email=OWNER, curator_mode="findings")
     before = time.time()
@@ -387,7 +399,7 @@ class _Model:
 
 def _asks(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
     """The tick asks `model`, as a deployment with a provider asks its own."""
-    monkeypatch.setattr(curator_opinions, "no_model_error", lambda: "")
+    monkeypatch.setattr(curator_gates, "no_model_error", lambda: "")
     monkeypatch.setattr(curator_opinions.llm_client, "get_llm_client", lambda: model)
 
 
@@ -556,3 +568,69 @@ async def test_spend_is_recorded_for_the_namespace_under_the_curator_operation(
     ).result_rows
     assert [r[:4] for r in spent] == [("worker.curator", PASS_AGENT, "-", "-")], spent
     assert (spent[0][4], spent[0][5]) == (pytest.approx(calls * per_call), calls)
+
+    # `curator.status` shows that spend against the curator's share of the cap, and
+    # lists the share as what the opinions wait for.
+    served = await org.call("curator.status", namespace=team, sections=["budget"])
+    assert served["budget"] == {
+        "cap_usd": cap,
+        "spent_24h_usd": pytest.approx(calls * per_call),
+        "curator_cap_usd": pytest.approx(share * cap),
+        "curator_spent_24h_usd": pytest.approx(calls * per_call),
+        "unavailable": "",
+    }
+    met = {entry["code"]: entry["met"] for entry in served["setup"]}
+    assert (met["under_cap"], met["guide"], met["mode"]) == (False, True, True)
+
+
+async def test_setup_says_why_no_opinion_was_given(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `guide` reads met for a namespace without one, or when the pass of
+    such a namespace says anything but that no model was called."""
+    model = _Model('{"verdict": "fits", "reason": "in_scope"}')
+    _asks(monkeypatch, model)
+    team = await org.namespace("assist")
+    await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
+
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = await org.passes(team)
+    meta = row["metadata"]
+    assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
+    assert (meta["model"], meta["llm_calls"], meta["opinions"]) == ("not_called", 0, [])
+    assert model.prompts == []
+
+    served = await org.call("curator.status", namespace=team, sections=["opinions", "budget"])
+    assert served["last_pass"]["model"] == "not_called"
+    assert served["opinions"] == {"items": [], "unavailable": ""}
+    # Every prerequisite is listed, with who can change it; the guide is the one the
+    # namespace's admin has left.
+    assert [entry["code"] for entry in served["setup"]] == [p.code for p in codes.SETUP]
+    setup = {entry["code"]: entry for entry in served["setup"]}
+    assert setup["guide"] == {
+        "code": "guide",
+        "title": "The namespace has a guide",
+        "needed_for": "opinions",
+        "met": False,
+        "changed_by": "namespace_admin",
+    }
+    assert (setup["mode"]["met"], setup["model_on"]["met"], setup["under_cap"]["met"]) == (
+        True,
+        True,
+        True,
+    )
+    # The deployment's switch is the server's own: the entry and the state agree on it.
+    assert setup["deployment_on"]["met"] is await org.switch_on()
+    assert (served["state"] == "deployment_off") is not setup["deployment_on"]["met"]
+    # Nothing was spent, and the curator's cap is its share of the namespace's.
+    budget = served["budget"]
+    assert (budget["unavailable"], budget["curator_spent_24h_usd"]) == ("", 0.0)
+    assert budget["curator_cap_usd"] == pytest.approx(
+        float(settings.curator_cap_share) * budget["cap_usd"]
+    )
+
+    # With a guide the entry is met, in every section the call asks for.
+    await org.call("namespace.guide_set", namespace=team, content=GUIDE, expected_revision=0)
+    after = await org.call("curator.status", namespace=team, sections=["proposals"])
+    assert {entry["code"]: entry["met"] for entry in after["setup"]}["guide"] is True
+    assert after["budget"] is None

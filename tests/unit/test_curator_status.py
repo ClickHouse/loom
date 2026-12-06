@@ -7,12 +7,17 @@ as pending, filed or decided, which harm reports remain, which runs failed, whic
 a fact was served on, which labels fall inside the window) is checked where it lives.
 Every answer also says whether the scheduled pass runs in the namespace: the state, the
 time the next pass is due and the newest pass, from the mode, the deployment's switch,
-the fleet, the newest pass row and the clock the test sets.
+the fleet, the newest pass row and the clock the test sets. It lists what the curator
+needs there, each read through the function the worker reads it by, and the `budget`
+section gives the curator's share of the namespace's daily cost cap.
 """
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -20,6 +25,7 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError
 
+from server.auth.directory import ClassificationUnavailable
 from server.core.hashing import served_content_sha256
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -28,18 +34,22 @@ from server.memory.api.models_curator import (
     CuratorStatusInput,
     CuratorStatusOutput,
 )
-from server.memory.app import curator_status, finding_evidence
+from server.memory.app import curator_gates as gates
+from server.memory.app import curator_opinions, curator_status, finding_evidence
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.memory.store import reads
+from server.memory.workers import curator as worker
+from server.observability import budget, degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.tasks.app import run
 from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
-from server.workers.registry import _WORKERS
+from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
+from tests.unit.switch_state import switch_off, switch_stale
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -48,7 +58,9 @@ ORG, NS = "o", "ns"
 NOW = 1_800_000_000
 DAY = 86_400
 # What every answer holds besides its sections.
-RUNNING = ("mode", "state", "next_due_at", "last_pass")
+RUNNING = ("mode", "state", "next_due_at", "last_pass", "setup")
+# A guide as the namespace's registry serves it.
+GUIDE = NamespaceGuideGetOutput(found=True, revision=1, content="What the team keeps.")
 # What `last_pass` says of the model work of a pass that made none: every pass outside
 # `assist` mode, and a row whose metadata does not say.
 NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0}
@@ -87,6 +99,73 @@ def _revision(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _snapshot(cap: float = 0.0, spent: float = 0.0, own: float = 0.0) -> budget.BudgetSnapshot:
+    """The namespace's cap and its spend of the last 24 hours, `own` of it the curator's."""
+    return budget.BudgetSnapshot(
+        cap=cap,
+        cap_source="namespace" if cap else "uncapped",
+        user_cap=0.0,
+        user_cap_source="uncapped",
+        spent=spent,
+        own=own,
+    )
+
+
+def _gates(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fleet: bool = True,
+    restricted: bool | Exception = False,
+    no_model: str = "",
+    over_cap: bool = False,
+    guide: NamespaceGuideGetOutput | None = None,
+    spend: budget.BudgetSnapshot | Exception | None = None,
+) -> list[dict[str, Any]]:
+    """Answer the reads behind the prerequisites and the budget, so no test reaches a
+    server: `fleet` as whether every replica has the mode's migration, `restricted` as
+    the namespace's classification or what its read raises, `no_model` as why the
+    deployment has no model provider, `over_cap` as whether the curator's share is
+    spent, `guide` as the namespace's, `spend` as the budget read's answer or what it
+    raises. The org's model calls are on. Returns the arguments of each budget read."""
+    asked: list[dict[str, Any]] = []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        assert migration == codes.CURATOR_MODE_MIGRATION
+        return fleet
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        if isinstance(restricted, Exception):
+            raise restricted
+        return restricted
+
+    async def namespace_over_cap(org: str, ns: str, **kw: Any) -> bool:
+        assert kw == {
+            "operation": "worker.curator",
+            "share": float(settings.curator_cap_share),
+            "fail_open": False,
+        }
+        return over_cap
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return guide or NamespaceGuideGetOutput(found=False)
+
+    async def budget_snapshot(org: str, ns: str, **kw: Any) -> budget.BudgetSnapshot:
+        asked.append({"org": org, "namespace": ns, **kw})
+        if isinstance(spend, Exception):
+            raise spend
+        return spend or _snapshot()
+
+    monkeypatch.setattr(gates, "get_client", lambda: None)
+    monkeypatch.setattr(gates, "fleet_at", fleet_at)
+    monkeypatch.setattr(gates.namespace_classification, "is_restricted", is_restricted)
+    monkeypatch.setattr(gates, "no_model_error", lambda: no_model)
+    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "current_guide", current_guide)
+    monkeypatch.setattr(curator_status, "budget_snapshot", budget_snapshot)
+    switch_off()
+    return asked
+
+
 def _store(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -118,7 +197,7 @@ def _store(
     any fact has such a label at all. `mode` is the word the registry row holds,
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
     and `newest` the namespace's newest pass row; the clock reads NOW and the cadence is
-    a day."""
+    a day. Every other prerequisite is met but the guide, which is `guide`."""
     live = rows or []
     pins = pinned or []
 
@@ -130,12 +209,6 @@ def _store(
         assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
         return [newest] if newest else []
 
-    async def fleet_at(ch: Any, migration: int) -> bool:
-        assert migration == codes.CURATOR_MODE_MIGRATION
-        # The deployment is asked about only for a namespace that is on, with the switch.
-        assert mode != "off" and switch
-        return fleet
-
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # No pending proposal a model may be sent: the opinions are read in `assist`
         # mode alone (tests/unit/test_curator_opinions.py).
@@ -145,7 +218,8 @@ def _store(
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
-    monkeypatch.setattr(curator_status, "fleet_at", fleet_at)
+    # The fleet is read in every mode: the `setup` list says whether it is ready.
+    _gates(monkeypatch, fleet=fleet, guide=guide)
     monkeypatch.setattr(curator_status, "time", ManualClock(float(NOW)))
     monkeypatch.setattr(settings, "curator_enabled", switch)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
@@ -335,7 +409,281 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
         "unpin": {"items": [], "unavailable": ""},
         # The mode is not `assist`: no pass stored an opinion, and none is read.
         "opinions": {"items": [], "unavailable": ""},
+        # No cap and nothing spent.
+        "budget": {
+            "cap_usd": 0.0,
+            "spent_24h_usd": 0.0,
+            "curator_cap_usd": 0.0,
+            "curator_spent_24h_usd": 0.0,
+            "unavailable": "",
+        },
+        # The fakes' deployment has a provider and its switch set; the namespace set no
+        # mode and has no guide.
+        "setup": [
+            {**entry, "met": entry["code"] not in ("mode", "guide")} for entry in _SETUP_WORDS
+        ],
     }
+
+
+# ---------------------------------------------------------------- what the curator needs
+
+# Every prerequisite as the answer lists it, in the order the worker reads them.
+_SETUP_WORDS = [
+    {
+        "code": "deployment_on",
+        "title": "The curator is turned on for this deployment",
+        "needed_for": "pass",
+        "changed_by": "operator",
+    },
+    {
+        "code": "fleet_ready",
+        "title": "Every replica of the deployment runs a build that has the curator",
+        "needed_for": "pass",
+        "changed_by": "operator",
+    },
+    {
+        "code": "mode",
+        "title": "The namespace's curator mode is on",
+        "needed_for": "pass",
+        "changed_by": "namespace_admin",
+    },
+    {
+        "code": "restricted_serve",
+        "title": "The deployment's workers may read a namespace of this classification",
+        "needed_for": "pass",
+        "changed_by": "operator",
+    },
+    {
+        "code": "provider",
+        "title": "The deployment has a model provider",
+        "needed_for": "opinions",
+        "changed_by": "operator",
+    },
+    {
+        "code": "model_on",
+        "title": "The org's model calls are switched on",
+        "needed_for": "opinions",
+        "changed_by": "org_admin",
+    },
+    {
+        "code": "under_cap",
+        "title": "The curator's share of the namespace's daily cost cap is unspent",
+        "needed_for": "opinions",
+        "changed_by": "namespace_admin",
+    },
+    {
+        "code": "guide",
+        "title": "The namespace has a guide",
+        "needed_for": "opinions",
+        "changed_by": "namespace_admin",
+    },
+]
+
+
+def _gates_called(module: Any) -> set[str]:
+    """The functions of `curator_gates` that `module` calls."""
+    return {
+        node.func.attr
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "gates"
+    }
+
+
+async def test_every_prerequisite_is_listed_once_with_who_changes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list is the one account of why the curator does not run. A read of the worker
+    with no entry stops a pass for a reason no surface names, and an entry no read of
+    the worker stands behind tells an admin to change what stops nothing."""
+    for mode in _MODES:
+        _store(monkeypatch, mode=mode, guide=GUIDE)
+        out = await _status(sections=["proposals"])
+        # Every entry, in every mode, each once: only the mode's own entry follows it.
+        assert [s.model_dump() for s in out.setup] == [
+            {**entry, "met": entry["code"] != "mode" or mode != "off"} for entry in _SETUP_WORDS
+        ], mode
+    assert _SETUP_WORDS == [
+        {
+            "code": p.code,
+            "title": p.title,
+            "needed_for": p.needed_for,
+            "changed_by": p.changed_by,
+        }
+        for p in codes.SETUP
+    ]
+    assert len({entry["title"] for entry in _SETUP_WORDS}) == len(_SETUP_WORDS)
+    # One read an entry, and each read is one the worker's tick and pass or the model
+    # step calls. The deployment's switch is the exception: the supervisor starts the
+    # worker by its registry row, and the entry is whether that row is enabled.
+    assert list(gates.GATES) == [p.code for p in codes.SETUP]
+    reads = {read.__name__ for read in gates.GATES.values()}
+    assert len(reads) == len(gates.GATES)
+    assert _gates_called(worker) | _gates_called(curator_opinions) == reads - {"deployment_on"}
+    (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
+    assert row.module == worker.__name__
+    for switch in (False, True):
+        monkeypatch.setattr(settings, "curator_enabled", switch)
+        assert await gates.deployment_on() is switch
+    # A second flag on the row stops the worker, and the entry with it.
+    monkeypatch.setattr(registry, "_WORKERS", (replace(row, also_requires="restricted_serve"),))
+    for second in (True, False):
+        monkeypatch.setattr(settings, "restricted_serve", second)
+        assert await gates.deployment_on() is second
+    # Neither holds a read of its own beside the one the list reports.
+    for name in (
+        "fleet_at",
+        "namespace_classification",
+        "no_model_error",
+        "namespace_over_cap",
+        "current_guide",
+    ):
+        assert not hasattr(worker, name) and not hasattr(curator_opinions, name), name
+
+
+async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An entry that followed another's read would send the admin to the wrong person."""
+    closed: dict[str, dict[str, Any]] = {
+        "deployment_on": {"switch": False},
+        "fleet_ready": {"fleet": False},
+        "mode": {"mode": "off"},
+        "restricted_serve": {"restricted": True, "serve": False},
+        "provider": {"no_model": "no key is set"},
+        "model_on": {"off": True},
+        "under_cap": {"over_cap": True},
+        "guide": {"guide": None},
+    }
+    assert list(closed) == [p.code for p in codes.SETUP]
+    for code, how in closed.items():
+        _store(monkeypatch, mode=how.get("mode", "assist"), switch=how.get("switch", True))
+        _gates(
+            monkeypatch,
+            fleet=how.get("fleet", True),
+            restricted=how.get("restricted", False),
+            no_model=how.get("no_model", ""),
+            over_cap=how.get("over_cap", False),
+            guide=how.get("guide", GUIDE),
+        )
+        monkeypatch.setattr(settings, "restricted_serve", how.get("serve", True))
+        if how.get("off"):
+            switch_off(ORG)
+        out = await _status(sections=["proposals"])
+        assert [s.code for s in out.setup if not s.met] == [code]
+    # A restricted namespace on a deployment that serves them is read.
+    _store(monkeypatch, mode="assist")
+    _gates(monkeypatch, restricted=True, guide=GUIDE)
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    assert all(s.met for s in (await _status(sections=["proposals"])).setup)
+
+
+async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prerequisite that read as met when its read failed would tell an admin that
+    nothing stands in the way of a pass that never comes."""
+    from server.auth import machines
+
+    class Unreadable:
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            raise ConnectionError("no answer")
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("no answer")
+
+    def fleet() -> None:
+        monkeypatch.setattr(gates, "fleet_at", machines.fleet_at)
+        monkeypatch.setattr(gates, "get_client", Unreadable)
+
+    def spend() -> None:
+        # The real guard over a spend read that fails.
+        monkeypatch.setattr(gates, "namespace_over_cap", budget.namespace_over_cap)
+        monkeypatch.setattr(budget, "operation_over_share", failing)
+
+    unread: dict[str, Any] = {
+        "fleet_ready": fleet,
+        "mode": lambda: monkeypatch.setattr(store, "pass_mode", failing),
+        "restricted_serve": lambda: _gates(
+            monkeypatch, restricted=ClassificationUnavailable("no snapshot"), guide=GUIDE
+        ),
+        # A switch too old to trust.
+        "model_on": switch_stale,
+        "under_cap": spend,
+        "guide": lambda: monkeypatch.setattr(gates, "current_guide", failing),
+    }
+    noted: dict[str, list[str]] = {}
+    for code, fail in unread.items():
+        _store(monkeypatch, mode="assist", guide=GUIDE)
+        assert all(s.met for s in await gates.setup(ORG, NS))
+        fail()
+        degradations.begin()
+        assert [s.code for s in await gates.setup(ORG, NS) if not s.met] == [code]
+        noted[code] = degradations.current()
+    # The two left read a setting of this process, which is always there.
+    assert set(unread) == {p.code for p in codes.SETUP} - {"deployment_on", "provider"}
+    # A read that raised is noted for `degraded`, which tells it from a prerequisite
+    # read as unmet; the others end in their own gate, as the worker's do.
+    assert {code: notes for code, notes in noted.items() if notes} == {
+        "mode": ["curator.status: prerequisite_unread (mode)"],
+        "guide": ["curator.status: prerequisite_unread (guide)"],
+    }
+    # The guide's note reaches the answer of a call whose sections do not read the guide
+    # themselves. One that asks for the primer reads it again and fails, and so does any
+    # call over a registry row that cannot be read: the state reads the row too.
+    _store(monkeypatch, mode="assist", guide=GUIDE)
+    monkeypatch.setattr(gates, "current_guide", failing)
+    degradations.begin()
+    out = await _status(sections=["flagged"])
+    assert [s.code for s in out.setup if not s.met] == ["guide"]
+    assert degradations.current() == ["curator.status: prerequisite_unread (guide)"]
+    monkeypatch.setattr(curator_status, "current_guide", failing)
+    with pytest.raises(ConnectionError):
+        await _status(sections=["primer"])
+    monkeypatch.setattr(store, "pass_mode", failing)
+    with pytest.raises(ConnectionError):
+        await _status(sections=["flagged"])
+
+
+async def test_the_budget_is_the_share_of_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A curator cap that is not the share of the namespace's cap shows an admin an
+    amount the model step does not stop at."""
+    _store(monkeypatch)
+    for share, cap, curator_cap in ((0.25, 8.0, 2.0), (0.5, 8.0, 4.0), (0.25, 0.0, 0.0)):
+        monkeypatch.setattr(settings, "curator_cap_share", share)
+        asked = _gates(monkeypatch, spend=_snapshot(cap=cap, spent=3.0, own=0.5))
+        out = await _status(sections=["budget"])
+        assert out.budget is not None
+        # A namespace with no cap still shows what was spent.
+        assert out.budget.model_dump() == {
+            "cap_usd": cap,
+            "spent_24h_usd": 3.0,
+            "curator_cap_usd": curator_cap,
+            "curator_spent_24h_usd": 0.5,
+            "unavailable": "",
+        }
+        # The curator's spend is that of the operation the cap gate reads.
+        assert asked == [
+            {"org": ORG, "namespace": NS, "operation": gates.OPERATION, "read_uncapped": True}
+        ]
+    assert (gates.OPERATION, curator_opinions.OPERATION) == ("worker.curator", "worker.curator")
+    # A budget that cannot be read says so: zeros would read as nothing spent.
+    asked = _gates(monkeypatch, spend=ConnectionError("no answer"))
+    degradations.begin()
+    out = await _status(sections=["budget"])
+    assert out.budget is not None
+    assert out.budget.model_dump() == {
+        "cap_usd": 0.0,
+        "spent_24h_usd": 0.0,
+        "curator_cap_usd": 0.0,
+        "curator_spent_24h_usd": 0.0,
+        "unavailable": "unreadable",
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: budget_unread"
+    ]
+    # Not asked for, it is not read.
+    asked = _gates(monkeypatch)
+    assert (await _status(sections=["proposals"])).budget is None
+    assert asked == []
 
 
 # ---------------------------------------------------------------- whether the pass runs
@@ -429,7 +777,7 @@ async def test_each_state_has_one_cause(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_overdue_is_two_ticks_of_the_worker() -> None:
-    (tick,) = [w.cadence_seconds() for w in _WORKERS if w.name == "curator"]
+    (tick,) = [w.cadence_seconds() for w in registry._WORKERS if w.name == "curator"]
     assert codes.OVERDUE_SECONDS == 2 * tick
 
 
@@ -517,8 +865,8 @@ async def test_a_fleet_that_cannot_be_read_reports_deployment_off(
             raise ConnectionError("no answer")
 
     _store(monkeypatch, mode="findings", newest=_PASSES["fresh"])
-    monkeypatch.setattr(curator_status, "fleet_at", machines.fleet_at)
-    monkeypatch.setattr(curator_status, "get_client", Unreadable)
+    monkeypatch.setattr(gates, "fleet_at", machines.fleet_at)
+    monkeypatch.setattr(gates, "get_client", Unreadable)
     out = await _status(sections=["proposals"])
     assert (out.state, out.next_due_at) == ("deployment_off", None)
 
@@ -1397,6 +1745,9 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         return NamespaceGuideGetOutput(found=False)
 
     monkeypatch.setattr(curator_status, "current_guide", current_guide)
+    # The prerequisites and the budget are read as well: the mode from the registry
+    # table, the rest from the fakes.
+    _gates(monkeypatch)
 
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return [_link(3, "failed", "src/app.py", "run")]
@@ -1483,10 +1834,8 @@ async def test_the_state_is_read_from_the_registry_row_and_the_newest_pass(
     monkeypatch.setattr(settings, "curator_enabled", True)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
 
-    async def fleet_at(client: Any, migration: int) -> bool:
-        return True
-
-    monkeypatch.setattr(curator_status, "fleet_at", fleet_at)
+    # The mode's entry is read from the registry table, the others from the fakes.
+    _gates(monkeypatch)
 
     def registered(ns: str, mode: str) -> dict[str, Any]:
         return {"org": ORG, "namespace": ns, "owner_email": "o@example.com", "curator_mode": mode}

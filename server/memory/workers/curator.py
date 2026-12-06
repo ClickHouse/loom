@@ -20,12 +20,11 @@ from dataclasses import dataclass
 from itertools import groupby
 from typing import Any
 
-from server.auth.directory import ClassificationUnavailable
-from server.auth.machines import fleet_at
-from server.core.ch import get_client, sequential_reads, set_query_tag
+from server.core.ch import sequential_reads, set_query_tag
 from server.core.leases import LeaseBusy, cluster_lease
-from server.identity.app import namespace_classification, restricted_access
+from server.identity.app import restricted_access
 from server.knowledge.app import gaps
+from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
@@ -81,7 +80,7 @@ async def run_pass() -> dict[str, int]:
 async def _tick() -> dict[str, int]:
     began = time.monotonic()
     done = {"due": 0, "passes": 0, "skipped": 0, "busy": 0, "failed": 0}
-    if not await fleet_at(get_client(), codes.CURATOR_MODE_MIGRATION):
+    if not await gates.fleet_ready():
         return done
     opted = await store.opted_in(limit=_OPTED_IN_CAP + 1)
     if len(opted) > _OPTED_IN_CAP:
@@ -169,24 +168,13 @@ async def _due(opted: list[dict[str, str]], now_s: int) -> list[_Due]:
     return sorted(due, key=lambda d: (d.last_s, d.org, d.namespace))
 
 
-async def _restricted(org: str, namespace: str) -> bool | None:
-    """Whether the namespace is restricted; None when no pass may read it: its
-    classification cannot be read, or it is restricted while restricted namespaces are
-    not served."""
-    try:
-        restricted = await namespace_classification.is_restricted(org, namespace)
-    except ClassificationUnavailable:
-        return None
-    return None if restricted and not settings.restricted_serve else restricted
-
-
 async def _pass(due: _Due) -> bool:
     """One namespace's pass, under its lease: False when it wrote no pass row, because
     the namespace may not be read or is no longer as the selection read it. `LeaseBusy`
     when another holder keeps the lease."""
     org, namespace = due.org, due.namespace
-    restricted = await _restricted(org, namespace)
-    if restricted is None:
+    served = await gates.served(org, namespace)
+    if not served:
         return False
     async with cluster_lease(f"curator:{org}:{namespace}", ttl_s=codes.PASS_SECONDS):
         # As of every write that landed: a pass another replica just closed is seen.
@@ -210,7 +198,7 @@ async def _pass(due: _Due) -> bool:
                 failed=True,
                 metadata=_metadata(codes.OUTCOME_ABANDONED, {}, {}, None, mode=dead_mode),
             )
-        if restricted:
+        if served == gates.RESTRICTED:
             await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
         # A second later than the newest row at the least: a pass never writes onto an id.
         started_s = max(now_s, due.last_s + 1)
@@ -262,7 +250,7 @@ async def _count(
         pass_context.check_stop()
         if time.monotonic() - began >= codes.PASS_SECONDS:
             return codes.OUTCOME_TIME_BOUND
-        if await store.pass_mode(org, namespace) == codes.MODE_OFF:
+        if not await gates.mode_on(org, namespace):
             return codes.OUTCOME_MODE_CHANGED
         counted = await curator_status.count_sections(
             org, namespace, sections, codes.PASS_SECTION_LIMIT

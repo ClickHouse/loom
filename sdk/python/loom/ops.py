@@ -10317,7 +10317,9 @@ class CuratorStatusInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     sections: NotRequired[
-        list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]]
+        list[
+            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+        ]
     ]
     limit: NotRequired[int]
     memory_ids: NotRequired[list[str]]
@@ -10329,7 +10331,9 @@ class CuratorStatusBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     sections: NotRequired[
-        list[Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]]
+        list[
+            Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"]
+        ]
     ]
     limit: NotRequired[int]
     memory_ids: NotRequired[list[str]]
@@ -10344,6 +10348,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     ]
     next_due_at: NotRequired[Optional[str]]
     last_pass: NotRequired[Optional["CuratorLastPass"]]
+    setup: NotRequired[list["CuratorSetup"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFindings"]]
     stale: NotRequired[Optional["CuratorFindings"]]
@@ -10351,6 +10356,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     pin: NotRequired[Optional["CuratorFindings"]]
     unpin: NotRequired[Optional["CuratorFindings"]]
     opinions: NotRequired[Optional["CuratorOpinions"]]
+    budget: NotRequired[Optional["CuratorBudget"]]
 
 
 class CuratorLastPass(TypedDict, total=False):
@@ -10366,6 +10372,16 @@ class CuratorLastPass(TypedDict, total=False):
     model: NotRequired[str]
     llm_calls: NotRequired[int]
     spend_usd: NotRequired[float]
+
+
+class CuratorSetup(TypedDict, total=False):
+    "One thing the curator needs in the namespace, and who can change it."
+
+    code: Required[str]
+    title: Required[str]
+    needed_for: Required[str]
+    met: Required[bool]
+    changed_by: Required[str]
 
 
 class CuratorProposals(TypedDict, total=False):
@@ -10446,6 +10462,16 @@ class CuratorCode(TypedDict, total=False):
 
     code: Required[str]
     title: Required[str]
+
+
+class CuratorBudget(TypedDict, total=False):
+    "The namespace's daily cost cap and the curator's share of it, in USD."
+
+    cap_usd: NotRequired[float]
+    spent_24h_usd: NotRequired[float]
+    curator_cap_usd: NotRequired[float]
+    curator_spent_24h_usd: NotRequired[float]
+    unavailable: NotRequired[str]
 
 
 class DecisionChainInput(TypedDict, total=False):

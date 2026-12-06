@@ -29,12 +29,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.naming import is_reserved_name
-from server.identity.app.namespace_guide import current_guide
 from server.llm import client as llm_client
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
 from server.memory.api.models_curator import CuratorCode, CuratorOpinion, CuratorOpinions
-from server.memory.app.decision_extract import no_model_error
+from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
 from server.memory.domain.curator_prompts import (
     OPINION_SYSTEM,
@@ -48,7 +47,6 @@ from server.memory.domain.prompt_fence import new_nonce
 from server.memory.domain.sensitivity import reads_high
 from server.memory.store import curator as store
 from server.observability import capture_consent, cost_accumulator, genai
-from server.observability.budget import namespace_over_cap
 from server.observability.events import get_emitter
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
@@ -58,7 +56,7 @@ from server.workers import pass_context
 from server.workers.cost_event import emit_worker_cost_event_for
 
 # What the step's calls are recorded under: the spend the cap share is read against.
-OPERATION = "worker.curator"
+OPERATION = gates.OPERATION
 
 
 @dataclass(slots=True)
@@ -166,27 +164,11 @@ async def _stored(org: str, namespace: str) -> list[_Stored]:
     return [o for metadata in await _lookback(org, namespace) for o in _opinions_of(metadata)]
 
 
-async def _switched_off(org: str) -> bool:
-    """Whether the org's model calls are switched off; a switch that cannot be read is
-    off."""
-    try:
-        return await customer.switched_off(org)
-    except customer.SwitchUnread:
-        return True
-
-
-async def _over_cap(org: str, namespace: str) -> bool:
-    """Whether the step's own spend in the namespace reached its share of the daily cost
-    cap, or the whole cap is spent; a spend that cannot be read counts as reached. The
-    calls finished so far are flushed first, so the read sees them."""
+async def _under_cap(org: str, namespace: str) -> bool:
+    """Whether the step may spend more in the namespace (`gates.under_cap`). The calls
+    finished so far are flushed first, so the read sees them."""
     await get_emitter().flush_now()
-    return await namespace_over_cap(
-        org,
-        namespace,
-        operation=OPERATION,
-        share=float(settings.curator_cap_share),
-        fail_open=False,
-    )
+    return await gates.under_cap(org, namespace)
 
 
 async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[str, Any]]:
@@ -259,9 +241,9 @@ async def _gate(org: str, namespace: str, began: float, work: ModelWork) -> bool
         return False
     if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
         work.mode_changed = True
-    elif await _switched_off(org):
+    elif not await gates.model_on(org, namespace):
         work.code = codes.MODEL_OFF
-    elif await _over_cap(org, namespace):
+    elif not await _under_cap(org, namespace):
         work.code = codes.MODEL_OVER_CAP
     else:
         return True
@@ -275,16 +257,16 @@ async def run_step(org: str, namespace: str, began: float) -> ModelWork:
     pass as it is: the proposals not reached wait for the next pass. A proposal whose
     text reads as `high` is passed over, so nothing of it is sent."""
     work = ModelWork()
-    if no_model_error():
+    if not await gates.provider():
         work.code = codes.MODEL_NO_PROVIDER
         return work
-    if await _switched_off(org):
+    if not await gates.model_on(org, namespace):
         work.code = codes.MODEL_OFF
         return work
-    guide = await current_guide(org, namespace)
+    guide = await gates.guide(org, namespace)
     # Nothing of a namespace that mirrors a source or holds a code store is sent to a
     # model.
-    if not guide.found or is_reserved_name(namespace):
+    if guide is None or is_reserved_name(namespace):
         return work
     todo = await _eligible(org, namespace, guide.revision)
     texts = await store.opinion_texts(org, namespace, todo, chars=codes.OPINION_TEXT_MAX)
@@ -351,8 +333,8 @@ async def current_opinions(org: str, namespace: str) -> CuratorOpinions:
         return CuratorOpinions(unavailable=codes.TOO_LARGE)
     if not rows:
         return CuratorOpinions()
-    guide = await current_guide(org, namespace)
-    if not guide.found:
+    guide = await gates.guide(org, namespace)
+    if guide is None:
         return CuratorOpinions()
     newest: dict[tuple[str, str], _Stored] = {}
     for stored in await _stored(org, namespace):
