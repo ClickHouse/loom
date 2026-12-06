@@ -772,7 +772,7 @@ def test_the_impact_seed_count_is_code_impacts_own_file_cap() -> None:
         for m in CodeImpactInput.model_fields["files"].metadata
         if hasattr(m, "max_length")
     ]
-    assert caps == [rb.IMPACT_SEED_FILES]
+    assert caps == [rb.SEED_FILES]
 
 
 @pytest.mark.asyncio

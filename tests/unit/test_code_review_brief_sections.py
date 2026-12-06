@@ -1263,6 +1263,18 @@ async def test_a_gate_that_names_no_test_but_counts_cut_leads_gives_a_row_of_the
 
 
 @pytest.mark.asyncio
+async def test_a_gate_that_lists_and_counts_no_test_leaves_the_row_out() -> None:
+    """Nor does a gate whose only rows are files the PR deletes and that counts no other."""
+    empty = _answering(tests=[], tests_total=0, must_run_total=0, tests_unnamed=0)
+    only_gone = _answering(tests=[_DELETED_ROW], tests_total=1, must_run_total=1, tests_unnamed=0)
+    for call, inp in ((empty, _OPEN), (only_gone, dataclasses.replace(_OPEN, diff=_DELETING))):
+        sec = await review_brief_build._tests_section(
+            call, inp, [], [], [], paths=[], diff=_TEST_DIFF, moved=False
+        )
+        assert [r for r in sec["rows"] if r.get("kind") == "run_first"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_token_budget_trims_the_tests_to_run_first_last() -> None:
     """`apply_budget` drops a section's rows from its end, so the first row goes last."""
     calls = _Calls()
@@ -1336,7 +1348,7 @@ class _CutCalls(_Calls):
             return {"verdict": "covered_by", "strongest_tier": "exact", "tests": []}
         if op != "code.impact":
             return await super().__call__(op, body)
-        assert len(body["files"]) == rb.IMPACT_SEED_FILES
+        assert len(body["files"]) == rb.SEED_FILES
         assert len(body["diff"]) == rb.MAX_DIFF_CHARS
         return {
             "touched_symbols": [],

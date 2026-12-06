@@ -133,7 +133,7 @@ MAX_BLAME_RANGES = 5
 MAX_DIFF_CHARS = 200_000  # CodeImpactInput.diff's and CodeTestGateInput.diff's cap
 # The changed files the brief's impact and test-gate reads seed from.
 # not a setting: CodeImpactInput.files' and CodeTestGateInput.files' max_length
-IMPACT_SEED_FILES = 50
+SEED_FILES = 50
 # The rows of code.test_gate the tests to run first are picked from.
 # not a setting: CodeTestGateInput.limit's maximum
 GATE_ROWS = 200
@@ -1197,7 +1197,7 @@ __all__ = [
     "EMPTY",
     "FAILED",
     "GATE_ROWS",
-    "IMPACT_SEED_FILES",
+    "SEED_FILES",
     "INDEX_ERROR",
     "NOT_BOUND",
     "NOT_BUILT",

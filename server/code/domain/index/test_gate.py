@@ -248,7 +248,7 @@ def _links_to(roots: set[str], names: dict[str, str]) -> list[str]:
 
 
 # Tests a brief names to run first (`run_first`).
-# not a setting: the length of the list the brief's readers asked for
+# not a setting: a list short enough to run before the rest
 RUN_FIRST = 5
 
 

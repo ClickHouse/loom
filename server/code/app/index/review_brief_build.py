@@ -16,7 +16,6 @@ from server.code.app.index.review_brief import (
     EMPTY,
     FAILED,
     GATE_ROWS,
-    IMPACT_SEED_FILES,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -30,6 +29,7 @@ from server.code.app.index.review_brief import (
     PATHS_ROWS,
     PAYLOAD_VERSION,
     SECTION_ORDER,
+    SEED_FILES,
     SERVED,
     UNDECIDED,
     UNGRAPHED,
@@ -41,6 +41,8 @@ from server.code.app.index.review_brief import (
     BriefInputs,
     CallOp,
     DiffFacts,
+    _git_header_paths,
+    _side_path,
     blame_verdict,
     canonical,
     class_member,
@@ -64,7 +66,6 @@ from server.code.app.index.review_brief import (
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
-from server.code.domain.index.conventions import parse_unified_diff
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_TRUNCATED,
@@ -104,7 +105,7 @@ async def build_brief(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:IMPACT_SEED_FILES],
+                "files": paths[:SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
@@ -868,7 +869,7 @@ async def _run_first_row(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:IMPACT_SEED_FILES],
+                "files": paths[:SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "limit": GATE_ROWS,
             },
@@ -908,10 +909,23 @@ async def _run_first_row(
 
 
 def _deleted_paths(diff: str) -> set[str]:
-    """The paths of the files a git diff deletes: a `+++ /dev/null` side, or a `deleted file
-    mode` line for a deletion git prints with no sides (a binary or an empty file)."""
-    marked = {p for p, f in parse_unified_diff(diff).files.items() if f.status == "D"}
-    return marked | set(whole_files(diff))
+    """The paths of the files a git diff deletes, read off its headers alone: a `+++
+    /dev/null` side, or a `deleted file mode` line for a deletion git prints with no sides
+    (a binary or an empty file)."""
+    out: set[str] = set()
+    header = old = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
+            header, old = line, ""
+        elif line.startswith("deleted file mode") and header:
+            out.add(_git_header_paths(header)[0])
+        elif line.startswith("--- "):
+            old = _side_path(line, "a/")
+        elif line.startswith("+++ ") and old and not _side_path(line, "b/"):
+            out.add(old)
+    out.discard("")
+    return out
 
 
 async def _settings_section(

@@ -364,7 +364,7 @@ async def _rationale_section(
         # the stored rows are the first `PATHS_ROWS` of `rows_total`; a brief of payload
         # version 1 stored impact's list, which may stop at its seed files
         paths_maybe_cut=len(rows) < int(paths_sec.get("rows_total") or 0)
-        or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.IMPACT_SEED_FILES),
+        or (int(payload.get("v") or 0) < 2 and len(rows) >= rb.SEED_FILES),
         # a brief stored without a diff or a file list says nothing of the PR's paths
         no_paths=not rows,
         budget_tokens=settings.code_review_brief_rationale_tokens,
