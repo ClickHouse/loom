@@ -148,8 +148,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def mirror(built: list[dict[str, Any]], **_: Any) -> int:
         return len(built)
 
-    async def count(*_: Any, **__: Any) -> int:
-        return 0
+    async def count(*_: Any, **__: Any) -> tuple[int, int]:
+        return 0, 0
 
     async def allowlist(pairs: list[dict[str, Any]], **_: Any) -> None:
         if s.allowlist_fails:
@@ -164,7 +164,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
-    monkeypatch.setattr(conflicts_repo, "count_conflicted", count)
+    monkeypatch.setattr(conflicts_repo, "count_review", count)
     monkeypatch.setattr(conflicts_repo, "allowlist_insert", allowlist)
     monkeypatch.setattr(h.webhooks, "announce", announce)
     h.reset_conflicts_count_cache()
