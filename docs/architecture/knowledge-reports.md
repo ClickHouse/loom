@@ -34,7 +34,8 @@ stores on every write, over its title and text in the form `knowledge.add` dedup
 (`sha256_document_text` in `server/core/hashing.py`), so an edit of the title alone also
 marks the target changed. `knowledge.get` does not serve it, so a document report
 usually sends none and submit stamps the row's. A row with no stored hash gives the
-report none, and its revision alone says whether it changed. A memory version
+report none, and its revision alone says whether it changed. That includes a legacy
+document at revision 0, which reads as changed once it has revision 1. A memory version
 is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
@@ -131,8 +132,9 @@ An admin who may not know of a report's document sees no `target_key`, revision 
 resolution for it: `known_documents` (`server/knowledge/app/document_reads.py`) knows a
 report's copy when it is the namespace's own document, deleted ones included, or a
 mirrored copy the caller's access list admits now. Another document at the same address
-does not count. A page's mirrored copies are checked together from their metadata,
-without reading their text, and a failed check admits none. The reporter wrote the
+does not count. A page's own documents are checked from their row versions and its
+mirrored copies together from their metadata, without reading any text, and a failed
+check admits none. The reporter wrote the
 address, so always reads it.
 
 Each mirrored copy a read admits, for its words or only for its address, keeps its proof
