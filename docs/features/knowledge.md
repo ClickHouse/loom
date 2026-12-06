@@ -420,14 +420,16 @@ writes the documents back.
 
 A person's own collection, `personal-` namespace or single sign-on `u-` namespace holds
 no source (`PERSONAL_NAMESPACE`): a user erasure erases what the person wrote, and a
-source's documents are the sync worker's. A user erasure revokes the person's grants, so
-each connected source they own stops and its copies are retired, while a
-shared-credential source keeps syncing, and in a collection only that person read its
-documents stay until the collection is erased: by `collection.delete` from an admin of
-it, or by a `namespace` erasure, which an admin of it or an org admin requests. A namespace claimed at sign-up is refused the
+source's documents are the sync worker's. A namespace claimed at sign-up is refused the
 same way, a person's or an agent's: its directory row's owner is the namespace itself.
 The name forms are refused by form alone, so a shared namespace registered under such a
 name is refused too, and so is one registered with its own name as `owner_email`.
+
+A user erasure revokes the person's grants, so each connected source they own stops and
+its copies are retired, while a shared-credential source keeps syncing, and in a
+collection only that person read its documents stay until the collection is erased: by
+`collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
+it or an org admin requests.
 
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps
