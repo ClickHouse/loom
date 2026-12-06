@@ -703,7 +703,7 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
         assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1))) is None
         hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * budget + " ssn"))
         assert hit is not None and hit.pattern_id == "r"
-        # What memory.bulk_set and a restore's rows call: it lets the value through.
+        # What a restore's rows call (`enforce_rows`): it lets the value through.
         asyncio.run(bl.enforce_on_insert(org=ORG, namespace=NS, value="x" * (budget + 1)))
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
 

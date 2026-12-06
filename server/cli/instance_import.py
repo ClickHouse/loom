@@ -306,10 +306,11 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     such as `LOOM_PLATFORM_ADMINS` names it, or it holds a grant, a namespace, a token or
     a task, as self-signup refuses it) or that the target revoked outright, so no token
     for it would sign in (`_name_problems`), a refusal this deployment cannot compile, a
-    created namespace whose refusals would pass the regex budget, a memory the target
-    cannot store or a merge would lose the expiry action of (`_landing_problem`), a
-    document whose address the Postgres authority cannot store, an original missing from
-    the bundle or changed since the export. Each is added as a problem."""
+    created namespace whose refusals would pass the scope's RE2 instruction cap, a memory
+    the target cannot store or a merge would lose the expiry action of
+    (`_landing_problem`), a document whose address the Postgres authority cannot store,
+    an original missing from the bundle or changed since the export. Each is added as a
+    problem."""
     from pydantic import ValidationError as ModelError
 
     from server.core.errors import ValidationError
@@ -988,9 +989,11 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
         run.count(d, "memories_the_target_holds")
         return None
+    # The text its writer checks: `memory.bulk_set` its entry's JSON, a restore the stored.
+    text = json.dumps(parse_memory_value(row.value)) if d.action == "merge" else row.value
     if await blacklist_guard.find_match(
-        org=d.target_org, namespace=d.target, value=row.value
-    ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), row.value):
+        org=d.target_org, namespace=d.target, value=text
+    ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), text):
         run.count(d, "memories_refused")
         return None
     return d, row

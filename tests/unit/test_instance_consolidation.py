@@ -1879,7 +1879,8 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
 ) -> None:
     """A plan that changed since its review writes nothing. The dry run reads every
     original back; one changed before the apply reads it stops the run with a line that
-    says to run it again. The run checks each value whole against the blacklist."""
+    says to run it again. The run checks a value past the regex work budget whole
+    against the blacklist."""
     import argparse
     import asyncio
     from types import SimpleNamespace
@@ -1892,11 +1893,22 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
         return {}, {}
 
     loaded: list[Any] = []
+    over = "x" * 100  # past the regex work budget below for the target's one regex
 
     async def load(ch: Any, orgs: list[str]) -> Any:
         loaded.append(orgs)
-        assert blacklist_guard._whole.get()
+        assert await blacklist_guard.find_match(org="t", namespace="n", value=over) is None
         return {}, {}
+
+    async def cached(*_: Any) -> None:
+        return None
+
+    regex = {"pattern_id": str(uuid.uuid4()), "org": "t", "namespace": "*", "scope": "org"}
+    t = NsDecision("t", "n", "t", "n", "create")
+    patterns = imp.merge_patterns([{**regex, "pattern": "z+q", "pattern_type": "regex"}], t)
+    monkeypatch.setattr(blacklist_guard, "_ensure_loaded", cached)
+    monkeypatch.setattr(blacklist_guard, "_cache", patterns)
+    monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", 10)
 
     async def changed(*_: Any) -> Any:
         raise BundleError("original ab12: its bytes are not the manifest's")
@@ -1919,6 +1931,8 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
     assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
+    # Outside the run the value is refused as too long to check, without the regex run.
+    assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
     said = capsys.readouterr()
     assert not said.out and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
@@ -2148,6 +2162,78 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     )
     await imp._memories(run)
     assert written == ["k1", "k2"] and counted == ["memories_the_target_holds"]
+
+
+async def test_a_refused_row_is_counted_on_the_text_its_writer_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row the target's blacklist or the source's refusals refuse is left out and
+    counted as refused, matched on the text its writer checks: a created namespace's
+    restore its stored text, `memory.bulk_set` a merged entry's JSON, which escapes the
+    ü, so the target's own writers admit that value there."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.memory.app import blacklist_guard, conflicts
+
+    new = NsDecision("acme", "new", "acme", "new", "create")
+    old = NsDecision("acme", "old", "acme", "team", "merge")
+
+    def pattern(text: str, kind: str = "substring") -> dict[str, Any]:
+        return {
+            "pattern_id": str(uuid.uuid4()),
+            "org": "acme",
+            "namespace": "*",
+            "pattern": text,
+            "pattern_type": kind,
+            "scope": "org",
+        }
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memories") as sink:
+        for ns in ("new", "old"):
+            for k, value in (("name", "Herr Müller"), ("token", "tok-1234"), ("plain", "ok")):
+                sink.write(_head(ns, k, value=json.dumps(value, ensure_ascii=False)))
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    written: list[tuple[str, str]] = []
+    counted: list[tuple[str, str]] = []
+
+    async def held_keys(*_: Any, **__: Any) -> Any:
+        return {}
+
+    async def write(run: Any, d: Any, rows: list[Any]) -> None:
+        written.extend((d.target, r.memory_key) for r in rows)
+
+    async def policy(*_: Any, **__: Any) -> str:
+        return "keep_both"
+
+    async def loaded(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(imp, "_held_keys", held_keys)
+    monkeypatch.setattr(imp, "_write_memories", write)
+    monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
+    monkeypatch.setattr(blacklist_guard, "_ensure_loaded", loaded)
+    monkeypatch.setattr(blacklist_guard, "_cache", imp.merge_patterns([pattern("Müller")], new))
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=None,
+        held={},
+        reach={},
+        refusals={("acme", "old"): imp.merge_patterns([pattern(r"tok-\d{4}", "regex")], old)},
+        now=datetime(2026, 2, 1),
+        by_source={("acme", "new"): new, ("acme", "old"): old},
+        user_id=lambda o, u: u,
+        count=lambda d, what, n=1: counted.append((d.target, what)),
+    )
+    await imp._memories(run)
+    assert sorted(written) == [
+        ("new", "plain"),
+        ("new", "token"),
+        ("team", "name"),
+        ("team", "plain"),
+    ]
+    assert sorted(counted) == [("new", "memories_refused"), ("team", "memories_refused")]
 
 
 async def test_two_merges_into_one_namespace_land_an_address_once(
