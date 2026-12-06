@@ -392,13 +392,15 @@ uncovered one answers `gaps`.
 - A line of a class body is placed on the class, on the side that holds it: a line the
   diff removes on the index's class, a line it adds that no function of the new side
   holds on the class that holds the run's lines and the line on each side of it in the
-  index. In C++ that is a member line, a declaration whole on one line: a member, a
-  static constant, a method prototype or a constructor, ending with `;`, with every
-  bracket it opens closed on the line and none closed it did not open. Any other line
-  stays a change: a brace, a class head or its base clause, an access specifier, a
-  `using` declaration, a `friend` declaration without a body (a friend defined in the
-  class body is a function of its own, below), a namespace or preprocessor line, a line
-  of a prototype or a template head spread over lines (the head they continue may be
+  index; in Python a run below a class that ends at the line above it is placed on no
+  class, since no line closes a Python class and the run may continue the one above it.
+  In C++ that is a member line, a declaration whole on one line: a member, a static
+  constant, a method prototype or a constructor, ending with `;`, with every bracket it
+  opens closed on the line and none closed it did not open. Any other line stays a
+  change: a brace, a class head or its base clause, an access specifier, a `using`
+  declaration, a `friend` declaration without a body (a friend defined in the class body
+  is a function of its own, below), a namespace or preprocessor line, a line of a
+  prototype or a template head spread over lines (the head they continue may be
   `virtual`), a macro call, a statement (`return x;`), a line holding `virtual`,
   `override` or `final` (they change which function a call through a base reaches, an
   override no claim on the class covers), a line that holds one of those words after a
@@ -457,22 +459,27 @@ uncovered one answers `gaps`.
   parser holds a row of each named class or struct, a nested one and one defined in a
   variable declaration or a `typedef` included, and of each method under `#if`, `#elif`
   and `#else`; a friend defined in a class body is a function of the namespace around
-  the class, so its body lines are its own; a union is a struct row, and an unnamed
-  class, struct or union (`struct { int a; } pair;`) has none, so its body reads as the
-  scope around it, a statement in an inline method of it too. A C++ `struct` is no
-  definition the brief claims, and `code.impact` reads its rows for placement alone: a
-  line of the body of a struct the index holds a row of stays a change. Since only the
-  changed line and the one above it are read, a line inside a string or a macro call
-  that spans lines with no `\` (a raw string's body, a call's arguments) reads as what
-  its own text declares when the line above ends a declaration, and is placed as one:
-  the hunk's lines are not read for the string or the call around it. For the same
-  reason a `virtual` alone on a line, with a comment or a blank line between it and the
-  prototype it starts, is not seen, and the prototype is placed as one of the class; and
-  in Python a method the parser gives no row (one defined in a class body's `for`,
-  `while` or `match` block) sits in the class body by the rows, so a line of its body
-  shaped as an attribute is placed on the class. The rules are as good as the rows of
-  the running parser: while the ingest re-extracts after a parser change, `code.impact`
-  places no line (the namespace's recorded `symbol` stage stamp is not the running one).
+  the class, so its body lines are its own (two friends of one namespace with the same
+  parameter text, a `swap(Self & a, Self & b)` in two classes, share one row as two
+  overloads of one signature would, and the body of the one whose row is lost reads as
+  its class's); a union is a struct row, and an unnamed class, struct or union
+  (`struct { int a; } pair;`) has none, so its body reads as the scope around it, a
+  statement in an inline method of it too. A C++ `struct` is no definition the brief
+  claims, and `code.impact` reads its rows for placement alone: a line of the body of a
+  struct the index holds a row of stays a change. Since only the changed line and the
+  one above it are read, a line inside a string or a macro call that spans lines with no
+  `\` (a raw string's body, a call's arguments) reads as what its own text declares when
+  the line above ends a declaration, and is placed as one: the hunk's lines are not read
+  for the string or the call around it. For the same reason a `virtual` alone on a line,
+  with a comment or a blank line between it and the prototype it starts, is not seen,
+  and the prototype is placed as one of the class; and in Python a method the parser
+  gives no row (one defined in a class body's `for`, `while` or `match` block) sits in
+  the class body by the rows, so a line of its body shaped as an attribute is placed on
+  the class. The rules are as good as the rows of the running parser: while the ingest
+  re-extracts after a parser change, `code.impact` places no line (the namespace's
+  recorded `symbol` stage stamp is not the running one, or the state cannot be read).
+  With `code_extractor_rechunk_enabled` off the stamp never moves, so a namespace
+  indexed by an older parser places no line until it is re-extracted.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.

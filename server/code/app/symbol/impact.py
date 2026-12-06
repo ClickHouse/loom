@@ -153,7 +153,8 @@ async def _impact_inputs(
     return overlay, in_files, in_diff
 
 
-# The most definition rows, and the most struct rows, impact reads for the diff's files.
+# The most definition rows impact reads for the diff's files, and the most parser-tier
+# struct and function rows it reads of their C++ files for placement.
 _ROWS_LIMIT = 2000
 # Per namespace, whether its rows come from the running symbol extraction, and the error
 # that kept the state from being read

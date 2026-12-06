@@ -561,13 +561,19 @@ class _FileSpans:
         below the last it removes): a run there is inside that definition on both sides of
         the diff. None when no definition holds both lines. The upper line's innermost row
         is found by bisection, once for the file, and the innermost that holds both is the
-        nearest row around it that reaches the lower line (`parents`)."""
+        nearest row around it that reaches the lower line (`parents`). Where indentation is
+        the block structure a class ends at its last line, with no line that closes it, so
+        a run below a class that ends at the upper line may continue that class: None there
+        too, since the new side holds no class to say."""
         bounds = {b.new: (b.after, b.after + len(b.removed) + 1) for b in blocks}
         inner = _innermost(self.rows, sorted({top for top, _ in bounds.values()}))
         out: dict[int, dict[str, Any] | None] = {}
         for key, (top, below) in bounds.items():
             row = inner.get(top)
             while row is not None and _span(row)[1] < below:
+                if self.indented and str(row.get("kind")) == "class":
+                    row = None
+                    break
                 row = self.parents.get(id(row))
             out[key] = row
         return out
@@ -1195,9 +1201,8 @@ class _Functions:
 
     def nested(self, owner: list[str], name: str) -> bool:
         """Whether a function `name` sits in a scope inside class `owner` (a nested class
-        or struct, whose row may sit outside the diff's files or be a struct row, which
-        this index does not hold): a prototype of that name in the class's body may
-        declare it rather than the class's own."""
+        or struct, whose own row may sit outside the diff's files): a prototype of that
+        name in the class's body may declare it rather than the class's own."""
         return any(
             len(q) > len(owner) + 1 and q[: len(owner)] == owner
             for q in (_parts(str(r["qualified_name"])) for r in self.by_name.get(name, []))

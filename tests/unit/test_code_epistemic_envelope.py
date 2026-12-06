@@ -430,12 +430,13 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     intel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A member line of a class body is placed on the class, and impact names no
-    `unmapped_changes`. It reads the rows of the first 200 files a diff names, and at most
-    2,000 of them, and of the parser tier's struct and function rows: with a read at its limit a row it lacks may hold a line, and a header
-    past the 200 has no rows, so a prototype of its class body would read as file scope
-    and land on the free function of its name in the source read: the line stays a
-    change. So it does while the rows are an older parser's, which may lack a nested type
-    or a method that holds it."""
+    `unmapped_changes`. Impact reads the rows of the first 200 files a diff names, at most
+    2,000 definitions and 2,000 parser-tier struct and function rows: with a read at its
+    limit a row it lacks may hold a line, and a header past the 200 has no rows, so a
+    prototype of its class body would read as file scope and land on the free function of
+    its name in the source read: the line stays a change. So it does while the rows are
+    an older parser's, which may lack a nested type or a method that holds it, and when
+    the namespace's state cannot be read."""
 
     async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
         return {p: [] for p in paths}, False
@@ -461,9 +462,16 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
             for k in range(n)
         )
 
-    async def causes(diff: str, filler: int = 0, stamp: str = "", structs: int = 0) -> list[str]:
+    async def unreadable(org: str, ns: str) -> dict[str, Any]:
+        raise RuntimeError("state read failed")
+
+    async def causes(
+        diff: str, filler: int = 0, stamp: str = "", structs: int = 0, unread: bool = False
+    ) -> list[str]:
         impact._SYMBOL_STAGE_CACHE.clear()
         repo = _ClassRepo(filler, stamp, structs)
+        if unread:
+            repo.all_state = unreadable  # type: ignore[method-assign]
         out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
         return [c for c in out.causes if c == "unmapped_changes"]
 
@@ -474,6 +482,7 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(member, structs=1999) == []
     assert await causes(member, structs=2000) == ["unmapped_changes"]
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
+    assert await causes(member, unread=True) == ["unmapped_changes"]
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

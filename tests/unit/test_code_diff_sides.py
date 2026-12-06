@@ -1359,6 +1359,23 @@ def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None
     after = generic.replace("Run settings.", "Settings of a run.")
     got = _place_header(tmp_path / "g", path, generic, after, _rows(path, generic))
     assert got == (None, ["src.app.conf::Conf"])
+    # a line added below a nested class's last line may be the nested class's: no class
+    # ends it, so it is placed on neither; one inside the nested class is its own
+    nested = "class Outer:\n    class Inner:\n        a = 1\n        z = 0\n\n    c = 3\n"
+    rows = _rows(path, nested)
+    for sub, (old, new, want) in enumerate(
+        (
+            ("        z = 0\n", "        z = 0\n        b = 2\n", ([(5, 5, "added")], [])),
+            (
+                "        a = 1\n",
+                "        a = 1\n        b = 2\n",
+                (None, ["src.app.conf::Outer::Inner"]),
+            ),
+        )
+    ):
+        (tmp_path / f"n{sub}").mkdir()
+        got = _place_header(tmp_path / f"n{sub}", path, nested, nested.replace(old, new), rows)
+        assert got == want, sub
 
 
 def test_a_line_in_an_unpaired_function_stays_unmapped(tmp_path: Path) -> None:
