@@ -295,10 +295,13 @@ _INSTEAD: dict[str, str] = {
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
     # The answers an agent is graded against stay out of its context.
-    "knowledge.suites.publish": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.publish": (
+        "file the case with knowledge.suites.add_draft; a maintainer publishes it"
+    ),
     "knowledge.suites.get": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
+    "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
 }
 
 
@@ -308,7 +311,9 @@ _NEEDS_THE_USER = f"this needs the user: ask them to do it in the dashboard. {_N
 _NEEDS_AN_OPERATOR = f"this needs the user or an operator, outside this chat. {_NO_WORKAROUND}"
 # The hidden ops whose alternative is a write. On a connection that routes
 # reads only they get _READ_ONLY_CONNECTION instead of a route it cannot take.
-_WRITE_ALTERNATIVE = frozenset({"memory.bulk_set", "memory.delete_version"})
+_WRITE_ALTERNATIVE = frozenset(
+    {"memory.bulk_set", "memory.delete_version", "knowledge.suites.publish"}
+)
 _READ_ONLY_CONNECTION = (
     "this connection is read-only: tell the user the change needs a connection that "
     f"can write. {_NO_WORKAROUND}"

@@ -74,6 +74,25 @@ describe("the stewardship clients", () => {
     ]);
   });
 
+  // Fails when a document is addressed under another field than the key, or with an agent:
+  // the server keeps a document's rows under no agent.
+  it("addresses a document by its source_uri alone", async () => {
+    const document = { kind: "document", uri: "handbook/refunds.md" } as const;
+    const address = { ...SCOPE, target_kind: "document", target_key: "handbook/refunds.md" };
+    const sha = "b".repeat(64);
+    expect(
+      await sent(async () => {
+        await getStewardship(SCOPE, document);
+        await assignStewardship(SCOPE, document, { review_every_days: 90 });
+        await reviewStewardship(SCOPE, document, "confirmed", sha);
+      }),
+    ).toEqual([
+      ["stewardship.get", address],
+      ["stewardship.assign", { ...address, review_every_days: 90 }],
+      ["stewardship.review", { ...address, result: "confirmed", if_match_sha256: sha }],
+    ]);
+  });
+
   // Fails when an assignment sends a field the caller left out: the server would store it
   // over the one it holds, and refuses an interval for the namespace.
   it("assigns only the fields it is handed", async () => {

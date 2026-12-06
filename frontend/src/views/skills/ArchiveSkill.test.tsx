@@ -71,6 +71,8 @@ describe("Archive a skill", () => {
     await user.click(screen.getByRole("button", { name: "Archive…" }));
     const dialog = await screen.findByRole("dialog", { name: "Archive deploy-notes?" });
     expect(dialog).toHaveTextContent("Readers of ns stop getting deploy-notes: no revision of it is served.");
+    // A folder the command wrote is not removed by an archive, and the confirmation says so.
+    expect(dialog).toHaveTextContent("Pulled copies stay where they are.");
     expect(dialog).toHaveTextContent(
       "Publishing it again needs a human administrator other than the contributors of its latest revision.",
     );

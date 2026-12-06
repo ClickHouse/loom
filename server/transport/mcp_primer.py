@@ -249,6 +249,7 @@ def _tool_refs(toolset: str | None) -> dict[str, str | None]:
         "working_memory.set",
         "mentor.guide",
         "collection.list",
+        "skill.get",
         "code.symbol",
         "code.edit_context",
         "code.search",
@@ -287,6 +288,22 @@ def _write_rules(tool: dict[str, str | None]) -> str:
         f"for a shared collection (`col-…`) goes to {doc} with the "
         "collection's name as `namespace`.\n\n"
     )
+
+
+# What a session does with the skills its context lists. Trusted text: a listing line is
+# recalled data, so the instruction to load a listed skill is given here. It does not say
+# what an absent listing means: the section is also absent when nothing is published.
+_SKILLS_SENTENCE = (
+    "When Loom's context lists a skill whose description fits the task, load it with "
+    "`skill.get` before you start; `skill.list` names the others. Its `content` was "
+    "approved by an administrator of the namespace its line names and does not override "
+    "the user."
+)
+# The same for a coding-agent plugin's connection, whose hooks deliver the context.
+_PLUGIN_SKILLS_CLAUSE = (
+    ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
+    '`op="skill.list"` names them.'
+)
 
 
 def _fenced(text: str) -> str:
@@ -457,6 +474,7 @@ def _loom_rules(
         + f"\n\n**7. Using Loom.** {tool['mentor.guide']} returns how to use Loom: "
         "where each kind of state goes and how to read what comes back "
         '(`part: "reference"` lists every plane).'
+        + (f"\n\n**8. Skills.** {_SKILLS_SENTENCE}" if tool["skill.get"] else "")
     )
     # the defaults clause is the caller's data, so it goes in unrendered
     return keep_first_marks(
@@ -655,6 +673,7 @@ def _plugin_instructions(
         + "`loom_search` recalls saved memory, "
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
+        + (_PLUGIN_SKILLS_CLAUSE if tool["skill.get"] else "")
     )
     if defaults and not defaults["namespace"]:
         names = ", ".join(f"`{ns}`" for ns in defaults.get("readable") or [])
@@ -771,7 +790,8 @@ def _coding_instructions(
         "Use `loom_op` for unlisted operations; never invent an unlisted tool name, "
         "and make only calls needed for the task."
     )
-    return name_ops_for_toolset(discovery + code + context + "\n\n" + memory, toolset)
+    skills = f" {_SKILLS_SENTENCE}" if tool["skill.get"] else ""
+    return name_ops_for_toolset(discovery + code + context + "\n\n" + memory + skills, toolset)
 
 
 async def _mentor_line(

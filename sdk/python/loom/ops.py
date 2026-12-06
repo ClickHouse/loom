@@ -224,6 +224,8 @@ OpName = Literal[
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
     "knowledge.source.worker_unlink",
+    "knowledge.suites.add_draft",
+    "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -647,6 +649,8 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
     "knowledge.source.worker_unlink",
+    "knowledge.suites.add_draft",
+    "knowledge.suites.dismiss_drafts",
     "knowledge.suites.get",
     "knowledge.suites.list",
     "knowledge.suites.publish",
@@ -3100,6 +3104,30 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerUnlinkOutput",
         True,
         "viewer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "knowledge.suites.add_draft": OpSpec(
+        "knowledge.suites.add_draft",
+        "KnowledgeSuitesAddDraftInput",
+        "KnowledgeSuitesAddDraftBody",
+        "KnowledgeSuitesAddDraftOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "knowledge.suites.dismiss_drafts": OpSpec(
+        "knowledge.suites.dismiss_drafts",
+        "KnowledgeSuitesDismissDraftsInput",
+        "KnowledgeSuitesDismissDraftsBody",
+        "KnowledgeSuitesDismissDraftsOutput",
+        True,
+        "admin",
         "experimental",
         400,
         True,
@@ -9472,6 +9500,7 @@ class ContextPackInput(TypedDict, total=False):
                 "namespace_guide",
                 "mentor",
                 "other_namespaces",
+                "skills",
             ]
         ]
     ]
@@ -9517,6 +9546,7 @@ class ContextPackBody(TypedDict, total=False):
                 "namespace_guide",
                 "mentor",
                 "other_namespaces",
+                "skills",
             ]
         ]
     ]
@@ -11982,6 +12012,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
+    content_sha256: NotRequired[Optional[str]]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -12841,7 +12872,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class SyncedFrom(TypedDict, total=False):
-    "Where the copy a hit reads came from: a document a source's worker uploaded."
+    "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
     title: NotRequired[str]
@@ -13198,6 +13229,7 @@ class PushStatusOutput(TypedDict, total=False):
     verification_token: NotRequired[str]
     channels: NotRequired[int]
     expires_at: NotRequired[float]
+    last_delivery_at: NotRequired[str]
 
 
 class KnowledgeSourcePushConfirmInput(TypedDict, total=False):
@@ -13858,6 +13890,65 @@ class KnowledgeSourceWorkerUnlinkOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
 
 
+class KnowledgeSuitesAddDraftInput(TypedDict, total=False):
+    "File a draft case for the regression suite that covers a memory key. A maintainer"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    case: Required["SuiteCaseDraft"]
+
+
+class SuiteCaseDraft(TypedDict, total=False):
+    "A case as a writer drafts it: the fields of a suite's case without its id, which"
+
+    kind: Required[Literal["expect", "decline", "must_not_state"]]
+    prompt: Required[str]
+    expectation: NotRequired[str]
+    withdrawn: NotRequired[str]
+    origin: NotRequired[list["SuiteOrigin"]]
+
+
+class SuiteOrigin(TypedDict, total=False):
+    namespace: Required[str]
+    run_id: Required[str]
+
+
+class KnowledgeSuitesAddDraftBody(TypedDict, total=False):
+    "File a draft case for the regression suite that covers a memory key. A maintainer"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    case: Required["SuiteCaseDraft"]
+
+
+class KnowledgeSuitesAddDraftOutput(TypedDict, total=False):
+    case_id: Required[str]
+
+
+class KnowledgeSuitesDismissDraftsInput(TypedDict, total=False):
+    "Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and"
+
+    org: Required[str]
+    namespace: Required[str]
+    suite: Required[str]
+    case_ids: Required[list[str]]
+
+
+class KnowledgeSuitesDismissDraftsBody(TypedDict, total=False):
+    "Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    suite: Required[str]
+    case_ids: Required[list[str]]
+
+
+class KnowledgeSuitesDismissDraftsOutput(TypedDict, total=False):
+    dismissed: Required[int]
+
+
 class KnowledgeSuitesGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -13880,6 +13971,7 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     cases: NotRequired[list["SuiteCase"]]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
+    drafts: NotRequired[list["SuiteDraft"]]
 
 
 class SuiteCase(TypedDict, total=False):
@@ -13891,9 +13983,11 @@ class SuiteCase(TypedDict, total=False):
     origin: NotRequired[list["SuiteOrigin"]]
 
 
-class SuiteOrigin(TypedDict, total=False):
-    namespace: Required[str]
-    run_id: Required[str]
+class SuiteDraft(TypedDict, total=False):
+    case_id: Required[str]
+    case: Required["SuiteCase"]
+    drafted_by: Required[str]
+    drafted_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeSuitesListInput(TypedDict, total=False):
@@ -13918,6 +14012,7 @@ class SuiteHead(TypedDict, total=False):
     case_counts: Required[dict[str, int]]
     written_by: Required[str]
     written_at: Required[str]  # date-time as ISO-8601 text
+    pending_drafts: NotRequired[int]
 
 
 class KnowledgeSuitesPublishInput(TypedDict, total=False):
@@ -17295,6 +17390,8 @@ class MemoryProposal(TypedDict, total=False):
     advice: NotRequired[Literal["", "accept", "reject"]]
     advice_reasons: NotRequired[list["ProposalAdviceReason"]]
     checks: NotRequired[Optional["ProposalChecks"]]
+    copied_from: NotRequired[str]
+    copy_rule: NotRequired[str]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -21934,6 +22031,7 @@ class SkillCheckOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     name: NotRequired[str]
     description: NotRequired[str]
+    listing_line: NotRequired[str]
     content_sha256: NotRequired[str]
     bytes: NotRequired[int]
     file_count: NotRequired[int]
@@ -22051,6 +22149,7 @@ class SkillGetOutput(TypedDict, total=False):
     name: NotRequired[str]
     kind: NotRequired[Literal["", "team", "builtin"]]
     description: NotRequired[str]
+    listing_line: NotRequired[str]
     frontmatter: NotRequired[dict[str, Any]]
     notice: NotRequired[str]
     binding: NotRequired["SkillBinding"]
@@ -22149,6 +22248,7 @@ class SkillListOutput(TypedDict, total=False):
     total: NotRequired[int]
     next_cursor: NotRequired[str]
     namespaces_skipped: NotRequired[list[str]]
+    namespaces_not_listed: NotRequired[list[str]]
 
 
 class SkillRow(TypedDict, total=False):
@@ -22211,11 +22311,11 @@ class SkillCurrent(TypedDict, total=False):
 
 
 class StewardshipAssignInput(TypedDict, total=False):
-    "Name who answers for a shared memory and how often it is reviewed, or the"
+    "Name who answers for a shared memory or a document and how often it is reviewed,"
 
     org: Required[str]
     namespace: Required[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
@@ -22223,11 +22323,11 @@ class StewardshipAssignInput(TypedDict, total=False):
 
 
 class StewardshipAssignBody(TypedDict, total=False):
-    "Name who answers for a shared memory and how often it is reviewed, or the"
+    "Name who answers for a shared memory or a document and how often it is reviewed,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
@@ -22240,7 +22340,7 @@ class StewardshipAssignOutput(TypedDict, total=False):
 
 
 class StewardshipItem(TypedDict, total=False):
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: Required[str]
     agent: NotRequired[str]
     steward: NotRequired[str]
@@ -22282,7 +22382,7 @@ class StewardshipGetInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
 
@@ -22292,7 +22392,7 @@ class StewardshipGetBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
 
@@ -22385,7 +22485,7 @@ class StewardshipReviewInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
@@ -22397,7 +22497,7 @@ class StewardshipReviewBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]

@@ -19,6 +19,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import request_work
+from server.core.diagnostics import public_diagnostics
 from server.knowledge.api.models_gaps import (
     KnowledgeGapsListInput,
     KnowledgeGapsListOutput,
@@ -63,6 +65,10 @@ def record_miss(
     """Record one miss of `op` in the background, when gaps are on, `op` is the op the
     caller invoked and the token names an asker. Never raises."""
     try:
+        # Nothing a request that touched a mirror writes outside it may depend on what the
+        # mirror holds, and a miss is judged on the answer: such a request records none.
+        if request_work.mirror_marked() or not public_diagnostics():
+            return
         if (
             not settings.knowledge_gaps_enabled
             or len(query) > _MAX_QUERY_CHARS

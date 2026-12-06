@@ -382,8 +382,9 @@ python scripts/codegen/docs_reference.py
 | `loom connect` | Print the dashboard link to connect your own Google, Notion or Linear account. |  |
 | `loom pointers` | Print the code pointer block for the task prompt on standard input. |  |
 | `loom curator` | Report what in a namespace needs a person, and set its curator mode (`loom curator --help`). |  |
-| `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject or archive it, and delete a revision or a whole skill (`loom skill --help`). |  |
+| `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, and write a published skill to a folder (`loom skill --help`). |  |
 | `loom copy-rule` | Preview a namespace's copy rule, or run it to propose each new match (`loom copy-rule --help`). |  |
+| `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

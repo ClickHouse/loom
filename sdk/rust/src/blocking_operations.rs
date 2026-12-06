@@ -7114,6 +7114,41 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSuitesListOutput>, crate::CallFailure> {
         self.call("knowledge.suites.list", &request, options)
     }
+    /// Call `knowledge.suites.add_draft`.
+    pub fn knowledge_suites_add_draft(
+        &self,
+        request: crate::KnowledgeSuitesAddDraftInput,
+    ) -> Result<crate::KnowledgeSuitesAddDraftOutput, crate::Error> {
+        self.knowledge_suites_add_draft_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.add_draft` with per-request options and metadata.
+    pub fn knowledge_suites_add_draft_with_options(
+        &self,
+        request: crate::KnowledgeSuitesAddDraftInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesAddDraftOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.add_draft", &request, options)
+    }
+    /// Call `knowledge.suites.dismiss_drafts`.
+    pub fn knowledge_suites_dismiss_drafts(
+        &self,
+        request: crate::KnowledgeSuitesDismissDraftsInput,
+    ) -> Result<crate::KnowledgeSuitesDismissDraftsOutput, crate::Error> {
+        self.knowledge_suites_dismiss_drafts_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.dismiss_drafts` with per-request options and metadata.
+    pub fn knowledge_suites_dismiss_drafts_with_options(
+        &self,
+        request: crate::KnowledgeSuitesDismissDraftsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSuitesDismissDraftsOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.suites.dismiss_drafts", &request, options)
+    }
     /// Call `knowledge.suites.submit_results`.
     pub fn knowledge_suites_submit_results(
         &self,

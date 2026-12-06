@@ -2435,7 +2435,7 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
   include_decisions?: boolean;
   deadline_ms?: number;
 }
@@ -4073,6 +4073,7 @@ export interface KnowledgeGetOutput {
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
+  content_sha256?: string | null;
 }
 
 export interface KnowledgeIngestOptions {
@@ -4990,6 +4991,8 @@ export interface PushStatusOutput {
   verification_token?: string;
   channels?: number;
   expires_at?: number;
+  /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
+  last_delivery_at?: string;
 }
 
 export interface KnowledgeSourcePushConfirmInput {
@@ -5559,6 +5562,41 @@ export interface KnowledgeSourceWorkerUnlinkOutput {
   status: "ok" | "denied" | "overloaded" | "unavailable";
 }
 
+export interface SuiteCaseDraft {
+  kind: "expect" | "decline" | "must_not_state";
+  prompt: string;
+  expectation?: string;
+  withdrawn?: string;
+  origin?: SuiteOrigin[];
+}
+
+export interface SuiteOrigin {
+  namespace: string;
+  run_id: string;
+}
+
+export interface KnowledgeSuitesAddDraftInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  case: SuiteCaseDraft;
+}
+
+export interface KnowledgeSuitesAddDraftOutput {
+  case_id: string;
+}
+
+export interface KnowledgeSuitesDismissDraftsInput {
+  org: string;
+  namespace: string;
+  suite: string;
+  case_ids: string[];
+}
+
+export interface KnowledgeSuitesDismissDraftsOutput {
+  dismissed: number;
+}
+
 export interface KnowledgeSuitesGetInput {
   org: string;
   namespace: string;
@@ -5575,9 +5613,11 @@ export interface SuiteCase {
   origin?: SuiteOrigin[];
 }
 
-export interface SuiteOrigin {
-  namespace: string;
-  run_id: string;
+export interface SuiteDraft {
+  case_id: string;
+  case: SuiteCase;
+  drafted_by: string;
+  drafted_at: string; // date-time
 }
 
 export interface KnowledgeSuitesGetOutput {
@@ -5588,6 +5628,7 @@ export interface KnowledgeSuitesGetOutput {
   cases?: SuiteCase[];
   written_by?: string;
   written_at?: string | null;
+  drafts?: SuiteDraft[];
 }
 
 export interface KnowledgeSuitesListInput {
@@ -5603,6 +5644,7 @@ export interface SuiteHead {
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string; // date-time
+  pending_drafts?: number;
 }
 
 export interface KnowledgeSuitesListOutput {
@@ -7923,6 +7965,8 @@ export interface MemoryProposal {
   advice?: "" | "accept" | "reject";
   advice_reasons?: ProposalAdviceReason[];
   checks?: ProposalChecks | null;
+  copied_from?: string;
+  copy_rule?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -11034,6 +11078,7 @@ export interface SkillCheckOutput {
   findings?: SkillNote[];
   name?: string;
   description?: string;
+  listing_line?: string;
   content_sha256?: string;
   bytes?: number;
   file_count?: number;
@@ -11130,6 +11175,7 @@ export interface SkillGetOutput {
   name?: string;
   kind?: "" | "team" | "builtin";
   description?: string;
+  listing_line?: string;
   frontmatter?: Record<string, unknown>;
   notice?: string;
   binding?: SkillBinding;
@@ -11184,6 +11230,7 @@ export interface SkillListOutput {
   total?: number;
   next_cursor?: string;
   namespaces_skipped?: string[];
+  namespaces_not_listed?: string[];
 }
 
 export interface SkillSaveInput {
@@ -11218,7 +11265,7 @@ export interface SkillSaveOutput {
 export interface StewardshipAssignInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
   steward?: string | null;
@@ -11226,7 +11273,7 @@ export interface StewardshipAssignInput {
 }
 
 export interface StewardshipItem {
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key: string;
   agent?: string;
   steward?: string;
@@ -11256,7 +11303,7 @@ export interface StewardshipAssignOutput {
 export interface StewardshipGetInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
 }
@@ -11303,7 +11350,7 @@ export interface StewardshipListOutput {
 export interface StewardshipReviewInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
   result: "confirmed" | "correction_requested" | "needs_evidence";
@@ -12411,6 +12458,8 @@ export type OpName =
   | "knowledge.source.worker_profiles"
   | "knowledge.source.worker_register"
   | "knowledge.source.worker_unlink"
+  | "knowledge.suites.add_draft"
+  | "knowledge.suites.dismiss_drafts"
   | "knowledge.suites.get"
   | "knowledge.suites.list"
   | "knowledge.suites.publish"
@@ -12834,6 +12883,8 @@ export interface OpMap {
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
   "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
+  "knowledge.suites.add_draft": { input: KnowledgeSuitesAddDraftInput; output: KnowledgeSuitesAddDraftOutput };
+  "knowledge.suites.dismiss_drafts": { input: KnowledgeSuitesDismissDraftsInput; output: KnowledgeSuitesDismissDraftsOutput };
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
   "knowledge.suites.publish": { input: KnowledgeSuitesPublishInput; output: KnowledgeSuitesPublishOutput };
@@ -13257,6 +13308,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.add_draft", group: "knowledge", method: "suitesAddDraft", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.dismiss_drafts", group: "knowledge", method: "suitesDismissDrafts", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -13498,4 +13551,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 420;
+export const GENERATED_OP_COUNT = 422;

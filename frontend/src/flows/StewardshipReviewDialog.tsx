@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { getMemory, type MemoryDetail } from "../api";
+import { getKnowledge, type KnowledgeDocument } from "../api/knowledge";
 import {
   getStewardship,
   reviewStewardship,
+  type ItemTarget,
   type ReviewResult,
   type StewardshipReview,
-  type StewardTarget,
 } from "../api/stewardship";
 import { Alert, Loading } from "../components/ui";
 import { ChoiceGroup, type ChoiceOption } from "../components/ui/ChoiceGroup";
@@ -18,9 +19,7 @@ import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
-import { ABSENT, resultLabel, stewardName } from "../lib/stewardship";
-
-type MemoryTarget = Extract<StewardTarget, { kind: "memory" }>;
+import { ABSENT, coverageLine, DOCUMENT_REVIEW_COVERS, resultLabel, stewardName, targetName } from "../lib/stewardship";
 
 const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   {
@@ -40,7 +39,23 @@ const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
   },
 ];
 
+// A document has no verification: its review records the result and nothing else.
+const DOCUMENT_CHOICES: readonly ChoiceOption<ReviewResult>[] = [
+  { value: "confirmed", label: "Still right", hint: "Records your review of this content." },
+  {
+    value: "correction_requested",
+    label: "Needs a correction",
+    hint: "Records that this content needs a correction. A review holds no text: replace the document's content if you know the fix, or tell a writer of this namespace.",
+  },
+  {
+    value: "needs_evidence",
+    label: "Needs evidence",
+    hint: "Records that this content needs evidence. A review holds no text: add the source to the document if you have it, or tell a writer of this namespace.",
+  },
+];
+
 const CHANGED = "This content changed while you were reading. Read it again, then record your review.";
+const NO_HASH = "This content takes no review here: the server sent no content hash with it.";
 
 /** Who verified the content shown, in one line. */
 function attestation(memory: MemoryDetail): string {
@@ -51,13 +66,39 @@ function attestation(memory: MemoryDetail): string {
 
 const reviewer = (by: string) => stewardName(by.replace(/^(human|process):/, ""));
 
+/** The content under review as it was read: its text, the hash served with it (null when the
+ *  server sent none, which offers no review) and the lines under it. */
+interface Shown {
+  text: string;
+  sha: string | null;
+  notes: string[];
+}
+
+/** What a read found: the content, or null for an item with nothing live to read. */
+function shownMemory(memory: MemoryDetail): Shown | null {
+  if (!memory.found) return null;
+  return { text: formatValue(memory.value), sha: memory.content_sha256 || null, notes: [attestation(memory)] };
+}
+
+function shownDocument(doc: KnowledgeDocument): Shown | null {
+  if (!doc.found) return null;
+  const partial = coverageLine(doc.coverage);
+  return {
+    // The title is part of what the hash covers, so it is part of what is read.
+    text: doc.title ? `${doc.title}\n\n${doc.content ?? ""}` : (doc.content ?? ""),
+    sha: doc.content_sha256 || null,
+    notes: [DOCUMENT_REVIEW_COVERS, ...(partial ? [partial] : [])],
+  };
+}
+
 /**
- * A person's review of one shared memory under stewardship. It reads the memory and shows
- * its whole content, who verified it and the reviews recorded so far; the person picks one
- * result and records it. The review binds the hash of the text on screen and no other: when
- * the memory changed meanwhile the server refuses, the old text and the choice are taken
- * away, and the choices come back with the new text, so the person reads before choosing
- * again.
+ * A person's review of one item under stewardship: a shared memory or a document of the
+ * namespace. It reads the item and shows its whole content, what the review covers and the
+ * reviews recorded so far; the person picks one result and records it. The review binds the
+ * hash of the text on screen and no other: when the content changed meanwhile the server
+ * refuses, the old text and the choice are taken away, and the choices come back with the
+ * new text, so the person reads before choosing again. A document served without a hash
+ * shows its text and offers no review.
  *
  * Its caller opens it only for a person who can write the namespace; the server refuses
  * anyone else.
@@ -71,41 +112,49 @@ export function StewardshipReviewDialog({
 }: {
   org: string;
   namespace: string;
-  target: MemoryTarget;
+  target: ItemTarget;
   onClose: () => void;
   onReviewed?: () => void;
 }) {
   const mounted = useMounted();
-  const [memory, setMemory] = useState<MemoryDetail | null>(null);
+  // undefined while the content is read; null for an item with nothing live to read.
+  const [content, setContent] = useState<Shown | null | undefined>(undefined);
   const [reviews, setReviews] = useState<StewardshipReview[]>([]);
   const [readError, setReadError] = useState<unknown>(null);
   const [choice, setChoice] = useState<ReviewResult | "">("");
   const [changed, setChanged] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Bumped to read the memory again after the server refused the hash on screen.
+  // Bumped to read the content again after the server refused the hash on screen.
   const [again, setAgain] = useState(0);
   const scope = { org, namespace };
-  // The shared row the target names: a review is of no one user's or session's row.
-  const row = { org, namespace, agent: target.agent, user_id: "-", session_id: "-" };
+  const document = target.kind === "document";
+  const name = targetName(target);
 
   useAbortableEffect(
     (signal, live) => {
-      Promise.all([getMemory(row, target.key, { signal }), getStewardship(scope, target, { signal })])
-        .then(([m, s]) => {
+      const read =
+        target.kind === "document"
+          ? getKnowledge(scope, target.uri, { signal }).then(shownDocument)
+          : // The shared row the target names: a review is of no one user's or session's row.
+            getMemory({ org, namespace, agent: target.agent, user_id: "-", session_id: "-" }, target.key, {
+              signal,
+            }).then(shownMemory);
+      Promise.all([read, getStewardship(scope, target, { signal })])
+        .then(([c, s]) => {
           if (!live()) return;
-          setMemory(m);
+          setContent(c);
           setReviews(s.reviews ?? []);
         })
         .catch((e: unknown) => live() && setReadError(e));
     },
-    [org, namespace, target.agent, target.key, again],
+    [org, namespace, target.kind, name, target.kind === "memory" ? target.agent : "", again],
   );
 
-  const shown = memory?.found ? memory : null;
+  const shown = content ?? null;
   const record = async () => {
     // The hash sent is the one served with the text on screen, never one read later.
-    const sha = shown?.content_sha256;
+    const sha = shown?.sha;
     if (!sha || !choice || busy) return;
     setBusy(true);
     setFailure(null);
@@ -120,7 +169,7 @@ export function StewardshipReviewDialog({
       if (e instanceof ApiError && e.code === "PRECONDITION_FAILED") {
         // The refused text goes at once: no choice can be made on it while the new text
         // is read.
-        setMemory(null);
+        setContent(undefined);
         setChanged(true);
         setChoice("");
         setAgain((n) => n + 1);
@@ -134,7 +183,7 @@ export function StewardshipReviewDialog({
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onClose()}
-      title={`Review · ${target.key}`}
+      title={`Review · ${name}`}
       description="Read the content, then record what you found."
       className="w-full max-w-[640px]"
       initialFocus="dialog"
@@ -150,12 +199,13 @@ export function StewardshipReviewDialog({
               text={`Couldn't load the review: ${errorLine(readError, { read: true })}`}
             />
           )
-        ) : !memory ? (
+        ) : content === undefined ? (
           <Loading label="Loading the content" />
         ) : !shown ? (
           <p className="m-0 text-sm">
-            This item is unavailable: the memory was deleted, renamed or replaced. A namespace admin can end its
-            stewardship.
+            {document
+              ? "This item is unavailable: the document was deleted or moved. A namespace admin can end its stewardship."
+              : "This item is unavailable: the memory was deleted, renamed or replaced. A namespace admin can end its stewardship."}
           </p>
         ) : (
           <>
@@ -167,9 +217,13 @@ export function StewardshipReviewDialog({
               aria-label="Content under review"
               className="max-h-[40vh] overflow-y-auto rounded border border-border p-3"
             >
-              <pre className="m-0 whitespace-pre-wrap break-words font-mono text-sm">{formatValue(shown.value)}</pre>
+              <pre className="m-0 whitespace-pre-wrap break-words font-mono text-sm">{shown.text}</pre>
             </section>
-            <p className="m-0 text-sm text-text-muted">{attestation(shown)}</p>
+            {shown.notes.map((note) => (
+              <p key={note} className="m-0 text-sm text-text-muted">
+                {note}
+              </p>
+            ))}
             {reviews.length > 0 && (
               <ul aria-label="Reviews" className="m-0 list-none space-y-1 p-0 text-sm">
                 {reviews.map((r) => (
@@ -180,24 +234,32 @@ export function StewardshipReviewDialog({
                 ))}
               </ul>
             )}
-            <p className="m-0 text-xs text-text-muted">
-              Verify attests the content. A review also records the result and sets the next review date.
-            </p>
-            <ChoiceGroup<ReviewResult | "">
-              label="Your review"
-              value={choice}
-              onChange={(v) => {
-                setChoice(v);
-                setChanged(false);
-              }}
-              options={CHOICES}
-              disabled={busy}
-            />
+            {shown.sha ? (
+              <>
+                <p className="m-0 text-xs text-text-muted">
+                  {document
+                    ? "A review records the result and sets the next review date."
+                    : "Verify attests the content. A review also records the result and sets the next review date."}
+                </p>
+                <ChoiceGroup<ReviewResult | "">
+                  label="Your review"
+                  value={choice}
+                  onChange={(v) => {
+                    setChoice(v);
+                    setChanged(false);
+                  }}
+                  options={document ? DOCUMENT_CHOICES : CHOICES}
+                  disabled={busy}
+                />
+              </>
+            ) : (
+              <p className="m-0 text-sm">{NO_HASH}</p>
+            )}
           </>
         )}
         {failure && <Alert role="alert" state="danger" text={failure} />}
       </div>
-      {shown && (
+      {shown?.sha && (
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
             Cancel

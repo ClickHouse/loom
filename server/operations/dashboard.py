@@ -110,6 +110,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "help.search",
             "knowledge.outline",
             "knowledge.query",
+            # an agent files a draft case; the suite's page lists it under Draft cases
+            "knowledge.suites.add_draft",
             "knowledge.synthesize",
             "memory.aggregate",
             "memory.ask",
@@ -305,12 +307,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-    },
-    # ---- copy rules
-    {
-        "memory.copy_rule.run": (
-            "called through the API, an SDK or the CLI; the dashboard has no control for it"
         ),
     },
 )

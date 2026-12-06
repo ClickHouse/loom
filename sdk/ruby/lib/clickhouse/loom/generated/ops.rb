@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 420
+      OP_COUNT = 422
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -197,6 +197,8 @@ module ClickHouse
         "knowledge.source.worker_profiles" => OpSpec.new("knowledge.source.worker_profiles", "knowledge", "source_worker_profiles", true, false, "admin", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_register" => OpSpec.new("knowledge.source.worker_register", "knowledge", "source_worker_register", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection fingerprint evidence].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection fingerprint evidence].freeze),
         "knowledge.source.worker_unlink" => OpSpec.new("knowledge.source.worker_unlink", "knowledge", "source_worker_unlink", true, false, "viewer", "experimental", %w[org namespace name reader].freeze, %w[org namespace name].freeze),
+        "knowledge.suites.add_draft" => OpSpec.new("knowledge.suites.add_draft", "knowledge", "suites_add_draft", true, false, "writer", "experimental", %w[org namespace memory_key case].freeze, %w[org namespace memory_key case].freeze),
+        "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[org namespace suite revision].freeze, %w[org namespace suite].freeze),
         "knowledge.suites.list" => OpSpec.new("knowledge.suites.list", "knowledge", "suites_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
@@ -1702,6 +1704,20 @@ module ClickHouse
           call_op("knowledge.source.worker_unlink", body, fields, request_options)
         end
 
+        # `knowledge.suites.add_draft` (writer, writes, Idempotency-Key, experimental).
+        # File a draft case for the regression suite that covers a memory key. A maintainer
+        # Required: org, namespace, memory_key, case.
+        def suites_add_draft(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.add_draft", body, fields, request_options)
+        end
+
+        # `knowledge.suites.dismiss_drafts` (admin, writes, Idempotency-Key, experimental).
+        # Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and
+        # Required: org, namespace, suite, case_ids.
+        def suites_dismiss_drafts(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.dismiss_drafts", body, fields, request_options)
+        end
+
         # `knowledge.suites.get` (admin, writes, Idempotency-Key, experimental).
         # Required: org, namespace, suite.
         def suites_get(body = nil, request_options: nil, **fields)
@@ -2934,7 +2950,7 @@ module ClickHouse
       # The `stewardship.*` operations.
       class StewardshipOps < OpGroup
         # `stewardship.assign` (admin, writes, Idempotency-Key, experimental).
-        # Name who answers for a shared memory and how often it is reviewed, or the
+        # Name who answers for a shared memory or a document and how often it is reviewed,
         # Required: org, namespace, target_kind.
         def assign(body = nil, request_options: nil, **fields)
           call_op("stewardship.assign", body, fields, request_options)

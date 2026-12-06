@@ -412,7 +412,13 @@ async def _check_authorized_claims(
 
     # Be specific so the failing gate is visible to debug clients.
     if capped:
-        raise _refused(_capped_message(org, namespace, required_role), org, namespace)
+        # The grant step above admits on the grant alone, so raising it is the whole remedy.
+        raise _refused(
+            f"{_capped_message(org, namespace, required_role)} An admin of the namespace "
+            f"can raise the grant.",
+            org,
+            namespace,
+        )
     if not covered:
         raise _refused(
             f"principal {auth.subject!r} cannot access {org}/{namespace} "
@@ -423,7 +429,8 @@ async def _check_authorized_claims(
     raise _refused(
         f"role {required_role.name} required; "
         f"principal has {[r.name for r in auth.roles]} "
-        f"(no per-namespace grant elevates)",
+        f"(no per-namespace grant elevates). To hold it: a grant from an admin of "
+        f"{org}/{namespace}, or a token minted with {required_role.name} on it.",
         org,
         namespace,
     )
@@ -721,10 +728,20 @@ def _scoped_refusal(
     required_role: Role, org: str, namespace: str, role: Role | None, *, capped: bool
 ) -> PermissionError:
     if capped:
-        return _refused(_capped_message(org, namespace, required_role), org, namespace)
+        # Either the grant or the token's own role may be the lower one here, and
+        # raising one alone admits nothing while the other stays below the role.
+        return _refused(
+            f"{_capped_message(org, namespace, required_role)} To hold it, the grant held "
+            f"there and the token's own role must both allow {required_role.name}.",
+            org,
+            namespace,
+        )
+    # A grant never lifts a scoped token above its own role, so the refusal offers none.
     return _refused(
         f"scoped token: {required_role.name} required on {org}/{namespace}; "
-        f"token grants {role.name if role else 'no access'} there",
+        f"token grants {role.name if role else 'no access'} there. To hold it: a token "
+        f"minted with {required_role.name} on that namespace; a grant does not raise a "
+        f"scoped token.",
         org,
         namespace,
     )
@@ -733,7 +750,7 @@ def _scoped_refusal(
 def _capped_message(org: str, namespace: str, required_role: Role) -> str:
     return (
         f"this token's claim on {org}/{namespace} goes no further than the grant held "
-        f"there, which does not allow {required_role.name}"
+        f"there, which does not allow {required_role.name}."
     )
 
 

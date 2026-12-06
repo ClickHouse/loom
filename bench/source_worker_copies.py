@@ -1119,6 +1119,7 @@ class _Recorder:
     def install(self) -> Callable[[], None]:
         from server.knowledge.app import source_sync_worker as worker
         from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+        from server.knowledge.domain.mcp_worker_source import WORKER_COPIES
 
         exchange, turn = worker._Turn._exchange, worker.turn
         recorder = self
@@ -1146,7 +1147,7 @@ class _Recorder:
                     )
 
         worker._Turn._exchange = timed_exchange
-        worker.turn = self.timed_turn(turn, worker._LISTED, worker._COPIES)
+        worker.turn = self.timed_turn(turn, worker._LISTED, WORKER_COPIES)
         restore_scan = self.install_scan()
 
         def restore() -> None:

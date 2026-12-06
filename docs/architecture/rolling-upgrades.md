@@ -1367,10 +1367,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     in place, unserved, and a namespace erasure N-1 runs then leaves them too; run that
     erasure again once N serves
     ([regression suites](regression-suites.md#rolling-upgrades), the
-    [rollback note](../operations/upgrades.md#rollback)). The three case kinds ship
+    [rollback note](../operations/upgrades.md#rollback)). Draft cases
+    (`loom.knowledge_suite_drafts`, migration `135_knowledge_suite_drafts.sql`) are held
+    the same way at schema version 135: the `knowledge_suites.delete` step of a build
+    below it leaves the drafts, so `knowledge.suites.add_draft` and
+    `knowledge.suites.dismiss_drafts` answer 503 `OVERLOADED` with `retry_after_s: 30`
+    until every live replica is at it, and a rollback leaves the draft rows as it leaves
+    the suites. A build without draft cases refuses to publish a draft's id that the
+    suite's current revision does not hold, and publishes a suite that already holds
+    one: a draft is taken through a replica of N, and the suite it is in then publishes
+    on either build. N-1 answers `knowledge.suites.get` and `knowledge.suites.list`
+    without drafts. The three case kinds ship
     together: a later kind is a value N-1 would refuse to read back, so it takes two
-    releases under rule 3. `tests/unit/test_knowledge_suites.py` checks the gate; the
-    mixed-version gate does not.
+    releases under rule 3. `tests/unit/test_knowledge_suites.py` and
+    `tests/unit/test_knowledge_suite_drafts.py` check the gates; the mixed-version gate
+    does not.
 
 87. **Stewardship** (`loom.stewardship_events`, migration `132_stewardship_events.sql`):
     N-1's erasure saga has no step for the table. So while any live replica's schema
@@ -1378,7 +1389,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and `stewardship.review` with a 503 and a 30-second retry; `stewardship.list` and
     `stewardship.get` are served, and N-1 serves none of the four. A build with the
     table and without `stewardship.review` answers 404 for it and reads the `review`
-    rows a newer replica wrote. No row exists before the fleet is on N,
+    rows a newer replica wrote. A build that knows no `document` target (no migration:
+    `target_kind` is a plain string in the table) tolerates the rows a newer replica
+    writes for one. It compares the kind as a string before it builds an item, so its
+    `stewardship.list` leaves document items out of its rows and its counts, and it
+    answers 422 `VALIDATION_FAILED` for `target_kind=document` on `stewardship.get`,
+    `stewardship.assign` and `stewardship.review`; a retry that reaches a newer
+    replica is served. Its admission of a memory does not count document items, so
+    while both builds serve, a namespace can pass the 500-item ceiling, and a
+    namespace that reaches 1,000 items fails its list on both builds until an admin
+    ends items with `review_every_days=0`. A dashboard page loaded from the older
+    build draws a document item a newer replica lists as a memory row, whose actions
+    address a memory of that key and write nothing to the document's item; reload the
+    page once the roll ends. After a rollback the document items stay stored and
+    unlisted, and both erasure steps still cover them, since neither selects by kind.
+    No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone
@@ -1529,12 +1554,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     leaves the marker for N's worker, which clears it once the request is gone. N-1's
     `knowledge.source.sync_now` answers without `starts_after`, which a client reads as
     empty, and its `/v1/admin/workers.status` rows carry no `max_pass_seconds`, where the
-    dashboard keeps three intervals as the bound. A namespace erasure of either build
+    dashboard keeps three intervals as the bound. A verified change notification writes
+    the same marker on N, and N keeps two more keys in the sync state,
+    `push_delivered_at` and `request_idle_at`. N-1 reads neither and keeps both: its
+    request writes merge into the state they read and its turn rewrites that state. A
+    notification that lands on an N-1 replica records its request with no marker, a turn
+    N-1 runs does not renew a request asked for again while it ran and does not move
+    `request_idle_at`, whose older value only ages, and N-1's push status answers without
+    `last_delivery_at`, which a client reads as empty. Each costs latency up to the next
+    pass, never a sync. A namespace erasure of either build
     purges the markers with the table's other rows. A rollback leaves markers no build
     reads; they cost nothing and N settles them when it serves again. No gate holds the
-    rollout. `tests/unit/test_knowledge_source_requests.py` and
-    `tests/unit/test_knowledge_source_sync.py` check N's side, and the mixed-version gate
-    does not check this rule.
+    rollout. `tests/unit/test_knowledge_source_requests.py`,
+    `tests/unit/test_knowledge_source_sync.py` and `tests/unit/test_source_push.py` check
+    N's side, and the mixed-version gate does not check this rule.
 
 97. **Team worker sources** (`knowledge_source_worker_team_reads_enabled`, no migration):
     with the setting on, N registers a `live` worker source with the
@@ -1560,6 +1593,50 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_mcp_worker_setup_register.py` and
     `tests/unit/test_mcp_worker_authority.py` check N's side, and the mixed-version gate
     does not check this rule.
+
+98. **The `skills` section of a pack and a skill's listing line** (`context.pack`,
+    `skill.get`, `skill.check`, `skill.list`, no migration): N renders the section, takes
+    its name in `only_sections`, `section_token_budgets` and `block_order`, answers
+    `listing_line` from `skill.get` and `skill.check` and `namespaces_not_listed` from
+    `skill.list`, and its session primer says to load a listed skill with `skill.get`.
+    N-1 renders no such section, refuses a request that names it in `only_sections` with
+    a 422 (its list of section names does not hold the value), ignores the name in the
+    other two fields, and answers neither field. So a pack N-1 serves lacks the listing
+    and is otherwise what N serves, and a session whose packs alternate between the
+    builds sees the section come and go, which moves its stable prefix: the section is
+    the pack's first. N's primer beside N-1's pack asks for nothing, since its sentence
+    applies only to a skill a pack lists. The command line and the dashboard print a
+    line, and the namespaces not listed, only from an answer that holds the field. No
+    shipped client names the section in `only_sections`, and none may before the release
+    that serves it is on every replica. The section reads `loom.skills`, which every
+    build since its migration has, through one statement that selects no text, and
+    writes nothing, so a rollback leaves nothing behind. No gate holds the rollout.
+    `tests/unit/test_context_pack_skills.py` and `tests/unit/test_skill_listing.py`
+    check N's side, and the mixed-version gate does not check this rule.
+
+99. **An MCP worker copy's `synced_from` keys** (no migration): N's copy turn writes
+    `source_document_id` and `source_link` in a copy's metadata, and N's search reads them
+    for a hit's `synced_from`. N decides from the stored row whether a copy has them, so a
+    copy N-1 writes or rewrites without them reads `synced_from: null` until N's next turn
+    of its source, which reads it through the worker once more and writes it with the keys.
+    A snapshot copy whose resource changed upstream since it was copied takes the current
+    text on that read, and its copy time moves. N-1's search serves `null` for every MCP
+    worker copy. That rewrite chunks and embeds each such copy again and spends the pass's
+    document bound, so a source with more such copies than the bound takes several passes
+    and its turns mark `pass bound reached` (shown as Incomplete) meanwhile. N also records
+    `refused_at` on the entry of a copy whose rewrite the store refused, or whose read for
+    the keys the worker answered `unsupported`, and `retry_at` on one whose read for the
+    keys timed out (tried again half the stale window later), so the copy goes back to its
+    access checks meanwhile. N-1 ignores both but keeps them in the entry. N honours
+    `refused_at` only while it is newer than `copied_at`, so a copy N-1 rewrote without the
+    keys after the refusal is read again on N's next turn, not a full interval later; a
+    `retry_at` holds until it passes, whatever N-1 does meanwhile. N-1 sets `copied_at`
+    after every read of a stored copy, a refused or skipped write included, so in the mixed
+    window N can serve a `synced_at` newer than the copy's text, until N's next write of
+    that copy. A rollback leaves the keys, `refused_at` and `retry_at` in place, and N-1
+    reads none of them. No gate holds the rollout. `tests/unit/test_worker_source_copies.py`
+    and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
+    mixed-version gate does not check this rule.
 
 ## What checks them
 

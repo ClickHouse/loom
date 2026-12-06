@@ -205,13 +205,18 @@ def test_the_census_sources_add_no_reach(tmp_path):
     assert derive_static_reach(tmp_path) == {}
 
 
-def test_the_copy_rules_page_calls_the_three_ops_it_gives_no_reason_to_be_off():
-    """The Copy rules page lists, saves and deletes a rule (frontend/src/api/copyRules.ts).
-    Fails when one of the three still names a reason for having no dashboard control, or
-    when the page no longer calls it."""
+def test_the_copy_rules_page_calls_the_four_ops_it_gives_no_reason_to_be_off():
+    """The Copy rules page lists, saves, deletes, previews and runs a rule
+    (frontend/src/api/copyRules.ts). Fails when one of the four still names a reason for
+    having no dashboard control, or when the page no longer calls it."""
     from server.operations.dashboard import NOT_IN_DASHBOARD
 
-    for name in ("memory.copy_rule.set", "memory.copy_rule.list", "memory.copy_rule.delete"):
+    for name in (
+        "memory.copy_rule.set",
+        "memory.copy_rule.list",
+        "memory.copy_rule.delete",
+        "memory.copy_rule.run",
+    ):
         assert "dashboard" in op_reach(name), name
         assert name not in NOT_IN_DASHBOARD, name
 

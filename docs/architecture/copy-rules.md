@@ -42,7 +42,7 @@ A rule whose stored conditions this build cannot parse, such as one that a later
 | `memory.copy_rule.delete` | writer | Deletes a rule. No memory is deleted.                                                                                                                     |
 | `memory.copy_rule.run`    | writer | Previews what a rule would propose, memory by memory (see [evaluation](#evaluation)), and writes no memory. With `dry_run: false`, [runs](#run) the rule. |
 
-All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls `set`, `list` and `delete`, and has no control for `run`. A token whose read scope is narrowed below the namespace is refused all four.
+All four are experimental. Over MCP, `memory.copy_rule.list` and `memory.copy_rule.run` are called by name through `loom_op`; `set` and `delete` answer `OP_NOT_ON_MCP`, because a person saves and deletes a rule. The dashboard's Copy rules tab calls all four: a writer previews a rule there and its owner runs the previewed revision ([Copy rules](../features/dashboard.md#copy-rules)). A token whose read scope is narrowed below the namespace is refused all four.
 
 ### Who may save
 
@@ -218,7 +218,9 @@ A `failed` row wrote nothing, and the next run tries it again. The server log na
 
 A proposal a run wrote is decided with `memory.proposal_decide`, by the content hash the reviewer read. The independence check compares the reviewer with the row's stored `actor`, which is the rule's owner, so the owner cannot accept what their rule proposed, and neither can a service account. Another administrator of the destination accepts or rejects it. Until then the copy is a proposal like any other: search and recall do not serve it, a viewer of the destination reads it by key or in the proposals listing with `status: proposed`, and `memory.set`, `memory.update` and `memory.promote` at its key do not change it.
 
-An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` filter with `source_trace: "copy_rule:<rule_id>@<revision>"` deletes them. A request cannot write the marker: `source_trace` values starting with `copy_rule:` are refused on every write, and a copy of a rule-made copy into another namespace drops it.
+An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` filter with `source_trace: "copy_rule:<rule_id>@<revision>"` deletes them.
+
+The marker says that a rule's run wrote the row's text. A request cannot write it: a `source_trace` starting with `copy_rule:` is refused on every write that takes one, and `namespace.restore` drops it from a payload row. A row that holds another text than the run wrote does not keep it: `memory.update` and `memory.update_by_id` drop it when they store another text, `memory.set` stores its caller's trace in its place, and a copy of a rule-made copy into another namespace drops it. Such a row keeps its lineage columns, so the outcome table judges it as this source's copy, and it is not counted among the rule's undecided proposals. `memory.proposals` answers `copied_from` and `copy_rule` for a row that has both the marker and the lineage, and neither field for any other row.
 
 ### What a run does not propose again
 

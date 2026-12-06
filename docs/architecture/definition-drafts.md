@@ -21,7 +21,9 @@ Its password is sealed at rest and never returned. The connection reuses the tra
 host checks, pinned address and read-only grant review. The account needs `SELECT` on
 `system.query_log`, its `tables` and `columns` included, and a cluster also needs
 `REMOTE`: `knowledge.query_history.add` refuses a credential the source denies that read
-with 422 `VALIDATION_FAILED` and stores nothing.
+with 422 `VALIDATION_FAILED` and stores nothing. A source that refuses the login, cannot
+be reached or has no readable query log gets the same refusal, in fixed words that carry
+no host, account or driver text.
 Removing a registration stops subsequent turns without deleting an existing draft or
 definition. Disconnect remains available when the operator disables query history.
 

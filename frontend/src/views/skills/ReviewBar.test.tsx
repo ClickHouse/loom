@@ -194,6 +194,32 @@ describe("The decision bar", () => {
     await waitFor(() => expect(screen.queryByText(/saved by a newer build/)).toBeNull());
   });
 
+  // Fails if a decision that landed leaves the sidebar's Review queue badge at the count
+  // it held until the next minute's poll, or if a refused decision is counted as one.
+  it("has the sidebar count again after a decision, not after a refusal", async () => {
+    const user = userEvent.setup();
+    const decisions = () => useStore.getState().reviewDecisions;
+    const before = decisions();
+    render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    vi.mocked(decideSkill).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "this revision was saved by a newer build; retry",
+      }),
+    );
+    await user.click(publishButton(decision) as HTMLElement);
+    expect(await screen.findByText(/this revision was saved by a newer build/)).toBeVisible();
+    expect(decisions()).toBe(before);
+
+    const again = await bar();
+    await waitFor(() => expect(live(publishButton(again))).toBe(true));
+    await user.click(publishButton(again) as HTMLElement);
+    await waitFor(() => expect(decisions()).toBe(before + 1));
+  });
+
   // Fails if a caller the server would refuse sees a live Publish, or no reason.
   it.each<{ who: string; whoami: WhoAmI; grants?: MyNamespaceEntry[]; header?: string; reason: RegExp }>([
     {

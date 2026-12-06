@@ -1667,6 +1667,18 @@ type KnowledgeSourceWorkerUnlinkInput = wire.KnowledgeSourceWorkerUnlinkInput
 // KnowledgeSourceWorkerUnlinkOutput is the response from knowledge.source.worker_unlink.
 type KnowledgeSourceWorkerUnlinkOutput = wire.KnowledgeSourceWorkerUnlinkOutput
 
+// KnowledgeSuitesAddDraftInput is the request to knowledge.suites.add_draft.
+type KnowledgeSuitesAddDraftInput = wire.KnowledgeSuitesAddDraftInput
+
+// KnowledgeSuitesAddDraftOutput is the response from knowledge.suites.add_draft.
+type KnowledgeSuitesAddDraftOutput = wire.KnowledgeSuitesAddDraftOutput
+
+// KnowledgeSuitesDismissDraftsInput is the request to knowledge.suites.dismiss_drafts.
+type KnowledgeSuitesDismissDraftsInput = wire.KnowledgeSuitesDismissDraftsInput
+
+// KnowledgeSuitesDismissDraftsOutput is the response from knowledge.suites.dismiss_drafts.
+type KnowledgeSuitesDismissDraftsOutput = wire.KnowledgeSuitesDismissDraftsOutput
+
 // KnowledgeSuitesGetInput is the request to knowledge.suites.get.
 type KnowledgeSuitesGetInput = wire.KnowledgeSuitesGetInput
 
@@ -3266,11 +3278,17 @@ type StewardshipReviewRow = wire.StewardshipReviewRow
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
 
+// SuiteCaseDraft is a model used by Loom operations.
+type SuiteCaseDraft = wire.SuiteCaseDraft
+
 // SuiteCaseOutcome is a model used by Loom operations.
 type SuiteCaseOutcome = wire.SuiteCaseOutcome
 
 // SuiteCaseResult is a model used by Loom operations.
 type SuiteCaseResult = wire.SuiteCaseResult
+
+// SuiteDraft is a model used by Loom operations.
+type SuiteDraft = wire.SuiteDraft
 
 // SuiteHead is a model used by Loom operations.
 type SuiteHead = wire.SuiteHead
@@ -6531,6 +6549,28 @@ func (s KnowledgeService) SourceWorkerUnlink(ctx context.Context, name string, o
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerUnlinkOutput](s.client, ctx, "knowledge.source.worker_unlink", in)
+}
+
+// SuitesAddDraft calls knowledge.suites.add_draft.
+func (s KnowledgeService) SuitesAddDraft(ctx context.Context, in KnowledgeSuitesAddDraftInput) (*KnowledgeSuitesAddDraftOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesAddDraftOutput](s.client, ctx, "knowledge.suites.add_draft", in)
+}
+
+// SuitesDismissDrafts calls knowledge.suites.dismiss_drafts.
+func (s KnowledgeService) SuitesDismissDrafts(ctx context.Context, in KnowledgeSuitesDismissDraftsInput) (*KnowledgeSuitesDismissDraftsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSuitesDismissDraftsOutput](s.client, ctx, "knowledge.suites.dismiss_drafts", in)
 }
 
 // SuitesGet calls knowledge.suites.get.

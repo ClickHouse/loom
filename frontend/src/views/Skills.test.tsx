@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   checkSkill,
+  countListedSkills,
   decideSkill,
   getLatestSkill,
   getSkill,
@@ -14,6 +15,7 @@ import {
   type SkillDetail,
   type SkillRow,
 } from "../api";
+import { saveText } from "../lib/download";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -27,6 +29,7 @@ import { Skills } from "./Skills";
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listSkills: vi.fn(),
+  countListedSkills: vi.fn(),
   getSkill: vi.fn(),
   getLatestSkill: vi.fn(),
   checkSkill: vi.fn(),
@@ -35,6 +38,7 @@ vi.mock("../api", async (importOriginal) => ({
   decideSkill: vi.fn(),
   listGrants: vi.fn(),
 }));
+vi.mock("../lib/download", () => ({ saveJson: vi.fn(), saveText: vi.fn() }));
 
 const BUILTINS: SkillRow[] = [
   { namespace: "", name: "loom", kind: "builtin", description: "What Loom can do for a task." },
@@ -191,6 +195,7 @@ describe("Skills", () => {
         : DETAIL,
     );
     vi.mocked(listGrants).mockResolvedValue({ rows: [] });
+    vi.mocked(countListedSkills).mockResolvedValue(3);
     at("/skills");
   });
   afterEach(() => {
@@ -517,7 +522,10 @@ describe("Skills", () => {
     const files = await screen.findByRole("list", { name: "Files" });
     expect(screen.getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
     const rows = within(files).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual(["references/impact.md2.0 KB", "references/search.md512 B"]);
+    expect(rows.map((r) => r.textContent)).toEqual([
+      "references/impact.md2.0 KBDownload",
+      "references/search.md512 BDownload",
+    ]);
     expect(vi.mocked(getSkill)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(getSkill).mock.calls[0][2]).not.toHaveProperty("path");
 
@@ -565,6 +573,107 @@ describe("Skills", () => {
     });
     expect(await screen.findByText("text of the retried read")).toBeInTheDocument();
     expect(screen.queryByText("Loading file")).toBeNull();
+  });
+
+  // Fails if either route to a published skill is missing, if the command names a server
+  // other than the one that served the page or another skill, if the text claims what a
+  // client loaded, or if a skill that serves nothing is given the tab.
+  it("Get it names both routes and claims no install", async () => {
+    grants([grant("ns", "viewer")]);
+    const served: SkillDetail = {
+      found: true,
+      namespace: "ns",
+      name: "deploy-notes",
+      kind: "team",
+      description: "How this team deploys.",
+      notice: "Revision 2 is the published revision of this skill.",
+      content: TEAM_TEXT,
+      files: [],
+      revision: 2,
+      state: "published",
+      revision_state: "published",
+    };
+    // A reader of the namespace is answered no history: the page is the published revision's.
+    vi.mocked(getLatestSkill).mockResolvedValue(MISSING);
+    vi.mocked(getSkill).mockResolvedValue(served);
+    at("/skills?skill=ns/deploy-notes");
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Files", "Get it"]);
+    await user.click(screen.getByRole("tab", { name: "Get it" }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("get");
+
+    const panel = screen.getByRole("tabpanel", { name: "Get it" });
+    const headings = within(panel)
+      .getAllByRole("heading", { level: 3 })
+      .map((h) => h.textContent);
+    expect(headings).toEqual([
+      "In a client connected to Loom",
+      "In a client that reads a skills folder and does not load Loom's context",
+    ]);
+    expect(panel).toHaveTextContent("Nothing to run. A session that reads ns on this server is offered this skill");
+    expect(within(panel).getByTestId("skill-pull").textContent).toBe(
+      [
+        "pip install clickhouse-loom",
+        `python -m loom login --server ${window.location.origin}`,
+        "python -m loom skill pull ns/deploy-notes --to <dir>",
+      ].join("\n"),
+    );
+    expect(panel).toHaveTextContent("python -m loom skill status <dir>");
+    expect(panel).toHaveTextContent("Loom does not see which skills a client loads.");
+    // The page says what the server offers and the command writes, never what a client holds.
+    expect(panel.textContent).not.toMatch(/installed|\bhas\b/i);
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+
+    // A skill that serves no revision has no published revision to get, and a built-in is
+    // not a namespace's skill.
+    vi.mocked(getSkill).mockResolvedValue({ ...served, state: "archived", revision_state: "withdrawn" });
+    at("/skills?skill=ns/deploy-notes&tab=get");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Files"]);
+    expect(screen.getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+    // The archived skill's page says what an archive leaves on disk.
+    expect(screen.getByText("Pulled copies stay where they are.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(getSkill).mockResolvedValue(DETAIL);
+    at("/skills?skill=builtin/loom-code");
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "loom-code" });
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Files"]);
+  });
+
+  // Fails if a file is saved with other text than the server stores (a line ending, a
+  // trailing space or the namespace token changed), under another name than its own, or
+  // if `SKILL.md`, which the page already holds, is read again to save it.
+  it("downloads a file as stored", async () => {
+    const stored = "line one\r\n\tsave to {{loom.skill_namespace}} \n\nno newline at the end";
+    vi.mocked(getSkill).mockImplementation(async (_id, _skill, opts = {}) =>
+      opts.path ? { ...DETAIL, files: [{ path: opts.path, bytes: 9, sha256: "c".repeat(64), text: stored }] } : DETAIL,
+    );
+    at("/skills?skill=builtin/loom-code");
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("list", { name: "Files" });
+
+    await user.click(screen.getByRole("button", { name: "Download SKILL.md" }));
+    expect(vi.mocked(saveText).mock.calls).toEqual([[DETAIL.content, "SKILL.md"]]);
+    expect(vi.mocked(getSkill)).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Download references/impact.md" }));
+    await waitFor(() => expect(vi.mocked(saveText)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(saveText).mock.lastCall).toEqual([stored, "impact.md"]);
+    expect(vi.mocked(getSkill).mock.lastCall?.[2]).toMatchObject({ path: "references/impact.md" });
+    // The row stays closed: a download does not open the file.
+    expect(screen.getByRole("button", { name: "references/impact.md" })).toHaveAttribute("aria-expanded", "false");
+
+    // A file the skill no longer holds is not saved as an empty one.
+    vi.mocked(getSkill).mockResolvedValueOnce({ ...DETAIL, files: [] });
+    await user.click(screen.getByRole("button", { name: "Download references/search.md" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The skill no longer holds this file.");
+    expect(vi.mocked(saveText)).toHaveBeenCalledTimes(2);
   });
 
   // Fails if a server of the build before this one, which serves no skill operation, draws
@@ -655,6 +764,108 @@ describe("Skills", () => {
     render(<Skills />);
     await screen.findByRole("list", { name: "Skills" });
     expect(screen.queryByText(/not shown/)).toBeNull();
+  });
+
+  // Fails if the page cuts a line of its own instead of drawing the server's, counts the
+  // description's characters wrongly, drops the whole description, calls a draft's line
+  // one that sessions see, or says nothing of a skill that is not listed.
+  it("shows the line a session gets", async () => {
+    const long = `Use when a deploy fails.\n${"x".repeat(100)}`;
+    const line = `- ns/deploy-notes: Use when a deploy fails. ${"x".repeat(71)}`;
+    const served: SkillDetail = {
+      ...DRAFT,
+      description: long,
+      listing_line: line,
+      notice: "Revision 2 is the published revision of this skill.",
+      content: TEAM_TEXT,
+      unserved_content: undefined,
+      unserved_files: undefined,
+      revision: 2,
+      revision_state: "published",
+    };
+    vi.mocked(getLatestSkill).mockResolvedValue(served);
+    at("/skills?skill=ns/deploy-notes");
+    const { container, unmount } = render(<Skills />);
+    const section = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(section).getByText("Sessions that can read this namespace see this line")).toBeInTheDocument();
+    expect(within(section).getByTestId("skill-listing-line").textContent).toBe(line);
+    expect(within(section).getByText("96 of 125 description characters reach a session's listing")).toBeInTheDocument();
+    expect(within(section).getByText("Read when a session lists or loads the skill")).toBeInTheDocument();
+    // The whole description, once: the section is where the page shows it.
+    expect(screen.getAllByText((_, node) => node?.textContent === long)).toHaveLength(1);
+    const rule = await within(section).findByText(/3 published skills of ns can be listed\.$/);
+    expect(rule.textContent).toMatch(
+      /^Loom can list it in the context a session starts with; it is cut when more are listed than fit\./,
+    );
+    expect(rule.textContent).toMatch(/one skill of each namespace in turn/);
+    expect(vi.mocked(countListedSkills).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
+    // The section comes before the revision's details.
+    expect(section.compareDocumentPosition(screen.getByText("bob, carol"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await axeViolations(container)).toEqual([]);
+    unmount();
+
+    // A draft's line is the one it would be listed by.
+    vi.mocked(getLatestSkill).mockResolvedValue({
+      ...DRAFT,
+      listing_line: "- ns/deploy-notes: How this team deploys.",
+    });
+    const draft = render(<Skills />);
+    const drawn = await screen.findByRole("region", { name: "In the session listing" });
+    expect(
+      within(drawn).getByText("Once this revision is published, sessions that can read this namespace see this line"),
+    ).toBeInTheDocument();
+    expect(within(drawn).getByText("22 of 22 description characters reach a session's listing")).toBeInTheDocument();
+    draft.unmount();
+
+    // A skill whose frontmatter keeps it out of the listing.
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...served, listing_line: "" });
+    const hidden = render(<Skills />);
+    const quiet = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(quiet).getByText("Not listed: reached by name only")).toBeInTheDocument();
+    expect(within(quiet).queryByTestId("skill-listing-line")).toBeNull();
+    expect(within(quiet).queryByText(/see this line/)).toBeNull();
+    hidden.unmount();
+
+    // A server that answers no line: the description stays where it was, and nothing is read.
+    vi.mocked(countListedSkills).mockClear();
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<Skills />);
+    expect(await screen.findByText("How this team deploys.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "In the session listing" })).toBeNull();
+    expect(countListedSkills).not.toHaveBeenCalled();
+  });
+
+  // Fails if the namespaces whose skills the reader's sessions are not listed are dropped
+  // or counted instead of named, the way to take one up is missing, or the notice shows
+  // when the read names none.
+  it("names the namespaces not listed", async () => {
+    listed([...TEAM, ...BUILTINS], { namespaces_not_listed: ["team-b", "team-c"] });
+    const { container, unmount } = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    const notice = screen.getByText(/^Your sessions are not listed the skills of/);
+    expect(notice.textContent).toBe(
+      "Your sessions are not listed the skills of team-b, team-c: you can read them and have not opened them. " +
+        "Pick one in the namespace picker to have its skills listed.",
+    );
+    expect(await axeViolations(container)).toEqual([]);
+    unmount();
+
+    listed([...TEAM, ...BUILTINS], { namespaces_not_listed: ["team-b"] });
+    const one = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    expect(screen.getByText(/^Your sessions are not listed the skills of/).textContent).toBe(
+      "Your sessions are not listed the skills of team-b: you can read it and have not opened it. " +
+        "Pick it in the namespace picker to have its skills listed.",
+    );
+    one.unmount();
+
+    for (const more of [{ namespaces_not_listed: [] }, {}]) {
+      listed([...TEAM, ...BUILTINS], more);
+      const none = render(<Skills />);
+      await screen.findByRole("list", { name: "Skills" });
+      expect(screen.queryByText(/Your sessions are not listed/)).toBeNull();
+      none.unmount();
+    }
   });
 
   // Fails if a row's actions follow the header's namespace instead of the row's, if Delete
@@ -834,6 +1045,40 @@ describe("Skills", () => {
     expect(params.get("revision")).toBe("3");
   });
 
+  // Fails if a draft that waits opens anywhere but Changes at its revision for a caller who
+  // decides on it, if the role read is the header's namespace's and not the row's, or if a
+  // writer's row, or a row with no draft, names the tab.
+  it("opens a waiting draft on Changes for an administrator of the row's namespace", async () => {
+    const elsewhere: SkillRow = {
+      ...TEAM[1],
+      open_draft: {
+        revision: 1,
+        content_sha256: "e".repeat(64),
+        author: "human:carol",
+        saved_at: "2026-01-01 00:00:00",
+      },
+    };
+    const served: SkillRow = { ...TEAM[1], name: "release-checks", state: "published", published_revision: 1 };
+    listed([TEAM[0], elsewhere, served]);
+    // The header's namespace is `ns`, where the caller writes; they administer `other`.
+    grants([grant("ns", "writer"), grant("other", "admin")]);
+    const opened = async (name: string) => {
+      cleanup();
+      at("/skills");
+      render(<Skills />);
+      await userEvent.click(await screen.findByRole("button", { name }));
+      return Object.fromEntries(new URLSearchParams(window.location.search));
+    };
+    expect(await opened("oncall-handover")).toMatchObject({
+      skill: "other/oncall-handover",
+      revision: "1",
+      tab: "changes",
+    });
+    // A writer decides on no draft, and a skill with no draft has none to review.
+    expect(await opened("deploy-notes")).not.toHaveProperty("tab");
+    expect(await opened("release-checks")).not.toHaveProperty("tab");
+  });
+
   /** Revision 2 of `ns/deploy-notes`, the published one, with every file's text. */
   const SERVED: SkillDetail = {
     ...DRAFT,
@@ -868,7 +1113,13 @@ describe("Skills", () => {
     await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
     // The read that draws the page answers every file's text, which the check is sent.
     expect(vi.mocked(getLatestSkill).mock.calls[0][2]).toMatchObject({ includeFiles: true });
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Files", "Changes", "Checks", "History"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Files",
+      "Changes",
+      "Checks",
+      "History",
+      "Get it",
+    ]);
     expect(vi.mocked(checkSkill)).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("tab", { name: "Checks" }));

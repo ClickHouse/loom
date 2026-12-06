@@ -331,7 +331,10 @@ copies and never deletes one.
 
 Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` in
 `source_trace`, which only the server writes: a request whose `source_trace` starts with
-`copy_rule:` is refused. To remove the copies one revision made, an administrator deletes
+`copy_rule:` is refused. A copy keeps the origin until a member writes at its key:
+`memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
+stores other text. Such a copy, and a row restored from a snapshot, are the destination's
+own and carry no origin. To remove the copies one revision made, an administrator deletes
 by that origin. The call previews by default and deletes with `dry_run:=false`:
 
 ```console
@@ -350,8 +353,12 @@ Agents read the rules with `memory.copy_rule.list` and preview one with
 In the dashboard, the **Copy rules** tab of Memories lists the namespace's rules with what
 each selects, in words, its owner and its revision. A writer signed in as a person adds a
 rule there, its owner revises, enables and pauses it, and its owner or an administrator of
-the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). The dashboard has no
-control for the preview.
+the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). A writer previews a rule
+from its row: the dialog shows the counts, each listed memory's outcome in words, and who
+reads a proposal before it is decided, which is everyone who can read the destination,
+with a way to see who that is. The rule's owner runs the previewed revision from the same
+dialog, and **Past runs** lists the namespace's previews and runs of the last 90 days. A
+proposal is decided in the Review queue, not on this page.
 
 [Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
 and erasure.
@@ -454,7 +461,8 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
 
 ### What a session is given from other namespaces
 
-`context.pack`, in every mode, opens with an `other_namespaces` section: the guide and
+`context.pack`, in every mode, carries an `other_namespaces` section ahead of the pack's
+own sections, after the [skills it lists](skills.md#what-a-session-is-listed): the guide and
 the pinned rows of the caller's other memory namespaces, so a session that runs in a
 member's own namespace starts with the team's standing rules without asking for them.
 
