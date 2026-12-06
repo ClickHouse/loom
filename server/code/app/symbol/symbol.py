@@ -807,10 +807,9 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
 
 
 async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
-    """The `path:line` names in files the index reads definitions from, as the review
-    brief counts source (`is_lane`): by the language the index recorded for the file, or
-    by its path for a file the index does not hold. Docs and plain config take none of
-    the reads a diff's names get."""
+    """The `path:line` names in files the index reads definitions from (`is_lane`): by the
+    language the index recorded for the file, or by its path alone for a file the index
+    does not hold. Docs and plain config take none of the reads a diff's names get."""
     from server.code.app.index.ingest_parse import detect_lang, is_lane
 
     paths = {name: name.rsplit(":", 1)[0] for name in names}

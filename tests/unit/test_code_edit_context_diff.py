@@ -65,6 +65,16 @@ def test_a_file_the_diff_adds_names_no_line() -> None:
     assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == ["y.py:3"]
 
 
+def test_a_copy_names_no_line_of_its_source() -> None:
+    # `git diff -C`: the `--- ` path is the unchanged file the copy was made from
+    copy = (
+        "diff --git a/orig.py b/new.py\nsimilarity index 90%\ncopy from orig.py\n"
+        "copy to new.py\n--- a/orig.py\n+++ b/new.py\n@@ -3 +3 @@\n-a\n+b\n"
+    )
+    after = "diff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n"
+    assert changed_line_names(copy + after) == ["y.py:3"]
+
+
 def test_the_diff_reads_its_changed_lines_as_names() -> None:
     span = {"start_line": 30, "end_line": 40}
     close = {**edit_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}

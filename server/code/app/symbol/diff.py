@@ -213,7 +213,7 @@ def _parse_unified_diff_full(
     """(ranges, header_names, changes): per path, the NEW-side line ranges, the function
     names git put in the hunk headers (`@@ … @@ <context>`), and each hunk's OLD-side
     changed lines. `old_paths`, when given, gets each file's old path (its `--- ` header,
-    `/dev/null` for an added file) under the new one. A hunk sent without its lines (the
+    `/dev/null` for an added or a copied file) under the new one. A hunk sent without its lines (the
     coding-agent hooks send headers only, from a zero-context diff) changes what its
     header's old range says: `-12,3` replaces lines 12 to 14, `-12,0` inserts after line
     12. With context lines in a headers-only diff the range includes them."""
@@ -225,10 +225,15 @@ def _parse_unified_diff_full(
     # ends the last line opens no line of its own.
     lines = [x.removesuffix("\r") for x in diff.removesuffix("\n").split("\n")]
     path = ""
+    copied = False  # the file's header says `copy from`: its `--- ` path is the copy's source
     i = 0
     while i < len(lines):
         line = lines[i]
         i += 1
+        if line.startswith("diff --git "):
+            copied = False
+        elif line.startswith("copy from "):
+            copied = True
         if line.startswith("+++ "):
             p = line[4:].strip()
             if p.startswith("b/"):
@@ -236,7 +241,7 @@ def _parse_unified_diff_full(
             path = "" if p == "/dev/null" else p
             before = lines[i - 2] if i >= 2 else ""
             if path and old_paths is not None and before.startswith("--- "):
-                old_paths[path] = before[4:].strip().removeprefix("a/")
+                old_paths[path] = "/dev/null" if copied else before[4:].strip().removeprefix("a/")
             if path:
                 ranges.setdefault(path, [])
                 names.setdefault(path, set())
@@ -266,8 +271,8 @@ def changed_line_names(diff: str) -> list[str]:
     revision the index holds, or a commit it is read at), the file under its old path:
     the first line a run removes or rewrites, or for lines it adds the old line they
     follow (line 1 at the top of the file). In the diff's order, each name once. A file
-    the diff adds or deletes names no line, and neither does a path a name cannot spell
-    as a location (`Makefile`)."""
+    the diff adds, copies or deletes names no line, and neither does a path a name cannot
+    spell as a location (`Makefile`)."""
     from server.code.app.symbol.resolve import _parse_location
 
     old_paths: dict[str, str] = {}

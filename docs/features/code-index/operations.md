@@ -260,13 +260,13 @@ which are text of the indexed head, is refused too.
 run removes or rewrites, or the line that added lines follow. The old side is the
 revision the index holds, as for a working tree's diff, or `at_commit`, such as a
 merged PR's merge base. The first eight names are read as `names`, and the response's
-`names_not_read` lists the rest to send as `names`, with the same `at_commit`, in
-another call. A file the diff adds or deletes names no line, and neither does a file
-the index reads no definitions from, such as docs or plain config (by the language the
-index recorded for the file, or by its path for a file it does not hold), or a path
-that a `path:line` name cannot spell, such as `Makefile`, so the eight go to source
-files. `diff` with `name`, `names` or `clues` is refused, and so is a diff that names
-no line.
+`names_not_read` lists the rest to send as `names`, eight per call, with the same
+`at_commit`. A file the diff adds, copies or deletes names no line, and neither does a
+file the index reads no definitions from, such as docs or plain config (by the
+language the index recorded for the file, or by its path alone for a file it does not
+hold), or a path that a `path:line` name cannot spell, such as `Makefile`, so the
+eight go to source files. `diff` with `name`, `names` or `clues` is refused, and so is
+a diff that names no line.
 
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path

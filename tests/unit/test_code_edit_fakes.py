@@ -20,3 +20,9 @@ def test_a_file_read_is_recorded_and_answers_its_rows() -> None:
     assert asyncio.run(repo.functions_for_paths("o", "n", ["pkg/a/x.py", "b.py"])) == [GET_IN_X]
     assert repo.file_reads == ["pkg/a/x.py", "b.py"]
     assert asyncio.run(repo.paths_by_suffix("o", "n", ["x.py"])) == {"x.py": ["pkg/a/x.py"]}
+
+
+def test_a_held_file_answers_its_recorded_language() -> None:
+    repo = EditRepo([GET_IN_X], langs={"deploy/t.yaml": "helm"})
+    rows = asyncio.run(repo.file_rows_for_paths("o", "n", ["pkg/a/x.py", "deploy/t.yaml", "b.py"]))
+    assert rows == {"pkg/a/x.py": {"lang": "python"}, "deploy/t.yaml": {"lang": "helm"}}

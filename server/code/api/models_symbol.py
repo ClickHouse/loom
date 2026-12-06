@@ -74,13 +74,13 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
-    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed
-    # lines is named `path:line` on the diff's old side, its old path and lines, the
-    # revision the index holds or `at_commit` (a merged PR's diff with its merge base),
-    # and the first eight names are read as `names`; the rest are listed in
-    # `names_not_read`. A file it adds or deletes names no line, nor does a file the index
-    # reads no definitions from (docs, plain config) or a path a `path:line` name cannot
-    # spell. Not with `name`, `names` or `clues`.
+    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed lines
+    # is named `path:line` on the diff's old side, its old path and lines, the revision the
+    # index holds or `at_commit` (a merged PR's diff with its merge base), and the first
+    # eight names are read as `names`; the rest are listed in `names_not_read`. A file it
+    # adds, copies or deletes names no line, nor does a file the index reads no definitions
+    # from (docs, plain config) or a path a `path:line` name cannot spell. Not with `name`,
+    # `names` or `clues`.
     diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
@@ -395,8 +395,8 @@ class CodeSymbolOutput(BaseModel):
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # code.edit_context with a `diff`: the names of its changed lines past the eight it
-    # read, in the diff's order, to send as `names`, with the same `at_commit`, in another
-    # call. Off the wire otherwise.
+    # read, in the diff's order, to send as `names`, eight per call, with the same
+    # `at_commit`. Off the wire otherwise.
     names_not_read: list[str] = Field(default_factory=list)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
