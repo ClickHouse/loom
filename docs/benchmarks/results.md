@@ -1183,7 +1183,9 @@ search that ignores an argument, a baseline answer that names a reranker, or a r
 in which no answer names one (`check_reranked`). The run's answers and the server's event
 ledger, which are not committed, show a model call on every search of the rerank arm, each
 pass making its own, none on a baseline search, and no answer with the degradation note
-that a failed or late rerank call leaves.
+that a failed or late rerank call leaves. The run's server waited longer for a rerank than
+the default `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`; the same records show no reranked
+search that took longer than the default, so the longer wait changed no answer.
 
 **What the result does not show.**
 
@@ -1209,10 +1211,10 @@ that a failed or late rerank call leaves.
   none could gain. The reports do not record which answers named a reranker, so the
   committed files give no count of them, and the model's replies are not kept.
 - Latency is not measured. The rerank arm adds one model call to every search.
-- The server refused some requests as rate limited, during the ingest and the second
-  baseline pass. The harness waits and sends a refused request again (`bench/_http.py`),
-  and each then succeeded: every report scores all 76 queries and counts no search without
-  hits (`no_hits`). No query is excluded.
+- The server's event ledger, also not committed, shows requests refused as rate limited
+  during the ingest and the second baseline pass. The harness waits and sends a refused
+  request again (`bench/_http.py`), and each then succeeded: every report scores all 76
+  queries and counts no search without hits (`no_hits`). No query is excluded.
 
 **Artifacts and reproduction.** `bench/results/knowledge_retrieval_baseline_1.json` and
 `knowledge_retrieval_baseline_2.json` are the baseline arm's reports, and
