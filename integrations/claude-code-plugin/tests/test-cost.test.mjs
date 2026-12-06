@@ -144,9 +144,8 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     // What sets the shell up may stand before it.
     `source .venv/bin/activate && export PYTHONPATH=src; pytest ${FILE}`,
     `. .venv/bin/activate; pytest ${FILE} -q`,
-    // The word `cd` at the end of a value is no move, before a line's end too.
+    // The word `cd` at the end of a value is no move before a separator.
     `export OUT=/media/cd; pytest ${FILE}`,
-    `export OUT=/media/cd\npytest ${FILE}`,
     // What reads the run's output may follow it.
     `pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt; echo exit=$?`,
   ]) {
@@ -239,9 +238,6 @@ test("a run that follows commands which name no test runner is a file run", () =
     `cat >> src/parser.py <<'E'\nclass Finder:\n    found = False\nE\ntimeout 590 python -m pytest -q ${FILE}`,
     `git checkout src/parser.py; sed -i 's/a/b/' src/parser.py; echo 'x = 1' >> /tmp/t.py; pytest ${FILE} -q > /tmp/out.txt 2>&1; tail -5 /tmp/out.txt`,
     `rm /tmp/ex.py; pytest ${FILE}`,
-    // The word `cd` at the end of an argument is no move, before a line's end too.
-    `ls /media/cd; pytest ${FILE}`,
-    `ls /media/cd\npytest ${FILE}`,
     // A build tool with no test target among its words.
     `make install; pytest ${FILE}`,
     // The run starts whatever a command before it returned, an `||` list too.
@@ -363,6 +359,16 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `[ -d pkg ] || { cd\n}\npytest ${FILE}`,
     `builtin cd; pytest ${FILE}`,
     `command cd\npytest ${FILE}`,
+    // The word before a line's end is a move wherever it stands, and `\cd` is `cd`.
+    `\\cd\npytest ${FILE}`,
+    `\\cd; pytest ${FILE}`,
+    `export OUT=/media/cd\npytest ${FILE}`,
+    // After a command that is no set-up, the word anywhere but at the command's start may be a move
+    // by another spelling.
+    `"cd"; pytest ${FILE}`,
+    `git diff --stat; 'cd'\npytest ${FILE}`,
+    `ls /media/cd; pytest ${FILE}`,
+    `git diff --stat; popd; pytest ${FILE}`,
     // A folder that is not written plainly: its name is cut at a space, or is an option.
     `cd "/work/My Projects/app" && pytest ${FILE}`,
     `cd /work/My\\ Projects/app && pytest ${FILE}`,
@@ -779,9 +785,14 @@ test("a report whose first case names a data file is the run's when the case's c
       assert.equal(runs()?.files, undefined, classname);
     }
     // A case pytest collected from a data file has that file's path as its
-    // class: one under a folder or a name with the test file's stem is not
-    // the test file's, from pytest's root at the checkout or at the folder.
-    for (const source of ["tests/test_big/cases.yaml", "tests/test_big.yaml", "test_big/cases.yaml"]) {
+    // class: a path that starts with the test file's, less `.py`, is not the
+    // test file's, from pytest's root at the checkout or at the folder.
+    for (const source of [
+      "tests/test_big/cases.yaml",
+      "tests/test_big.yaml",
+      "tests/test_big",
+      "test_big/cases.yaml",
+    ]) {
       note(source.replaceAll("/", "."), source);
       assert.equal(runs()?.files, undefined, source);
     }

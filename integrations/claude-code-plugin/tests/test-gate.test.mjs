@@ -1265,10 +1265,8 @@ test("a run's paths are read from the directory its command moved to", () => {
     answered([edit(), bash("pytest tests -q", "3 passed in 0.10s", { cwd: ROOT })], RUN_GATE, "/r/sub"),
     true,
   );
-  // The word `cd` at the end of an argument is no move, before a line's end too.
-  for (const command of ["ls /media/cd; pytest tests -q", "ls /media/cd\npytest tests -q"]) {
-    assert.equal(answered([edit(), bash(command, "3 passed in 0.10s")]), true, command);
-  }
+  // The word `cd` at the end of an argument is no move before a separator.
+  assert.equal(answered([edit(), bash("ls /media/cd; pytest tests -q", "3 passed in 0.10s")]), true);
   // A move this reader does not follow, and a run outside the checkout.
   const inPython = {
     ...RUN_GATE,
@@ -1290,6 +1288,10 @@ test("a run's paths are read from the directory its command moved to", () => {
     "[ -d sub ] || { cd\n}\npytest tests -q",
     "builtin cd; pytest tests -q",
     "command cd\npytest tests -q",
+    // The word before a line's end is a move wherever it stands, and `\cd` is `cd`.
+    "\\cd\npytest tests -q",
+    "\\cd; pytest tests -q",
+    "ls /media/cd\npytest tests -q",
     "docker exec app pytest tests -q",
     "kubectl exec pod -- pytest tests -q",
     "ssh host 'cd repo; pytest tests -q'",
