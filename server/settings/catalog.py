@@ -2688,11 +2688,9 @@ class KnowledgeSettings(BaseModel):
     # the content-sync budget. Cleanup continues while syncing is switched off. Also the
     # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
-    # Seconds the copies of a source assigned to a worker subject are served after its
-    # worker last ended a turn without an error (`sync.verified_at`; a source never
-    # verified counts from its creation). Past it the cleanup pass retires the copies and
-    # the worker's next turn imports them again, a full listing with its embeddings.
-    # Lowering it retires the copies of every source not verified within the new value.
+    # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
+    # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
+    # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
     knowledge_source_worker_copy_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604800, ge=3600
     )

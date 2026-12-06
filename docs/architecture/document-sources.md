@@ -480,14 +480,37 @@ Its position (the org's hash, the namespace and the name) is kept in the worker'
 cursor after the queue's position, in the cursor's second string. A build without the
 scan reads that whole string as the queue's position, where it sorts as its start does,
 and writes the cursor back without the rest, so during a rolling upgrade the queue reads
-the same page and the scan starts over. A
+the same page and the scan starts over
+([rolling upgrades](rolling-upgrades.md#the-rules), rules 4 and 81). A
 deployment with more than 1,000 assigned sources is swept over several passes, one page
 each, a sync interval apart; the worker idles only when its queue is empty and the scan
-is back at its start. So a source's copies are served for the bound plus at most one
-sweep.
+is back at its start. A sweep that expires many sources takes more passes, because each
+expiry is written under its namespace's source lease inside the scan's 15 seconds. So a
+source's entry is queued within the bound plus one sweep.
 
-Lowering the setting retires, on the next sweep, the copies of every source not verified
-within the new value. The worker's pass is private, so its status row carries no counts;
+The copies are served until the queue reaches the entry. A pass reads one page of 40
+entries and starts no source after three quarters of its 60 seconds, so when many
+sources expire together (a lowered setting, a fleet parked past the bound) their copies
+are retired at most 40 sources a pass, a sync interval apart. Until the queue reaches an
+entry its source's copies are still served, and until the entry is cleared no turn of
+the source is claimed.
+
+The bound has to stay above the longest time between two turns of a healthy source. A
+listed container that is not asked only for what changed (`selection: listed`,
+`changed_since: false`) has one turn per
+`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`
+([when a source is due](#a-worker-subjects-turn)), and only a turn's last commit without
+an error renews `verified_at`. At a bound equal to that interval the source is past the
+bound from the moment its next turn is due until its worker claims it, and a sweep in
+that window expires it. Under that interval it expires between every two turns, and an
+expiry does not move the time the next turn is due, so the source holds no copy until
+that turn imports everything again. So the setting stays above the full interval plus a
+turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one sweep. Both
+settings are live and neither is checked against the other: a full interval raised to
+the bound or past it needs the bound raised first.
+
+Lowering the setting expires, on the next sweep, every source not verified within the
+new value. The worker's pass is private, so its status row carries no counts;
 the pass writes one log line with three of them and no name: `expired_silent` (sources
 expired while `ok`, `importing` or `failed`: their worker stopped), `expired_waiting`
 (expired while `needs_reconnect`, `blocked` or paused: a person must act) and

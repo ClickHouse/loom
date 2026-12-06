@@ -1037,9 +1037,10 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     world: Any, library: Any, parked: Any
 ) -> None:
     """Fails when a worker that stopped for longer than the bound leaves its copies
-    served, when its copies go inside the bound, or when its next turn does not import
-    them again."""
+    served, when its copies go inside the bound, when a source past the bound that holds
+    no copy is queued, or when its next turn does not import them again."""
     src = world.assign()
+    world.assign("paused-notes", paused=True)  # as old as the other, and never imported
     turn = ops._claim()
     for n in (1, 2):
         assert ops._put(turn.claim, ops._upload(f"page-{n}")).status == "stored"
@@ -1050,11 +1051,18 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     world.tick(120)
     _pass()
     assert library.copies(src.source_id) == []
+    assert list(parked.entries) == [src.source_id]
     expired_at = world.now.replace(microsecond=0).isoformat()
     shown = sources._assigned_sync(world.rows["notes"], world.states["notes"])
     assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
     world.tick(_clear_bound() + 1)
     _pass()
+    # The entry cleared and both sources are still past the bound with no copy: a pass
+    # that queued them again would hold the claim off for another entry's age, each pass.
+    writes = world.state_writes
+    _pass()
+    assert parked.entries == {} and world.state_writes == writes
+    assert world.detail("paused-notes") == {}
     turn = ops._claim()
     assert turn.source.full and turn.source.remaining_documents == 2000
     for n in (1, 2):

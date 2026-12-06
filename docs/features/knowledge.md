@@ -609,17 +609,30 @@ each document is converted and embedded again. Nothing else is lost, and nobody 
 act in Loom. No turn starts while the retirement worker still holds the expiry, which it
 clears as it does a removal: once no copy is live and the expiry is older than one sync
 turn's bound plus 60 seconds. After that the next turn starts as soon as the worker runs
-and the connection works. A source is expired within the bound plus one sweep of the
-retirement worker: one pass for up to 1,000 assigned sources.
+and the connection works. The retirement worker queues a source's expiry within the
+bound plus one sweep of the assigned sources, which reads up to 1,000 of them a pass. It
+retires the copies when its queue reaches the source, at most 40 sources a pass, so
+sources that expire together lose their copies over several passes,
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` apart.
 
 Seven days means that access withdrawn upstream, which the worker never observes as
-such, is served for at most a week, and that an agent parked over a weekend keeps its
-copies. One day suits a deployment whose workers never stop. Lowering the setting
-retires, on the retirement worker's next sweep, the copies of every source not verified
-within the new value, and each of them is imported again. Change the value on the
-deployment's own counts, which the worker logs each pass: `expired_silent` (the worker
-stopped), `expired_waiting` (a person must act) and `silent_over_day` (sources inside
-the bound that nobody verified for a day)
+such, is served for about a week, and that an agent parked over a weekend keeps its
+copies. Lowering the setting expires, on the retirement worker's next sweep, every
+source not verified within the new value, and each of them is imported again.
+
+Keep the bound above `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (one day at its
+default) plus one turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one
+sweep. A source with `selection: listed` and `changed_since: false` lists its container
+whole in one turn per full interval, and only a turn that ends without an error renews
+`verified_at`. At a bound equal to that interval or under it, such a source expires
+although nothing is wrong, and it holds no copy until its next turn imports everything
+again. So a bound of one day suits a deployment whose workers never stop only with the
+full interval set under it, and a full interval raised to the bound needs the bound
+raised first.
+
+Change the value on the deployment's own counts, which the worker logs each pass:
+`expired_silent` (the worker stopped), `expired_waiting` (a person must act) and
+`silent_over_day` (sources inside the bound that nobody verified for a day)
 ([how the scan works](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
 
 #### Removing an assigned source
