@@ -4,6 +4,7 @@ code.impact pages its radius per hop and reports the true per-hop counts."""
 
 from __future__ import annotations
 
+import time
 from typing import Any
 from unittest.mock import patch
 
@@ -483,6 +484,9 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(member, structs=2000) == ["unmapped_changes"]
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
     assert await causes(member, unread=True) == ["unmapped_changes"]
+    # an unreadable state is kept briefly, so one transient error does not hold placement
+    expiry = [at for at, _ in impact._SYMBOL_STAGE_CACHE._items.values()]
+    assert expiry and max(expiry) - time.monotonic() <= impact.PROBE_ERROR_TTL_S
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

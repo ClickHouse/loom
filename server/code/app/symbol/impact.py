@@ -36,7 +36,7 @@ from server.code.app.symbol.diff import (
     paired_extents,
     touched_by_diff,
 )
-from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
+from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S, _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
     _IMPACT_READ_LIMIT,
     _expand_impact,
@@ -74,6 +74,7 @@ from server.code.domain.index.verdicts import (
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core.ch import shared_work
 from server.core.errors import NotFoundError, caller_text
 from server.observability import degradations
 from server.settings import settings
@@ -157,7 +158,7 @@ async def _impact_inputs(
 # struct and function rows it reads of their C++ files for placement.
 _ROWS_LIMIT = 2000
 # Per namespace, whether its rows come from the running symbol extraction, and the error
-# that kept the state from being read
+# that kept the state from being read.
 _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
 
 
@@ -166,17 +167,20 @@ async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
     the ingest re-extracts after a parser change, the index's rows are the old parser's:
     a type or a method it gave no row reads as part of the class around it, so a line is
     placed only on rows of the running parser. One state read per namespace per five
-    minutes; an unreadable state places nothing."""
+    minutes; an unreadable state places nothing, and that answer is kept only
+    `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
     hit = _SYMBOL_STAGE_CACHE.get((org, ns))
     if hit is None:
         try:
             from server.code.domain.extract.extractor_stamp import stage_stamps
 
-            recorded = state_value(await repo.all_state(org, ns), "extractor_stamp_symbol")
-            hit = (bool(recorded) and recorded == stage_stamps()["symbol"], "")
+            with shared_work():
+                state = await repo.all_state(org, ns)
+            recorded = state_value(state, "extractor_stamp_symbol")
+            hit, ttl = (bool(recorded) and recorded == stage_stamps()["symbol"], ""), None
         except Exception as e:  # noqa: BLE001 — state unreadable: place no line
-            hit = (False, caller_text(e))
-        _SYMBOL_STAGE_CACHE.put((org, ns), hit)
+            hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
+        _SYMBOL_STAGE_CACHE.put((org, ns), hit, ttl_s=ttl)
     if hit[1]:
         degradations.partial("code_index", "symbol_stage_unread", hit[1])
     return hit[0]

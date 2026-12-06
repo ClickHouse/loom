@@ -29,7 +29,7 @@ from server.code.domain.index.verdicts import is_graphed_path
 DEFINITION_KINDS = ("function", "method", "fixture", "class")
 # Where a line `place_lines` leaves unmapped sits: an old line the diff removes or
 # replaces, the old line a run of added lines with no text in the diff follows, or a new
-# line it adds
+# line it adds.
 Side = Literal["removed", "inserted", "added"]
 # A diff's new side, per path: the extents of its functions there, `(start_line,
 # end_line, seed)`, where `seed` is the id of the definition row a line the diff adds there

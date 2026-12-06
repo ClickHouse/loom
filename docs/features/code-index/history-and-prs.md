@@ -416,8 +416,9 @@ uncovered one answers `gaps`.
   head, a `return` line, a line with an odd count of `"""` or `'''` (it opens or closes
   a string around lines the diff leaves), a decorator's argument, which belongs to the
   method below it, a string line below any other line (an argument's or a value's, below
-  a dict key's `:` too), and a line below a blank or comment line, where the brackets
-  open above are not known.
+  a dict key's `:` too), a line below a blank or comment line, where the brackets open
+  above are not known, and a line below one that leaves a quote open (the last line of a
+  string spread over lines), whose code is not known either.
 - A C++ prototype is placed also on the function it declares, when it is a member line
   by the rules above and the diff's files outside tests hold definitions of one
   qualified name for it: in a class body the function whose qualified name is the

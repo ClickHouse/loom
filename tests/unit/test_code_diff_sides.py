@@ -1393,6 +1393,12 @@ def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None
         rows = _rows(path, before)
         got = _place_header(tmp_path / str(sub), path, before, after, rows)
         assert got == want, new
+    # a closed string holding a `#` or a bracket leaves the line above code that closes
+    quoted = before.replace("    retries = 3\n", '    pattern = "#[x("\n    retries = 3\n')
+    (tmp_path / "q").mkdir()
+    after = quoted.replace("retries = 3", "retries = 5")
+    got = _place_header(tmp_path / "q", path, quoted, after, _rows(path, quoted))
+    assert got == (None, ["src.app.conf::Conf"])
     # a docstring below a generic class head
     generic = before.replace("class Conf:", "class Conf[T](Base):")
     (tmp_path / "g").mkdir()
