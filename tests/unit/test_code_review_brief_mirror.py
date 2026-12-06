@@ -544,6 +544,166 @@ async def test_a_stored_mirror_brief_is_served_only_while_the_head_holds_its_mer
     assert kept.source == "precomputed"
 
 
+# ---- a brief stored at an older payload version ------------------------------
+
+
+async def _stale_row(wired: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    """The stored row of the mirror PR's brief as an older build wrote it: payload version 2."""
+    import json
+
+    await h.handle_code_review_brief(
+        CodeReviewBriefInput(pr_number=MIRROR_FACTS["pr_number"], tier="full")
+    )
+    [(_table, [row])] = wired["repo"].inserted
+    wired["repo"].inserted.clear()
+    wired["mirror"].clear()
+    payload = {**json.loads(row["payload"]), "v": 2, **extra}
+    return {**row, "payload": json.dumps(payload)}
+
+
+async def _read(**kw: Any) -> tuple[CodeReviewBriefOutput, list[str]]:
+    from server.observability import degradations
+
+    # every stored section; the rationale, read on each call, has no trunk to read here
+    sections = [n for n in rb.SECTION_ORDER if n != "tracker"]
+    with degradations.scoped():
+        out = await h.handle_code_review_brief(
+            CodeReviewBriefInput(
+                pr_number=MIRROR_FACTS["pr_number"], tier="full", sections=sections, **kw
+            )
+        )
+        return out, degradations.current()
+
+
+@pytest.mark.asyncio
+async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_its_place(
+    wired: dict[str, Any],
+) -> None:
+    import json
+
+    repo = wired["repo"]
+    repo.stored = await _stale_row(wired)
+    stale, _ = await _read(store=False)
+    assert stale.source == "precomputed" and stale.built_at
+
+    out, notes = await _read()
+    assert out.source == "built_from_mirror" and out.stored is True and notes == []
+    assert wired["mirror"] == [("/nonexistent/mirror.git", "master", MIRROR_FACTS["pr_number"])]
+    [(_table, [row])] = repo.inserted
+    assert (row["pr_number"], row["merge_sha"]) == (MIRROR_FACTS["pr_number"], MIRROR_SHA)
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+    # the rebuilt row is the one the next read finds: served as stored, nothing built
+    repo.stored = row
+    again, notes = await _read()
+    assert again.source == "precomputed" and notes == [] and len(repo.inserted) == 1
+    assert (again.verdict, again.verdict_causes) == (out.verdict, out.verdict_causes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer", ["reviewer", "eval-b12"])
+async def test_a_read_that_may_not_store_or_has_no_mirror_serves_the_stale_brief_unbuilt(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch, consumer: str
+) -> None:
+    """A rebuild nobody stores would run again on every read: a read that may not store
+    serves the stored brief, and so does a host whose mirror cannot read the diff."""
+    repo = wired["repo"]
+    repo.stored = await _stale_row(wired)
+    store = consumer != "reviewer"  # the measurement label never stores, whatever it passes
+    out, notes = await _read(consumer=consumer, store=store)
+    assert out.source == "precomputed"
+    assert notes == ["code.review_brief: stale_brief_served (store: false)"]
+    assert wired["mirror"] == [] and repo.inserted == []
+
+    async def _no_mirror_here(cfg: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(h, "present_dir", _no_mirror_here)
+    out, notes = await _read()
+    assert out.source == "precomputed"
+    assert notes == ["code.review_brief: stale_brief_served (no mirror on this host)"]
+    assert wired["mirror"] == [] and repo.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_that_is_not_stored_is_tried_once_per_version(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build whose diff cannot be read is not stored. The stale brief is served with
+    the cause and written again with the version that tried, so the next read of that
+    version builds nothing; a newer build's version tries again."""
+    import json
+
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    repo = wired["repo"]
+    repo.stored = stale = await _stale_row(wired)
+
+    async def _diff_fails(git_dir: str, *args: str, **kw: Any) -> str:
+        if args[0] == "rev-parse":
+            return PARENT + "\n"
+        raise RuntimeError("git diff failed")
+
+    monkeypatch.setattr(gitrepo_mod, "run", _diff_fails)
+    out, notes = await _read()
+    cause = "git_mirror: diff_unread (RuntimeError)"
+    assert out.source == "precomputed"
+    assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+    assert len(wired["mirror"]) == 1
+    [(_table, [row])] = repo.inserted
+    marked = json.loads(row["payload"])
+    assert marked == {
+        **json.loads(stale["payload"]),
+        h.REBUILT_FOR: rb.PAYLOAD_VERSION,
+        h.REBUILD_CAUSE: cause,
+    }
+    repo.stored = row
+    again, notes = await _read()
+    assert again.source == "precomputed" and again.sections == out.sections
+    assert notes == [f"code.review_brief: stale_brief_served ({cause})"]
+    assert len(wired["mirror"]) == 1 and len(repo.inserted) == 1
+
+    monkeypatch.setattr(rb, "PAYLOAD_VERSION", rb.PAYLOAD_VERSION + 1)
+    await _read()
+    assert len(wired["mirror"]) == 2 and len(repo.inserted) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_rebuild_serves_what_another_replica_stored_meanwhile(
+    wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    repo = wired["repo"]
+    stale = await _stale_row(wired)
+    fresh = {**stale, "payload": json.dumps({**json.loads(stale["payload"]), "v": 3})}
+    reads = iter([stale, fresh])
+
+    async def _point_read(org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        return next(reads)
+
+    async def _fails(*a: Any, **kw: Any) -> dict[str, Any]:
+        raise RuntimeError("build failed")
+
+    monkeypatch.setattr(repo, "review_brief", _point_read)
+    monkeypatch.setattr(review_brief_build, "build_for_merge", _fails)
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [] and repo.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_brief_stored_by_a_newer_build_is_served_as_it_is(wired: dict[str, Any]) -> None:
+    """During a rolling upgrade the older build never rebuilds what the newer one stored."""
+    repo = wired["repo"]
+    stale = await _stale_row(wired)
+    import json
+
+    newer = {**json.loads(stale["payload"]), "v": rb.PAYLOAD_VERSION + 1}
+    repo.stored = {**stale, "payload": json.dumps(newer)}
+    out, notes = await _read()
+    assert out.source == "precomputed" and notes == [] and repo.inserted == []
+    assert not any(c.startswith("brief:") for c in out.verdict_causes)
+
+
 # ---- the ledger path is byte-identical to the base brief ---------------------
 
 

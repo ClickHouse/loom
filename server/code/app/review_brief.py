@@ -264,6 +264,8 @@ async def _payload_for(
             if not await _stored_inside_head(repo, org, ns, payload):
                 payload = None  # stored while the head held the merge; it no longer does
     if payload is not None:
+        if not is_open and int(payload.get("v") or 0) < rb.PAYLOAD_VERSION:
+            return await _rebuild(repo, org, ns, payload, store=store)
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
         if is_open:
@@ -291,6 +293,63 @@ async def _payload_for(
             )
         span_attrs(sp, results=int(payload is not None))
     return payload, source
+
+
+# What a stored brief of an older payload version records of the one build that tried to
+# replace it: the version that build was of, and why its brief was not stored.
+REBUILT_FOR = "rebuilt_for"
+REBUILD_CAUSE = "rebuild_cause"
+
+
+async def _rebuild(
+    repo: CodeRepo, org: str, ns: str, stale: dict[str, Any], *, store: bool
+) -> tuple[dict[str, Any], Source]:
+    """A merged PR's brief stored at an older payload version, built again from its merge
+    commit through the miss path and stored in its place, at most once per stored row and
+    version. The stored brief is served instead, `unsettled` with `brief:v<n>` and with
+    `stale_brief_served` in `degraded`, when this read may not store (`store: false`, a
+    measurement consumer), when this host has no mirror to read the diff from (a host with
+    one builds it), when a build of this version already tried, or when this build raised,
+    found nothing or left its brief unstored. In the last case the stored row is written
+    again with `rebuilt_for` and `rebuild_cause`, so no later read of this version builds
+    it again; a build of a newer version tries once more. A brief stored at a newer version
+    than this build's (a rolling upgrade) is never rebuilt here."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    pr_number, merge_sha = int(stale.get("pr_number") or 0), str(stale.get("merge_sha") or "")
+    if int(stale.get(REBUILT_FOR) or 0) >= rb.PAYLOAD_VERSION:
+        return _stale_served(stale, str(stale.get(REBUILD_CAUSE) or ""))
+    if not store:
+        return _stale_served(stale, "store: false")
+    if not await present_dir(repo_for_namespace(org, ns)):
+        return _stale_served(stale, "no mirror on this host")
+    with code_span("review_brief.rebuild") as sp, degradations.scoped():
+        fresh, source = await _build_on_miss(
+            repo, org, ns, pr_number=pr_number, merge_sha=merge_sha, store=True
+        )
+        notes = degradations.current()
+        span_attrs(sp, results=int(fresh is not None))
+    if fresh is not None and fresh.get("stored", True):
+        return fresh, source
+    cause = notes[0] if notes else ("unstored" if fresh is not None else "missing")
+    try:
+        # Another replica may have stored the rebuilt brief while this build ran.
+        row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=merge_sha)
+        latest = json.loads(str((row or {}).get("payload") or "{}"))
+        if int(latest.get("v") or 0) >= rb.PAYLOAD_VERSION:
+            return latest, "precomputed"
+        marked = {**stale, REBUILT_FOR: rb.PAYLOAD_VERSION, REBUILD_CAUSE: cause}
+        await repo.insert_rows(
+            "code_review_briefs", [review_brief_build.brief_row(org, ns, marked)]
+        )
+    except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
+        logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
+    return _stale_served(stale, cause)
+
+
+def _stale_served(stale: dict[str, Any], cause: str) -> tuple[dict[str, Any], Source]:
+    degradations.partial("code.review_brief", "stale_brief_served", cause)
+    return stale, "precomputed"
 
 
 async def _stored_inside_head(repo: CodeRepo, org: str, ns: str, payload: dict[str, Any]) -> bool:

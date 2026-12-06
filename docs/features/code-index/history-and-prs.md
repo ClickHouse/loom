@@ -242,7 +242,8 @@ values are tried in this order:
     spent, or a parse could not run here), whose parse of a file raised or ran past its
     limits, or that parsed another head than the one the brief's diff is read at (a push
     between the two reads, `head moved` in `overlay_note`);
-  - `brief:v<n>` for a brief stored at an older payload version.
+  - `brief:v<n>` for a brief stored at an older payload version, built by rules that
+    have changed since and served without a rebuild (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
   index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
@@ -289,8 +290,17 @@ or parsed another head. A parse of a file that raised or ran past its limits doe
 same on every build of that file, at an open PR's head and at a merged PR's parent
 alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
 the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
-built: one of an older payload version (`v` in the payload) records no cap or failed
-read, so its verdict is `gaps` or `unsettled`.
+built, unless it is of an older payload version (`v` in the payload), which a change
+to what a brief stores or how its verdict reads it raises. A read of a merged PR's brief
+of an older version builds it again from its merge commit and stores the new brief in
+its place (`source` names the build), once per stored row and version. The old brief is
+served, its verdict `gaps` or `unsettled` with `brief:v<n>`, and `degraded` names
+`code.review_brief: stale_brief_served` with why, when the read does not store
+(`store: false` or a measurement consumer), when the host has no mirror of the
+repository (a host with one rebuilds it), or when the build raised, found nothing or was
+not stored. In the last case the stored row records the version that tried and the
+cause, and later reads of that version serve it without a build. A brief stored at a
+newer version than the serving build's, during a rolling upgrade, is served as it is.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
 head (at the merge commit when the ingest builds a merged PR's brief, before it moves
