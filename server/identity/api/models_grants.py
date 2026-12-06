@@ -230,7 +230,7 @@ class GrantsInviteOutput(BaseModel):
     # On "invited": the dashboard path that accepts it, its secret in the fragment. Returned
     # this once; Loom keeps only the secret's hash.
     link_path: str = ""
-    # `link_path` on the server's public_base_url; "" when that is unset.
+    # On "invited": `link_path` on the server's public_base_url; "" when that is unset.
     url: str = ""
     # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
     expires_at: datetime | None = None

@@ -106,7 +106,7 @@ Give a person a role on a namespace by login handle or email.
 | `subject` | `str` | On "granted", the subject the grant is written under: the person's handle as stored (an account's, or a grant's), or, where sign-in is single sign-on only or the request has no token, `to` as typed. |
 | `invite_id` | `str` | On "invited": the invitation, for grants.cancel_invite. |
 | `link_path` | `str` | On "invited": the dashboard path that accepts it, its secret in the fragment. |
-| `url` | `str` | `link_path` on the server's public_base_url; "" when that is unset. |
+| `url` | `str` | On "invited": `link_path` on the server's public_base_url; "" when that is unset. |
 | `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made. |
 | `emailed` | `bool` | On "invited": true when the mail server took the email to `to`; false when the server sends no mail, a mail limit was reached or the send failed. |
 

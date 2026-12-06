@@ -45,14 +45,34 @@ describe("takeInviteLink", () => {
   });
 
   it("moves the link out of the address into the session", () => {
-    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=team%2Falerts");
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=dev&namespace=team-alerts");
     takeInviteLink();
     expect(window.location.pathname + window.location.hash).toBe("/spaces");
     expect(JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null")).toEqual({
       secret: "s3cret",
       org: "dev",
-      namespace: "team/alerts",
+      namespace: "team-alerts",
     });
+  });
+
+  it.each([
+    ["namespace", "org=dev&namespace=Call%20the%20help%20desk"],
+    ["org", "org=Call%20the%20help%20desk&namespace=alerts"],
+  ])("drops a link whose %s is a sentence, not a name", (_, rest) => {
+    history.replaceState(null, "", `/spaces#invite=s3cret&${rest}`);
+    expect(takeInviteLink()).toBeNull();
+    expect(window.location.hash).toBe("");
+    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
+  });
+
+  it("does not offer a kept link whose org or namespace is a sentence", () => {
+    for (const [org, namespace] of [
+      ["Call the help desk", "alerts"],
+      ["dev", "Call the help desk"],
+    ]) {
+      sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
+      expect(keptInviteLink()).toBeNull();
+    }
   });
 
   it("leaves any other fragment alone", () => {
