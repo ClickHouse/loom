@@ -1230,12 +1230,12 @@ async def test_a_test_file_the_pr_deletes_is_neither_listed_nor_counted() -> Non
     mode` (a binary or an empty file), or as a rename away from the path; a gate whose rows
     are all deleted files still counts its other tests."""
     bare = "diff --git a/tests/unit/test_x.py b/tests/unit/test_x.py\ndeleted file mode 100644\n"
-    moved = (
+    renamed = (
         "diff --git a/tests/unit/test_x.py b/tests/unit/test_y.py\nsimilarity index 100%\n"
         "rename from tests/unit/test_x.py\nrename to tests/unit/test_y.py\n"
     )
     with_deleted = _answering(ahead=(_DELETED_ROW,), tests_total=6, must_run_total=2)
-    for deletion in (_DELETING, bare, moved):
+    for deletion in (_DELETING, bare, renamed):
         row = await _run_first_of(with_deleted, dataclasses.replace(_OPEN, diff=deletion))
         assert "tests/unit/test_x.py" not in [t["test_path"] for t in row["tests"]]
         assert row["left_out"] == 6 and row["must_run_left_out"] == 0
