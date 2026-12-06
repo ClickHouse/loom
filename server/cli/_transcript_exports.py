@@ -84,9 +84,9 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
     line and closes cleanly with `q` before a delimiter/EOL, return the end index.
 
     Only that one line is taken: a value over three or more lines keeps its later
-    lines, so an unclosed quote never swallows the rest of a turn. A `'` that follows
-    whitespace after the line's indentation reads as a prose apostrophe
-    (`the dogs' bowls`), not a close."""
+    lines, so an unclosed quote never swallows the rest of a turn. The continuation
+    must be one token: a quote that follows whitespace after the line's indentation
+    ends prose (`the dogs' bowls`, `then it printed "done"`), not the value."""
     i = newline_pos
     if i < len(s) and s[i] == "\r":
         i += 1
@@ -106,7 +106,7 @@ def _multiline_quote_close(s: str, newline_pos: int, q: str) -> int | None:
             idx += 2
             continue
         if ch == q:
-            if q == "'" and any(c.isspace() for c in line[:idx].lstrip()):
+            if any(c.isspace() for c in line[:idx].lstrip()):
                 return None
             after = line[idx + 1 : idx + 2]
             if after and after not in (" ", "\t", ",", ";", ".", ":", ">", "}", "]", ")"):
@@ -143,7 +143,7 @@ def redact_secrets(text: str, token: str | None = None) -> str:
     and the caller's own token. It errs wider than the JS version: a key name may
     carry a suffix (`api_key_prod=`), a private-key label may hold digits and
     hyphens, a quoted assignment honours backslash escapes, and it spans at most
-    one continuation line."""
+    one continuation line, a single token."""
     s = str(text or "")
     if token and len(token) >= 8:
         s = s.replace(token, "[redacted]")
