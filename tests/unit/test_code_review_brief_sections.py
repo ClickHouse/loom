@@ -1129,7 +1129,7 @@ async def test_a_drifted_source_file_or_a_failed_drift_read_marks_the_run_first_
     failed = dataclasses.replace(_inputs(), drift_failed="drift:TimeoutError")
     assert (await first(failed))["cut"] is True
     doc = dataclasses.replace(
-        _inputs(), changed_paths=[*PATHS, "docs/x.md"], drifted=("docs/x.md",)
+        _inputs(), changed_paths=[*PATHS, "src/README.md"], drifted=("src/README.md",)
     )
     assert "cut" not in await first(doc)
 
