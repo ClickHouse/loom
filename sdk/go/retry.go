@@ -122,7 +122,7 @@ func (p RetryPolicy) rateDelay(slept time.Duration, hint *time.Duration) (time.D
 		return 0, false
 	}
 	delay := time.Second
-	if hint != nil && *hint <= 60*time.Second {
+	if hint != nil && (*hint == 0 || *hint >= time.Millisecond) && *hint <= 60*time.Second {
 		delay = *hint
 	}
 	// Python surfaces a zero-wait hint rather than spinning on repeated 429s.

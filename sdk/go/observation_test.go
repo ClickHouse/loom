@@ -236,6 +236,8 @@ func TestPacingOnlyOnceOutsideRetryBudgets(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := New(Config{BaseURL: srv.URL, Retry: fastRetry()})
+	now := time.Now()
+	client.now = func() time.Time { return now }
 	if _, err := client.Set(context.Background(), "k", "v", nil); err != nil {
 		t.Fatal(err)
 	}

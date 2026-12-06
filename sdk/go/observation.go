@@ -36,6 +36,11 @@ type RateLimit struct {
 	ResetSeconds int64
 }
 
+type rateObservation struct {
+	rate RateLimit
+	at   time.Time
+}
+
 // ResponseMetadata describes a successfully decoded response.
 type ResponseMetadata struct {
 	Status         int
@@ -102,10 +107,11 @@ func (c *ResponseMetadataCapture) Snapshot() *ResponseMetadata {
 func (c *clientTransport) RateLimit(op string) *RateLimit {
 	c.rateMu.Lock()
 	defer c.rateMu.Unlock()
-	rate, ok := c.rates[op]
+	state, ok := c.rates[op]
 	if !ok {
 		return nil
 	}
+	rate := state.rate
 	return &rate
 }
 
@@ -116,12 +122,13 @@ func (c *clientTransport) recordRate(op string, headers http.Header) *RateLimit 
 	c.rateMu.Lock()
 	defer c.rateMu.Unlock()
 	if e1 == nil && e2 == nil && e3 == nil {
-		c.rates[op] = RateLimit{limit, remaining, reset}
+		c.rates[op] = rateObservation{RateLimit{limit, remaining, reset}, c.now()}
 	}
-	rate, ok := c.rates[op]
+	state, ok := c.rates[op]
 	if !ok {
 		return nil
 	}
+	rate := state.rate
 	return &rate
 }
 
@@ -129,12 +136,15 @@ func (c *clientTransport) pace(ctx context.Context, op string) error {
 	if c.disablePacing {
 		return nil
 	}
-	state := c.RateLimit(op)
-	if state == nil || state.Remaining >= 1 {
+	c.rateMu.Lock()
+	state, ok := c.rates[op]
+	c.rateMu.Unlock()
+	if !ok || state.rate.Remaining >= 1 {
 		return nil
 	}
-	seconds := min(5.0, max(0.0, float64(state.ResetSeconds)/float64(max(state.Limit, 1))))
-	if seconds == 0 {
+	seconds := max(0.0, float64(state.rate.ResetSeconds)/float64(max(state.rate.Limit, 1)))
+	seconds = min(5.0, seconds-max(0, c.now().Sub(state.at).Seconds()))
+	if seconds <= 0 {
 		return nil
 	}
 	return waitRetry(ctx, time.Duration(seconds*float64(time.Second)))

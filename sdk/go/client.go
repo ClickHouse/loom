@@ -60,7 +60,8 @@ type clientTransport struct {
 	retryErr      error
 	disablePacing bool
 	rateMu        sync.Mutex
-	rates         map[string]RateLimit
+	rates         map[string]rateObservation
+	now           func() time.Time
 }
 
 type identity struct {
@@ -86,7 +87,15 @@ func New(cfg Config) *Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	client.Transport = singleAttemptTransport{transport}
+	// Legacy custom cancellation can depend on the exact request pointer.
+	// The standard transport instead cancels through the cloned context.
+	_, standard := transport.(*http.Transport)
+	_, legacy := transport.(interface{ CancelRequest(*http.Request) })
+	if legacy && !standard {
+		client.Transport = transport
+	} else {
+		client.Transport = singleAttemptTransport{transport}
+	}
 	retry := DefaultRetryPolicy()
 	if cfg.Retry != nil {
 		retry = cfg.Retry.clone()
@@ -100,7 +109,8 @@ func New(cfg Config) *Client {
 			retry:         retry,
 			retryErr:      retry.validate(),
 			disablePacing: cfg.DisablePacing,
-			rates:         make(map[string]RateLimit),
+			rates:         make(map[string]rateObservation),
+			now:           time.Now,
 		},
 	}
 	c.initServices()
@@ -161,8 +171,11 @@ func (c *clientTransport) callWithRetry(
 			return fmt.Errorf("%s: %w", op, err)
 		}
 		err := c.postOnce(ctx, op, body, out, requestID, key, sent)
-		if err == nil || ctx.Err() != nil {
+		if err == nil {
 			return err
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return fmt.Errorf("%s: %w", op, canceled)
 		}
 		e, ok := err.(*Error)
 		if !ok {
@@ -176,10 +189,11 @@ func (c *clientTransport) callWithRetry(
 			if !allowed {
 				return err
 			}
+			start := time.Now()
 			if err := waitRetry(ctx, delay); err != nil {
 				return fmt.Errorf("%s: %w", op, err)
 			}
-			rateSlept += delay
+			rateSlept += max(delay, time.Since(start))
 			continue
 		}
 		allowed := retry.retryStatus(e, policy)
@@ -231,11 +245,17 @@ func (c *clientTransport) postOnce(
 	if echoed := resp.Header.Get("X-Request-Id"); echoed != "" {
 		requestID = echoed
 	}
+	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
+		// A received admission refusal remains safe to retry without its body.
+		if resp.StatusCode == http.StatusTooManyRequests {
+			e := errorFromResponse(op, resp.StatusCode, raw, requestID, resp.Header.Get("Retry-After"))
+			e.cause = err
+			return e
+		}
 		return networkError(op, requestID, err)
 	}
-	rate := c.recordRate(op, resp.Header)
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return errorFromResponse(op, resp.StatusCode, raw, requestID, resp.Header.Get("Retry-After"))

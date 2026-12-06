@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 from pathlib import Path
 
 import httpx
@@ -71,13 +72,17 @@ async def test_go_retries_against_loom(control_plane_url, mint_test_token, ch_cl
                     env=env,
                     stdout=output,
                     stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=True,
                 )
                 try:
                     await asyncio.wait_for(process.wait(), timeout=120)
                 finally:
-                    if process.returncode is None:
-                        process.kill()
-                        await process.wait()
+                    # A compiler or test child can outlive the Go parent.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    await process.wait()
             text = log.read_text()
             assert process.returncode == 0, text
             assert text.count("--- PASS: TestLoomRetry") == 4, text
