@@ -71,10 +71,8 @@ export function InvitationCard() {
       setLink((shown) => (shown?.secret === current.secret ? null : shown));
       toast(`Joined ${out.namespace} as ${out.role}`, "ok");
       invalidateShared("mine:");
-      // A collection, a repository or a tracker opens where a notice of the grant links it
-      // (the Library, Repositories, the tracker's board); any other namespace becomes the one
-      // in use and the saved pick. A tracker is in use for its board but never saved, so it
-      // never becomes the memory views' default.
+      // Opened where a notice of the grant links it; a tracker is in use for its board but
+      // never saved as the pick, so it never becomes the memory views' default.
       if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });
       else if (out.kind === "code") navigate("code", { query: { repo: out.namespace } });
       else if (identity && identity.org === current.org) {

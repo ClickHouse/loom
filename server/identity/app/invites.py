@@ -171,8 +171,6 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         raise ValidationError(f"{person!r} is not an email address")
     if settings.oauth_login_provider == "oidc":
         return await _granted(input, person)
-    # Read past a repository's namespace just registered: a lagging read takes it for a
-    # memory one and stores a writer link no accept can grant.
     kind = await namespaces_repo.active_kind(input.org, input.namespace)
     if kind is None:
         raise NotFoundError(

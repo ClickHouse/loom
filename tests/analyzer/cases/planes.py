@@ -1126,9 +1126,10 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The version read every invitation write takes (`grants.invite`, an accept, a cancel),
-    the maker read a user erasure's grant step takes, and the membership read an emailed
-    invitation takes, which the handler cases, run without mail, never reach; the handlers
-    read the rest."""
+    the maker read a user erasure's grant step takes, and two reads the handler cases, run
+    with no token and without mail, never reach: the membership read an emailed invitation
+    takes and the kind read an invitation, a notice and an accept take. The handlers read
+    the rest."""
     from datetime import UTC, datetime
 
     from server.identity.domain.invites import Invite
@@ -1148,7 +1149,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await invites_repo.put(made, ch=ch)
     await invites_repo.made_by(ORG, "user:1", ch=ch)
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
-    await namespaces_repo.active_kind(ORG, "ns", ch=ch)
+    await namespaces_repo.active_kind(ORG, NS, ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:

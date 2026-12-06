@@ -927,18 +927,10 @@ async def test_a_link_stops_with_its_makers_account(world: World, ended: str) ->
 
 @pytest.mark.parametrize("role", ["writer", "viewer"])
 @pytest.mark.asyncio
-async def test_a_repository_takes_only_its_own_roles_by_invitation(
-    world: World, monkeypatch: pytest.MonkeyPatch, role: str
-) -> None:
+async def test_a_repository_takes_only_its_own_roles_by_invitation(world: World, role: str) -> None:
     """A repository's roles are viewer and admin: a writer invitation is refused before
     any link is made, and a viewer one is accepted as viewer."""
-
-    class _Repo:  # the accept's grant reads the kind for grants.create's ceiling
-        async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
-            return {"kind": "code"}
-
     world.kinds["ns"] = "code"
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _Repo())
     if role == "writer":
         with pytest.raises(ValidationError) as refused:
             await invite("robin@example.com", role)
@@ -951,17 +943,11 @@ async def test_a_repository_takes_only_its_own_roles_by_invitation(
 
 @pytest.mark.asyncio
 async def test_a_collection_is_invited_to_and_accepted_on_as_a_namespace_is(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World,
 ) -> None:
     """A shared collection takes a writer invitation under the real ceiling, and its link
     grants on the collection; a personal one is refused before any link is made."""
-
-    class _Collection:  # the accept's grant reads the kind for grants.create's ceiling
-        async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
-            return {"kind": "collection"}
-
     world.kinds.update({"col-me-ann": "collection", "col-team": "collection"})
-    monkeypatch.setattr("server.core.ch.get_client", lambda: _Collection())
     with pytest.raises(ValidationError, match="personal collection"):
         await mod.handle_grants_invite(
             GrantsInviteInput(
