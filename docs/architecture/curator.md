@@ -679,7 +679,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/app/curator_questions.py` (`walk`, `draft_key`, `question_hash`): the question walk, the draft key and the hash a pass row names a question with.
 - `server/knowledge/app/gap_drafts.py` (`eligibility`, `most_asked`): the check a gap draft and the walk share, and the gaps a walk decides.
 - `server/knowledge/app/knowledge_search.py` (`shared_passages`), `server/knowledge/app/search.py` (`shared_only`): the search of the namespace's shared documents.
-- `server/memory/domain/curator.py` (the `QUESTION_` codes, `QUESTION_TITLES`, `QUESTIONS_A_PASS`, `PASSAGES_A_QUESTION`, `DRAFT_SOURCE_KIND`, `DRAFT_KEY_PREFIX`): the codes of the walk with their titles, its bounds, and the kind and key prefix of a drafted answer.
+- `server/memory/domain/curator.py` (the `QUESTION_` codes, `QUESTION_TITLES`, `QUESTIONS_A_PASS`, `PASSAGES_A_QUESTION`, `DRAFT_KEY_PREFIX`): the codes of the walk with their titles, its bounds, and the key prefix of a drafted answer.
 - `server/memory/domain/curator_prompts.py` (`PROMPT_VERSION`, `OPINION_SYSTEM`, `opinion_user`, `parse_opinion`): the prompt, the two sets of codes with their titles, and the parse of an answer.
 - `server/memory/store/curator.py` (`opinion_rows`, `opinion_texts`): the proposals a model may be sent, and their cut text.
 - `server/memory/domain/definitions.py` (`CURATOR_DRAFT_KIND`, `PRIVATE_CANDIDATE_KINDS`, `CURATOR_DRAFT_MIGRATION`): the kind of a draft, the candidates only an administrator reads, and the number of the migration that adds `evidence`.

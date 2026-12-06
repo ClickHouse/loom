@@ -46,6 +46,7 @@ from server.llm import customer
 from server.memory.app import curator_gates as gates
 from server.memory.app import definition_drafts
 from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.sensitivity import without_high
 from server.memory.store import curator as store
 from server.observability import cost_accumulator
@@ -141,7 +142,7 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
     deleted or not: an accepted draft whose candidate was erased is not drafted again."""
     if await definition_drafts.already_claimed(org, namespace, _DEFINITION_KIND, gap.gap_id):
         return codes.QUESTION_DEFINITION_DRAFT_EXISTS
-    kind = codes.DRAFT_SOURCE_KIND
+    kind = CURATOR_DRAFT_KIND
     if await definition_drafts.already_claimed(org, namespace, kind, gap.gap_id):
         return codes.QUESTION_ALREADY_DRAFTED
     stored = await memory_repo.get_by_key(

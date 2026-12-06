@@ -4,6 +4,7 @@ a person accepts it by hash, and the accepted text is that reviewer's fact."""
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -488,6 +489,19 @@ def test_the_fleet_constant_names_the_migration_file() -> None:
     migrations = Path(__file__).parents[2] / "schemas" / "migrations"
     body = (migrations / f"{CURATOR_DRAFT_MIGRATION:03d}_curator_draft_evidence.sql").read_text()
     assert "ALTER TABLE loom.learnings_queue" in body and "`evidence`" in body
+
+
+def test_one_constant_names_the_kind() -> None:
+    """Fails when server code spells the kind a second time: a reader of the other
+    spelling, such as the question walk's claim check, could drift from the queue's."""
+    server = Path(__file__).parents[2] / "server"
+    quoted = re.compile(rf"""["']{CURATOR_DRAFT_KIND}["']""")
+    spelled = sorted(
+        path.relative_to(server).as_posix()
+        for path in server.rglob("*.py")
+        if quoted.search(path.read_text())
+    )
+    assert spelled == ["memory/domain/definitions.py"]
 
 
 # ---- what a request may send
