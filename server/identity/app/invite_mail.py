@@ -34,7 +34,7 @@ def can_send() -> bool:
     return bool(settings.smtp_url and settings.mail_from and link_base())
 
 
-def _envelope(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
+def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
     """The message's headers, and how its text names the namespace."""
     msg = EmailMessage()
     msg["From"] = settings.mail_from
@@ -60,7 +60,7 @@ def _message(
 ) -> EmailMessage:
     until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
     lead = f"{inviter} invited you" if inviter else "You are invited"
-    msg, where = _envelope(to, lead=lead, namespace=namespace)
+    msg, where = _headers(to, lead=lead, namespace=namespace)
     msg.set_content(
         f"{lead} to {where}, with the role {role}.\n\n"
         f"Open this link, sign in, and accept:\n{url}\n\n"
@@ -71,7 +71,7 @@ def _message(
 
 def _notice(to: str, *, inviter: str, namespace: str, role: str, url: str) -> EmailMessage:
     lead = f"{inviter} added you" if inviter else "You were added"
-    msg, where = _envelope(to, lead=lead, namespace=namespace)
+    msg, where = _headers(to, lead=lead, namespace=namespace)
     msg.set_content(f"{lead} to {where}, with the role {role}.\n\nOpen it:\n{url}\n")
     return msg
 
