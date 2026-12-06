@@ -130,7 +130,7 @@ A publish that is refused writes nothing:
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key has no case; a new case id starts with `draft-` and is not a pending draft's; an `origin` entry is added to a case already stored or drafted; the namespace is a personal collection. |
 | 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                                                                   |
-| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86 and 100](../architecture/rolling-upgrades.md#the-rules)), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                                                     |
+| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86 and 101](../architecture/rolling-upgrades.md#the-rules)), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                                                     |
 
 `knowledge.suites.get` with `revision` set reads a past revision, and
 `knowledge.suites.list` lists every suite of the namespace with what it covers and its
@@ -278,9 +278,9 @@ A runner is the evaluation job: a program outside Loom that runs a suite's cases
 [proposed fact](memory/writing.md#proposals) and records how each case went. One call of
 `knowledge.suites.submit_results` stores one result set: every case of the suite's
 current revision, for one memory key the suite covers and one exact content of it. Loom
-runs no case and calls no model. A result is enforced only where the suite is required
-([Require passing results](#require-passing-results)); otherwise an accept does not read
-it.
+runs no case and calls no model. A result holds an acceptance only where the suite is
+required ([Require passing results](#require-passing-results)); elsewhere an acceptance
+records the state it read and is not held by it.
 
 1. Read the pending keys with `memory.proposals`, each proposal's full value and its
    `content_sha256` with `memory.get_by_id`, and the cases with `knowledge.suites.get`.
