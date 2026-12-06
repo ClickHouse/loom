@@ -27,6 +27,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { accepts, CheckLists, MAX_FILE_CHARS } from "./CheckFolder";
 import { lowerFirst, reviewLine, revisionLine } from "./revision";
+import { CheckedListing } from "./SessionListing";
 
 /** How long after the last keystroke the text is checked. */
 const CHECK_DEBOUNCE_MS = 400;
@@ -308,6 +309,7 @@ export function SkillEditor({
                 }
               />
             )}
+            {report !== null && <CheckedListing report={report} />}
             {report !== null && <CheckLists report={report} refused="Blocks saving" />}
             {current === null && <Loading label="Checking the text" layout="inline" />}
             {(refusals.length > 0 || saveError !== null) && (

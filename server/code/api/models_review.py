@@ -118,10 +118,12 @@ class CodeReviewBriefOutput(BaseModel):
         return _drop_unset_overlay(handler(self))
 
     # The brief's answer, read off its sections before any of them: gaps (act on
-    # `verdict_causes`) | no_source_change | nothing_to_check (its source lines are all
-    # blank lines in no function) | covered_no_gaps (never on a coverage claim that rests
-    # on a co-changed test alone), each only when every check it rests on ran in full |
-    # unsettled; '' when no brief was found.
+    # `verdict_causes`) | no_source_change | nothing_to_check (each source line it
+    # changes is in no function and one the brief exempts: a blank line or a C++ `//`,
+    # prose or doxygen comment line, with the limits the code-index history page names)
+    # | covered_no_gaps (never on a coverage claim that rests on a co-changed test
+    # alone), each only when every check it rests on ran in full | unsettled; '' when no
+    # brief was found.
     verdict: Literal[
         "", "gaps", "no_source_change", "nothing_to_check", "covered_no_gaps", "unsettled"
     ] = ""

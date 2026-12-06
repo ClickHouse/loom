@@ -38,6 +38,14 @@ No miss is recorded:
   `single-user`), or for a request without a token, since a gap needs several askers;
 - by a search another op runs on a caller's behalf: only the op the caller invoked records
   one;
+- by a request marked as touching a mirror, or by a call made inside one
+  (`request_work.mirror_marked()` and `public_diagnostics()`, read first in `record_miss`):
+  nothing such a request writes outside the mirror depends on what the mirror holds
+  ([document sources: the mirror](document-sources.md#the-mirror)), and a miss is judged
+  on the answer. With auth on, a `knowledge.search` or `loom_search` over a namespace with
+  an active `mirrored` source, a `loom_search` whose live leg ran, and a search the
+  assistant runs for an answer in such a namespace record none, so gaps there form from
+  the `memory.search` calls a caller invokes. A mark that cannot be read records none;
 - for an agent sign-up's service account (registry `kind = 'agent'`), which stands for no
   person;
 - for a later page (a call with a `page` handle);
@@ -248,6 +256,8 @@ between.
   form.
 - A miss is recorded only when the operator opted in and the request's capture level is
   not `off`; its asker comes from the token, never the body.
+- A request marked as touching a mirror records no miss, and neither does a call made
+  inside one.
 
 ## Source entry points
 
@@ -259,5 +269,6 @@ between.
 ## Related
 
 - [Curation loop design](../development/curation-loop-design.md)
+- [Document sources: the mirror](document-sources.md#the-mirror)
 - [Rolling upgrades](rolling-upgrades.md)
 - [Memory architecture: erasure saga](memory-architecture.md#erasure-saga)

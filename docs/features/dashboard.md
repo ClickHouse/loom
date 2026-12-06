@@ -245,6 +245,10 @@ state, **Waiting for review**, and **Built into this server**. When the server l
 your namespaces out of the read, the toolbar says how many. On a server that runs without
 sign-in, the empty state says that skills saved there stay drafts.
 
+Above the list, the page names the namespaces whose published skills your sessions are not
+[listed](skills.md#what-a-session-is-listed): you can read them and have not opened them.
+Picking one in the namespace picker takes it up.
+
 A row opens the skill's own page. Its address (`?skill=builtin/<name>`, or
 `?skill=<namespace>/<name>&revision=<n>` for a namespace's skill) reopens the page after a
 reload, from a copied link and with Back. The page shows the server's notice, the
@@ -263,6 +267,12 @@ is not published stands under the server's notice that it was not reviewed: read
 not follow it. A reader who may not write to the namespace opens the published revision,
 or by its number one that was published before it. That page does not say when the
 revision was saved: a skill's history is its writers'.
+
+A namespace's skill page opens with **In the session listing**: the line a session's
+context lists the revision by, how many of the description's characters the line carries,
+the whole description, how a listing chooses among skills, and how many published skills
+of the namespace can be listed. A skill kept out of the listing reads **Not listed: reached
+by name only**. The editor shows the same line under the text once the text is checked.
 
 The page names each [state](skills.md#a-namespaces-skills) in its own words. A draft is
 **Waiting for review** and a rejected revision is **Sent back**, as the button that rejects

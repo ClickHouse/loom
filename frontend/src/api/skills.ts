@@ -33,6 +33,8 @@ export interface SkillRow {
   /** The highest revision the skill holds; 0 for a built-in. For a caller who may not write to
    *  the namespace, the served revision's number. */
   latest_revision?: number;
+  /** False when the skill's frontmatter keeps it out of a session's listing. */
+  listed?: boolean;
   /** Answered only where the caller may read the draft. */
   open_draft?: SkillOpenDraft | null;
   /** When the last act on the skill was recorded. For a caller who may not write to the
@@ -47,6 +49,9 @@ export interface SkillListResponse {
   next_cursor: string;
   /** The caller's namespaces the read left out. */
   namespaces_skipped?: string[];
+  /** The namespaces read whose skills no session of the caller is listed: the caller may
+   *  read them and has not taken them up. */
+  namespaces_not_listed?: string[];
 }
 
 export interface SkillListOpts {
@@ -57,6 +62,8 @@ export interface SkillListOpts {
   state?: SkillState | "all";
   /** Keep only the skills whose latest revision is a draft. */
   openDraftOnly?: boolean;
+  /** Skills a page; the server's default without one. */
+  limit?: number;
 }
 
 /** POST /v1/skill.list: the skills the server holds, the addressed namespace's first. */
@@ -76,9 +83,20 @@ export async function listSkills(
       state: opts.state ?? "all",
       open_draft_only: opts.openDraftOnly ?? false,
       query: opts.query ?? "",
+      ...(opts.limit ? { limit: opts.limit } : {}),
     },
     opts.signal,
   );
+}
+
+/** How many published skills of `id.namespace` a session's listing can hold. A namespace
+ *  holds no more skills than one page of the read. */
+export async function countListedSkills(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: RequestOpts = {},
+): Promise<number> {
+  const answer = await listSkills(id, { ...opts, kind: "team", scope: "this", state: "published", limit: 200 });
+  return (answer.skills ?? []).filter((row) => row.listed !== false).length;
 }
 
 export interface SkillFileEntry {
@@ -116,6 +134,9 @@ export interface SkillDetail {
   name: string;
   kind: SkillKind | "";
   description: string;
+  /** The line a session's context lists the answered revision by, as the server cuts it;
+   *  empty for a skill that is not listed, and for a built-in. */
+  listing_line?: string;
   /** What to know before reading the text: how this server serves the skill, or whether
    *  the revision was reviewed. */
   notice: string;
@@ -253,6 +274,9 @@ export interface SkillCheckResponse {
   findings: SkillNote[];
   name: string;
   description: string;
+  /** The line a session's context would list the folder by; empty when its frontmatter
+   *  keeps it out of the listing, and when it has no name or no description. */
+  listing_line?: string;
   content_sha256: string;
   bytes: number;
   file_count: number;

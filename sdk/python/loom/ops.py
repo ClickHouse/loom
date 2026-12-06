@@ -9514,6 +9514,7 @@ class ContextPackInput(TypedDict, total=False):
                 "namespace_guide",
                 "mentor",
                 "other_namespaces",
+                "skills",
             ]
         ]
     ]
@@ -9559,6 +9560,7 @@ class ContextPackBody(TypedDict, total=False):
                 "namespace_guide",
                 "mentor",
                 "other_namespaces",
+                "skills",
             ]
         ]
     ]
@@ -22037,6 +22039,7 @@ class SkillCheckOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     name: NotRequired[str]
     description: NotRequired[str]
+    listing_line: NotRequired[str]
     content_sha256: NotRequired[str]
     bytes: NotRequired[int]
     file_count: NotRequired[int]
@@ -22154,6 +22157,7 @@ class SkillGetOutput(TypedDict, total=False):
     name: NotRequired[str]
     kind: NotRequired[Literal["", "team", "builtin"]]
     description: NotRequired[str]
+    listing_line: NotRequired[str]
     frontmatter: NotRequired[dict[str, Any]]
     notice: NotRequired[str]
     binding: NotRequired["SkillBinding"]
@@ -22252,6 +22256,7 @@ class SkillListOutput(TypedDict, total=False):
     total: NotRequired[int]
     next_cursor: NotRequired[str]
     namespaces_skipped: NotRequired[list[str]]
+    namespaces_not_listed: NotRequired[list[str]]
 
 
 class SkillRow(TypedDict, total=False):

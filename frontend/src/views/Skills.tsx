@@ -84,6 +84,7 @@ import {
   STAYS_DRAFT,
 } from "./skills/revision";
 import { DECISION_HEADING_ID, hasDecision, ReviewBar } from "./skills/ReviewBar";
+import { hasListing, NotListedNamespaces, SessionListing } from "./skills/SessionListing";
 import { SkillEditor } from "./skills/SkillEditor";
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -136,6 +137,8 @@ interface ListRead {
   total: number | null;
   /** How many of the caller's namespaces the read left out. */
   skipped: number;
+  /** The namespaces read whose skills no session of the caller is listed. */
+  notListed: string[];
   error: unknown;
 }
 
@@ -183,10 +186,11 @@ function SkillList() {
           // A count the server did not send is no count, never zero.
           total: typeof answer.total === "number" ? answer.total : null,
           skipped: (answer.namespaces_skipped ?? []).length,
+          notListed: answer.namespaces_not_listed ?? [],
           error: null,
         });
       } catch (e) {
-        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, error: e });
+        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, notListed: [], error: e });
       }
     },
     [identity.org, identity.namespace, builtinOnly, within, state, draftOnly, query, reads],
@@ -360,6 +364,7 @@ function SkillList() {
         </div>
       )}
 
+      {current && current.error === null && <NotListedNamespaces namespaces={current.notListed} />}
       {error !== null && <ListState kind="error" things="skills" error={error} onRetry={reload} />}
       {/* Also the read in flight after an answer with no rows: there are no rows to mark busy. */}
       {error === null && current === null && (shown === null || shown.skills.length === 0) && (
@@ -707,6 +712,7 @@ function SkillPage({ address }: { address: string }) {
               text={<span>{notice ? inline(notice) : "Not reviewed."}</span>}
             />
           )}
+          {hasListing(detail) && <SessionListing detail={detail} org={identity.org} namespace={namespace} />}
           {team && (
             <MetaList>
               <MetaRow label="State">
@@ -765,7 +771,9 @@ function SkillPage({ address }: { address: string }) {
               )}
             </MetaList>
           )}
-          {detail.description && <p className="m-0 text-sm wrap-anywhere">{detail.description}</p>}
+          {detail.description && !hasListing(detail) && (
+            <p className="m-0 text-sm wrap-anywhere">{detail.description}</p>
+          )}
           <section aria-labelledby="skill-text">
             <SectionHeading id="skill-text" level={2} label="SKILL.md" />
             <div className="mb-2 flex flex-wrap items-center gap-x-3">
