@@ -144,12 +144,23 @@ async def reader_actors(org: str, me: str) -> list[str]:
     return list(dict.fromkeys([me, *(actor_for(s, is_service_account=sa) for s in spellings)]))
 
 
+def _empty_reason(*, admin: bool) -> str:
+    """Why an answer holds no rows. It reads the deployment's setting and the caller's
+    own role, never the table: a reader gets the same reason whether or not other
+    principals searched. The setting is checked first, as the cause whoever asks."""
+    from server.settings import settings
+
+    if not settings.search_trace_log_enabled:
+        return "log_off"
+    return "" if admin else "own_rows_only"
+
+
 async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTraceLogOutput:
     """Read the per-query recall telemetry (loom.search_trace_log) for a
     namespace: query text, returned keys+scores, abstain/risk, latency. Lets a
     caller correlate recalled memories to downstream outcomes over the wire,
-    without direct ClickHouse access. Requires LOOM_SEARCH_TRACE_LOG_ENABLED
-    (else the table is empty)."""
+    without direct ClickHouse access. Rows are recorded only under
+    LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -168,10 +179,11 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     from server.memory.app.provenance import writer_actor
     from server.operations.base import Role
 
-    if not await row_in_scope(input.org, input.namespace, Role.ADMIN):
+    admin = await row_in_scope(input.org, input.namespace, Role.ADMIN)
+    if not admin:
         actors = await reader_actors(input.org, writer_actor())
         if not actors:
-            return SearchTraceLogOutput(rows=[])
+            return SearchTraceLogOutput(rows=[], empty_reason=_empty_reason(admin=False))
         where.append("actor IN {actors:Array(String)}")
         params["actors"] = actors
     if named(input.agent, wildcard=True):
@@ -210,5 +222,6 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                 operation=str(r.get("operation") or ""),
             )
             for r in rows
-        ]
+        ],
+        empty_reason="" if rows else _empty_reason(admin=admin),
     )

@@ -4905,6 +4905,7 @@ export interface KnowledgeSourceInspectOutput {
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
   access_rule?: KnowledgeSourceAccessRule | null;
+  permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
@@ -8598,6 +8599,7 @@ export interface SearchTraceLogRow {
 
 export interface MemorySearchTraceLogOutput {
   rows: SearchTraceLogRow[];
+  empty_reason?: string;
 }
 
 export interface Message {

@@ -6130,30 +6130,31 @@ type KnowledgeSourceInspectInput struct {
 
 // KnowledgeSourceInspectOutput is the response from knowledge.source.inspect.
 type KnowledgeSourceInspectOutput struct {
-	IgnoredArgs    *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                               `json:"mirrored,omitempty"`
-	Degraded       *[]string                           `json:"degraded,omitempty"`
-	Name           string                              `json:"name"`
-	Kind           string                              `json:"kind"`
-	CredentialMode *string                             `json:"credential_mode,omitempty"`
-	OwnedByCaller  *bool                               `json:"owned_by_caller,omitempty"`
-	Access         *string                             `json:"access,omitempty"`
-	CrawlOptions   *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
-	OwnerSubject   *string                             `json:"owner_subject,omitempty"`
-	Items          *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include        *[]string                           `json:"include,omitempty"`
-	Config         *map[string]json.RawMessage         `json:"config,omitempty"`
-	CreatedBy      *string                             `json:"created_by,omitempty"`
-	CreatedAt      *string                             `json:"created_at,omitempty"`
-	Sync           *KnowledgeSourceSync                `json:"sync,omitempty"`
-	Documents      *[]KnowledgeSourceDocument          `json:"documents,omitempty"`
-	AccessRule     Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
-	WorkerSubject  *string                             `json:"worker_subject,omitempty"`
-	Reader         *string                             `json:"reader,omitempty"`
-	ManagedBy      *string                             `json:"managed_by,omitempty"`
-	MaxDocuments   *int64                              `json:"max_documents,omitempty"`
-	Worker         Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
+	IgnoredArgs        *[]string                           `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string                  `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                               `json:"mirrored,omitempty"`
+	Degraded           *[]string                           `json:"degraded,omitempty"`
+	Name               string                              `json:"name"`
+	Kind               string                              `json:"kind"`
+	CredentialMode     *string                             `json:"credential_mode,omitempty"`
+	OwnedByCaller      *bool                               `json:"owned_by_caller,omitempty"`
+	Access             *string                             `json:"access,omitempty"`
+	CrawlOptions       *map[string]json.RawMessage         `json:"crawl_options,omitempty"`
+	OwnerSubject       *string                             `json:"owner_subject,omitempty"`
+	Items              *[]map[string]json.RawMessage       `json:"items,omitempty"`
+	Include            *[]string                           `json:"include,omitempty"`
+	Config             *map[string]json.RawMessage         `json:"config,omitempty"`
+	CreatedBy          *string                             `json:"created_by,omitempty"`
+	CreatedAt          *string                             `json:"created_at,omitempty"`
+	Sync               *KnowledgeSourceSync                `json:"sync,omitempty"`
+	Documents          *[]KnowledgeSourceDocument          `json:"documents,omitempty"`
+	AccessRule         Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
+	PermissionEvidence *string                             `json:"permission_evidence,omitempty"`
+	WorkerSubject      *string                             `json:"worker_subject,omitempty"`
+	Reader             *string                             `json:"reader,omitempty"`
+	ManagedBy          *string                             `json:"managed_by,omitempty"`
+	MaxDocuments       *int64                              `json:"max_documents,omitempty"`
+	Worker             Optional[KnowledgeSourceWorker]     `json:"worker,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -12673,6 +12674,7 @@ type SearchTraceLogOutput struct {
 	Mirrored    *bool               `json:"mirrored,omitempty"`
 	Degraded    *[]string           `json:"degraded,omitempty"`
 	Rows        []SearchTraceLogRow `json:"rows"`
+	EmptyReason *string             `json:"empty_reason,omitempty"`
 }
 
 // SearchTraceLogRow is a model used by Loom operations.

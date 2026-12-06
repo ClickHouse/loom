@@ -13135,6 +13135,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
     managed_by: NotRequired[str]
@@ -18441,6 +18442,7 @@ class MemorySearchTraceLogBody(TypedDict, total=False):
 
 class MemorySearchTraceLogOutput(TypedDict, total=False):
     rows: Required[list["SearchTraceLogRow"]]
+    empty_reason: NotRequired[str]
 
 
 class SearchTraceLogRow(TypedDict, total=False):

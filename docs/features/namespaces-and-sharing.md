@@ -624,7 +624,9 @@ the operation and role that settle one (`settle_op`, `settle_role`). An item nam
 row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
 `updated_at`, and never carries its value. Under every kind it also carries who verified
 the row and when (`verified_by`, `verified_at`): empty and null when nobody did. A key
-with several live copies lists each copy.
+with several live copies lists each copy. In the dashboard, the Ask AI panel's starter
+"What waits for a decision here?" shows the answer as its
+[Worklist card](dashboard.md#ask-ai).
 
 An admin settles a conflict or a proposal. A writer settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying

@@ -2226,6 +2226,7 @@ Read loom.search_trace_log for a namespace (requires the telemetry flag).
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_SearchTraceLogRow]` | Recorded searches, newest first. |
+| `empty_reason` | `str` | Why `rows` is empty: `log_off` (this deployment does not record searches), `own_rows_only` (you are not an admin of the namespace, so only your own searches are listed), or empty. |
 
 ## `memory.set`
 

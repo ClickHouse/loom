@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule`:
+copy-rule | proposals`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -28,6 +28,10 @@ a revision or a whole skill, `loom skill pull` writes a published skill to a fol
 `loom copy-rule run <rule_id>` previews a namespace's copy rule, and with `--apply`
 proposes each new match (`loom copy-rule --help`).
 
+`loom proposals list` prints a namespace's pending proposals, `loom proposals show`
+prints one whole with the hash of that read, and `loom proposals accept` and
+`loom proposals reject` decide by that hash (`loom proposals --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). A path starting with `/` is sent as
 given: GET without a body, POST with one. `key=value` sends text as it is;
@@ -47,7 +51,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
-from loom import cli_copy_rule, cli_curator, cli_skill, credentials
+from loom import cli_copy_rule, cli_curator, cli_proposals, cli_skill, credentials
 from loom.errors import BackendUnavailable, LoomError
 from loom.ops import OPS
 
@@ -62,6 +66,7 @@ COMMANDS = (
     "curator",
     "skill",
     "copy-rule",
+    "proposals",
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
@@ -397,6 +402,8 @@ def run(args: argparse.Namespace) -> int:
             return cli_skill.run(args, _server(args))
         elif args.cmd == "copy-rule":
             print(cli_copy_rule.run(args, _server(args)))
+        elif args.cmd == "proposals":
+            return cli_proposals.run(args, _server(args))
         elif args.list:
             _list_ops()
         else:
@@ -468,6 +475,7 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
     cli_curator.add_parser(sub)
     cli_skill.add_parser(sub)
     cli_copy_rule.add_parser(sub)
+    cli_proposals.add_parser(sub)
     # Fields may follow options (`--namespace x query=…`), which argparse
     # leaves over; anything else left over is a mistake.
     args, extra = parser.parse_known_args(argv)
