@@ -11932,6 +11932,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
     coverage: NotRequired[Optional[dict[str, Any]]]
+    content_sha256: NotRequired[Optional[str]]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -22164,11 +22165,11 @@ class SkillCurrent(TypedDict, total=False):
 
 
 class StewardshipAssignInput(TypedDict, total=False):
-    "Name who answers for a shared memory and how often it is reviewed, or the"
+    "Name who answers for a shared memory or a document and how often it is reviewed,"
 
     org: Required[str]
     namespace: Required[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
@@ -22176,11 +22177,11 @@ class StewardshipAssignInput(TypedDict, total=False):
 
 
 class StewardshipAssignBody(TypedDict, total=False):
-    "Name who answers for a shared memory and how often it is reviewed, or the"
+    "Name who answers for a shared memory or a document and how often it is reviewed,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
@@ -22193,7 +22194,7 @@ class StewardshipAssignOutput(TypedDict, total=False):
 
 
 class StewardshipItem(TypedDict, total=False):
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: Required[str]
     agent: NotRequired[str]
     steward: NotRequired[str]
@@ -22235,7 +22236,7 @@ class StewardshipGetInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
 
@@ -22245,7 +22246,7 @@ class StewardshipGetBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
 
@@ -22338,7 +22339,7 @@ class StewardshipReviewInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
@@ -22350,7 +22351,7 @@ class StewardshipReviewBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    target_kind: Required[Literal["memory", "namespace"]]
+    target_kind: Required[Literal["memory", "document", "namespace"]]
     target_key: NotRequired[str]
     agent: NotRequired[str]
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
