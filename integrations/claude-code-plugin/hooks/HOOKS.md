@@ -1485,8 +1485,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     before the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or
     the commands of a session that edits and then checks in one shell call
     (an inline script, `git diff --stat`, `sed`). After such commands the
-    run is noted as nothing in the six cases that follow; `startsNoRun`
-    reads the first four.
+    run is noted as nothing in the seven cases that follow; `startsNoRun`
+    reads the first five.
     First, the text before the run names a test runner (`startsRunner`),
     holds `pytest` or `py.test` in any word (`.pytest_cache`,
     `pytest.ini`), or holds something that ends the shell where a command
@@ -1518,14 +1518,19 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     opened before them: the run is in a group that waits on an earlier
     command (`edit && (git diff; pytest <file>)`), or it is the text of a
     quoted argument (`git commit -m "fix; pytest <file>"`).
-    Fifth, a `cd` stands before the run that does not start the command,
+    Fifth, a `&` puts the run in the background, alone or with what reads
+    its output (`tail -5 out.txt; pytest <file> > out2.txt 2>&1 &`): the
+    call does not wait for the run, so a last line its output shows may
+    be one a command before the run printed (`BACKGROUND`). The `&` of
+    `&&`, `&>` and `|&` puts nothing in the background.
+    Sixth, a `cd` stands before the run that does not start the command,
     or that starts it in a group. Further on, a `cd` may be the text of a
     heredoc or of a quoted argument, which is not read
     (`cat > run.sh <<'E'`, `cd pkg`, `E`, then the run). A group ends
     before the run (`(cd pkg && git stash -q); pytest <file>`). The text
     after a `cd` that starts the command outside a group is not read for
     a parenthesis.
-    Sixth, the text before the run holds the word `ssh`, `docker`,
+    Seventh, the text before the run holds the word `ssh`, `docker`,
     `podman` or `kubectl`, in a set-up command's value too (`ranHere`):
     what follows one may run elsewhere, so
     `docker compose up -d db; pytest <file>` is noted as nothing.

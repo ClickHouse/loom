@@ -1803,7 +1803,12 @@ session's private state, by the file:
   close no parenthesis and no quote opened before them: a run in a group that waits on an
   earlier command (`python edit.py && (git diff --stat; pytest tests/test_big.py)`) and
   the text of a quoted argument (`git commit -m "fix; pytest tests/test_big.py"`) count
-  as neither. After such commands a `cd` is followed only where it starts the command
+  as neither. So does a run that a `&` puts in the background after such commands, alone
+  or with what reads its output
+  (`tail -5 out.txt; pytest tests/test_big.py > out2.txt 2>&1 &`): the call does not wait
+  for the run, and a summary line its output shows may be an earlier run's. The `&` of
+  `&&`, `&>` and `|&` puts nothing in the background. After such commands a `cd` is
+  followed only where it starts the command
   (`cd pkg && sed -i 's/a/b/' src/parser.py; pytest tests/test_big.py`): further on it
   may be the text of a heredoc or of a quoted argument, as a `cd pkg` line under
   `cat > run.sh <<'E'`, and the run counts as neither. So does a run after a `cd` that

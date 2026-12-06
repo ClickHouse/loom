@@ -12,14 +12,14 @@
 // may stand before the run in its shell call, and may print the last line of
 // a run that ended earlier: the report is then the command's only when it was
 // written moments before the hook read it (`OWN_REPORT_MS`), as a run that
-// ended in the call writes it. A run that
-// outlives its shell call writes the file after that call's hook ran: a
-// report read later is its when pytest began the run that wrote it before
-// that call returned, and the launcher reads the file once more before it
-// removes it at the session's end (`settleRun`). The file is one a session: a
-// pytest run that ends before a hook read it replaces it, and the session's
-// start after a compaction empties it (`startReport`). The run that outlived
-// its call is then not counted.
+// ended in the call writes it. A run that outlives its shell call writes the
+// file after that call's hook ran: a report read later is its when pytest
+// began the run that wrote it before that call returned, and the launcher
+// reads the file once more before it removes it at the session's end
+// (`settleRun`). The file is one a session: a pytest run that ends before a
+// hook read it replaces it, and the session's start after a compaction
+// empties it (`startReport`). The run that outlived its call is then not
+// counted.
 //
 // hooks/loom-prompt-pack.mjs reads the repository's one memory row by its key
 // beside a bug report's search and prints one line under the pointers
@@ -188,13 +188,12 @@ function settle(state, report) {
  * call, the report read is that run's too. That report was written before
  * the command's own run began, and a run that ended in the call wrote its
  * report when it ended (`pytest_sessionfinish`), before it printed the
- * summary: the report of
- * such a command is its own only when it was written no more than
- * `OWN_REPORT_MS` before this read. A report that a command
- * before the run wrote within that time is not told apart from the run's,
- * nor is one an earlier run wrote that shortly before the call returned. Any
- * other report is the pending run's when it is of that run's file and its
- * run began by the time the run's command returned (`settle`), and no run's
+ * summary: the report of such a command is its own only when it was written
+ * no more than `OWN_REPORT_MS` before this read. A report that a command
+ * before the run wrote within that time is not told apart from the run's, nor
+ * is one an earlier run wrote that shortly before the call returned. Any
+ * other report is the pending run's when it is of that run's file and its run
+ * began by the time the run's command returned (`settle`), and no run's
  * otherwise. So a run that was put in the background before pytest began is
  * not counted.
  *

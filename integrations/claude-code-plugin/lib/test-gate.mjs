@@ -1373,13 +1373,16 @@ const SHELL_COMMENT = /(?:^|[\s;&|()])#/;
 // (`make install test`), and it reads no `test` before a lower-case letter
 // but at a word's start (`make run-testsuite`).
 const BUILDS_TEST = new RegExp(String.raw`(?<![\w.-])${BUILDS}(?<![A-Za-z])test`);
+// A `&` that puts the command before it in the background: one that is no
+// part of `&&`, of a redirect (`&>`, `>&`) or of `|&`.
+const BACKGROUND = /(?<![&|>])&(?![&>])/;
 // True where the commands of `head` that are no set-up cannot pass for the
 // run `tail` starts with, as a session writes them that edits and then checks
 // in one shell call (an inline script, `git diff --stat`, `sed`): none starts
-// pytest itself, the one before the run has ended when the run starts, and
-// the run starts whatever they returned. Quotes are not read. `head` is read
-// once from the run backwards and once line by line, so a long one costs time
-// in proportion to its length.
+// pytest itself, the one before the run has ended when the run starts, the
+// run starts whatever they returned, and no `&` puts it in the background.
+// Quotes are not read. `head` is read once from the run backwards and once
+// line by line, so a long one costs time in proportion to its length.
 const startsNoRun = (head, tail) => {
   // `;` or a line's end stands before the run's simple command: the command
   // before it has ended, and the run starts whatever it returned. After `&&`
@@ -1435,7 +1438,12 @@ const startsNoRun = (head, tail) => {
     // Nor a quote: the run is then the text of a quoted argument (`git commit
     // -m "fix; pytest <file>"`). `head` is not read for an open parenthesis
     // or quote, since an inline script holds its own.
-    !['"', "'"].some((quote) => tail.split(quote).length % 2 === 0)
+    !['"', "'"].some((quote) => tail.split(quote).length % 2 === 0) &&
+    // Nor does a `&` put the run in the background (`pytest <file> > out.txt
+    // 2>&1 &`): its call does not wait for the run, so a last line the output
+    // shows may be one a command before the run printed. The `&` of `&&`,
+    // `&>` and `|&` puts nothing there.
+    !BACKGROUND.test(tail)
   );
 };
 
@@ -1503,28 +1511,30 @@ const counted = (line, kinds) =>
  * the visible `output` shows (`LAST_LINE`), read without its colours. `cases`
  * is the cases that line counts, all but the deselected: the result file's
  * `tests`, but for a case whose teardown raised an error, which the line
- * counts twice and the file once.
- * `failed` is the failures and errors among them and `skipped` the skipped
- * ones, apart from the expected failures. All four are null where the output
- * holds no such line: the run did not finish inside the call. A run with no
- * `-k` whose last line counts deselected cases is none: a selection its words
- * do not show left cases out (one in `PYTEST_ADDOPTS` or the settings
- * file). Nor is a run pytest ended before its last case, which the line
- * above its last one says (`CUT_SHORT`):
- * its last line and its result file count the cases it got to. Nor is a run
- * that anything follows in the command but `tail`, `head`, `grep` and `echo`
- * (`onlyRuns`), a redirect to a file aside: a runner started after it
- * (`&& make test`, `; tox`, a second pytest with no space before it, which
+ * counts twice and the file once. `failed` is the failures and errors among
+ * them and `skipped` the skipped ones, apart from the expected failures. All
+ * four are null where the output holds no such line: the run did not finish
+ * inside the call. A run with no `-k` whose last line counts deselected cases
+ * is none: a selection its words do not show left cases out (one in
+ * `PYTEST_ADDOPTS` or the settings file). Nor is a run pytest ended before
+ * its last case, which the line above its last one says (`CUT_SHORT`): its
+ * last line and its result file count the cases it got to. Nor is a run that
+ * anything follows in the command but `tail`, `head`, `grep` and `echo`
+ * (`onlyRuns`), a redirect to a file aside: a runner started after it (`&&
+ * make test`, `; tox`, a second pytest with no space before it, which
  * `PYTEST` does not count) writes the session's result file and prints the
- * last line. Quotes are not read there or in the run's words (`PYTEST`), so
- * a run piped into `grep -E "passed|failed"` is none, and neither is one
- * with `-k "parse and (empty or nested)"`. Nor is a run that a command stands
+ * last line. Quotes are not read there or in the run's words (`PYTEST`), so a
+ * run piped into `grep -E "passed|failed"` is none, and neither is one with
+ * `-k "parse and (empty or nested)"`. Nor is a run that a command stands
  * before which may start pytest too, after which the run may not start, or
  * beside which it runs (`make test; pytest <file>`, `python edit.py && pytest
  * <file>`, `sleep 600 & pytest <file>`): the last line and the result file
- * may then be that command's. What may stand before
- * the run is `cd`, `export`, `source` and `.` (`onlySetsUp`), or other
- * commands that cannot pass for it (`startsNoRun`).
+ * may then be that command's. What may stand before the run is `cd`,
+ * `export`, `source` and `.` (`onlySetsUp`), or other commands that cannot
+ * pass for it (`startsNoRun`). A run that a `&` puts in the background after
+ * such commands is none either (`tail -5 out.txt; pytest <file> &`): its call
+ * does not wait for it, and the last line the output shows may be another
+ * run's.
  *
  * A run of another part of the file is none: a node id after the path, any
  * other option of `PARTIAL` (a mark, `--lf`, `--sw` and `--deselect` may run
@@ -1536,11 +1546,11 @@ const counted = (line, kinds) =>
  * not start the command where `afterSetUpOnly` is false). The word after a
  * flag that may take a value is that value and no path (`BARE`); a short flag
  * written with its value (`-rf`, `-kparse`, `-n4`) takes none after it. A
- * long flag may take none (`--no-header`), and
- * the word after it is then a second path: a run with such a word that names
- * a Python file is none, and the others are `values`. The caller drops a run
- * where one of them names a folder (`--no-header tests`, and `--cov src`
- * too): the flag may take no value.
+ * long flag may take none (`--no-header`), and the word after it is then a
+ * second path: a run with such a word that names a Python file is none, and
+ * the others are `values`. The caller drops a run where one of them names a
+ * folder (`--no-header tests`, and `--cov src` too): the flag may take no
+ * value.
  */
 export function fileRun(command, output = "") {
   // A redirect between descriptors is left out: `PYTEST` ends a run's words
