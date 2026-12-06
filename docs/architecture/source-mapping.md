@@ -292,15 +292,15 @@ What is counted and what ends the turn:
 | An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                    |
 | An op is answered `RATE_LIMITED`, or a `put` is answered `MODEL_CALL_DEFERRED`                                 | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn |
 | An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
-| An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent and nothing is committed; the claim ends by its age                        |
+| An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included; the claim ends by its age                |
 
 A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
 `over_budget` the turn still updates what it can, reports removals and ends without an
 error. When an answer that asks for a wait ends the turn, the last commit has
 `listing: partial` and no error, so the next claim goes on from the checkpoint. While
 builds are replaced, one build may serve the claim and an older one answer a later op
-as unknown. That says nothing about the source, so the turn stops without a commit and
-the source keeps its status.
+as unknown. That says nothing about the source, so the turn stops without its last
+commit and the source keeps its status.
 `SyncLimits.max_put_bytes` is the longest `put` the backend's channel carries, measured
 as the JSON of the op's arguments; a backend with no cap leaves it unset.
 

@@ -1014,7 +1014,7 @@ async def test_the_engine_is_quiet_against_a_server_without_the_ops(
 
 
 @pytest.mark.parametrize("op", ["stored", "put", "commit"])
-async def test_an_op_a_build_does_not_serve_stops_the_turn_without_a_commit(op: str) -> None:
+async def test_an_op_a_build_does_not_serve_stops_the_turn_without_its_last_commit(op: str) -> None:
     # During a rolling upgrade one build serves the claim and an older one a later op.
     upstream, server = _four(), _Server()
     server.scripted[op] = [_refused("UNKNOWN_OP")]
@@ -1025,6 +1025,20 @@ async def test_an_op_a_build_does_not_serve_stops_the_turn_without_a_commit(op: 
     assert report.outcome == "stopped" and sent[-1] == op and sent.count(op) == 1
     # Nothing records the source as failed: the claim ends by its age.
     assert server.commits == []
+
+
+async def test_a_page_commit_stays_when_a_later_op_is_one_a_build_does_not_serve() -> None:
+    upstream, server = _four(), _Server()
+    for key in ("a", "b"):  # the first page needs no upload: its commit follows `stored`
+        server.hold(key, upstream.revision(key), upstream.documents[key])
+    server.scripted["put"] = [_refused("UNKNOWN_OP")]  # the second page's first upload
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "stopped" and server.requests[-1][0] == "put"
+    # The first page's commit landed, and no commit ends the turn.
+    assert [(c["checkpoint"], c["done"]) for c in server.commits] == [("2", False)]
+    assert server.checkpoint == "2" and server.claim
 
 
 def _imports(package: Path, module: Path) -> set[str]:

@@ -223,7 +223,7 @@ class _Turn:
             return self._report("lost")
         except OpsUnavailable:
             # A build without the op answered it, as one may while builds are replaced:
-            # that is no failure of the source, so nothing is committed.
+            # that is no failure of the source, so the last commit is not sent.
             return self._report("stopped")
         except RateLimited:
             pass  # the server paces the source: the next turn goes on from the checkpoint
