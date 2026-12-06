@@ -1616,7 +1616,8 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
     assert conv_writes == []
 
     # _save_message also refuses with 409 EMBEDDING_KEY_CONFLICT when another agent
-    # already occupies the shared replacement key (even for the same user_id).
+    # already indexes a different turn under the shared replacement key (even for
+    # the same user_id).
     from fastapi import HTTPException
 
     async def other_agent_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:

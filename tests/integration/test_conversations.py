@@ -313,6 +313,43 @@ async def test_a_turn_another_agent_logged_survives_compaction(agent) -> None:
 
 
 @pytest.mark.asyncio
+async def test_saving_a_turn_another_agent_also_logged_indexes_it(agent) -> None:
+    """Two agents that logged the identical turn share its embedding row. When the
+    peer's later copy holds that row, saving the first agent's copy still indexes it
+    instead of refusing with EMBEDDING_KEY_CONFLICT."""
+    tid = f"thr-{uuid.uuid4().hex[:6]}"
+    mid = uuid.uuid4().hex
+    content = f"tapir handoff {uuid.uuid4().hex[:10]}"
+    turn = {"thread_id": tid, "msg_id": mid, "role": "user", "content": content}
+    await agent.call("conversation.append", turn, user_id="u-1", idempotency_key=uuid.uuid4().hex)
+    # The peer logs the same turn second, so its copy is the row FINAL keeps.
+    await agent.call(
+        "conversation.append",
+        turn,
+        user_id="u-1",
+        agent_id=f"{agent.agent}-peer",
+        idempotency_key=uuid.uuid4().hex,
+    )
+
+    out = await agent.call(
+        "conversation.save_message",
+        {
+            "conversation_id": tid,
+            "message_id": mid,
+            "role": "user",
+            "content": content,
+            "user_id": "u-1",
+        },
+        idempotency_key=uuid.uuid4().hex,
+    )
+    assert out["indexed"] is True, out
+    saved = await agent.call(
+        "conversation.search_saved_messages", {"query": content, "user_id": "u-1"}
+    )
+    assert mid in {h["message_id"] for h in saved["hits"]}, saved["hits"]
+
+
+@pytest.mark.asyncio
 async def test_a_deleted_thread_leaves_search_but_another_agents_turn_stays(
     agent, control_plane_url: str, ch_client, mint_test_token
 ) -> None:

@@ -219,6 +219,7 @@ async def _store_turn_embedding(
                     msg_id,
                     user_id=msg_row.user_id,
                     embedding_model=embedded.model,
+                    excerpt=embedded.excerpt,
                 )
             if existing.key_other_agent > 0:
                 _raise_embedding_key_conflict(input.thread_id, msg_id)
@@ -286,6 +287,7 @@ async def _replay_import_turn(
             msg_id,
             user_id=stored.user_id,
             embedding_model=get_embedder().model_name,
+            excerpt=stored.content[:EMBEDDED_EXCERPT_CHARS],
         )
     if emb.key_other_agent > 0:
         _raise_embedding_key_conflict(input.thread_id, msg_id)
@@ -416,6 +418,7 @@ async def _append_turn(
                             msg_id,
                             user_id=input.user_id,
                             embedding_model=get_embedder().model_name,
+                            excerpt=input.content[:EMBEDDED_EXCERPT_CHARS],
                         )
                     if existing_emb.key_other_agent > 0:
                         _raise_embedding_key_conflict(input.thread_id, msg_id)
@@ -633,7 +636,12 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
             key.msg_id,
             user_id=user_id,
             embedding_model=get_embedder().model_name,
+            excerpt=(stored.content if stored is not None else input.content)[
+                :EMBEDDED_EXCERPT_CHARS
+            ],
         )
+    # Another agent indexes a different turn under this key; an identical turn it
+    # logged too shares the row, and the save re-embeds it under this agent below.
     if emb.key_other_agent > 0:
         _raise_embedding_key_conflict(key.thread_id, key.msg_id)
     if emb.foreign or emb.key_foreign:
