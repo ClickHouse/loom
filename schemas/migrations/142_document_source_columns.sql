@@ -1,4 +1,4 @@
--- A document's source link and the one date a filter or an order reads
+-- A document's source link and its date, as columns
 -- (docs/features/knowledge.md, docs/architecture/clickhouse.md).
 --
 -- loom.documents.source_link: the `source_link` key of `metadata`; '' for none.

@@ -1770,10 +1770,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `source_modified_at` on `knowledge.add`, `knowledge.upsert`, a `knowledge.bulk_add`
      entry and `knowledge.ingest`; migration `142_document_source_columns.sql`): N
      stores the two fields in the document's `metadata` under the same two names and
-     refuses a link or a date it cannot store. N-1 does not know the fields: it names
-     them in `ignored_args` and writes the document without them. So a write holds its
-     link and its date only once every replica runs N, and a client that needs them
-     during a rollout reads `ignored_args`. A `metadata` that names the two keys is
+     refuses a link or a date it cannot store. N-1 does not know the fields and writes
+     the document without them. On `knowledge.add`, `knowledge.upsert` and
+     `knowledge.ingest` it names them in `ignored_args`; in a `knowledge.bulk_add`
+     entry it drops them without naming them, because `ignored_args` covers top-level
+     keys only. So a write holds its link and its date only once every replica runs N.
+     A client that needs them during a rollout writes with `knowledge.add` or
+     `knowledge.upsert` and reads `ignored_args`, or reads the document's `metadata`
+     back with `knowledge.get`. A `metadata` that names the two keys is
      stored as it is by both builds. The migration adds three `MATERIALIZED` columns,
      `loom.chunks.dated_at`, `loom.documents.source_link` and
      `loom.documents.dated_at`, computed from the metadata and the row's write time.

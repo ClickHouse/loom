@@ -108,8 +108,8 @@ link at the store, when the store reports one a reader may open, and the time th
 last changed. They are `source_*` keys, so on a synced document they stay the sync's
 (`SOURCE_METADATA_LOCKED`).
 
-A document is dated by its `source_modified_at`, or by its write time when it has none
-([the `dated_at` column](../architecture/clickhouse.md#the-final-write-rule)).
+[The `dated_at` column](../architecture/clickhouse.md#the-final-write-rule) holds a
+document's date: its `source_modified_at`, or its write time when it has none.
 
 ## Operations
 

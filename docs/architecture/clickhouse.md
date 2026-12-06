@@ -291,8 +291,8 @@ the same change. `MATERIALIZED` columns (`content_excerpt_lc`, `content_excerpt_
 (`namespaces`, `code_summaries`) read the full row before re-inserting it.
 
 A document's source link and source date are stored once, in `metadata` on
-`loom.documents` and `doc_metadata` on `loom.chunks`, and read through three
-`MATERIALIZED` columns:
+`loom.documents` and `doc_metadata` on `loom.chunks`, and three `MATERIALIZED` columns
+read them there:
 
 | Column                       | Reads                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -300,11 +300,10 @@ A document's source link and source date are stored once, in `metadata` on
 | `loom.documents.dated_at`    | the `source_modified_at` key of `metadata` as a UTC time from 1970-01-01 up to 2100-01-01; any other value reads `ingested_at` |
 | `loom.chunks.dated_at`       | the same over `doc_metadata` and the chunk's `ingested_at`                                                                     |
 
-`dated_at` is the one date of a document a filter or an order reads: its source date
-when it has one, else its write time. A value in the metadata that is no time, or one
-outside the range, never fails an insert. No sort key, partition key, TTL or skip index
-names the columns. A part written before the columns existed computes them on read
-until a merge writes them
+`dated_at` holds a document's date: its source date when it has one, else its write
+time. A value in the metadata that is no time, or one outside the range, never fails an
+insert. No sort key, partition key, TTL or skip index names the columns. A part written
+before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
 

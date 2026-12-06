@@ -1,8 +1,8 @@
-"""`dated_at` is the one date a filter or an order reads for a document: its source
-date when its metadata holds one the column can read, else its write time. The
-migration's own statements run on clickhouse-local over rows written before them (the
-columns are computed on read) and after them (computed by an insert that names neither
-column, as a build that predates them makes)."""
+"""`dated_at` holds a document's date: its source date when its metadata holds one the
+column can read, else its write time. The migration's own statements run on
+clickhouse-local over rows written before them (the columns are computed on read) and
+after them (computed by an insert that names neither column, as a build that predates
+them makes)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,12 @@ LINK = "https://pages.example.com/page-1?tab=2"
 CASES: dict[str, tuple[Any, str, str]] = {
     "dated": ({"source_modified_at": "2024-05-01T10:00:00+00:00"}, "2024-05-01 10:00:00", ""),
     "offset": ({"source_modified_at": "2024-05-01T12:30:00+02:30"}, "2024-05-01 10:00:00", ""),
+    # The form a write stores a time with a fraction of a second in.
+    "fraction": (
+        {"source_modified_at": "2024-05-01T10:00:00.250000+00:00"},
+        "2024-05-01 10:00:00",
+        "",
+    ),
     "first": ({"source_modified_at": "1970-01-01T00:00:00+00:00"}, "1970-01-01 00:00:00", ""),
     "last": ({"source_modified_at": "2099-12-31T23:59:59+00:00"}, "2099-12-31 23:59:59", ""),
     "linked": (

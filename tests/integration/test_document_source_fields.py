@@ -64,6 +64,35 @@ def _stored(ch_client: Any, org: str, uri: str) -> dict[str, Any]:
     }
 
 
+async def _end(c: httpx.AsyncClient, ch_client: Any, org: str) -> None:
+    """Cancel every ingestion job of the org and run each once in this process, as a
+    worker pass that took it does, which ends it. The queue is shared by every test,
+    and a cancelled pending job stays pending until a run ends it."""
+    from server.core.ch import get_client
+    from server.knowledge.app import ingest_run
+    from server.knowledge.store import ingestions
+
+    job_ids = [
+        str(i)
+        for (i,) in ch_client.query(
+            "SELECT ingestion_id FROM loom.knowledge_ingestions FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}",
+            parameters={"org": org, "ns": NS},
+        ).result_rows
+    ]
+    for job_id in job_ids:
+        await _op(c, "knowledge.ingest_cancel", org, ingestion_id=job_id)
+    ch = get_client()
+    await ch.connect()
+    try:
+        for job_id in job_ids:
+            job = await ingestions.get_ingestion(org, NS, job_id)
+            assert job is not None, job_id
+            await ingest_run.take_and_run(job)
+    finally:
+        await ch.disconnect()
+
+
 @pytest.mark.asyncio
 async def test_a_write_stores_the_fields_and_the_columns_read_them(
     control_plane_url: str, ch_client: Any
@@ -152,32 +181,42 @@ async def test_an_ingest_queues_the_fields_with_its_job(
         )
         assert up.status_code == 201, up.text
         upload_id = up.json()["upload_id"]
-        refused = await _post(
-            c,
-            "knowledge.ingest",
-            org,
-            upload_id=upload_id,
-            source_uri="plan",
-            source_link="http://pages.example.com/page-1",
-        )
-        assert refused.status_code == 422, refused.text
-        job = await _op(
-            c,
-            "knowledge.ingest",
-            org,
-            upload_id=upload_id,
-            source_uri="plan",
-            source_link=LINK,
-            source_modified_at=SENT,
-        )
-    rows = ch_client.query(
-        "SELECT ingestion_id, metadata FROM loom.knowledge_ingestions FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": org, "ns": NS},
-    ).result_rows
+        try:
+            refused = await _post(
+                c,
+                "knowledge.ingest",
+                org,
+                upload_id=upload_id,
+                source_uri="plan",
+                source_link="http://pages.example.com/page-1",
+            )
+            assert refused.status_code == 422, refused.text
+            job = await _op(
+                c,
+                "knowledge.ingest",
+                org,
+                upload_id=upload_id,
+                source_uri="plan",
+                source_link=LINK,
+                source_modified_at=SENT,
+            )
+            rows = ch_client.query(
+                "SELECT ingestion_id, metadata FROM loom.knowledge_ingestions FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                parameters={"org": org, "ns": NS},
+            ).result_rows
+        finally:
+            # Whatever the assertions do: a job the refused call queued is ended too.
+            await _end(c, ch_client, org)
     assert [(str(i), json.loads(m)) for i, m in rows] == [
         (job["ingestion_id"], {"source_link": LINK, "source_modified_at": STORED})
     ]
+    still_open = ch_client.query(
+        "SELECT count() FROM loom.knowledge_ingestions FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND state IN ('pending', 'processing')",
+        parameters={"org": org, "ns": NS},
+    ).result_rows
+    assert still_open == [(0,)], "the test left its job open on the shared queue"
 
 
 @pytest.mark.asyncio
