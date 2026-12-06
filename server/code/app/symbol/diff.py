@@ -5,12 +5,21 @@ touched definitions those lines sit in.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
+from server.code.domain.extract.registration import is_registration_caller
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index import coverage_runs as cr
+from server.code.domain.index.cpp_members import (
+    declared_name,
+    member_line,
+    names_call,
+    parameter_types,
+)
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import is_graphed_path
 from server.code.domain.lines_since import HUNK_HEADER
@@ -19,8 +28,9 @@ from server.code.domain.lines_since import HUNK_HEADER
 # outside every method (an attribute, a decorator), and a line of its body is not the
 # method's below it.
 DEFINITION_KINDS = ("function", "method", "fixture", "class")
-# Where a line `unmapped_lines` names sits: an old line the diff removes or replaces, the
-# old line a run of added lines with no text in the diff follows, or a new line it adds
+# Where a line `place_lines` leaves unmapped sits: an old line the diff removes or
+# replaces, the old line a run of added lines with no text in the diff follows, or a new
+# line it adds.
 Side = Literal["removed", "inserted", "added"]
 # A diff's new side, per path: the extents of its functions there, `(start_line,
 # end_line, seed)`, where `seed` is the id of the definition row a line the diff adds there
@@ -439,6 +449,20 @@ def _decorated_start(start: int, changed: dict[int, str]) -> int:
     return start
 
 
+def _parents(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """By `id` of each row, the innermost other row whose span holds it, for rows whose
+    spans nest; one pass over the rows in line order with the open rows on a stack."""
+    out: dict[int, dict[str, Any]] = {}
+    stack: list[dict[str, Any]] = []
+    for r in sorted(rows, key=lambda r: (_span(r)[0], -_span(r)[1])):
+        while stack and _span(stack[-1])[1] < _span(r)[1]:
+            stack.pop()
+        if stack:
+            out[id(r)] = stack[-1]
+        stack.append(r)
+    return out
+
+
 def _widest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`rows` as `_innermost` reads them: the innermost is written last."""
     return sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
@@ -499,6 +523,7 @@ class _FileSpans:
         )
         self.covered = cr.merge_ranges(_span(e) for e in self.extents)
         self.indented = indented
+        self.parents = _parents(self.rows)
         self.starts = {_span(r)[0]: r for r in self.rows}
         self.ends = {_span(r)[1]: r for r in self.rows}
         gaps = sorted({ins.after for h in hunks for ins in h.inserted})
@@ -531,6 +556,30 @@ class _FileSpans:
             return self.ends[ins.after]
         return self.holders.get(ins.after)
 
+    def around(self, blocks: list[Block]) -> dict[int, dict[str, Any] | None]:
+        """By the first new line of each run (`Block.new`), the innermost definition that
+        holds the run's old lines and the old line on each side of it (`after` and the line
+        below the last it removes): a run there is inside that definition on both sides of
+        the diff. None when no definition holds both lines. The upper line's innermost row
+        is found by bisection, once for the file, and the innermost that holds both is the
+        nearest row around it that reaches the lower line (`parents`). Where indentation is
+        the block structure a class ends at its last line, with no line that closes it, so
+        a run below a class that ends before the lower line (at the upper line or in the
+        lines the run replaces) may continue that class: None there too, since the new
+        side holds no class to say."""
+        bounds = {b.new: (b.after, b.after + len(b.removed) + 1) for b in blocks}
+        inner = _innermost(self.rows, sorted({top for top, _ in bounds.values()}))
+        out: dict[int, dict[str, Any] | None] = {}
+        for key, (top, below) in bounds.items():
+            row = inner.get(top)
+            while row is not None and _span(row)[1] < below:
+                if self.indented and str(row.get("kind")) == "class":
+                    row = None
+                    break
+                row = self.parents.get(id(row))
+            out[key] = row
+        return out
+
     def holds(self, hunk: Hunk) -> bool:
         """Whether a changed line of the hunk sits in a definition."""
         for a, b in hunk.removed:
@@ -556,7 +605,7 @@ class _FileSpans:
         self, hunks: list[Hunk], placed: _Placed | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         """(the rows the hunks edit, the changed lines the old side places in none, which
-        code.test_gate counts; `unmapped_lines` places each side's lines). The edited
+        code.test_gate counts; `place_lines` places each side's lines). The edited
         definition is the innermost one whose span holds a changed line. The removed
         ranges are merged before the walk, so its cost follows the file's extent and not
         what the hunk headers claim. With the file's new side read (`placed`), a line a
@@ -618,7 +667,7 @@ def _touched_rows_for_diff(
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """(the touched definition rows in seed order, the ids the walk seeds, the changed
     lines the old side places in no definition, counted in the files `symbol_rows` has a
-    row of: code.test_gate's count, where `unmapped_lines` places each side's; in a file
+    row of: code.test_gate's count, where `place_lines` places each side's; in a file
     `new_side` holds, only the removed lines and the runs of hunks sent without their
     lines, which code.impact drops). A file with hunks touches the definitions its
     changed lines sit in, a line it adds on the diff's `new_side` where that was read
@@ -664,19 +713,108 @@ def _touched_rows_for_diff(
         kept.setdefault((str(r["path"]), str(r["symbol_id"])), {**r, "tier_ids": list(ids)})
     # Deterministic, explainable order: the definitions a changed line sits in, then the
     # ones only a hunk header names, then whole-file seeds.
-    rank = {"hunk": 0, "header": 1, "file": 2}
-    out = sorted(
-        kept.values(), key=lambda r: (rank[r["via"]], str(r["path"]), int(r["start_line"] or 0))
-    )
+    out = sorted(kept.values(), key=_touched_rank)
     return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
 
 
-def unmapped_lines(
+def _touched_rank(r: dict[str, Any]) -> tuple[int, str, int]:
+    """A touched row's place in the order `_touched_rows_for_diff` returns, with the
+    functions an open PR adds (`added`) last, as code.impact lists them."""
+    return (
+        {"hunk": 0, "header": 1, "file": 2, "added": 3}[r["via"]],
+        str(r["path"]),
+        int(r["start_line"] or 0),
+    )
+
+
+def touched_by_diff(
     definitions: list[dict[str, Any]],
     changes: dict[str, list[Hunk]],
     *,
     new_side: NewSide | None = None,
-) -> dict[str, list[tuple[int, int, Side]]]:
+    added: list[dict[str, Any]] | None = None,
+    placing: bool = True,
+    signatures: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """(the definitions a diff touches, which seed code.impact's walk and are the subjects
+    of its claims; the ones code.test_gate reads, every class a changed line of a body
+    sits in included, as code.test_gate reads them itself; whether a changed line is
+    placed on no definition). A function is touched by a line it holds
+    (`_touched_rows_for_diff`), a class or a function by a member line or a C++
+    prototype placed on it (`place_lines`); a class that holds only lines that stay
+    changes in no definition is the test gate's alone. A `struct` row is read by
+    `place_lines` alone, and so are the functions an open PR adds (`added`). With
+    `placing` off (the rows of the diff's files were not all read) no line is placed.
+    `signatures` are `place_lines`'."""
+    rows = [r for r in definitions if str(r.get("kind")) != "struct"]
+    gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
+    placement = place_lines(
+        definitions,
+        changes,
+        new_side=new_side,
+        added_functions=added,
+        placing=placing,
+        signatures=signatures,
+    )
+    placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
+    seeds = [
+        r
+        for r in gate
+        if str(r.get("kind")) != "class" or (str(r["path"]), str(r["symbol_id"])) in placed
+    ]
+    held = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
+    seeds += [
+        {**r, "via": r.get("via", "hunk"), "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
+        for r in placement.rows
+        if (str(r["path"]), str(r["symbol_id"])) not in held
+    ]
+    return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
+
+
+class Placement(NamedTuple):
+    """Where `place_lines` puts a diff's changed lines outside every function."""
+
+    # Per source file, the changed lines placed on no definition, as `(first, last, side)`.
+    unmapped: dict[str, list[tuple[int, int, Side]]]
+    # The definition rows a line outside every function is placed on: the class whose
+    # body holds a member line, and the function a C++ prototype declares.
+    rows: list[dict[str, Any]]
+
+
+class _SideText(NamedTuple):
+    """One side of a file's diff as `_place_member` reads it."""
+
+    # the side's changed lines by number
+    lines: dict[int, str]
+    # the lines a macro or a statement above continues, and those that start a run the
+    # hunk shows no line above
+    continued: frozenset[int]
+    unseen: frozenset[int]
+    # by the first line of each run, the context line above the run
+    above: dict[int, str]
+    # by each added line, the prototypes its run replaces by the name they declare
+    # (`_replaced`)
+    replaces: dict[int, dict[str, list[str]]]
+
+
+class _Loose(NamedTuple):
+    """A changed line range outside every function, the class that holds it (None at file
+    scope) and whether `_place_member` may place it."""
+
+    lines: tuple[int, int, Side]
+    holder: dict[str, Any] | None
+    placeable: bool
+
+
+def place_lines(
+    definitions: list[dict[str, Any]],
+    changes: dict[str, list[Hunk]],
+    *,
+    new_side: NewSide | None = None,
+    added_functions: list[dict[str, Any]] | None = None,
+    placing: bool = True,
+    signatures: dict[str, str] | None = None,
+) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
     function, each placed on its own side: a line the diff removes or replaces against
     the definitions the index holds (`definitions`, the old side), a line it adds against
@@ -691,17 +829,40 @@ def unmapped_lines(
     the hunk's header credits it to a definition the index holds no body extent for: no
     line number says the definition holds it. A hunk sent without its lines that replaces
     lines adds the lines of its header's new range, which nothing places. A line the diff
-    carries no text of is never inert. Any of these makes code.impact's
-    `unmapped_changes`, and its touched functions a floor; code.test_gate counts its own
-    from `_touched_rows_for_diff`, where a line of a class body touches the class. A test
-    file's lines are not counted: its functions are leaves of the graph. Lines outside
-    every definition are walked as ranges, the definitions that hold the rest are found
-    once per file and the lines the diff adds by bisection, so the cost follows the
-    file's extent and the diff's lines, not what the hunk headers claim."""
+    carries no text of is never inert.
+
+    A line outside every function is placed on a definition instead where the language
+    says which (`_place_member`): a member line of a class body on the class, and a C++
+    prototype on the function it declares as well. Those rows are `rows`.
+
+    Any line left makes code.impact's `unmapped_changes`, and its touched functions a
+    floor; code.test_gate counts its own from `_touched_rows_for_diff`, where a line of a
+    class body touches the class. A test file's lines are not counted: its functions are
+    leaves of the graph. Lines outside every definition are walked as ranges, the
+    definitions that hold the rest are found once per file and the lines the diff adds by
+    bisection, so the cost follows the file's extent and the diff's lines, not what the
+    hunk headers claim.
+
+    A C++ `struct` row in `definitions` is read only here, as a scope no claim is read
+    for: a line its body holds, at file scope or in a class, is placed on nothing. The
+    functions an open PR adds (`added_functions`, its overlay's) are what a prototype the
+    PR adds with them declares: one is placed on them as on a definition the index holds.
+    A prototype is placed by its parameter types, read off a row's `signature`, or off
+    the parser tier's of the same definition (`signatures`, by the parser row's id in the
+    row's `tier_ids`): a compiler-tier row's signature names no parameter."""
     by_path: dict[str, list[dict[str, Any]]] = {}
+    structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
-        by_path.setdefault(str(r["path"]), []).append(r)
+        into = structs if str(r.get("kind")) == "struct" else by_path
+        into.setdefault(str(r["path"]), []).append(r)
+    functions = _Functions(
+        [*(r for rs in by_path.values() for r in rs), *(added_functions or [])],
+        [r for rs in structs.values() for r in rs],
+        signatures or {},
+    )
     out: dict[str, list[tuple[int, int, Side]]] = {}
+    # by (path, symbol_id): an id names no file, so two files' rows of one name share it
+    placed: dict[tuple[str, str], dict[str, Any]] = {}
     for p, hunks in changes.items():
         if not hunks or not is_graphed_path(p) or is_test_path(p):
             continue
@@ -714,11 +875,12 @@ def unmapped_lines(
             else None
         )
         text = _removed_lines(hunks)
+        added = dict(_added_lines(hunks))
         keys = sorted(text)
-        cont, unseen = _run_context(hunks, removed=True)
-        inert_old = inert_lines(text, p, continued=cont, unseen=unseen)
-        cont, unseen = _run_context(hunks, removed=False)
-        inert_new = inert_lines(dict(_added_lines(hunks)), p, continued=cont, unseen=unseen)
+        cont_old, unseen_old, above_old = _run_context(hunks, removed=True)
+        inert_old = inert_lines(text, p, continued=cont_old, unseen=unseen_old)
+        cont_new, unseen_new, above_new = _run_context(hunks, removed=False)
+        inert_new = inert_lines(added, p, continued=cont_new, unseen=unseen_new)
         missed: list[tuple[int, int, Side]] = []
         by_lines: list[Hunk] = []
         for hunk in hunks:
@@ -730,27 +892,404 @@ def unmapped_lines(
             missed += _added(hunk, seeds, inert_new)
         removed = cr.merge_ranges(r for h in by_lines for r in h.removed)
         inside = _clip(removed, spans.covered)
-        missed += _changed(_outside(removed, inside), keys, inert_old)
+        loose = [
+            _Loose(m, None, True) for m in _changed(_outside(removed, inside), keys, inert_old)
+        ]
         lines = [n for a, b in inside for n in range(a, b + 1)]
         owners = spans.owners(lines)
-        missed += [
-            (n, n, "removed")
+        loose += [
+            _Loose((n, n, "removed"), owners[n], True)
             for n in lines
             if str(owners[n].get("kind")) == "class" and n not in inert_old
         ]
+        # A line no function holds on the new side sits where its run sits on the old side
+        # (`around`); a line of a function that pairs with no row stays a change, and so
+        # does one of a side nobody read
+        around = spans.around([b for h in by_lines for b in h.blocks if b.added])
+        run_of = {b.new + k: b.new for h in by_lines for b in h.blocks for k in range(len(b.added))}
+        replaces: dict[int, dict[str, list[str]]] = {}
+        for h in hunks:
+            for b in h.blocks:
+                replaced = _replaced(b)
+                for k in range(len(b.added)):
+                    replaces[b.new + k] = replaced
         for hunk in by_lines:
-            missed += _added(hunk, seeds, inert_new)
+            loose += [
+                _Loose(m, around[run_of[m[0]]], True)
+                if seeds is not None and hunk.blocks and m[0] not in seeds
+                else _Loose(m, None, False)
+                for m in _added(hunk, seeds, inert_new)
+            ]
+        if p in structs:
+            loose = _outside_structs(loose, structs[p], hunks, by_lines, run_of)
+        # an `inserted` line (a hunk sent without its lines) is never placeable
+        context = {
+            "removed": _SideText(text, cont_old, unseen_old, above_old, {}),
+            "added": _SideText(added, cont_new, unseen_new, above_new, replaces),
+        }
+        for item in loose:
+            first, last, side = item.lines
+            rows = (
+                _place_member(first, item.holder, p, functions, context[side])
+                if placing and item.placeable and first == last
+                else []
+            )
+            if rows:
+                placed.update(((str(r["path"]), str(r["symbol_id"])), r) for r in rows)
+            else:
+                missed.append(item.lines)
         if missed:
             out[p] = missed
+    return Placement(out, list(placed.values()))
+
+
+def _outside_structs(
+    loose: list[_Loose],
+    structs: list[dict[str, Any]],
+    hunks: list[Hunk],
+    by_lines: list[Hunk],
+    run_of: dict[int, int],
+) -> list[_Loose]:
+    """`loose` with each line a struct's body holds inside its holder (or at file scope)
+    made unplaceable: the struct is the scope it declares in, and no row of it is read.
+    A removed line is held by the struct whose old extent holds it, an added one by the
+    struct that holds its run's old lines on both sides (`_FileSpans.around`)."""
+    spans = _FileSpans(structs, hunks, indented=False)
+    old = spans.owners(
+        sorted({x.lines[0] for x in loose if x.placeable and x.lines[2] == "removed"})
+    )
+    new = spans.around([b for h in by_lines for b in h.blocks if b.added])
+
+    def in_struct(x: _Loose) -> bool:
+        first, _, side = x.lines
+        s = old.get(first) if side == "removed" else new.get(run_of.get(first, -1))
+        if s is None:
+            return False
+        h = x.holder
+        return h is None or _span(h)[0] <= _span(s)[0] <= _span(s)[1] <= _span(h)[1]
+
+    return [x._replace(placeable=x.placeable and not in_struct(x)) for x in loose]
+
+
+def _place_member(
+    n: int,
+    holder: dict[str, Any] | None,
+    path: str,
+    functions: _Functions,
+    side: _SideText,
+) -> list[dict[str, Any]]:
+    """The definition rows changed line `n` of one side outside every function is placed
+    on, none when it stays a change in no definition. `side` holds the side's changed lines
+    and, by the first line of each run, the context line above the run. A line a macro or a
+    statement continues (`_CONTINUES`: the line above it on its side, or the context line
+    above its run, `continued`), or that starts a run the hunk shows no line above
+    (`unseen`), is never placed: it may be a macro's body or another line's end. A Python
+    line is read by `_python_member_line`, a C++ line of a class body by `_place_in_class`
+    and one at file scope (`holder` None) by `_place_at_file_scope`; a shell script has no
+    class and no prototype, so its lines are placed on nothing."""
+    lang = lang_for_path(path)
+    lines, continued, unseen, above, replaces = side
+    t = lines.get(n)
+    if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
+        return []
+    prev = lines.get(n - 1, above.get(n, ""))
+    if prev.rstrip().endswith(_CONTINUES):
+        return []
+    cls = holder if holder is not None and str(holder.get("kind")) == "class" else None
+    if lang == "python":
+        # a class body is one indented scope: a module line is placed on nothing
+        return [cls] if cls is not None and _python_member_line(t, prev) else []
+    if not _ends_declaration(prev):
+        return []
+    replaced = replaces.get(n, {})
+    if cls is not None:
+        return _place_in_class(t, cls, functions, replaced)
+    if holder is not None:
+        return []
+    return _place_at_file_scope(t, path, functions, replaced)
+
+
+def _place_in_class(
+    text: str, cls: dict[str, Any], functions: _Functions, replaced: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """A C++ member line of a class body (`cpp_members.member_line`) is placed on the
+    class, and a prototype there also on the function it declares
+    (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
+    name is the class's and the prototype's, of its parameter types (`_signatures`). A
+    prototype of a function they do not hold stays a change."""
+    owner = _parts(str(cls["qualified_name"]))
+    if not member_line(text, owner=owner[-1]):
+        return []
+    name = declared_name(text, in_class=True)
+    if not name:
+        # a line naming a function it is not read as the prototype of (a default written
+        # with braces) may declare one: the class's claim alone does not decide it
+        return [] if names_call(text) else [cls]
+    # a prototype changes what calls of its function do (a default, a parameter): the
+    # class's claim decides it only with the function's
+    declared = [
+        r
+        for types in _signatures(text, name, replaced, in_class=True)
+        for r in functions.method_rows([*owner, name], types)
+    ]
+    return [cls, *declared] if declared and not functions.nested(owner, name) else []
+
+
+def _place_at_file_scope(
+    text: str, path: str, functions: _Functions, replaced: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """A C++ prototype at file scope is placed on the free function of its name
+    (`_Functions.free_rows`) in the diff's files that sits in the same file or one of the
+    same stem (`widget.h` and `widget.cpp`), or that is a registration function
+    (`is_registration_caller`, often declared beside the call that runs it), when they
+    share one qualified name: a prototype outside a class declares no method. A test
+    file's definitions are never one: a test does not define what the code under test
+    declares. It is placed on the definitions of its parameter types (`_signatures`).
+    Any other file-scope line stays a change."""
+    if not member_line(text):
+        return []
+    name = declared_name(text, in_class=False)
+    if not name:
+        return []
+    stem = _stem(path)
+    registration = is_registration_caller(name)
+    return [
+        r
+        for types in _signatures(text, name, replaced, in_class=False)
+        for r in functions.free_rows(
+            name, types, lambda p: registration or _same_unit(p, path, stem)
+        )
+    ]
+
+
+def _replaced(block: Block) -> dict[str, list[str]]:
+    """The prototypes a run replaces, by the name they declare: those of a name the run
+    removes as many of as it adds, counted in the run whatever class they sit in (a line
+    is placed only on a method of its own class all the same). A run that removes
+    `f(int)` and adds it back with another overload of `f` declared beside it
+    (`f(long);`) replaces none, so the new overload is not read as the one it removes."""
+    removed, added = _prototypes(block.removed), _prototypes(block.added)
+    return {n: lines for n, lines in removed.items() if len(lines) == len(added.get(n, []))}
+
+
+def _prototypes(lines: tuple[str, ...]) -> dict[str, list[str]]:
+    """The lines of `lines` that read as prototypes (`cpp_members.declared_name`), by the
+    name each declares."""
+    out: dict[str, list[str]] = {}
+    for line in lines:
+        name = declared_name(line, in_class=True)
+        if name:
+            out.setdefault(name, []).append(line)
     return out
 
 
-def _run_context(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], frozenset[int]]:
-    """(continued, unseen): the first line of each run of `hunks` on one side whose line
-    above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`), and of each run,
+def _signatures(
+    text: str, name: str, replaced: dict[str, list[str]], *, in_class: bool
+) -> set[tuple[str, ...]]:
+    """The parameter types of the function a prototype of `name` declares: its own
+    (`cpp_members.parameter_types`), and those of each prototype of `name` its run
+    replaces (`replaced`), as a changed signature does. The index holds the old side's
+    definitions, so `resize(int w, int h);` replacing `resize(int w);` declares the
+    `resize(int)` the index holds, while a prototype whose types match no definition
+    the diff's files hold declares another overload, which no claim about this one
+    decides."""
+    own = [text, *(r for r in replaced.get(name, []) if declared_name(r, in_class=in_class))]
+    return {t for t in map(parameter_types, own) if t is not None}
+
+
+# A Python attribute (`retries = 3`, `name: str`, `limit: int = 4`), whose name is no
+# keyword (`try:  # why`, `else: x = 1`), and a line that starts with a string, as a
+# docstring does.
+_PY_ATTRIBUTE = re.compile(
+    r"\s*(?!(?:if|elif|else|try|except|finally|for|while|with|match|case|async|def|class"
+    r"|return|yield|raise|lambda|del|assert|global|nonlocal|pass|import|from|await)\b)"
+    r"[A-Za-z_]\w*\s*(?::[^=]|=(?!=))"
+)
+_PY_STRING = re.compile(r"\s*[rRbBuUfF]{0,2}[\"']")
+# A class head whole on its line, which a docstring sits right below.
+_PY_CLASS_HEAD = re.compile(r"\s*class\s+\w+\s*(?:\[[^\[\]]*\])?\s*(?:\([^()]*\))?\s*:$")
+
+
+def _python_member_line(text: str, prev: str) -> bool:
+    """Whether a changed line of a Python class body, outside every method, is an
+    attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`, or
+    `_PY_STRING` right below the class's head, `_PY_CLASS_HEAD`), with an even
+    count of each triple quote (an odd one opens or closes a string around unchanged
+    lines), that leaves no bracket open or closes one it did not open and does not end
+    with `,`, below a line (`prev`) of code that does neither: a line inside a
+    decorator's or a call's arguments is the definition's below it, or an expression's,
+    not a member. Below a blank or comment line the brackets open above it are not
+    known, so no line there is placed. A `def`, `class` or compound statement head, a
+    decorator and a `return` line are not shaped as either."""
+    if text.count('"""') % 2 or text.count("'''") % 2:
+        return False
+    p = _py_code(prev)
+    if p is None:
+        return False
+    if _PY_STRING.match(text) is not None:
+        # a docstring sits right below the class's head; a string line below another
+        # line ending with `:` (a dict key, an `if`) is a value's or an argument's
+        return _PY_CLASS_HEAD.match(p) is not None and _closed(text)
+    if _PY_ATTRIBUTE.match(text) is None:
+        return False
+    return p != "" and _closed(text) and _closed(p)
+
+
+# A Python string literal on one line, whose text (a `#`, a bracket) is no code.
+_PY_LITERAL = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
+
+
+def _py_code(line: str) -> str | None:
+    """A Python line's code: its string literals emptied and its comment dropped. None
+    when a quote is left open, as in a line of a string that spans lines, whose code is
+    not known."""
+    code = _PY_LITERAL.sub('""', line)
+    code = code.split("#", 1)[0].rstrip()
+    return None if any(q in code.replace('""', "") for q in "\"'") else code
+
+
+def _closed(line: str) -> bool:
+    """Whether a Python line, its strings and comment dropped (`_py_code`), leaves no
+    bracket open, closes none it did not open and does not end with `,`, which continues
+    a bracketed list."""
+    code = _py_code(line)
+    if code is None:
+        return False
+    depth = 0
+    for c in code:
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(c, 0)
+        if depth < 0:
+            return False
+    return depth == 0 and not code.endswith(",")
+
+
+def _ends_declaration(prev: str) -> bool:
+    """Whether a C++ line, the one above a changed line, leaves nothing for the changed
+    line to continue: it ends a declaration or a scope's head (`;`, `{`, `}`, `:`), or is
+    blank or a comment. A `virtual` or a `template <...>` alone on the line above makes
+    the changed line part of what it starts."""
+    s = prev.split("//", 1)[0].strip()
+    return s == "" or s.startswith(("*", "/*")) or s.endswith((";", "{", "}", ":", "*/"))
+
+
+def _parts(qualified: str) -> list[str]:
+    """A qualified name's `::` parts, its parameters dropped."""
+    return qualified.split("(", 1)[0].strip().split("::")
+
+
+class _Functions:
+    """The function rows of the diff's files outside tests and anonymous namespaces (no
+    header declares a function of one), by the last part of their qualified name, built
+    once for a diff: a prototype is placed on one of them."""
+
+    def __init__(
+        self,
+        definitions: list[dict[str, Any]],
+        scopes: list[dict[str, Any]],
+        signatures: dict[str, str],
+    ) -> None:
+        self.by_name: dict[str, list[dict[str, Any]]] = {}
+        self.signatures = signatures
+        # the classes and structs a function may be a method of
+        self.classes = {
+            str(r["qualified_name"])
+            for r in [*definitions, *scopes]
+            if str(r.get("kind")) in ("class", "struct")
+        }
+        # the scopes the index shows to be namespaces: one that holds a class or a struct
+        # and is none itself, nor sits in one. A scope nothing shows either way may be a
+        # class whose row sits in a file outside the diff.
+        self.namespaces: set[str] = set()
+        for c in self.classes:
+            q = c.split("::")[:-1]
+            for k in range(1, len(q) + 1):
+                scope = "::".join(q[:k])
+                if scope in self.classes:
+                    break
+                self.namespaces.add(scope)
+        for r in definitions:
+            if (
+                str(r.get("kind")) != "class"
+                and not is_test_path(str(r["path"]))
+                and "$anonymous_namespace" not in str(r["qualified_name"])
+            ):
+                self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
+
+    def _free(self, r: dict[str, Any]) -> bool:
+        """Whether a function row is known to be a free function: at global scope, or in
+        a scope the index shows to be a namespace (`namespaces`). `ui::Widget::draw` with
+        no row of `ui::Widget` in the diff's files is no free function, and neither is
+        `ui::Pool::Options::reset`, whose `ui::Pool` is a class."""
+        q = _parts(str(r["qualified_name"]))[:-1]
+        return not q or "::".join(q) in self.namespaces
+
+    def nested(self, owner: list[str], name: str) -> bool:
+        """Whether a function `name` sits in a scope inside class `owner` (a nested class
+        or struct, whose own row may sit outside the diff's files): a prototype of that
+        name in the class's body may declare it rather than the class's own."""
+        return any(
+            len(q) > len(owner) + 1 and q[: len(owner)] == owner
+            for q in (_parts(str(r["qualified_name"])) for r in self.by_name.get(name, []))
+        )
+
+    def method_rows(self, parts: list[str], types: tuple[str, ...]) -> list[dict[str, Any]]:
+        """The rows whose qualified name is `parts` and whose parameter types are `types`
+        (`cpp_members.parameter_types`): the method a prototype declares, not another
+        overload of its name, whose claim says nothing of this one."""
+        rows = self.by_name.get(parts[-1], [])
+        return [
+            r for r in rows if _parts(str(r["qualified_name"])) == parts and self.types(r) == types
+        ]
+
+    def free_rows(
+        self, name: str, types: tuple[str, ...], path_ok: Callable[[str], bool]
+    ) -> list[dict[str, Any]]:
+        """The free functions (`_free`) named `name` in files `path_ok` accepts, when they
+        share one qualified name, of parameter types `types`, else none. None either when
+        those files also define a function of the name that is not known to be free: the
+        line may be a class body's prototype whose class has no row (a head the parser does
+        not read), declaring that method."""
+        named = [r for r in self.by_name.get(name, []) if path_ok(str(r["path"]))]
+        rows = [r for r in named if self._free(r)]
+        if len(rows) < len(named) or len({str(r["qualified_name"]) for r in rows}) != 1:
+            return []
+        return [r for r in rows if self.types(r) == types]
+
+    def types(self, row: dict[str, Any]) -> tuple[str, ...] | None:
+        """A function row's parameter types (`cpp_members.parameter_types`), read off the
+        parser tier's signature of it (`signatures`, by the ids in its `tier_ids`), or off
+        its own when no parser row is known: a parameter list."""
+        parsed = {
+            parameter_types(self.signatures[i])
+            for i in row.get("tier_ids") or []
+            if i in self.signatures
+        }
+        if parsed:
+            return parsed.pop() if len(parsed) == 1 else None
+        return parameter_types(str(row.get("signature") or ""))
+
+
+def _same_unit(p: str, path: str, stem: str) -> bool:
+    """Whether file `p` is of `path`'s stem in its directory: `src/ui/widget.cpp` for
+    `src/ui/widget.h`, never a `widget.cpp` of another directory, which another
+    namespace's function of the name may sit in."""
+    return _stem(p) == stem and posixpath.dirname(p) == posixpath.dirname(path)
+
+
+def _stem(path: str) -> str:
+    """A file's name without its extension: `src/ui/widget.h` is `widget`."""
+    return path.rsplit("/", 1)[-1].split(".", 1)[0]
+
+
+def _run_context(
+    hunks: list[Hunk], *, removed: bool
+) -> tuple[frozenset[int], frozenset[int], dict[int, str]]:
+    """(continued, unseen, above): the first line of each run of `hunks` on one side whose
+    line above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`), of each run,
     other than one at the top of the file, the hunk shows no line above (a diff with no
-    context)."""
+    context), and by the first line of each run the line above it the hunk shows."""
     continued, unseen = set(), set()
+    above: dict[int, str] = {}
     for h in hunks:
         for b in h.blocks:
             first = b.after + 1 if removed else b.new
@@ -758,9 +1297,11 @@ def _run_context(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], f
                 continue
             if b.above is None:
                 unseen.add(first)
-            elif b.above.rstrip().endswith(_CONTINUES):
+                continue
+            above[first] = b.above
+            if b.above.rstrip().endswith(_CONTINUES):
                 continued.add(first)
-    return frozenset(continued), frozenset(unseen)
+    return frozenset(continued), frozenset(unseen), above
 
 
 def _changed(

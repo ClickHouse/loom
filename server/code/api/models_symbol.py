@@ -306,7 +306,8 @@ class CodeSymbolOutput(BaseModel):
     # Whole linked lessons omitted to preserve definitions within an explicit request budget.
     # Absent when none were omitted; the deployment lesson budget is applied separately.
     lessons_left_out: int = 0
-    # True when the served definitions carry more than one distinct name/signature pair.
+    # True when the served definitions carry more than one distinct name/signature pair,
+    # not counting, for a `path:line`, a definition around another one in the same file.
     ambiguous: bool = False
     # For a class / interface / enum definition, its type hierarchy from the `inherits`
     # edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes":
@@ -696,10 +697,11 @@ class CodeImpactOutput(_LessonsOut):
     # predictor of a revert or fix PR it is weak (within noise in a
     # calibration replay).
     blast_radius_score: float = 0.0
-    # Diff shape only: the symbols the change touches (the functions its changed
-    # lines sit in when a diff was given, else every function in the files), and the files that
-    # historically co-change with the touched set but are absent from it —
-    # the "did you forget to update X?" list.
+    # Diff shape only: the symbols the change touches (the functions its changed lines
+    # sit in when a diff was given, and the class or function a C++ or Python member
+    # line or a C++ prototype outside every function is placed on; else every function
+    # in the files), and the files that historically co-change with the touched set but
+    # are absent from it — the "did you forget to update X?" list.
     touched_symbols: list[dict[str, Any]] = Field(default_factory=list)
     # Diff shape: co-change files absent from the change ({path, prs, of}, at most 5,
     # support at least 4 PRs and 15%); empty for the symbol shape.
@@ -736,11 +738,15 @@ class CodeImpactOutput(_LessonsOut):
     # constructor seed with no edge in an index that predates constructor
     # calls through factories), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
-    # no function, such as module-level code, a class body, a file with no
-    # definition, or a line the diff adds with no new side read or in a function the
-    # index holds no row of), new_side_unread (diff shape: the new side of a changed
-    # source file was asked for and not read), new_side_failed (with new_side_sha: a read
-    # of it failed, and a later call may read it)}.
+    # no function and is placed on no definition, such as module-level code, a class
+    # body line that is no member line, a file with no definition, or a line the diff
+    # adds with no new side read or in a function the index holds no row of),
+    # new_side_unread (diff shape: the new side of a changed source file was asked for
+    # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
+    # call may read it), placement_pending (with unmapped_changes: no line was placed
+    # because the namespace's rows may not be the running parser's, as its recorded
+    # symbol stamp is not the running one, a re-extraction is under way or its state was
+    # not read; a later call may place them)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)
