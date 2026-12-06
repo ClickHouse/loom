@@ -268,7 +268,10 @@ names the matched projects and asks before sending (`--yes` skips the question).
   unless `memory.extraction_status` shows a batch for it under any agent; its facts
   carry `import:local-session` and `project:<folder name>` tags. The session's last
   turn is written only after that call succeeds, so a rerun after a failure queues it,
-  and a rerun of a finished session queues nothing.
+  a rerun of a finished session queues nothing, and turns a session gained after its
+  import are queued on the next run.
+- Each session goes into its own thread, the id the plugins log it under, so
+  `--thread-id` is refused with `--project`.
 
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
 windows of up to 200: before a compaction, at a Stop once 40 turns follow the last window

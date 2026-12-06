@@ -519,9 +519,16 @@ def filter_sessions(
 def build_extraction_messages(
     session: LocalSession,
     redact_fn: Callable[[str, int], str] | None = None,
+    *,
+    after_msg_id: str = "",
 ) -> list[dict[str, str]]:
-    """Bounded `memory.set_from_messages` messages, as the plugins' `sessionMemoryBody` builds."""
-    said = [t for t in session.turns if t.role in ("user", "assistant")][-200:]
+    """Bounded `memory.set_from_messages` messages, as the plugins' `sessionMemoryBody`
+    builds, of the whole session or of the turns after `after_msg_id`."""
+    turns = list(session.turns)
+    ids = [t.msg_id for t in turns]
+    if after_msg_id in ids:
+        turns = turns[ids.index(after_msg_id) + 1 :]
+    said = [t for t in turns if t.role in ("user", "assistant")][-200:]
     if len(said) < 2:
         return []
     # The plugins' `textBytes`: what was said, before any cut, without image lines.

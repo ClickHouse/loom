@@ -335,6 +335,7 @@ class _FakeServer:
         self.queued: list[dict[str, Any]] = []
         self.import_reason = ""  # "deleted" or "logging_disabled" refuses every turn
         self.fail_extract = False
+        self.fail_import_of = ""  # a msg_id whose import answers 503
 
     def urlopen(self, req: Any, timeout: float = 15) -> Any:
         op = req.full_url.rsplit("/v1/", 1)[1]
@@ -355,6 +356,8 @@ class _FakeServer:
             return _resp(out)
         if op == "conversation.import":
             self.imports.append(body)
+            if body["msg_id"] == self.fail_import_of:
+                raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             if self.import_reason:
                 return _resp({"stored": False, "reason": self.import_reason})
             mine = self.stored.setdefault(body["agent"], [])
@@ -378,6 +381,9 @@ class _FakeServer:
             if self.fail_extract:
                 raise urllib.error.HTTPError(req.full_url, 503, "busy", {}, io.BytesIO(b"{}"))  # type: ignore[arg-type]
             self.extracts.append(body)
+            self.queued.append(
+                {"agent": body["agent"], "session_id": body["session_id"], "status": "pending"}
+            )
             return _resp({"deferred": True, "queue_id": "q-1"})
         raise AssertionError(f"unexpected op {op}")
 
@@ -468,6 +474,58 @@ def test_a_finished_session_is_not_extracted_again_after_its_batch_expired(
     assert _run(monkeypatch, "--yes") == 0
     assert "ingested 0 turns from 0 session(s)" in capsys.readouterr().out
     assert len(server.extracts) == 1
+
+
+def test_turns_a_session_gained_after_its_import_are_extracted(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _claude_fixture(tmp_path)
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    for i, (kind, text) in enumerate(
+        [("user", "And how is the key rotated?"), ("assistant", "A new key is minted weekly.")]
+    ):
+        rows.append(
+            {
+                "type": kind,
+                "sessionId": "sess-claude-1",
+                "uuid": f"later-{i}",
+                "timestamp": f"2026-10-03T09:00:0{i}Z",
+                "message": {"content": text},
+            }
+        )
+    _write_jsonl(path, rows)
+    assert _run(monkeypatch, "--yes") == 0
+    assert [m["content"] for m in server.extracts[1]["messages"]] == [
+        "And how is the key rotated?",
+        "A new key is minted weekly.",
+    ]
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 2
+
+
+def test_a_failed_last_write_after_queueing_extracts_nothing_more(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claude_fixture(tmp_path)
+    server.fail_import_of = "a-1"
+    assert _run(monkeypatch, "--yes") == 6
+    assert len(server.extracts) == 1
+
+    server.fail_import_of = ""
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
+    assert server.stored == {"ingest-cli": ["u-2", "a-1"]}
+
+
+def test_thread_id_is_refused_with_project(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claude_fixture(tmp_path)
+    assert _run(monkeypatch, "--yes", "--thread-id", "mine") == 4
+    assert server.calls == []
 
 
 def test_a_rerun_after_a_failed_extraction_queues_it(

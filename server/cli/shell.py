@@ -488,7 +488,6 @@ class _LocalRun:
     headers: dict[str, str]
     identity: dict[str, str]
     token: str
-    thread_override: str | None
     tally: _ImportTally = field(default_factory=_ImportTally)
     sessions_written: int = 0
     captured: int = 0
@@ -510,9 +509,9 @@ def _post_op(
     return (6 if status else 7), {}
 
 
-def _thread_state(run: _LocalRun, thread_id: str, last_msg_id: str) -> tuple[int, int, int, bool]:
-    """`(exit code, turns under every agent, turns under this agent, whether this
-    agent's newest stored turn is `last_msg_id`)`."""
+def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, int, int, str]:
+    """`(exit code, turns under every agent, turns under this agent, the msg_id of
+    this agent's newest stored turn or '')`."""
     code, every = _post_op(
         run,
         "conversation.get",
@@ -520,7 +519,7 @@ def _thread_state(run: _LocalRun, thread_id: str, last_msg_id: str) -> tuple[int
         f"reading thread {thread_id}",
     )
     if code != 0:
-        return code, 0, 0, False
+        return code, 0, 0, ""
     code, own = _post_op(
         run,
         "conversation.get",
@@ -535,10 +534,9 @@ def _thread_state(run: _LocalRun, thread_id: str, last_msg_id: str) -> tuple[int
     )
     raw = own.get("messages")
     newest: list[Any] = raw if isinstance(raw, list) else []
-    last_stored = (
-        bool(newest) and isinstance(newest[0], dict) and newest[0].get("msg_id") == last_msg_id
-    )
-    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), last_stored
+    first = newest[0] if newest and isinstance(newest[0], dict) else {}
+    newest_id = str(first.get("msg_id") or "")
+    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), newest_id
 
 
 def _extraction_queued(run: _LocalRun, session_id: str) -> tuple[int, bool]:
@@ -562,12 +560,15 @@ def _extraction_queued(run: _LocalRun, session_id: str) -> tuple[int, bool]:
 
 
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
-    """Import one session's turns and queue its extraction once.
+    """Import one session's turns and queue their extraction once.
 
     The session's last turn is written only after its extraction is queued, so a
-    stored last turn records that the session was handled: a rerun after a failed
-    POST finds it missing and queues the extraction, and a rerun of a finished
-    session queues nothing, however long after.
+    stored last turn records that the session was handled, and a rerun of a
+    finished session queues nothing. With no batch for the session in the queue
+    (none yet, or the POST failed), the whole session is queued; with one, only
+    the turns after those an earlier run stored, as when the session went on
+    after it was imported. A last-turn write that fails after the queueing leaves
+    the queue's batch, kept 30 days, as the only record.
     """
     from server.cli._local_sessions import load_session
     from server.cli._transcript_exports import redact_head
@@ -575,9 +576,9 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     sess = load_session(file)
     if sess is None:
         return 0
-    thread_id = run.thread_override or file.session_id
+    thread_id = file.session_id
     *head, last = sess.turns
-    code, every, own, last_stored = _thread_state(run, thread_id, last.msg_id)
+    code, every, own, newest_id = _thread_state(run, thread_id)
     if code != 0:
         return code
     if every > own:
@@ -604,9 +605,12 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     new_head = run.tally.written - before[0]
     # Some of the session is stored: not every turn was past retention.
     live = new_head > 0 or run.tally.duplicates > before[1] or own > 0
-    if live and (new_head > 0 or not last_stored):
+    if live and newest_id != last.msg_id:
         code = _queue_extraction(
-            run, sess, thread_id, lambda s, m: redact_head(s, m, token=run.token)
+            run,
+            sess,
+            redact=lambda s, m: redact_head(s, m, token=run.token),
+            stored_until=newest_id if own > 0 else "",
         )
         if code != 0:
             return code  # the last turn stays unwritten, so a rerun queues it
@@ -617,16 +621,21 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
 
 
 def _queue_extraction(
-    run: _LocalRun, sess: LocalSession, thread_id: str, redact: Callable[[str, int], str]
+    run: _LocalRun, sess: LocalSession, *, redact: Callable[[str, int], str], stored_until: str
 ) -> int:
+    """Queue the session's extraction, or, when the queue holds a batch for it
+    already, that of the turns after `stored_until` (the newest an earlier run stored)."""
     from server.cli._local_sessions import build_extraction_messages
 
-    msgs = build_extraction_messages(sess, redact)
+    thread_id = sess.file.session_id
+    code, queued = _extraction_queued(run, thread_id)
+    if code != 0:
+        return code
+    if queued and not stored_until:
+        return 0  # queued by the plugin, or by an import whose last write failed
+    msgs = build_extraction_messages(sess, redact, after_msg_id=stored_until if queued else "")
     if not msgs:
         return 0
-    code, queued = _extraction_queued(run, thread_id)
-    if code != 0 or queued:
-        return code
     file = sess.file
     code, _ = _post_op(
         run,
@@ -664,6 +673,11 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     if any(not p.strip() for p in projects):
         print("ERROR: --project must not be empty.", file=sys.stderr)
         return 4
+    if args.thread_id:
+        # A session is imported under its own id, the thread the plugins log it on,
+        # so the already-captured and already-extracted checks can find it.
+        print("ERROR: --thread-id cannot be used with --project.", file=sys.stderr)
+        return 4
     if args.newest < 0:
         print("ERROR: --newest must be >= 0.", file=sys.stderr)
         return 4
@@ -683,11 +697,6 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
     if not selected:
         print("No matching local Claude Code or Codex sessions found; see --discover.")
         return 0
-    if args.thread_id and len(selected) > 1:
-        print(
-            "ERROR: --thread-id can only be used when importing a single session", file=sys.stderr
-        )
-        return 4
 
     # One session's turns in memory at a time.
     turn_counts: dict[Path, int] = {}
@@ -730,7 +739,6 @@ def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
             "agent": args.agent,
         },
         token=token,
-        thread_override=args.thread_id,
     )
     for f in selected:
         code = _ingest_one_local_session(run, f)
