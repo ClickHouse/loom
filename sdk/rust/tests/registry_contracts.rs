@@ -13735,6 +13735,11 @@ fn skill_check() {
         "skill.check:description"
     );
     assert_eq!(
+        encoded["listing_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.check:listing_line"
+    );
+    assert_eq!(
         encoded["content_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.check:content_sha256"
@@ -13784,6 +13789,11 @@ fn skill_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.list:namespaces_skipped"
     );
+    assert_eq!(
+        encoded["namespaces_not_listed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.list:namespaces_not_listed"
+    );
 }
 #[test]
 fn skill_get() {
@@ -13819,6 +13829,11 @@ fn skill_get() {
         encoded["description"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.get:description"
+    );
+    assert_eq!(
+        encoded["listing_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:listing_line"
     );
     assert_eq!(
         encoded["frontmatter"],

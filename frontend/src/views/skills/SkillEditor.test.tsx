@@ -158,6 +158,39 @@ describe("The skill editor", () => {
     ]);
   });
 
+  // Fails if the editor does not draw the line the check answers under the text with how
+  // much of the description it carries, says nothing of a text that is not listed, or
+  // draws a line for a text without a description.
+  it("shows the line the text would be listed by", async () => {
+    const line = "- team/deploy-notes: How this team deploys.";
+    vi.mocked(checkSkill).mockResolvedValue({ ...ACCEPTED, listing_line: line });
+    const { container, unmount } = render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const section = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(section).getByTestId("skill-listing-line").textContent).toBe(line);
+    expect(within(section).getByText("22 of 22 description characters reach a session's listing")).toBeInTheDocument();
+    // Under the text, above what the check found.
+    expect(field().compareDocumentPosition(section)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await axeViolations(container)).toEqual([]);
+    unmount();
+
+    vi.mocked(checkSkill).mockResolvedValue({ ...ACCEPTED, listing_line: "" });
+    const hidden = render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+    const quiet = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(quiet).getByText("Not listed: reached by name only")).toBeInTheDocument();
+    hidden.unmount();
+
+    // No description: the check's own list says so, and there is no line to show.
+    for (const answer of [{ ...REFUSED, description: "", listing_line: "" }, ACCEPTED]) {
+      vi.mocked(checkSkill).mockResolvedValue(answer);
+      const none = render(<SkillEditor namespace="team" name="deploy-notes" onClose={vi.fn()} />);
+      await waitFor(() => expect(checkSkill).toHaveBeenCalled());
+      await screen.findAllByText(/Blocks saving|No package rule refuses it/);
+      expect(screen.queryByRole("region", { name: "In the session listing" })).toBeNull();
+      none.unmount();
+      vi.mocked(checkSkill).mockClear();
+    }
+  });
+
   // Fails if Save is live while the check refuses, while the check answered for text that
   // is no longer in the editor, or after a check that failed.
   it("keeps Save off while the check refuses", async () => {

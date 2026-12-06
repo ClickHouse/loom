@@ -12752,6 +12752,7 @@ type SkillCheckOutput struct {
 	Findings      *[]SkillNote       `json:"findings,omitempty"`
 	Name          *string            `json:"name,omitempty"`
 	Description   *string            `json:"description,omitempty"`
+	ListingLine   *string            `json:"listing_line,omitempty"`
 	ContentSHA256 *string            `json:"content_sha256,omitempty"`
 	Bytes         *int64             `json:"bytes,omitempty"`
 	FileCount     *int64             `json:"file_count,omitempty"`
@@ -12847,6 +12848,7 @@ type SkillGetOutput struct {
 	Name            *string                     `json:"name,omitempty"`
 	Kind            *string                     `json:"kind,omitempty"`
 	Description     *string                     `json:"description,omitempty"`
+	ListingLine     *string                     `json:"listing_line,omitempty"`
 	Frontmatter     *map[string]json.RawMessage `json:"frontmatter,omitempty"`
 	Notice          *string                     `json:"notice,omitempty"`
 	Binding         *SkillBinding               `json:"binding,omitempty"`
@@ -12895,14 +12897,15 @@ type SkillListInput struct {
 
 // SkillListOutput is the response from skill.list.
 type SkillListOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Skills            *[]SkillRow        `json:"skills,omitempty"`
-	Total             *int64             `json:"total,omitempty"`
-	NextCursor        *string            `json:"next_cursor,omitempty"`
-	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Skills              *[]SkillRow        `json:"skills,omitempty"`
+	Total               *int64             `json:"total,omitempty"`
+	NextCursor          *string            `json:"next_cursor,omitempty"`
+	NamespacesSkipped   *[]string          `json:"namespaces_skipped,omitempty"`
+	NamespacesNotListed *[]string          `json:"namespaces_not_listed,omitempty"`
 }
 
 // SkillNote is a model used by Loom operations.

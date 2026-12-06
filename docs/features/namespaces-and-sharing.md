@@ -454,7 +454,8 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
 
 ### What a session is given from other namespaces
 
-`context.pack`, in every mode, opens with an `other_namespaces` section: the guide and
+`context.pack`, in every mode, carries an `other_namespaces` section ahead of the pack's
+own sections, after the [skills it lists](skills.md#what-a-session-is-listed): the guide and
 the pinned rows of the caller's other memory namespaces, so a session that runs in a
 member's own namespace starts with the team's standing rules without asking for them.
 

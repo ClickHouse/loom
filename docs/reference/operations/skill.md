@@ -27,6 +27,7 @@ Report whether a skill folder passes the package rules (not whether its text is 
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `name` | `str` | The frontmatter's `name`; empty when the frontmatter did not load or the name rule refuses the value. |
 | `description` | `str` | The frontmatter's `description`; empty when the frontmatter did not load. |
+| `listing_line` | `str` | The line a session's context would list this skill by once it is published in `namespace`: `- <namespace>/<name>: ` and the first 96 characters of the description on one line. |
 | `content_sha256` | `str` | SHA-256 of the manifest `<sha256 of the file's UTF-8 bytes> <path>\n` over every file, sorted by the path's UTF-8 bytes; empty when a path rule refused or the package is over its byte or file limit. |
 | `bytes` | `int` | The package's size in UTF-8 bytes. |
 | `file_count` | `int` | How many files the package holds. |
@@ -102,6 +103,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `name` | `str` | The frontmatter's `name`. |
 | `kind` | `Literal['', 'team', 'builtin']` | `builtin` for a skill the server image holds, `team` for one a namespace holds. |
 | `description` | `str` | The frontmatter's `description`. |
+| `listing_line` | `str` | The line a session's context lists the answered revision by while it is the published one: `- <namespace>/<name>: ` and the first 96 characters of the description on one line. |
 | `frontmatter` | `dict[str, Any]` | The mapping the frontmatter of `SKILL.md` loads to. |
 | `notice` | `str` | What to know before reading the text: for a built-in, the server's version and how this server serves the skill (`mentor.guide`, the MCP skills extension, or not at all while `mcp_skills_enabled` is off), never what a client loaded. |
 | `binding` | `SkillBinding` | What `{{loom.skill_namespace}}` means for this caller, as `{namespace, writable}`. |
@@ -148,6 +150,7 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 | `total` | `int` | How many skills the caller may see match `kind`, `state`, `open_draft_only` and `query`, over every page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and with `count_only`. |
 | `namespaces_skipped` | `list[str]` | The caller's namespaces the fan-out's cap left unread. |
+| `namespaces_not_listed` | `list[str]` | The namespaces read here whose published skills no context pack lists to the caller: the caller may read them and has not taken them up. |
 
 ## `skill.save`
 

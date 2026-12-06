@@ -724,6 +724,39 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     )
 
 
+async def _pack_skills(st: _PackState) -> None:
+    """One line for each published skill of the pack's namespace, then of the other
+    memory namespaces the caller took up (`_PackState.taken_up_others`), that asks to
+    be listed (`skills.session_listing`). A line is no fetch: `skill.get` loads the
+    skill and notes the receipt. The bytes change only when a skill is published or
+    archived, a description changes or the caller takes up a namespace. A failed
+    taken-up read lists the pack's namespace alone. Nothing for a request narrowed to
+    one user or session. A failed listing read raises, and the section is left out."""
+    from server.identity.app.request_scope import request_narrowed
+    from server.identity.app.skills import session_listing
+
+    input = st.input
+    if not st.wanted("skills") or request_narrowed():
+        return
+    try:
+        others = await st.taken_up_others()
+    except Exception as e:  # noqa: BLE001 — the pack's own namespace is listed without the others
+        degradations.partial("context.pack", "skills_home_only", e)
+        log.warning("context.pack: skills of other namespaces not listed: %s", e)
+        others = []
+    budget = _section_budget(input, "skills", st.default_section_tokens["skills"])
+    listing = await session_listing(input.org, [input.namespace, *others], budget)
+    if not listing.body:
+        return
+    st.put(
+        "skills",
+        listing.body,
+        citations=[f"skill:{skill}" for skill in listing.skills],
+        source_count=len(listing.skills),
+        extra_meta={"left_out": listing.left_out},
+    )
+
+
 _KeyWriters = dict[tuple[str, str], list[dict[str, str]]]
 
 
@@ -1336,6 +1369,7 @@ async def _gather_sections(
     input = st.input
     # Every section but `decisions`, which the memories section writes from its hits.
     work: dict[str, Awaitable[Any]] = {
+        "skills": _pack_skills(st),
         "other_namespaces": _pack_other_namespaces(st),
         "working_memory": _pack_working_memory(st),
         "profile": _pack_profile(st),
