@@ -620,3 +620,43 @@ def test_claude_jsonl_follows_leaf_uuid_after_rewind(tmp_path: Path) -> None:
     sess = parse_claude_jsonl(src)
     assert sess is not None
     assert [t.content for t in sess.turns] == ["first"]
+
+
+def test_claude_jsonl_does_not_truncate_turns_appended_after_leaf_uuid(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "post-summary.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-post",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "first"},
+            },
+            {"type": "summary", "leafUuid": "u1", "sessionId": "s-post"},
+            {
+                "type": "user",
+                "uuid": "u2",
+                "parentUuid": "u1",
+                "sessionId": "s-post",
+                "timestamp": "2026-12-01T10:01:00Z",
+                "message": {"role": "user", "content": "second"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2",
+                "parentUuid": "u2",
+                "sessionId": "s-post",
+                "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "reply"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["first", "second", "reply"]
