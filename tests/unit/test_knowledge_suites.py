@@ -49,22 +49,30 @@ class _Suites:
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
 
-    def _newest(self, suite: str) -> dict[str, Any] | None:
-        rows = [r for r in self.rows if r["suite"] == suite]
-        return max(rows, key=lambda r: r["revision"]) if rows else None
+    def _at(self, suite: str, revision: int = 0) -> dict[str, Any] | None:
+        """The suite's row at `revision`, its newest by default, with the requirement in
+        force there: the newest one a revision at or below it states."""
+        rows = sorted(
+            (
+                r
+                for r in self.rows
+                if r["suite"] == suite and (not revision or r["revision"] <= revision)
+            ),
+            key=lambda r: r["revision"],
+        )
+        if not rows or (revision and rows[-1]["revision"] != revision):
+            return None
+        stated = [r["required"] for r in rows if r.get("required", -1) >= 0]
+        return {**rows[-1], "required": stated[-1] if stated else 0}
 
     async def heads(self, org: str, namespace: str) -> list[dict[str, Any]]:
-        newest = [self._newest(s) for s in sorted({r["suite"] for r in self.rows})]
-        return [{k: r[k] for k in ("suite", "revision", *_HEAD)} for r in newest if r]
+        newest = [self._at(s) for s in sorted({r["suite"] for r in self.rows})]
+        return [{k: r[k] for k in ("suite", "revision", "required", *_HEAD)} for r in newest if r]
 
     async def head(
         self, org: str, namespace: str, suite: str, revision: int = 0
     ) -> dict[str, Any] | None:
-        if not revision:
-            return self._newest(suite)
-        return next(
-            (r for r in self.rows if r["suite"] == suite and r["revision"] == revision), None
-        )
+        return self._at(suite, revision)
 
     async def insert_row(self, row: dict[str, Any]) -> None:
         self.rows.append({**row, "written_at": AT})
@@ -545,7 +553,10 @@ def test_a_read_of_one_revision_filters_on_it() -> None:
     ch = RecordingCH().on("FROM loom.knowledge_suites", [])
     assert asyncio.run(suites_store.head("o", "ns", "billing", 3, ch=ch)) is None
     [statement] = ch.statements("loom.knowledge_suites")
-    assert "AND revision = {rev:UInt32}" in statement.sql
+    # The revisions up to the named one are read, so one below it can state the
+    # requirement; only the named one is answered.
+    assert "AND revision <= {rev:UInt32}" in statement.sql
+    assert "HAVING head_revision = {rev:UInt32}" in statement.sql
     assert statement.params == {"org": "o", "ns": "ns", "suite": "billing", "rev": 3}
 
 

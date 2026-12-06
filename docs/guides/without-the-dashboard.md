@@ -299,6 +299,16 @@ nothing, so a job checks the answer, as the last command does. In Python the cal
 `await agent.client.knowledge.suites_list()`, `.suites_get({"suite": "finance"})` and
 `.suites_publish({...})`.
 
+To make the suite's checks a condition of accepting a proposal on its keys
+([require passing results](../features/regression-suites.md#require-passing-results)),
+publish it with `required`, and check that the answer says so:
+
+```console
+$ loom call knowledge.suites.publish --data @suite.json required:=true | jq -e '.required'
+```
+
+`required:=false` turns it off, and a publish without the field keeps the suite's value.
+
 An evaluation job records how the suite's cases went for one proposed content, and a
 reviewer reads the state of that content
 ([record results](../features/regression-suites.md#record-results-from-a-runner)):

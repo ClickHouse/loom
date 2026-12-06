@@ -31,6 +31,7 @@ _ORDER = [
     "harm_reported",
     "usage_unread",
     "sensitive",
+    "checks_required",
     "policy_unmet",
     "untested",
     "stale",
@@ -53,6 +54,7 @@ _BLOCKERS = {
     "harm_reported": {"harm_count": 1},
     "usage_unread": {"usage_read": False, "used_count": 0},
     "sensitive": {"sensitivity": "high"},
+    "checks_required": {"checks_held": True},
 }
 
 

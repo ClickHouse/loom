@@ -295,7 +295,8 @@ def _row(
 
 def _revision(revision: int, case_ids: list[str], *, suite: str = "billing") -> str:
     return (
-        "INSERT INTO loom.knowledge_suites VALUES "
+        "INSERT INTO loom.knowledge_suites (org, namespace, suite, revision, memory_keys, "
+        "memory_key_prefixes, case_ids, case_kinds, cases, written_by, written_at) VALUES "
         f"('o', 'ns', '{suite}', {revision}, ['k'], [], {case_ids}, "
         f"{['expect'] * len(case_ids)}, '[]', 'human:lead', '2026-10-21 10:00:00.000')"
     )
@@ -593,6 +594,7 @@ def test_only_get_and_the_origin_read_of_a_publish_select_draft_text(
     head = {
         "suite": "billing",
         "revision": 1,
+        "required": 0,
         "memory_keys": ["billing/refunds"],
         "memory_key_prefixes": [],
         "case_kinds": ["expect"],
