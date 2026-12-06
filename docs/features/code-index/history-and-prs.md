@@ -312,7 +312,8 @@ failed)`. The stored row records the version that tried and those notes, and a l
 read by a build of the same or a lower version serves it, with the same notes, without
 a build. That holds whatever the cause, a passing failure on one host (a timed-out read,
 a git call that failed) included: the cost stays at one build per stored row and
-version, and the old brief answers until a build of a higher version tries again.
+version, and the old brief answers until a build of a higher version tries again. Only
+a row whose marker could not be written is built again by the next read.
 
 A brief stored at a newer version than the serving build's, during a rolling upgrade,
 is served as it is.

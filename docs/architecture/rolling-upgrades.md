@@ -1668,11 +1668,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      its brief writes the old one again with `rebuilt_for` set to its version, with the
      replaced row's `version` column plus one, so any build stored later replaces it, and
      neither build tries that row again until a higher version serves, whatever made the
-     build fail. Both builds read the same rows, so a rollback leaves rebuilt briefs as
-     newer rows N-1 serves as they are ([PR
-     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
-     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
-     gate does not check this rule.
+     build fail; a row whose marker could not be written is built again by the next read.
+     Both builds read the same rows, so a rollback leaves rebuilt briefs as newer rows N-1
+     serves as they are ([PR history](../features/code-index/history-and-prs.md)). No gate
+     holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's side, and
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 
