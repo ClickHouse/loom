@@ -100,7 +100,7 @@ def _stamped_author(body_value: str) -> str:
     return writer_actor(fallback=body_value)
 
 
-async def _reject_bad_regex(pattern: str, scope: str, org: str, namespace: str) -> None:
+async def reject_bad_regex(pattern: str, scope: str, org: str, namespace: str) -> None:
     """422 for a regex `compile_regex` refuses, or one past the scope's program budget:
     every regex a write's scopes hold runs on that write."""
     from fastapi import HTTPException
@@ -126,15 +126,20 @@ async def _reject_bad_regex(pattern: str, scope: str, org: str, namespace: str) 
 
 
 async def handle_blacklist_add(input: BlacklistAddInput) -> BlacklistAddOutput:
+    return await add(input, str(uuid.uuid4()))
+
+
+async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
+    """`blacklist.add` under the id `pattern_id`, which a cell administration retry
+    names again."""
     # Op role is WRITER (namespace-scoped Refuse from agent sessions). A wider scope filters
     # reads and blocks writes for other namespaces or other tenants, so it needs the role
     # whose reach matches.
     _require_scope_authority(input.scope, "add", row_org=input.org)
     stored = _scope_args(input.scope, input.org, input.namespace)
     if input.pattern_type == "regex":
-        await _reject_bad_regex(input.pattern, input.scope, *stored)
+        await reject_bad_regex(input.pattern, input.scope, *stored)
 
-    pattern_id = str(uuid.uuid4())
     now = naive_utc_now_seconds()
     stored_org, stored_ns = stored
     created_by = _stamped_author(input.created_by)

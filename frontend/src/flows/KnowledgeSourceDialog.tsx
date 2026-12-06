@@ -3,18 +3,17 @@
  * Loaded on first use, behind `lazy()`, by the Sources list (a repository card's, or the
  * Library's).
  *
- * Add probes first: the form takes a kind and that kind's ids, Check sends
- * `knowledge.source.add` with `dry_run` (the credential is tried, nothing is stored) and
- * shows what the source holds; Add stays off until the form it would send is the one
- * that passed. A credential is typed into a password field, held in the dialog's state
- * only, sent once and never shown back. Changing the kind clears it, so
- * a credential is only ever sent to the store it was typed for.
+ * Check probes the selected links or IDs before Add stores a source, and its answer
+ * states who would read the copies: Add waits for a rule this dashboard words. Where the
+ * person picks the destination (the Library), every call goes to the pick, and Add reads
+ * who can see it once more and adds only when that is what the check's review said. Own
+ * connected accounts use the server's caller binding. Shared credentials remain in dialog
+ * memory, clear when their provider or account mode changes, and are never displayed.
  */
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
-import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   addKnowledgeSource,
@@ -22,13 +21,21 @@ import {
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
+  parseKnowledgeSourceLinks,
+  type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
-import { useAbortableEffect } from "../lib/hooks";
+import { canCallOwnConnections } from "../lib/ownConnections";
+import { useStore } from "../lib/state";
+import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { useSourceAccount } from "./SourceAccountField";
+import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
+import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import {
+  accessRuleWords,
+  actorScope,
   credentialLabel,
   emptySourceForm,
-  INCLUDE_OPTIONS,
   KIND_FORM,
   KIND_OPTIONS,
   normalisedName,
@@ -37,13 +44,16 @@ import {
   sourceFormFingerprint,
   sourceFormProblems,
   sourceFormTouched,
-  toggleInclude,
+  sourceLinks,
+  syncRequestWords,
+  type AccessRule,
+  type KnowledgeSource,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
+  type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { toast } from "../components/Toast";
-import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -55,14 +65,34 @@ interface DialogProps {
   namespace: string;
 }
 
-/** What a probe found: the count and up to five titles. */
-function ProbeResult({ probe, lead }: { probe: KnowledgeSourceProbe; lead: string }) {
+/** What a probe found: the count and up to five titles, then what the caller adds to
+ *  the same announcement. */
+function ProbeResult({
+  probe,
+  lead,
+  connected = false,
+  before,
+  children,
+}: {
+  probe: KnowledgeSourceProbe;
+  lead: string;
+  connected?: boolean;
+  /** What the review says ahead of the probe: where the copies go and through which account. */
+  before?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <div className="text-sm space-y-1" role="status">
+      {before}
       <p>
-        {lead} {probeCount(probe)}.
+        {!connected
+          ? `${lead} ${probeCount(probe)}.`
+          : probe.checked
+            ? `Access checked for ${probe.checked}${probe.sampled ? " sampled" : ""} ${probe.checked === 1 ? "item" : "items"}. This check does not import documents.`
+            : // Another person's source: the server checks the connection, never its owner's items.
+              "The owner's connection was accepted. Only the owner's own check reads their items."}
       </p>
-      {probe.sample.length > 0 && (
+      {!connected && probe.sample.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-text-muted" aria-label="Sample documents">
           {probe.sample.map((t, i) => (
             // Titles can repeat, so the position is the key.
@@ -72,151 +102,295 @@ function ProbeResult({ probe, lead }: { probe: KnowledgeSourceProbe; lead: strin
           ))}
         </ul>
       )}
+      {children}
     </div>
   );
 }
 
-type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
-
-/** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
-  switch (form.kind) {
-    case "gdrive":
-      return (
-        <>
-          <TextAreaField
-            id="ksrc-folders"
-            label="Folders (ids or folder links, one per line)"
-            rows={3}
-            className="font-mono"
-            value={form.folders}
-            onChange={(v) => set("folders", v)}
-          />
-          <fieldset>
-            <legend className="mb-1.5 block text-xs font-medium text-text-muted">File kinds to pull</legend>
-            <div className="flex flex-wrap gap-4">
-              {INCLUDE_OPTIONS.map((o) => (
-                <Checkbox
-                  key={o.value}
-                  label={o.label}
-                  checked={form.include.includes(o.value)}
-                  onCheckedChange={() => set("include", toggleInclude(form.include, o.value))}
-                />
-              ))}
-            </div>
-          </fieldset>
-        </>
-      );
-    case "linear":
-      return (
-        <TextAreaField
-          id="ksrc-projects"
-          label="Projects (project ids, UUIDs, one per line)"
-          rows={3}
-          className="font-mono"
-          value={form.projects}
-          onChange={(v) => set("projects", v)}
-        />
-      );
-    case "notion":
-      return (
-        <>
-          <TextAreaField
-            id="ksrc-pages"
-            label="Pages (ids or page links, one per line)"
-            rows={2}
-            className="font-mono"
-            value={form.pages}
-            onChange={(v) => set("pages", v)}
-          />
-          <TextAreaField
-            id="ksrc-databases"
-            label="Databases (ids or database links, one per line; 20 pages and databases in all)"
-            rows={2}
-            className="font-mono"
-            value={form.databases}
-            onChange={(v) => set("databases", v)}
-          />
-        </>
-      );
-    case "recording":
-      return (
-        <TextAreaField
-          id="ksrc-meetings"
-          label="Meetings (meeting ids, one per line)"
-          rows={3}
-          className="font-mono"
-          value={form.meetings}
-          onChange={(v) => set("meetings", v)}
-        />
-      );
-  }
+/** A kind as the form's Kind choice names it. */
+function kindChoice(kind: SourceForm["kind"]): string {
+  return KIND_OPTIONS.find((o) => o.value === kind)?.label ?? kind;
 }
 
-export function AddSourceDialog({
+/** What reading a destination's audience again for Add answered. */
+export type AudienceConfirmed = { kind: "same" } | { kind: "changed" } | { kind: "failed"; words: string };
+
+/** Where the copies go, when the person chooses it in the dialog. The view that mounts the
+ *  dialog owns the pick and its reads; the dialog sends every call to the pick and adds
+ *  only to the one its check answered for. */
+export interface SourceDestination {
+  /** The select and the lines under it. */
+  field: ReactNode;
+  /** The collection or namespace picked; null for none. */
+  namespace: string | null;
+  title: string;
+  noun: PlaceNoun;
+  /** Who can see the pick, as the review says it; "" until it is read. */
+  who: string;
+  /** What the audience read holds: a check answers for one stamp. */
+  stamp: string;
+  /** The pick's audience is read and the place takes sources. */
+  ready: boolean;
+  /** The caller administers the pick: only then a shared credential or a recording is theirs to add. */
+  admin: boolean;
+  /** What My connected account needs on the pick that the caller lacks; "" when nothing is known to be missing. */
+  hint: string;
+  /** Reads the audience again and compares it with `stamp`. */
+  confirm: () => Promise<AudienceConfirmed>;
+  /** The pick an add was sent to and has not answered, which the dialog sets for that long:
+   *  whether it holds a source is not known. Null with none. */
+  adding: { current: string | null };
+  /** Shown in place of the form, with no Check or Add: whether this deployment adds
+   *  sources is still read, or it adds none. */
+  closed?: ReactNode;
+}
+
+type AddSourceProps = DialogProps & {
+  label: string;
+  /** What the copy calls the place the source is added to. */
+  noun: PlaceNoun;
+  /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
+   *  answer says everyone who can see that place reads the copies. */
+  onAdded: (name: string, to: { namespace: string; title: string } | undefined, shared: boolean) => void;
+  allowShared?: boolean;
+  /** The person picks where the copies go; without it the place is fixed to `namespace`. */
+  destination?: SourceDestination;
+};
+
+export function AddSourceDialog(props: AddSourceProps) {
+  const scope = useStore(actorScope);
+  // A pick changes who administers the place, and the form outlives the pick.
+  const shared = props.destination ? null : props.allowShared;
+  return <SourceRegistration key={JSON.stringify([props.org, props.namespace, shared, scope])} {...props} />;
+}
+
+function SourceRegistration({
   open,
   onOpenChange,
   org,
-  namespace,
+  namespace: openedFrom,
   label,
+  noun: openedNoun,
   onAdded,
-}: DialogProps & { label: string; onAdded: (name: string) => void }) {
-  const [form, setForm] = useState<SourceForm>(emptySourceForm);
-  const [checked, setChecked] = useState<{ fingerprint: string; probe: KnowledgeSourceProbe } | null>(null);
+  allowShared: fixedShared = true,
+  destination,
+}: AddSourceProps) {
+  const allowShared = destination ? destination.admin : fixedShared;
+  const noun = destination?.noun ?? openedNoun;
+  // Every call goes to the pick; with none, no call is sent.
+  const namespace = destination ? (destination.namespace ?? "") : openedFrom;
+  const whoami = useStore((s) => s.whoami);
+  const mounted = useMounted();
+  const actor = actorScope(useStore.getState());
+  const current = () => mounted.current && actor === actorScope(useStore.getState());
+  const running = useRef(false);
+  const previewRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => previewRequest.current?.abort(), []);
+  const [form, setForm] = useState<SourceForm>(() => {
+    const f = emptySourceForm();
+    return !allowShared || (whoami?.org === org && canCallOwnConnections(whoami))
+      ? { ...f, credentialMode: "connected", inputMode: "links" }
+      : f;
+  });
+  const connected = form.credentialMode === "connected";
+  const closed = destination?.closed ?? null;
+  // No form, so no account to read for it.
+  const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected && closed === null);
+  // The rule is kept with the check that answered it: null when the server stated none.
+  const [checked, setChecked] = useState<{
+    fingerprint: string;
+    probe: KnowledgeSourceProbe;
+    rule: AccessRule | null;
+  } | null>(null);
+  // A Check whose form or account changed before it answered is dropped, and says so.
+  const [dropped, setDropped] = useState(false);
+  // Add found another audience on the destination than the check saw: nothing was added.
+  const [audienceChanged, setAudienceChanged] = useState(false);
+  // The pick, by title, that took the shared credential back: the caller does not administer
+  // it. `recording`: the kind went with it.
+  const [withdrawn, setWithdrawn] = useState<{ title: string; recording: boolean } | null>(null);
+  const checkButton = useRef<HTMLSpanElement>(null);
+  const [preview, setPreview] = useState<{
+    fingerprint: string;
+    links: KnowledgeSourceParsedLink[];
+    valid: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState<"check" | "add" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const set: SetField = (key, value) => {
-    // The credential and last error belong to the kind they were entered for.
-    const switched = key === "kind" && value !== form.kind;
-    if (switched) setError(null);
+    // The credential and last error belong to the kind and account mode they were entered for.
+    const switched = (key === "kind" && value !== form.kind) || key === "credentialMode";
+    if (switched) {
+      setError(null);
+      setWithdrawn(null);
+    }
     setForm((f) => ({
       ...f,
       [key]: value,
       ...(switched ? { credential: "" } : {}),
+      ...(key === "kind" && value === "recording" ? { credentialMode: "shared" } : {}),
     }));
   };
+  // A pick the caller does not administer withdraws the shared credential, and with it a
+  // recording, which has no other account: the form falls back to their own connected
+  // account and keeps its name and links.
+  const picked = destination?.namespace ?? null;
+  const withdrawnOn = destination && picked !== null && !allowShared && !connected ? destination.title : null;
+  const recording = form.kind === "recording";
+  useEffect(() => {
+    if (withdrawnOn === null) return;
+    setForm((f) => ({
+      ...f,
+      kind: f.kind === "recording" ? emptySourceForm().kind : f.kind,
+      credentialMode: "connected",
+      credential: "",
+    }));
+    setError(null);
+    setWithdrawn({ title: withdrawnOn, recording });
+  }, [withdrawnOn, recording]);
+  useEffect(() => {
+    // The line belongs to the pick whose audience changed.
+    setAudienceChanged(false);
+  }, [picked]);
+  // Once the failed Add has let go of the buttons, Check is where the person goes next.
+  useEffect(() => {
+    if (audienceChanged && busy === null) checkButton.current?.querySelector("button")?.focus();
+  }, [audienceChanged, busy]);
   const problems = sourceFormProblems(form);
-  const fingerprint = sourceFormFingerprint(form);
-  const passed = checked !== null && checked.fingerprint === fingerprint;
+  // The dialog's key resets it for another caller or place; this covers the form, the
+  // account, and the picked destination with the audience read on it.
+  const fingerprint = JSON.stringify([
+    sourceFormFingerprint(form),
+    connected ? account.stamp : "shared",
+    ...(destination ? [destination.namespace, destination.stamp] : []),
+  ]);
+  const destinationReady = !destination || (destination.namespace !== null && destination.ready);
+  const accountReady = !connected || account.ready;
+  const currentFingerprint = useRef(fingerprint);
+  currentFingerprint.current = fingerprint;
+  const usesLinks = form.inputMode === "links" && form.kind !== "recording";
+  const previewReady = !usesLinks || (preview?.fingerprint === fingerprint && preview.valid);
+  // The check answered for the form, account and destination as they are now.
+  const answered =
+    checked !== null && checked.fingerprint === fingerprint && accountReady && previewReady && destinationReady;
+  const rule = accessRuleWords(checked?.rule, noun);
+  // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
+  const passed = answered && rule.stated;
 
   const run = async (dryRun: boolean) => {
+    if (!current() || running.current || problems.length || !accountReady || !destinationReady) return;
+    if (!dryRun && !passed) return;
+    running.current = true;
     setBusy(dryRun ? "check" : "add");
     setError(null);
+    setDropped(false);
+    setAudienceChanged(false);
+    const controller = new AbortController();
+    if (dryRun) {
+      setChecked(null);
+      setPreview(null);
+    }
     try {
+      if (!dryRun && destination) {
+        // Who can see the destination is read again: the source is added only where the
+        // audience is the one the check and its review described, which the fingerprint
+        // that passed holds as the destination's stamp.
+        const audience = await destination.confirm();
+        if (!current()) return;
+        if (audience.kind !== "same") {
+          setChecked(null);
+          if (audience.kind === "changed") setAudienceChanged(true);
+          else setError(audience.words);
+          return;
+        }
+      }
+      if (dryRun && usesLinks) {
+        const selected = sourceLinks(form.links);
+        previewRequest.current = controller;
+        const parsed = await parseKnowledgeSourceLinks({ org, namespace }, selected, { signal: controller.signal });
+        if (!current()) return;
+        if (currentFingerprint.current !== fingerprint) {
+          setDropped(true);
+          return;
+        }
+        const { matches, problems } = validateSourceLinkPreview(parsed.links, form.kind, selected);
+        if (matches) setPreview({ fingerprint, links: parsed.links, valid: problems.length === 0 });
+        if (problems.length) {
+          setError(problems.join(" "));
+          return;
+        }
+      }
+      // Sent from here: until it answers, whether this pick holds a source is not known.
+      if (!dryRun && destination) destination.adding.current = namespace;
       const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
-      if (dryRun) setChecked({ fingerprint, probe: out.probe });
+      if (!current()) return;
+      if (dryRun && currentFingerprint.current !== fingerprint) {
+        setDropped(true);
+        return;
+      }
+      if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
       else {
-        onAdded(out.name);
+        const shared = out.access_rule?.reader_policy === "collection_wide";
+        onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
         onOpenChange(false);
       }
     } catch (e) {
-      // A failed add keeps the check that passed, so Add can be tried again.
+      if (!current()) return;
+      if (dryRun && currentFingerprint.current !== fingerprint) {
+        setDropped(true);
+        return;
+      }
+      // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
       setError(humanizeError(e));
     } finally {
-      setBusy(null);
+      running.current = false;
+      if (!dryRun && destination) destination.adding.current = null;
+      if (previewRequest.current === controller) previewRequest.current = null;
+      if (mounted.current) setBusy(null);
     }
   };
+
+  // The same frame as the form, so the dialog stays open, with its opener, when the form shows.
+  if (closed !== null)
+    return (
+      <DialogFrame
+        open={open}
+        onOpenChange={onOpenChange}
+        width={560}
+        title="Add a document source"
+        footer={<CancelButton label="Close" />}
+      >
+        {closed}
+      </DialogFrame>
+    );
 
   return (
     <DialogFrame
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(v) => {
+        // A pending Add cannot be dismissed: its answer reports the stored source.
+        if (v || busy !== "add") onOpenChange(v);
+      }}
       width={560}
-      title={`Add a document source · ${label}`}
-      description={KIND_FORM[form.kind].about}
+      title={destination ? "Add a document source" : `Add a document source · ${label}`}
+      description={
+        connected ? "Choose your account and the content to keep in this destination." : KIND_FORM[form.kind].about
+      }
       footer={
         <>
-          <CancelButton />
-          <Button
-            type="secondary"
-            htmlType="button"
-            loading={busy === "check"}
-            disabled={busy !== null || problems.length > 0}
-            onClick={() => void run(true)}
-          >
-            Check
-          </Button>
+          <CancelButton disabled={busy === "add"} />
+          <span ref={checkButton} className="contents">
+            <Button
+              type="secondary"
+              htmlType="button"
+              loading={busy === "check"}
+              disabled={busy !== null || problems.length > 0 || !accountReady || !destinationReady}
+              onClick={() => void run(true)}
+            >
+              Check
+            </Button>
+          </span>
           <Button
             type="primary"
             htmlType="button"
@@ -229,30 +403,30 @@ export function AddSourceDialog({
         </>
       }
     >
-      <TextField
-        label="Name (2-32 lower-case letters, digits, - or _, starting with a letter)"
-        value={form.name}
-        autoComplete="off"
-        placeholder="design-docs"
-        onChange={(v) => set("name", v)}
-        autoFocus
+      <SourceRegistrationFields
+        form={form}
+        set={set}
+        label={label}
+        noun={noun}
+        account={account}
+        busy={busy !== null}
+        allowShared={allowShared}
+        destination={destination}
       />
-      {/* Locked while a call runs, so its answer lands on the form it was sent for. */}
-      <ChoiceGroup
-        label="Kind"
-        inline
-        disabled={busy !== null}
-        value={form.kind}
-        onChange={(v) => set("kind", v)}
-        options={KIND_OPTIONS}
-      />
-      <SourceFields form={form} set={set} />
-      <PasswordField
-        label={credentialLabel(form.kind)}
-        value={form.credential}
-        autoComplete="new-password"
-        onChange={(v) => set("credential", v)}
-      />
+      {withdrawn !== null && (
+        <p className="text-xs text-text-muted" role="status">
+          {`Only an admin of ${withdrawn.title} adds a source with a shared credential there${
+            withdrawn.recording
+              ? `, the only account for ${kindChoice("recording")}: the kind is now ${kindChoice(emptySourceForm().kind)}, `
+              : ": "
+          }the account is now My connected account, and the typed credential was cleared.`}
+        </p>
+      )}
+      {destination && picked === null && (
+        <p className="text-xs text-text-muted" role="status">
+          Pick where the copies go.
+        </p>
+      )}
       {problems.length > 0 && sourceFormTouched(form) && (
         <ul className="text-xs text-text-muted list-disc pl-5" aria-label="Before checking">
           {problems.map((p) => (
@@ -260,16 +434,67 @@ export function AddSourceDialog({
           ))}
         </ul>
       )}
-      {checked && passed && (
-        <ProbeResult probe={checked.probe} lead={`${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`} />
+      {checked && answered && (
+        <ProbeResult
+          connected={connected}
+          probe={checked.probe}
+          lead={`${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
+          before={
+            destination && (
+              <>
+                <p>
+                  Destination: <strong>{destination.title}</strong>
+                </p>
+                <p>{destination.who}</p>
+                <p>
+                  Account: {connected ? account.entry?.account_email || "My connected account" : "Shared credential"}
+                </p>
+              </>
+            )
+          }
+        >
+          {/* Who would read the copies, as this check's answer states it. */}
+          {rule.stated && destination && <p>Of the people who can see {destination.title}:</p>}
+          {rule.stated &&
+            [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
+        </ProbeResult>
       )}
-      {checked && !passed && <p className="text-xs text-text-muted">The form changed since the check: check again.</p>}
+      {answered && !rule.stated && (
+        <p className="text-xs text-text-muted" role="status">
+          This server did not say who can read the copies, so the source cannot be added yet. Check again in a moment.
+        </p>
+      )}
+      {audienceChanged && destination && (
+        <p className="text-xs text-text-muted" role="status">
+          Who can see {destination.title} changed since the check. Nothing was added: check again.
+        </p>
+      )}
+      {/* A pick that left the list took its check with it: the destination says so. */}
+      {(!destination || picked !== null) && ((checked && !answered) || (dropped && !checked)) && (
+        <p className="text-xs text-text-muted" role="status">
+          {!accountReady
+            ? account.expired
+              ? "Your session ended: sign in again, then check again."
+              : "Your account could not be confirmed: refresh it, then check again."
+            : destination
+              ? "The account, destination or form changed since the check: check again."
+              : "The account or form changed since the check: check again."}
+        </p>
+      )}
+      {preview?.fingerprint === fingerprint && <SourceLinkPreview links={preview.links} expectedKind={form.kind} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
 }
 
-export function CheckSourceDialog({ open, onOpenChange, org, namespace, name }: DialogProps & { name: string }) {
+export function CheckSourceDialog({
+  open,
+  onOpenChange,
+  org,
+  namespace,
+  name,
+  connected = false,
+}: DialogProps & { name: string; connected?: boolean }) {
   const [result, setResult] = useState<KnowledgeSourceCheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -293,7 +518,7 @@ export function CheckSourceDialog({ open, onOpenChange, org, namespace, name }: 
       onOpenChange={onOpenChange}
       width={460}
       title={`Check ${name}`}
-      description="The stored credential lists the source now; nothing is written."
+      description="Checks access to this source; nothing is imported."
       footer={
         <>
           <CancelButton label="Close" />
@@ -304,7 +529,7 @@ export function CheckSourceDialog({ open, onOpenChange, org, namespace, name }: 
       }
     >
       {running && <Loading layout="inline" label="Checking the source" />}
-      {result?.reachable && <ProbeResult probe={result} lead="Reachable: it lists" />}
+      {result?.reachable && <ProbeResult connected={connected} probe={result} lead="Reachable: it lists" />}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
@@ -317,8 +542,14 @@ export function SyncNowDialog({
   org,
   namespace,
   name,
+  assigned = false,
   onRequested,
-}: DialogProps & { name: string; onRequested: () => void }) {
+}: DialogProps & {
+  name: string;
+  /** A worker subject syncs the source. */
+  assigned?: boolean;
+  onRequested: () => void;
+}) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -327,12 +558,7 @@ export function SyncNowDialog({
     setError(null);
     try {
       const out = await syncKnowledgeSourceNow({ org, namespace }, name, full);
-      toast(
-        out.enabled
-          ? `Sync requested: ${name} is synced next`
-          : `Sync requested; sync is off on this deployment, so it waits until it is on`,
-        "ok",
-      );
+      toast(syncRequestWords(out, assigned), "ok");
       onRequested();
       onOpenChange(false);
     } catch (e) {
@@ -433,18 +659,36 @@ export function RetireSourceDialog({
   namespace,
   name,
   enabled,
+  access,
+  assigned = false,
   onRetired,
-}: DialogProps & { name: string; enabled: boolean; onRetired: () => void }) {
+}: DialogProps & {
+  name: string;
+  enabled: boolean;
+  access: KnowledgeSource["access"];
+  /** A source assigned to a worker subject: its copies always go with it. */
+  assigned?: boolean;
+  onRetired: () => void;
+}) {
   const [typed, setTyped] = useState("");
   const [deleteDocuments, setDeleteDocuments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const always = access === "mirrored" || assigned;
+  const retireDocuments = always || deleteDocuments;
+  const description = assigned
+    ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
+    : access === "mirrored"
+      ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
+      : access === "namespace"
+        ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
+        : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), deleteDocuments);
-      toast(retiredMessage(name, deleteDocuments, out.documents_pending, enabled), "ok");
+      const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
+      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, assigned), "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -459,7 +703,7 @@ export function RetireSourceDialog({
       onOpenChange={onOpenChange}
       width={460}
       title={`Retire ${name}?`}
-      description="Loom stops pulling from the source and clears its stored credential. The documents it wrote stay unless you ask for them to go too."
+      description={description}
       footer={
         <>
           <CancelButton />
@@ -475,11 +719,15 @@ export function RetireSourceDialog({
         </>
       }
     >
-      <Checkbox
-        label="Also retire the documents it wrote"
-        checked={deleteDocuments}
-        onCheckedChange={(v) => setDeleteDocuments(v === true)}
-      />
+      {!always && (
+        <Checkbox
+          label={
+            access === "namespace" ? "Also retire the documents it wrote" : "Request retirement of imported documents"
+          }
+          checked={deleteDocuments}
+          onCheckedChange={(v) => setDeleteDocuments(v === true)}
+        />
+      )}
       <TextField
         label={
           <>

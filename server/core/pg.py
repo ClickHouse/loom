@@ -325,7 +325,7 @@ def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
 
         def ended(task: asyncio.Task[Any]) -> None:
             gate.active -= 1
-            _retrieve_task(task)
+            retrieve_task(task)
 
         task = asyncio.create_task(close())
         task.add_done_callback(ended)
@@ -529,7 +529,7 @@ def _terminate(conn: Any) -> None:
         conn.terminate()
 
 
-def _retrieve_task(task: asyncio.Task[Any]) -> None:
+def retrieve_task(task: asyncio.Task[Any]) -> None:
     if not task.cancelled():
         task.exception()
 
@@ -555,7 +555,7 @@ async def _wait_owned(task: asyncio.Task[Any], *, end: float, abort: Callable[[]
             pass
         if not task.done():
             task.cancel()
-        task.add_done_callback(_retrieve_task)
+        task.add_done_callback(retrieve_task)
         if interrupted is not None:
             raise interrupted from None
         raise
@@ -632,7 +632,7 @@ def may_have_committed(e: BaseException) -> bool:
     return isinstance(e, PostgresUnavailableError) and bool(e.extra.get("outcome_unknown"))
 
 
-async def _connect_dedicated(
+async def connect_dedicated(
     *,
     statement_timeout_ms: int = 0,
     marked: bool = True,
@@ -766,14 +766,15 @@ async def retirement_settled(
 async def dedicated(*, statement_timeout_ms: int = 0, marked: bool = True) -> AsyncIterator[Any]:
     """A connection of its own, outside the pool, with no client timeout and no server
     statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
-    long as it takes (migrations, an erasure's deletes).
+    long as it takes (migrations, an erasure's deletes), and for a session the pool must
+    not hold (a source write's advisory lock).
     A CLI process's first one checks the deployment (`expect_deployment`).
     `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
     it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session
     without it)."""
     import asyncpg
 
-    conn = await _connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
+    conn = await connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
     try:
         try:
             yield conn
@@ -830,7 +831,7 @@ async def transaction() -> AsyncIterator[Any]:
 
 # A transactional logical message: the commit that carries it writes WAL, so it waits
 # for the synchronous standbys even when the transaction wrote nothing else.
-_DURABLE_MESSAGE = "SELECT pg_logical_emit_message(true, 'loom.durable', '')"
+DURABLE_MESSAGE = "SELECT pg_logical_emit_message(true, 'loom.durable', '')"
 
 
 @asynccontextmanager
@@ -846,14 +847,14 @@ async def durable_transaction() -> AsyncIterator[Any]:
     to send."""
     async with transaction() as conn:
         yield conn
-        await conn.execute(_DURABLE_MESSAGE)
+        await conn.execute(DURABLE_MESSAGE)
 
 
 async def check_durable_message() -> None:
     """Write the logical message `durable_transaction` commits, in a transaction rolled
     back so nothing waits for a standby: raises for a role that may not."""
     async with rolled_back() as conn:
-        await conn.execute(_DURABLE_MESSAGE)
+        await conn.execute(DURABLE_MESSAGE)
 
 
 @asynccontextmanager
@@ -985,6 +986,11 @@ async def fence_lock(conn: Any, org: str) -> None:
 # namespace): a document commit holds it shared, and an erasure of the namespace's
 # documents alone, so no commit lands between the erasure's read and its delete.
 KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $2::text, 0)"
+
+# The advisory lock of a namespace's source registry (`$1` the org, `$2` the namespace):
+# a source write holds it for the length of `sources_lease`, and a live source frame
+# holds it shared, so no source change commits while a frame is handed off.
+SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"

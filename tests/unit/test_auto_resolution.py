@@ -736,11 +736,14 @@ async def test_a_failed_refines_write_records_what_reached_the_table(
 
 
 async def _value_updates(
-    monkeypatch, older: dict[str, dict], unconfirmed: frozenset[str] = frozenset()
+    monkeypatch,
+    older: dict[str, dict],
+    unconfirmed: frozenset[str] = frozenset(),
+    new: dict[str, Any] | None = None,
 ) -> tuple[Any, list[str]]:
-    """`link_value_updates` over new rows n<i> -> stored older rows (id -> row fields,
-    or absent: vanished), with `write_versions_by_ids` as the store runs it; the re-read
-    cannot confirm the `unconfirmed` ones."""
+    """`link_value_updates` over new rows n<i> (each with the fields of `new`) -> stored
+    older rows (id -> row fields, or absent: vanished), with `write_versions_by_ids` as
+    the store runs it; the re-read cannot confirm the `unconfirmed` ones."""
     from server.memory import store
     from server.memory.app import value_updates as vu
     from server.settings import settings
@@ -802,6 +805,7 @@ async def _value_updates(
             "agent": "a",
             "value": "x",
             "valid_at": datetime.now(UTC),
+            **(new or {}),
         }
         for i in range(len(olds))
     ]

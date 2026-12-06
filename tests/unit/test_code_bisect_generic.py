@@ -125,7 +125,11 @@ async def test_the_history_read_matches_paths_and_directories(monkeypatch) -> No
     import server.core.ch as ch
 
     monkeypatch.setattr(ch, "get_client", lambda: _Ch())
-    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: SimpleNamespace(repo="Acme/w"))
+    monkeypatch.setattr(
+        repos,
+        "repo_for_namespace",
+        lambda org, ns: SimpleNamespace(repo="Acme/w", git_remote="", forge=""),
+    )
     out = await bisect_scan._code_history_rows("o", "code-x", _plan(dirs=["src/Parsers"]), limit=10)
     assert seen["dirs"] == ["src/Parsers/"] and seen["before"] - seen["after"] == timedelta(days=90)
     assert out[0]["matched_paths"] == ["src/Parsers/a.cpp"]

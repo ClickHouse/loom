@@ -129,6 +129,35 @@ def test_a_handler_over_mcp_names_mentor_ops_for_the_listing(
     assert r.json()["result"]["structuredContent"]["test_name"] == "loom_search"
 
 
+def test_a_handler_failure_names_the_op_routed_through_loom_op(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_outcome
+
+    op = OPERATIONS_BY_NAME["tracker.flaky"]
+
+    async def _handler(inp: Any) -> Any:
+        raise RuntimeError("database exception detail")
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "o", "namespace": "n", "agent": "claude-code"}
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    response = _client(monkeypatch, authed=False).post(
+        "/mcp", json=_call(op.name, {"test_name": "probe"})
+    )
+    assert response.status_code == 200
+    error = response.json()["error"]
+    data = error["data"]
+    assert (data["code"], data["op"], data["retryable"]) == ("INTERNAL_ERROR", op.name, False)
+    assert op.name in error["message"] and data["request_id"] in error["message"]
+    assert "database exception detail" not in response.text
+
+
 def test_a_hidden_op_is_refused_as_a_direct_call_is(monkeypatch: pytest.MonkeyPatch) -> None:
     hidden = sorted(_MCP_HIDDEN_OPS)[0]
     body = _client(monkeypatch, authed=False).post("/mcp", json=_call(hidden)).json()["result"]

@@ -38,10 +38,11 @@ def refused_for_agent(source: str) -> bool:
     return True
 
 
-# Every command resolves the server URL and the token in the plugin hooks'
-# order (`resolveServerUrl` / `resolveToken` in the plugin's loom-client.mjs),
-# so `loom <cmd>` and the hooks on one machine reach the same server as the
-# same principal. `home` and `env` default to the process's.
+# Every command resolves the server URL and the token in the base-URL order of
+# Codex's and hand-wired hooks (`resolveServerUrl` / `resolveToken` in the
+# plugin's loom-client.mjs), so `loom <cmd>` and those hooks on one machine
+# reach the same server as the same principal. Claude Code's plugin hooks follow
+# their installed MCP endpoint instead. `home` and `env` default to the process's.
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -102,8 +103,9 @@ def resolve_token(
     explicit: str | None, home: Path | None = None, env: Mapping[str, str] | None = None
 ) -> tuple[str, str]:
     """(token, source): the flag, `LOOM_API_KEY`; for an agent nothing
-    (`AGENT_SOURCE`); otherwise the config file's `token`, `LOOM_API_KEY_FILE`
-    or `~/.loom/token`, else ('', 'none') for the tokenless single-user stack.
+    (`AGENT_SOURCE`); otherwise the file `LOOM_API_KEY_FILE` names, the config
+    file's `token`, with that variable unset `~/.loom/token`, else ('', 'none')
+    for the tokenless single-user stack.
 
     An agent's Loom token lives minutes and is bound to the server it was
     exchanged at, so these commands neither borrow the plugin's copy nor take
@@ -117,15 +119,16 @@ def resolve_token(
         return from_env, "LOOM_API_KEY"
     if agent_mode(env):
         return "", AGENT_SOURCE
-    cfg = str(loom_config(home, env).get("token") or "").strip()
-    if cfg:
-        return cfg, CONFIG_SOURCE
     override = environ.get("LOOM_API_KEY_FILE")
     p = Path(override) if override else (home or Path.home()) / ".loom" / "token"
     try:
         saved = p.read_text(encoding="utf-8").strip()
     except OSError:
         saved = ""
+    cfg = str(loom_config(home, env).get("token") or "").strip()
+    # A file named by environment outranks a saved token, like `LOOM_API_KEY`.
+    if cfg and not (override and saved):
+        return cfg, CONFIG_SOURCE
     return (saved, str(p)) if saved else ("", "none")
 
 

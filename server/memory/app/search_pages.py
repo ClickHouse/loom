@@ -20,18 +20,23 @@ Handle format: `page/<sha256 prefix>@<offset>`. The blob's JSON is
 "namespaces_searched": [...], "namespaces_skipped": [...], "hits": [...]}`
 where `hits` is the tail in rank order, each a `_MemorySearchHit` dump, and
 the namespace lists are the first call's, so every page says what it covers.
+A hit is stored without its `unlinked` label, which is not a link state: the
+page that serves it labels it again (`unparked`).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
+from server.memory.domain.code_change import UNLINKED
 from server.memory.domain.search_types import RowKey, hit_row_key
+from server.observability import degradations
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -62,13 +67,19 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
 
 def _parked(hit: Any) -> dict[str, Any]:
     """A hit as a page stores it, with what a later page's checks read, off the wire: the
-    row's identity, which tells a shared definition, and under the Postgres authority what
-    its check reads (`row_chunk`, `row_version`, `chunk_typed`)."""
+    row's identity, which tells a shared definition, its tags, which shape its body and
+    kind, and under the Postgres authority what its check reads (`row_chunk`,
+    `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
+    serves the page may not know another value."""
     if not hasattr(hit, "model_dump"):
         return dict(hit)
     out: dict[str, Any] = hit.model_dump()
+    if out["code_state"] == UNLINKED:
+        out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
         out["row_identity"] = list(hit._row_identity)
+    if getattr(hit, "_row_tags", None) is not None:
+        out["row_tags"] = list(hit._row_tags)
     if not pg.enabled():
         return out
     if getattr(hit, "_row_chunk", None) is not None:
@@ -81,24 +92,32 @@ def _parked(hit: Any) -> dict[str, Any]:
 
 
 def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
-    """A parked row back as a hit, with what `_parked` kept off the wire; None for a row
-    this build cannot read."""
+    """A parked row back as a hit, with what `_parked` kept off the wire and labelled
+    `unlinked` as a search labels one (`code_link_reads.unlinked`); None for a row this
+    build cannot read."""
     from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.code_link_reads import unlinked
 
     r = dict(row)
     identity, chunk = r.pop("row_identity", None), r.pop("row_chunk", None)
+    row_tags = r.pop("row_tags", None)
     row_version = int(r.pop("row_version", 0) or 0)
     chunk_typed = bool(r.pop("chunk_typed", False))
     try:
         hit = _MemorySearchHit.model_validate(r)
-    except Exception:  # noqa: BLE001 — a row this build cannot read is skipped
+    except Exception as exc:  # noqa: BLE001 — a row this build cannot read is skipped
+        degradations.partial("memory.search", "parked_row_dropped", exc)
         return None
     if identity is not None:
         hit._row_identity = tuple(identity)
     if chunk is not None:
         hit._row_chunk = tuple(chunk)
+    if row_tags is not None:
+        hit._row_tags = tuple(str(t) for t in row_tags)
     hit._row_version = row_version
     hit._chunk_typed = chunk_typed
+    if unlinked(hit):
+        hit.code_state = UNLINKED
     return hit
 
 
@@ -111,9 +130,10 @@ def encode_page(
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
     replay: bool = False,
+    degraded: Sequence[str] = (),
 ) -> str:
     """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`)."""
+    not check (`pg_validation`). `degraded`: the ranking's notes, which each page names."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -126,6 +146,8 @@ def encode_page(
     }
     if replay:
         page["replay"] = True
+    if degraded:
+        page["degraded"] = list(degraded)
     return json.dumps(
         page,
         ensure_ascii=False,
@@ -225,7 +247,8 @@ async def load_page(ch: Any, *, org: str, namespace: str, blob_key: str) -> dict
         return None
     try:
         payload = json.loads(str(row.get("content") or ""))
-    except Exception:  # noqa: BLE001 — an unreadable page blob is a miss
+    except Exception as e:  # noqa: BLE001 — an unreadable page blob is a miss
+        degradations.partial("memory.search", "page_unread", e)
         return None
     if not isinstance(payload, dict) or int(payload.get("v") or 0) != PAGE_VERSION:
         return None

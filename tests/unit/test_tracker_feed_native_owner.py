@@ -35,6 +35,7 @@ def tracker(native, monkeypatch):
         writer_password_env="TRACKER_OWNER_TEST_PASSWORD",
         source="registered",
         repo="team/project",
+        provider="github",
         token_env="TRACKER_OWNER_TEST_TOKEN",
         read_only_token=True,
         max_pages=5,
@@ -66,7 +67,7 @@ def tracker(native, monkeypatch):
         assert args.org == "team" and args.source == "registered"
         owned()
         native.event("registered")
-        return endpoint, {"team/project"}, "reader"
+        return endpoint, {"team/project"}, set(), "reader"
 
     async def vet(host, **kwargs):
         assert host == endpoint.host
@@ -110,6 +111,8 @@ def tracker(native, monkeypatch):
             repo="team/project",
             token="token",
             allowed_repos={"team/project"},
+            provider_name="github",
+            open_repos=set(),
             max_pages=5,
         )
         await work()

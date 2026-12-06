@@ -37,6 +37,9 @@ test("hookClient: argv[3] names the client, then LOOM_CLIENT, then Claude Code",
   // a malformed name never becomes an agent label
   assert.equal(hookClient(["node", "x.mjs", "Stop", "Not A Client!"], { LOOM_CLIENT: "" }), "claude-code");
   assert.equal(hookClient(["node", "x.mjs", "Stop", "CODEX"], {}), "codex");
+  // A script run from the shell takes the user's arguments, never a client.
+  assert.equal(hookClient(["node", "loom-brief.mjs", "get", "release-notes"], {}), "claude-code");
+  assert.equal(hookClient(["node", "loom-brief.mjs", "get", "release-notes"], { LOOM_CLIENT: "codex" }), "codex");
 });
 
 test("runPrefixFor / runIdFor: cc- for Claude Code and unknowns, cx- for Codex", () => {
@@ -108,7 +111,7 @@ test("beginBody / sessionMemoryBody carry the client the hook was told", () => {
     assert.equal(b.consumer, "codex");
     const sm = sessionMemoryBody(scope, { session_id: "s9" }, [
       { role: "user", content: "fix the build" },
-      { role: "assistant", content: "done" },
+      { role: "assistant", content: "done: the lint step no longer fails" },
     ]);
     assert.equal(sm.run_id, "cx-s9");
     assert.ok(sm.extra_tags.includes("source:codex"));

@@ -23,6 +23,7 @@ import pytest
 import yaml
 
 from server.code.app.index.instructions_lint import lint_text
+from server.identity.domain.skill_format import code_spans, operation_mentions
 from tests.unit.tracked_files import tracked
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,13 @@ SKILLS = sorted(ROOT / p for p in TRACKED if re.fullmatch(r"\.claude/skills/[^/]
 RULES = sorted(ROOT / p for p in tracked(".claude/rules") if p.endswith(".md"))
 AGENTS = sorted(ROOT / p for p in tracked(".claude/agents") if p.endswith(".md"))
 INSTRUCTIONS = [ROOT / "AGENTS.md", ROOT / "CLAUDE.md", *RULES, *AGENTS, *SKILLS]
+# The standalone skill bundles: instructions a person installs where no plugin hook
+# corrects a stale name (scripts/codegen/standalone_skills.py).
+BUNDLES = sorted(
+    ROOT / p for p in TRACKED if re.fullmatch(r"skills/loom-(memory|code|status)/[^/]+\.md", p)
+)
+# The plugin skill that routes a situation to an op; the Codex copy is synced from it.
+MENTOR_SKILL = ROOT / "integrations" / "claude-code-plugin" / "skills" / "loom-mentor"
 NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The open skill format caps a description at 1024 characters.
 MAX_DESCRIPTION = 1024
@@ -60,10 +68,18 @@ def _frontmatter(path: Path) -> tuple[dict, str]:
 
 def _code(path: Path) -> list[str]:
     """Inline code spans from prose lines, and every line inside a fenced block."""
-    code = []
-    for _, line, in_code in check_prose.split_fences(path.read_text()):
-        code += [line] if in_code else re.findall(r"`([^`\n]+)`", line)
-    return code
+    return [span for _, span in code_spans(path.read_text())]
+
+
+def test_the_server_and_the_prose_checker_read_the_same_code_spans() -> None:
+    """The prose checker is a script a skill ships and imports nothing of the server, so
+    the fence rule is written twice; a drift would change which names a text gives."""
+    for doc in [*INSTRUCTIONS, *BUNDLES]:
+        text = doc.read_text()
+        spans = []
+        for _, line, in_code in check_prose.split_fences(text):
+            spans += [line] if in_code else re.findall(r"`([^`\n]+)`", line)
+        assert spans == [span for _, span in code_spans(text)], doc.relative_to(ROOT)
 
 
 def test_claude_md_imports_agents_md() -> None:
@@ -166,14 +182,14 @@ def test_rule_paths_match_tracked_files(rule: Path) -> None:
         assert any(re.fullmatch(pattern, p) for p in TRACKED), f"{glob} matches no tracked file"
 
 
-@pytest.mark.parametrize("doc", INSTRUCTIONS, ids=lambda p: str(p.relative_to(ROOT)))
+@pytest.mark.parametrize("doc", [*INSTRUCTIONS, *BUNDLES], ids=lambda p: str(p.relative_to(ROOT)))
 def test_named_paths_exist(doc: Path) -> None:
     relative = str(doc.relative_to(ROOT))
     stale = [f.ref.value for f in lint_text(relative, doc.read_text(), TRACKED).stale]
     assert not stale, f"{relative} names paths that do not exist: {stale}"
 
 
-@pytest.mark.parametrize("doc", INSTRUCTIONS, ids=lambda p: str(p.relative_to(ROOT)))
+@pytest.mark.parametrize("doc", [*INSTRUCTIONS, *BUNDLES], ids=lambda p: str(p.relative_to(ROOT)))
 def test_named_make_targets_and_modules_exist(doc: Path) -> None:
     text = doc.read_text()
     code = _code(doc)
@@ -188,6 +204,72 @@ def test_named_make_targets_and_modules_exist(doc: Path) -> None:
     for module in re.findall(r"-m ((?:scripts|tests|server)\.[\w.]+)", text):
         base = ROOT / module.replace(".", "/")
         assert base.with_suffix(".py").is_file() or (base / "__init__.py").is_file(), module
+
+
+def test_every_bundle_file_is_checked() -> None:
+    from scripts.codegen import standalone_skills
+
+    assert {str(p.relative_to(standalone_skills.TARGET)) for p in BUNDLES} == set(
+        standalone_skills.bundles()
+    )
+
+
+@pytest.mark.parametrize("doc", BUNDLES, ids=lambda p: str(p.relative_to(ROOT)))
+def test_a_bundle_names_only_ops_and_tools_the_server_serves(doc: Path) -> None:
+    """A bundle is used with Loom's MCP tools or HTTP API and nothing else."""
+    from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+    from server.transport.mcp_op import LOOM_OP_TOOL_NAME, is_hidden
+
+    # The names `skill.check` reports for the same text: one function takes them.
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    mentions = operation_mentions(doc.read_text(), groups)
+    ops = {m.name for m in mentions if m.kind == "op"}
+    assert ops, f"{doc.relative_to(ROOT)} names no op"
+    assert ops <= OPERATIONS_BY_NAME.keys(), (
+        f"no such op: {sorted(ops - OPERATIONS_BY_NAME.keys())}"
+    )
+    # An op kept off MCP is named only where the text says it is not served there.
+    assert {op for op in ops if is_hidden(op)} <= {"conflicts.resolve"}
+    tools = {op.mcp_tool_name for op in ALL_OPERATIONS if not is_hidden(op.name)}
+    named = {m.name for m in mentions if m.kind == "tool"} - {
+        "loom_deploy_window"
+    }  # an example key
+    unknown = named - tools - {LOOM_OP_TOOL_NAME}
+    assert not unknown, f"no such MCP tool: {sorted(unknown)}"
+
+
+def test_the_mentor_skill_names_only_ops_the_server_serves() -> None:
+    """The mentor skill sends an agent to an op by name. A name the registry lacks, or
+    the read of differing definitions refused by `loom_op`, leaves the agent with a
+    refusal where the skill promised an answer."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    named: dict[str, set[str]] = {}
+    for file in ("SKILL.md", "reference.md"):
+        mentions = operation_mentions((MENTOR_SKILL / file).read_text(), groups)
+        named[file] = {m.name for m in mentions if m.kind == "op"}
+        assert named[file], f"loom-mentor/{file} names no op"
+        unknown = named[file] - OPERATIONS_BY_NAME.keys()
+        assert not unknown, f"loom-mentor/{file}: no such op: {sorted(unknown)}"
+    # Routing is asserted for this op alone: the row that names it also names
+    # `conflicts.list`, which is kept off MCP and says so.
+    disputes = "memory.definitions.disputes"
+    assert disputes in named["reference.md"]
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": mcp_op.LOOM_OP_TOOL_NAME,
+            "arguments": {"op": disputes, "arguments": {}},
+        },
+    }
+    # A read-only connection routes the fewest ops.
+    rewritten, refusal = mcp_op.route(call, toolset="readonly", auth=None)
+    assert refusal is None, refusal
+    assert rewritten["params"]["name"] == OPERATIONS_BY_NAME[disputes].mcp_tool_name
 
 
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:
@@ -221,9 +303,19 @@ DENIED = (
     "git push origin HEAD:heads/main",
     "git push --mirror origin",
     "git push origin --all",
-    "git push origin v1.2.3",
     "git push --tags",
     "git push origin refs/tags/v1.2.3",
+    # A v* tag deletion in a plain spelling; the organization's tag ruleset refuses every other.
+    "git push origin --delete v1.2.3",
+    "git push --delete origin v1.2.3",
+    "git push origin -d v1.2.3",
+    "git push -d origin v1.2.3",
+    "git push origin v1.2.3 --delete",
+    "git push origin v1.2.3 -d",
+    "git push origin -d tag v1.2.3",
+    "git push origin :v1.2.3",
+    # `*-d*` also refuses a tag push's `--dry-run`; no release step runs one.
+    "git push --dry-run origin v1.2.3",
     "git push origin HEAD --follow-tags",
     "git push origin main -u",
     "git push origin 'HEAD:main'",
@@ -247,8 +339,6 @@ DENIED = (
     "git checkout main",
     "git switch main",
     ".venv/bin/python -m pytest tests/unit --basetemp=/home",
-    "gh workflow run release.yml --ref v1.2.3",
-    "gh release create v1.2.3",
     "./redeploy.sh",
     "bash redeploy.sh --rollback",
     "./redeploy.sh --force",
@@ -279,6 +369,13 @@ ASKED = (
     "python3 /w/bench/locomo_qa.py --repeats 3",
 )
 NOT_DENIED = (
+    # The release skill's pushes and dispatch, and loom-ship-pr's branch deletion. The skill never
+    # runs `gh release create` before `github-release`, which would keep the hand-made notes.
+    "git push origin v1.2.3",
+    'git push origin "v1.2.3^{commit}:refs/heads/release/1.2"',
+    "git push origin --delete prep/release-1.2.3",
+    "gh workflow run release.yml --ref v1.2.3",
+    "gh release create v1.2.3",
     "git push -u origin HEAD",
     "git push --force-with-lease",
     "git push -u origin v2-search-floor",

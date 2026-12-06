@@ -240,16 +240,18 @@ test("a read of two files marks both shown in the plugin's file-context state", 
   }
 });
 
-test("with prompt recall off the first prompt is not kept", async () => {
-  const tmp = tmpDir();
-  process.env.LOOM_PROMPT_RECALL = "off";
-  try {
-    await handle("UserPromptSubmit", { ...ROOT, userPromptSubmit: { prompt: "fix the cache" } }, { tmp });
-  } finally {
-    delete process.env.LOOM_PROMPT_RECALL;
-  }
-  assert.equal(readSessionState("cline", ROOT.taskId, { tmp }).prompt, undefined);
-});
+for (const name of ["LOOM_PROMPT_RECALL", "LOOM_PROMPT_CONTEXT"]) {
+  test(`with ${name}=off the first prompt is not kept`, async () => {
+    const tmp = tmpDir();
+    process.env[name] = "off";
+    try {
+      await handle("UserPromptSubmit", { ...ROOT, userPromptSubmit: { prompt: "fix the cache" } }, { tmp });
+    } finally {
+      delete process.env[name];
+    }
+    assert.equal(readSessionState("cline", ROOT.taskId, { tmp }).prompt, undefined);
+  });
+}
 
 test("the stored prompt is redacted before it is cut, so a secret across the cut is caught", async () => {
   const tmp = tmpDir();

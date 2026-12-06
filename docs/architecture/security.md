@@ -180,7 +180,9 @@ grant row on the namespace, of any status, the claim is capped at that grant ins
 pending or rejected request caps it at no access, and a scoped token keeps its own role
 there capped at the live grant. A namespace the subject never held a grant on (a `loom
 mint-token` claim) keeps the claim; grant rows are never deleted, so a revocation is never
-forgotten.
+forgotten. A `*` claim names no namespace, so no grant caps it, and a platform
+administrator's own authority on a namespace that is not a repository is not capped
+either: neither comes from a grant.
 
 - The subject's rows, under every spelling the directory ties to it, are read in one
   statement per (org, subject) into a per-process cache (`server/core/grant_cache.py`) kept
@@ -246,10 +248,19 @@ Each op declares `required_role`.
   password account; an email matches only an OIDC-verified sign-in. Self-signup emails are
   unverified and never confer a role, and self-signup refuses a listed handle as a name, so
   a handle promotes only an account that existed before it was listed. An OAuth refresh
-  re-derives the role and never promotes. A bot registered `--platform-admin` gets it in
-  every machine token, as a flat token over every namespace (`_machine_tokens` in
-  `server/auth/oauth.py`); such a bot names no namespace, tells no agents apart and, as a
-  trust, matches every claim exactly.
+  re-derives the role and never promotes.
+  An OIDC sign-in whose verified ID token lists `LOOM_OIDC_PLATFORM_ADMIN_GROUP` in its
+  `groups` claim gets the role too (`oidc.in_platform_admin_group`): whoever manages that
+  group at the provider decides who administers the platform. A refresh keeps a role so
+  conferred only while the ID token the provider issues with it verifies, names the same
+  email and still lists the group (`_still_in_admin_group` in `server/auth/oauth.py`); that
+  ID token is checked without a nonce, since it answers Loom's own back-channel token request.
+  While discovery or the provider's keys cannot be fetched the refresh answers 503 and puts
+  its token back, so an outage ends no role; a key the cache lacks is fetched at once
+  (`oidc.signing_key`), so a key rotation ends none either.
+  A bot registered `--platform-admin` gets it in every machine token, as a flat token over
+  every namespace (`_machine_tokens` in `server/auth/oauth.py`); such a bot names no
+  namespace, tells no agents apart and, as a trust, matches every claim exactly.
   Only a person signed in as a platform admin, or an operator on the host, registers one:
   `/v1/admin/bots.create` refuses the flag to every service account's token and to a
   third-party client's session, so a token holding the role cannot mint itself a lasting
@@ -276,14 +287,34 @@ authenticated call, from `gates.authorize` in both transports:
    creator holds that role somewhere in the org, and on a namespace needs its own claim to reach
    the role and the creator's live grant to reach it too (`_check_delegated`; restricted
    namespaces also take the restricted gate). Nothing below applies to it.
-3. A restricted namespace goes to the restricted gate only.
-4. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
+3. A restricted namespace goes to the restricted gate, including its repository read
+   exception below.
+4. An authenticated platform administrator using its own unscoped authority reads every
+   configured or registered repository, including closed and restricted entries. Deployment
+   tenancy still applies. This authority admits no repository write.
+5. A viewer read of an org-readable code namespace (`LOOM_CODE_ORG_READABLE` or the
    entry's `org_readable`) passes for any principal of that org.
-5. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
+6. A scoped token's `ns_roles` decide for the namespaces they name, in the token's org
    only. Grants are not consulted for them, except viewer reads of a code namespace.
-6. A token acts in its own org only (or `*`, or as platform admin).
-7. A flat token's roles apply to every namespace its claims cover. Otherwise a live grant
-   in `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
+7. A token acts in its own org only (or `*`, or as platform admin).
+8. A flat token's roles apply to every namespace its claims cover. A platform
+   administrator's own unscoped authority (`authz.is_own_platform_admin`) covers every
+   namespace of every org that reaches this step but a repository, whatever its claims
+   name, as a `*` claim covers its own org's; an `ns_write` claim still bounds its checks
+   at writer or above.
+   A third-party client's sign-in session (an OAuth session that is not Loom's own,
+   `first_party` false) has none of this authority.
+   For a viewer check, a repository is an entry this process's configuration or registry
+   snapshot holds (`NamespaceDirectory.code_entry`). At writer or above (a write, or a
+   read's admin check), it is also a namespace with an active registry row that is not
+   a maintainer's access row, read at the check (`NamespaceDirectory.is_repository`), so
+   one another replica added a moment ago is one. A registry that cannot be read covers
+   nothing there: unless a grant admits the check, it answers 503 to retry (who sees
+   unapproved drafts, say, as well as a write), as a grant map past its stale window
+   does, so a default pick or a listing that asks the gate never passes the namespace
+   over as refused. A directory row's `kind` makes no repository.
+   Where neither the claims nor platform authority cover the namespace, a live grant in
+   `loom.namespace_grants` decides: unrevoked and `active` (`grant_sql.LIVE_GRANT`); a
    `pending` join request grants nothing. A service account with no grant reads its
    creator's. A grant raises a flat token's role, never lowers it. A failed read of
    the grant map serves a cached entry younger than
@@ -303,7 +334,83 @@ it reaches no namespace the agent was lent or granted and no other admin op.
 so the rule gives the agent no way past a lock that `memory.delete` refuses it.
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
-exceed the gate.
+exceed the gate, except for a token holding `platform_admin` that step 8 gives no
+platform authority (a third-party client's session, or a scoped, impersonated or
+delegated token): the rollups test the role alone (see the paragraph on platform
+authority below).
+
+**Why platform authority covers every namespace but a repository.** The role spans every
+org: the platform-admin routes, the org-wide rollups (`context.reads_every_namespace`)
+and the collection gate (`sharing.check`) admit it whatever its claims name. A person's
+sign-in claim names only their own namespaces (`login._identity_from_rows`), and a bot's
+or a minted token's claim is `*`, which covers only the token's own org. A gate that
+read the role only through the claim would refuse the person the namespace ops the role
+stands for, and refuse every platform administrator another org's namespaces. Covering
+by authority gives the person, the bot and the minted token the same platform reach; a
+`*` claim still adds what it covers as a claim, its own org's repositories at the
+token's role. At this gate, scoped, delegated and impersonated tokens keep their claims:
+their authority is what a principal handed on, not the principal's own. A restricted
+namespace (step 3), a repository's writes, a collection and a mirror or code store keep
+their own rules, which run before step 8 or exclude it. Every other namespace is in
+reach, a tracker namespace and its sources' administration included, as they are for a
+`*` claim in its own org. A third-party client's session gets none of it: such a session
+registers no platform-admin bot (`bots.create` with `platform_admin`), changes no
+person's sign-in (`sso.adopt`, `sso.link`, `sso.unlink`, `sso.password_link`) and passes
+no cell automation route (`/v1/admin/cell.*`, which take a cell's key-proof bot only),
+and an admin reach over every org would let it grant lasting access anywhere. That holds
+for this step and those routes only. Every other check that admits `platform_admin` by
+its role still admits such a session holding it. Examples:
+
+- the gate itself, for an op that names no namespace, in any org
+  (`authz.may_act_in_org`), including `code.repo.add` and `tracker.source.add`, which
+  make their caller admin;
+- a blacklist pattern of `org` or `global` scope;
+- the collection gate (`sharing.check`);
+- the org-wide rollups (`reads_every_namespace`);
+- the erasure handlers;
+- the other `/v1/admin` routes behind `_verified_admin` but the cell automation routes,
+  including `namespace.adopt` (an org-admin route a platform admin passes in any org)
+  and `bots.create` without `platform_admin` (a bot with namespace roles up to admin,
+  in any org).
+
+The repository read authority above and `repo_admin._is_platform_admin` have no session
+check either.
+
+A first-party session (the dashboard, `loom login`) keeps the reach whichever program
+sends its token, a coding agent included. Loom tells callers apart only by credential,
+and any process a person runs can read the credentials on their machine
+(`~/.loom/credentials`, `~/.loom/config.json`, `~/.loom/token`) and send them over
+HTTP, so a narrower reach on MCP alone would bound nothing. A person who wants an agent
+to act with less gives it a token of its own (`LOOM_API_KEY`, or the plugin's token
+option, which outranks a saved token), bounded by that token's claims and role. A
+third-party client's session token stays with the client the person approved, apart
+from their own credentials, so refusing its reach takes nothing from them.
+
+`code.repo.add` names no namespace, so no grant is read for it (a grant is per
+namespace, and step 8 has none to read) and the token's own role decides. It asks for
+`writer`: the op makes a namespace, its caller's admin grant there and an indexing job
+that clones, stores and embeds a repository and can run its build code. A sign-in
+(password, OIDC, the device grant) and a sign-up (self-signup, agent sign-up) mint
+`writer`, or `platform_admin` for a name in `LOOM_PLATFORM_ADMINS` or a member of
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any signed-in member adds a repository. A token
+whose own role is `viewer` does not, and neither does a token scoped to namespaces
+(step 1). The ops on an existing index (`code.repo.add_branch`,
+`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
+its namespace. The server cannot tell a coding agent that runs on a member's token from
+the member, so the role keeps an agent from adding a repository only where the agent
+holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to
+platform admins
+([repositories](../features/code-index/repositories.md#self-service-repositories)).
+
+The tracker source writes name no namespace either (`tracker.source.add`,
+`tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
+for `writer` the same way: `add` stores a credential and makes the source's namespaces
+and its caller's admin grant on them, and the other three change what every namespace of
+the source reads. A token whose own role is `viewer` is refused at the gate, whatever
+grants its subject holds, and so is a token scoped to namespaces (step 1). Their
+handlers decide the rest while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on: `add` takes
+any such principal of the org, and the other three take an admin of every namespace of
+the source.
 
 ### Row-scoped operations
 
@@ -344,8 +451,8 @@ foreign row and a missing row look the same.
 ### Restricted namespaces
 
 A namespace classified `restricted` (in `loom.namespaces` or its repository entry; either
-restricts) turns off every widening rule (`_check_restricted` in `server/auth/authz.py`).
-A call passes only when all of these hold:
+restricts) uses `_check_restricted` in `server/auth/authz.py`. Except for the repository
+read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
 - the token names the namespace literally;
@@ -353,7 +460,36 @@ A call passes only when all of these hold:
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
 
-No org-readable rule, `visibility=public`, `org_admin` or `platform_admin` bypasses it. A
+An authenticated `platform_admin` using its own unscoped authority reads every repository
+that `NamespaceDirectory.code_entry` recognizes in the current configuration or registry
+snapshot. This includes restricted, approval and closed repositories across the orgs the
+deployment holds. `authz.is_own_platform_admin` excludes scoped tokens, delegated tokens
+and impersonated subjects, even when their flat roles contain `platform_admin`. Namespace
+`admin` and `org_admin` confer no such authority. A name beginning with `code-` is no
+repository without a repository entry: it is an ordinary namespace
+([the gate](#the-gate), step 8).
+
+Repository indexes are deployment reference data, so platform administrators need a read
+authority independent of repository membership. Requiring a separate claim and direct
+grant for each repository would make this authority depend on token refreshes and grant
+provisioning. The exception is limited to viewer reads: writes, refreshes, registration
+and grant management keep the claim and grant checks, and a restricted namespace that is
+not a repository keeps the four checks above. Collection and mirror boundaries run
+before repository admission; a repository read does not expose its document mirrors or
+internal data.
+
+The member-write fallback checks the ordinary read rules without the platform read
+exception. A live viewer grant alone cannot widen a token's restricted write scope.
+
+Classification must remain available, `restricted_serve=false` refuses restricted reads
+even for platform administrators, and tenancy and token verification still run first.
+Revoked or unverifiable credentials gain no authority. HTTP, MCP, row-scoped checks and
+repository listings share this decision through `check_authorized`. The listing returns
+actual heads and counts only after that gate admits the read. Restricted-access audit
+behavior also applies to platform administrators. No schema or stored-grant migration is
+needed. Auth-off behavior is unchanged.
+
+No org-readable rule, `visibility=public` or `org_admin` bypasses the restricted gate. A
 refusal is the generic "cannot access". If the classification cannot be read, access is
 denied.
 
@@ -538,7 +674,8 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `LOOM_SELF_SIGNUP_ORG` first ([tokens and grants](../guides/tokens-and-grants.md)).
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
-emails and nonce-bound id_tokens, sends PKCE to the provider, and refuses a callback whose
+emails and nonce-bound id_tokens (a refresh's ID token, from Loom's own token request,
+is checked without one), sends PKCE to the provider, and refuses a callback whose
 `iss` names another issuer (RFC 9207). With `LOOM_OAUTH_LOGIN_PROVIDER=oidc` the provider
 is the only way in: password sign-in and self-signup are refused, since a local password
 would bypass the provider's MFA and outlive a deactivation there.
@@ -608,7 +745,8 @@ common bearer helper. Health remains public but omits denied or unavailable admi
 so provisioning refusal or outage cannot prevent logout or grant read/write authority.
 
 Loom stays the authorization server for every client (the dashboard, `loom login`, MCP
-clients); the provider only authenticates the person. The OAuth server:
+clients); the provider authenticates the person, and confers nothing but `platform_admin`
+through `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. The OAuth server:
 
 - accepts only https, loopback-http or app-scheme redirect URIs;
 - binds codes to client, redirect and PKCE S256;
@@ -854,46 +992,47 @@ ClickHouse pool every route uses.
 
 ### What a new name may claim
 
-Self-signup and agent sign-up hand the caller an admin account on the name they claim (an
-agent's through its claim code), so a name already in use is refused with the same 409
-`NAMESPACE_CLAIMED` as a registered one, and the answer says no more than that; a sign-up
-made while another change to that account runs answers 409 `SIGNUP_IN_PROGRESS`, which
-says only that a change is running. In use means a `loom.namespaces` row, a configured
-code-plane repository or tracker namespace, any row in a table the erasure census counts
-by namespace (`census.namespace_tables`), tombstoned or not, a live row in a table whose
-rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants, webhooks, task
-inboxes, sources and the like), or, on the Postgres authority, a memory there
-(`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is exempt with a
-reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A namespace
-can hold such rows without a registry row when auto-registration failed or was off, for
-data older than it, and for a grant made before the first write. The ClickHouse read is
-one statement that stops at the first row in each table
+Self-signup and agent sign-up hand the caller an admin account on the name they claim
+(an agent's through its claim code), so a name already in use is refused with the same
+409 `NAMESPACE_CLAIMED` as a registered one, and the answer says no more than that; a
+sign-up made while another change to that account runs answers 409 `SIGNUP_IN_PROGRESS`,
+which says only that a change is running. In use means a `loom.namespaces` row, a
+configured code-plane repository or tracker namespace, any row in a table the erasure
+census counts by namespace (`census.namespace_tables`), tombstoned or not, a live row in
+a table whose rows a later owner would inherit (`namespace_census.STATE_TABLES`: grants,
+webhooks, task inboxes, sources and the like), or, on the Postgres authority, a memory
+there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is exempt
+with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
+namespace can hold such rows without a registry row when auto-registration failed or was
+off, for data older than it, and for a grant made before the first write. The ClickHouse
+read is one statement that stops at the first row in each table
 (`server/identity/store/namespace_census.py`, `in_use`), read under the name's claim and
 the account's (`account_change`, which `namespace.register` and `namespace.restore` hold
-too) with sequential consistency; when it cannot be read the sign-up fails and nothing is
-provisioned. The personal-namespace auto-claim passes over a name in use to its fallback
-name, a workload trust's exchange refuses an agent name in use, and a first write's
-auto-registration names no owner on a name in use (rows a read or a run leaves aside,
-`namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still counts), so
-only an admin of the name completes the registration, a writer that is one included. The
-exchange sets aside the rows a request writes about itself under the name it names
-(`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search trace), so a
-lookup of an agent's name before its first exchange does not take the name from the
-agent; a run's ledger row counts there. Every
-other path that registers a name as new and makes its caller admin (`namespace.register`,
-`namespace.restore` into a fresh target, `collection.create`, a self-service code
-repository or tracker source, which checks again under the account's claim after its
-remote probe) refuses a name in use unless the caller passes the gate's ADMIN check on it,
-within its token's limit on the name (`registration.refused_as_in_use`; for a collection
-name outside the tree, a platform admin). The refusal is the one a registered name's
-non-admin gets; the time it takes may still differ, as a registered name is answered
-before the in-use read. With auth off nobody is refused. An operator gives such a
-namespace an owner: `loom namespaces-adopt` registers the ones holding live memory, and an
-admin grant covers the rest, an ownerless auto-registered row (`owner_email = ''`, tagged
-`auto-registered`) included. An auto-registered row written before first writes checked
-for use may name an owner of a name that held another identity's data; an operator reviews
-rows tagged `auto-registered` and not `adopted`, with an owner, and re-registers one as
-its admin.
+too) with sequential consistency; when it cannot be read the sign-up fails and nothing
+is provisioned. The personal-namespace auto-claim passes over a name in use to its
+fallback name, a workload trust's exchange refuses an agent name in use, and a first
+write's auto-registration names no owner on a name in use (rows a read or a run leaves
+aside, `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still
+counts), so only an admin of the name completes the registration, a writer that is one
+included. It names none either for a token of another org (a platform administrator's,
+`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to
+own. The exchange sets aside the rows a request writes about itself under the name it
+names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+trace), so a lookup of an agent's name before its first exchange does not take the name
+from the agent; a run's ledger row counts there. Every other path that registers a name
+as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
+fresh target, `collection.create`, a self-service code repository or tracker source,
+which checks again under the account's claim after its remote probe) refuses a name in
+use unless the caller passes the gate's ADMIN check on it, within its token's limit on
+the name (`registration.refused_as_in_use`; for a collection name outside the tree, a
+platform admin). The refusal is the one a registered name's non-admin gets; the time it
+takes may still differ, as a registered name is answered before the in-use read. With
+auth off nobody is refused. An operator gives such a namespace an owner: `loom
+namespaces-adopt` registers the ones holding live memory, and an admin grant covers the
+rest, an ownerless auto-registered row (`owner_email = ''`, tagged `auto-registered`)
+included. An auto-registered row written before first writes checked for use may name an
+owner of a name that held another identity's data; an operator reviews rows tagged
+`auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
 Two kinds of use leave nothing to find. A flat token minted for a name
 (`loom mint-token --namespaces <name>`) authorizes it without a row until its first
@@ -981,19 +1120,23 @@ downloads everything else, PDF and SVG included.
 class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
 refuses, none is decremented.
 
-| Op class (`op_class_for`) | Covers                                                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `memory`                  | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                 |
-| `memory.read`             | Exact-key reads such as `memory.get`                                                                          |
-| `memory.import`           | `memory.import`                                                                                               |
-| `knowledge.search`        | `knowledge.search`                                                                                            |
-| `knowledge.query`         | `knowledge.query`                                                                                             |
-| `knowledge.read`          | The other `read_only` `knowledge.*` ops, `knowledge.inspect` aside: `knowledge.get`, `knowledge.list`, …      |
-| `knowledge.add`           | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included |
-| `code`                    | `code.*` (except `code.outcome`, which draws from `memory`)                                                   |
-| `insights.query`          | `insights.query`                                                                                              |
-| `assistant.ask`           | `assistant.ask` and the assistant's chat route                                                                |
-| `default`                 | Everything else                                                                                               |
+| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                 |
+| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                          |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                               |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                            |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                             |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), and the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results` |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                   |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                 |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                   |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                              |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                |
+| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                          |
+| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                            |
+| `default`                   | Everything else                                                                                                                                                                                                                               |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a
@@ -1174,8 +1317,9 @@ A caller-supplied level wins for the stored label. Detection is
 The readers that send a value to a model still check the value itself
 (`value_reads_high`): consolidation, the profile fold, the structured profile, the existing
 memories an extraction prompt shows, `observe_extract` and the entity extractor leave out a
-value that reads as `high` even when its writer labelled it `low` or left it unset. This
-fails closed by design.
+value that reads as `high` even when its writer labelled it `low` or left it unset. The
+curator's [model step](curator.md#the-model-step) does the same with the cut text of a
+pending proposal, the part it would send (`reads_high`). This fails closed by design.
 
 A `high` row is never embedded (`is_embedded` in `server/memory/domain/memory_types.py`), so
 no search leg returns it. The other reads that could serve its value follow three rules:
@@ -1191,16 +1335,19 @@ no search leg returns it. The other reads that could serve its value follow thre
   `memory.set_from_messages` extracts, the declared entities are the extraction model's,
   read from the same turn), the entities of a `high` row in `memory.list`, `memory.related`
   and the graph walk's recency seeds, the candidates `procedure.match` reads, the bodies
-  `procedure.list` summarises and the bodies `bodies: "unit"` reads (each read leaves `high`
-  rows out before it picks a row, so another identity's `high` row of a key never hides the
-  plain one), the existing memories an extraction prompt shows the LLM (labelled `high` or
-  reading as `high`), the observations `observe_extract` sends its model (labelled
+  `procedure.list` summarises and the bodies `bodies: "unit"` reads from `loom.memory` (each
+  read leaves `high` rows out before it picks a row, so another identity's `high` row of a
+  key never hides the plain one; a shared row's copy, which holds no label, is checked by
+  its text, below), the existing memories an extraction prompt shows the LLM (labelled
+  `high` or reading as `high`), the observations `observe_extract` sends its model (labelled
   `high` or reading as `high`: capture writes them unlabelled), the entities a period
   digest copies from its sources and `namespace.taxonomy` counts, and a session digest's key
   facts that read as `high` (left out when the digest is written, listed by
   `memory.digests` and sent to the outcome judge, so a digest an earlier build wrote is
-  covered too). A period row an earlier build wrote keeps its `high` sources' entities until
-  it is written again: `loom period-digest --org <org> --namespace <ns> --rewrite --apply`
+  covered too) and a run's goal and final response (left out of the outcome judge's prompt
+  when one reads as `high`). A period row an earlier build wrote keeps its `high` sources'
+  entities until it is written again:
+  `loom period-digest --org <org> --namespace <ns> --rewrite --apply`
   does that (one model call per period, at most `--max-identities` identities and
   `--max-periods` periods each per run). A row the sensitivity sweep labels `high` after the
   extractor ran (one written unlabelled, or arriving that way through `memory.copy_to` or an
@@ -1220,11 +1367,14 @@ no search leg returns it. The other reads that could serve its value follow thre
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
   version, which served no value, is not) and `memory.evidence` each write a
   `memory.sensitive_read` row. The admin dumps `namespace.snapshot` and `erasure.export`
-  carry `high` rows on purpose and write one per row. A conversation row has no label, so
-  `erasure.export` labels `high` a turn or thread whose text reads as high and audits it
-  the same way. `memory.copy_to` and `memory.cross_promote` read a `high` row by key and
-  copy it to another namespace with its label; each writes its own audit row (both are
-  `audit=True` ops), which records the copy.
+  carry `high` rows on purpose and write one per row. `loom instance export` is an
+  operator's dump, like `dev/backup_loom.py`: it reads the deployment's stores with its
+  own credentials, carries `high` rows into its owner-only bundle, and writes none. A
+  conversation row has no label, so `erasure.export` labels `high` a turn or thread whose
+  text reads as high and audits it the same way. `memory.copy_to` and
+  `memory.cross_promote` read a `high` row by key and copy it to another namespace with
+  its label; each writes its own audit row (both are `audit=True` ops), which records the
+  copy.
   `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
@@ -1338,7 +1488,15 @@ rewritten:
 
 Other raw text is served to readers of the namespace, or sent to a model, as it is: a
 caller-labelled `high` value that shares a chunk with a plain row (a chunk is held back by
-its own text, not by the rows it holds), the digest lines of the runs manifest, what the
+its own text, not by the rows it holds), a shared row's clip (the excerpt of its value
+that `memory.promote` wrote, served in every `bodies` mode but `none` and cut further under
+`excerpt` unless it is typed `decision`, and kept by a copy that reads as high),
+a shared row's copy that `bodies: "unit"`, and `"source"` where no linked passage is
+served, serve whole when its source row is labelled `high` or deleted with `memory.delete`
+after the promotion and the copy's text holds no high shape (a copy holds no label of its
+own and stays promoted until an admin demotes it or an erasure of its source's user or
+namespace tombstones it; only a definition is withheld on its source's label or
+deletion), the digest lines of the runs manifest, what the
 session-summary draft (the conversation turns), the period-digest draft and the outcome
 judge (session digest text) send their model,
 `memory.recall`'s raw turns, a title a caller set with `conversation.create` or
@@ -1361,11 +1519,15 @@ numbers) reads as the stored JSON always did. Text that has no level of its own,
 one a later sweep may not have set yet, is checked whatever the setting (`reads_high`, which
 also reads text holding JSON, such as a chunk of an object value, with its string escapes
 undone): `memory.export_evidence` (chunks, and digests with their key facts decoded),
-`bodies: "source"`, the observations `observe_extract` sends its model, the entity
+`bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"`, and `"source"`
+where no linked passage is served, serve whole (also read decoded, as a stored value is,
+since each reading sees a shape the other misses; a copy that reads as high keeps its clip,
+which no check reads), the observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
-session digest's key facts when written, listed by `memory.digests` or read by the outcome judge, and
-the chunks, digests and turns above when written and when served. The
+session digest's key facts when written, listed by `memory.digests` or read by the outcome
+judge, a run's goal and final response when the outcome judge reads them, and the chunks,
+digests and turns above when written and when served. The
 `sensitivity_sweep` worker (on, daily) labels the rows from paths that skip the detector:
 a new version per row and, for `high`, tombstoned embedding rows and entity vectors. Until
 the sweep labels it, an unlabelled row that holds a high shape (a credential, card
@@ -1519,11 +1681,15 @@ bucket's write role is bound to the export's own Kubernetes ServiceAccount, not 
 pods, and the upload never replaces an object.
 
 [Adoption telemetry](../features/observability/telemetry.md#self-hosted-adoption)
-reads a 12-hour window from the ordinary request ledger. It sends deployment-wide
-counts and a reporting UUID derived from the storage authority's deployment ID to
-the Loom HTTPS collector. Operators can separately enable sharing of verified domain
-counts. The collector is outside Loom's erasure boundary. Verified company attribution
-uses a separate warehouse enrollment record.
+is enabled by default and reads 12-hour windows from the ordinary request ledger.
+It sends deployment-wide counts and a reporting UUID derived from the storage
+authority's deployment ID to the Loom HTTPS collector. Reports include eligible
+namespace contact domains, which can come from self-reported addresses. The public
+directory uses aggregate activity for those domains from snapshots sent every five
+minutes and from completed daily reports.
+Set `LOOM_ADOPTION_TELEMETRY_ENABLED=false` to stop all adoption reporting. The
+collector is outside Loom's erasure boundary. Verified company attribution uses
+a separate warehouse enrollment record.
 
 ## The SQL surface
 
@@ -1634,6 +1800,14 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
+- **TypeScript SDK credentials.** When a token provider sets an `origin` (`MachineLogin`
+  always does), `Transport.providerBearer` (`sdk/typescript/src/transport.ts`) refuses its
+  token for a request to another origin, before reading the token. The constructor drops an
+  `Authorization` header of any letter case from `TransportOptions.headers`. `redactHeaders`
+  (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
+  credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
+  not show. These hold for `post` in the
+  [transport property tests](../development/testing.md#sdk-transport-properties).
 
 ## Invariants
 

@@ -33,7 +33,7 @@
     {
       "name": "loom-code-skill",
       "source": "./",
-      "description": "Code search and code intelligence for repositories in a Loom code index (the loom-code Agent Skill: code.* first, then read only that), and the loom Agent Skill: how an agent uses Loom. No hooks; GitHub Copilot CLI also adds the loom MCP server.",
+      "description": "Code search and code intelligence for repositories in a Loom code index (the loom-code Agent Skill), what to save and how (loom-memory), why Loom is quiet (loom-status), and the loom Agent Skill: how an agent uses Loom. No hooks; GitHub Copilot CLI also adds the loom MCP server.",
       "license": "Apache-2.0",
       "category": "code-intelligence"
     }

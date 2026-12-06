@@ -513,8 +513,12 @@ def test_wide_callers_untested_counts_directories_and_needs_the_control() -> Non
 
 
 class _Repo:
-    def __init__(self) -> None:
+    def __init__(self, head: str = "") -> None:
         self.calls: list[str] = []
+        self.head = head
+
+    async def get_state(self, org, ns, key):
+        return self.head if key == "git_head" else ""
 
     async def pr_facts(self, org, ns, pr_number):
         self.calls.append("pr_facts")
@@ -593,7 +597,7 @@ class _Repo:
         return [], 0
 
     async def coverage_rows_for(self, org, ns, paths, *, limit=2000):
-        return []
+        return [], False
 
     async def coverage_files_for(self, org, ns, paths):
         return {}
@@ -821,18 +825,65 @@ async def test_a_supplied_diff_with_a_pr_number_takes_the_ledger_metadata_not_it
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", NS), (ORG, "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_a_namespace_no_entry_indexes_takes_no_branch_from_the_scalar_entry(
+    wired, monkeypatch, org, ns
+) -> None:
+    """ORG/NS is the scalar entry (`LOOM_CODE_*`, branch `master`). A namespace no entry
+    indexes, in another org or in the scalar entry's own, has no branch: a PR the ledger
+    says merged into `main` is not off its branch, and the note names why it reads no
+    mirror. An entry on `master` reads the same PR as merged off its branch."""
+    from server.code.domain.index import repos
+
+    repo, git = wired
+    row = await repo.pr_facts(ORG, NS, 4242)
+
+    async def pr_facts(org, ns, pr_number):
+        return {**row, "target_branch": "main"}
+
+    async def bugfix_has_test(org: str, ns: str) -> tuple[str, list[str]]:
+        files = ["src/Databases/x.cpp"]  # a bug fix with no test
+        out = await h.handle_code_conventions(
+            CodeConventionsInput(org=org, namespace=ns, pr_number=4242, files=files)
+        )
+        (rule,) = [r for r in out.rules if r["rule"] == "bugfix_has_test"]
+        return rule["verdict"], out.notes
+
+    monkeypatch.setattr(repo, "pr_facts", pr_facts)
+    monkeypatch.setattr(h, "repo_for_namespace", repos.repo_for_namespace)
+    verdict, notes = await bugfix_has_test(org, ns)
+    assert verdict == cv.VIOLATED and "merged into" not in str(notes)
+    out = await h.handle_code_conventions(
+        CodeConventionsInput(org=org, namespace=ns, pr_number=4242)
+    )
+    gap = "no_git_mirror: the namespace has no repository entry: diff-dependent rules are unknown"
+    assert gap in out.notes and "merged into" not in str(out.notes)
+    assert git.runs == []
+
+    monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: _Cfg())
+    verdict, notes = await bugfix_has_test(ORG, NS)
+    assert verdict == cv.NOT_APPLICABLE and "merged into main, not master" in notes
+
+
+@pytest.mark.asyncio
 async def test_a_supplied_diff_checks_error_codes_at_the_namespaces_own_branch(
     monkeypatch,
 ) -> None:
-    """With no post-image sha, the declarations are read at the tip of the namespace's
-    branch: a release-branch namespace reads its release branch, not the default one."""
+    """With no post-image sha, the declarations are read at the namespace's indexed head,
+    which the mirror's branch may run ahead of. A namespace with nothing indexed reads the
+    tip of its own branch: a release-branch namespace its release branch, not the default
+    one."""
     seen: list[str] = []
+    read_at: list[str] = []
 
     async def head_sha(git_dir, branch):
         seen.append(branch)
         return "d" * 40
 
     async def show_file(git_dir, sha, path, max_bytes=0):
+        read_at.append(sha)
         return b"namespace ErrorCodes { extern const int BAD_ARGUMENTS; }\n"
 
     monkeypatch.setattr(h.gitrepo, "head_sha", head_sha)
@@ -840,6 +891,11 @@ async def test_a_supplied_diff_checks_error_codes_at_the_namespaces_own_branch(
     uses = [cv.ErrorCodeUse(path="src/Foo.cpp", name="BAD_ARGUMENTS", line=1, text="")]
     declared, _exact = await h._externs(_Repo(), ORG, NS, "/mirror.git", "", uses, "26.8")
     assert seen == ["26.8"] and declared[("src/Foo.cpp", "BAD_ARGUMENTS")] is True
+    assert read_at == ["d" * 40]
+    indexed = _Repo(head="e" * 40)
+    declared, _exact = await h._externs(indexed, ORG, NS, "/mirror.git", "", uses, "26.8")
+    assert seen == ["26.8"] and read_at == ["d" * 40, "e" * 40]
+    assert declared[("src/Foo.cpp", "BAD_ARGUMENTS")] is True
 
 
 @pytest.mark.asyncio

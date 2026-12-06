@@ -69,7 +69,7 @@ async def test_ledger_retries_commit_a_wal_fence_even_when_already_recorded(
 
     conn = Connection()
     await pg_migrate._record_online(conn, path, "loom_router", pending=pending)
-    assert conn.statements[-1] == (pg._DURABLE_MESSAGE, ())
+    assert conn.statements[-1] == (pg.DURABLE_MESSAGE, ())
     assert len(conn.statements) == (2 if pending else 1)
     if pending:
         assert conn.statements[0][1] == (path.name, pg_migrate.checksum(path))

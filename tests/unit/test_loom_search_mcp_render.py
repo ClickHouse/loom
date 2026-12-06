@@ -22,6 +22,7 @@ import pytest
 
 from server.auth.fanout import Fanout
 from server.auth.jwt import AuthInfo
+from server.memory.domain import code_change
 from server.operations.base import Role
 from tests.unit.test_mcp_lean_results import PAYLOAD as _SEARCH
 
@@ -72,6 +73,120 @@ _TRACKER = {
 }
 
 
+_COMMIT = "c0ffee" * 6 + "abcd"
+
+
+def _code_hits() -> list[Any]:
+    """Search hits as the code annotation leaves them: one whose code changed, one whose
+    code is as it was, one that names no code."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    def hit(key: str, **code: Any) -> Any:
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=f"text of {key}",
+            distance=0.2,
+            similarity=0.8,
+            rank_score=0.8,
+            valid_at="2026-03-02T00:00:00",
+            created_at=_WRITTEN,
+            **code,
+        )
+
+    return [
+        hit("evict_rule", code_state="changed", code_changed_since=_COMMIT),
+        hit("fresh_rule", code_state="fresh"),
+        hit("plain_fact"),
+    ]
+
+
+_MOVED = {
+    "code_namespace": "code-a",
+    "path": "src/reader.py",
+    "symbol": "reader::load_rows",
+    "start_line": 12,
+    "end_line": 40,
+    "state": "moved",
+    "was_path": "src/reader.py",
+    "was_symbol": "reader::fetch_rows",
+}
+_MOVED_NOW = "`reader::fetch_rows` is now `reader::load_rows` at src/reader.py:12-40"
+# when the hits were written, later than the date their text is about
+_WRITTEN = "2026-04-01T08:00:00"
+# what a section says once when a hit it serves holds a link
+_INDEXED = code_change.compared(["fresh"])
+
+
+def _moved_hits() -> list[Any]:
+    """Search hits as the code annotation leaves them: one whose code was renamed, one
+    renamed and edited, one whose code is where it was written."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    def hit(key: str, **code: Any) -> Any:
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=f"text of {key}",
+            distance=0.2,
+            similarity=0.8,
+            rank_score=0.8,
+            valid_at="2026-03-02T00:00:00",
+            created_at=_WRITTEN,
+            **code,
+        )
+
+    edited = _MOVED | {"state": "changed", "changed_since": _COMMIT}
+    return [
+        hit("renamed_rule", code_state="moved", code_moved=[_MOVED]),
+        hit("edited_rule", code_state="changed", code_changed_since=_COMMIT, code_moved=[edited]),
+        hit("fresh_rule", code_state="fresh"),
+    ]
+
+
+def _summary_hits(writer: str = "pr-bot") -> list[Any]:
+    """Two rows of one summary key that `writer` wrote under two sessions, served by their
+    heads as the memory search serves them (`_apply_bodies`), and a lesson served whole."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.payload import _apply_bodies
+
+    def hit(key: str, text: str, *tags: str, session: str = "-") -> Any:
+        h = _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=0.2,
+            similarity=0.8,
+            rank_score=0.8,
+            valid_at="2026-03-02T00:00:00",
+            namespace="alice",
+        )
+        h._row_tags, h._row_identity = tags, (writer, "-", session)
+        return h
+
+    hits = [
+        hit(
+            "pr/7",
+            "PR#7 (SQL): TTL columns refuse updates. " + "changes " * 40,
+            "kind:summary",
+            session="s1",
+        ),
+        hit(
+            "pr/7",
+            "PR#7 (docs): the TTL page names it. " + "edits " * 40,
+            "kind:summary",
+            session="s2",
+        ),
+        hit("fp/ttl", "A TTL warning on a view is not a bug.", "kind:false_positive"),
+    ]
+    _apply_bodies(
+        hits, SimpleNamespace(bodies="full", short_summaries=True, explain=None, namespace="alice")
+    )
+    return hits
+
+
 def _payload(kind: str) -> dict[str, Any]:
     base: dict[str, Any] = {
         "memory": copy.deepcopy(_SEARCH["memory"]),
@@ -96,6 +211,35 @@ def _payload(kind: str) -> dict[str, Any]:
             **base,
             "withheld": {"memory": 2, "conversations": 1, "reason": "tracker_verdict_leads"},
         }
+    if kind == "stale_code":
+        from server.memory.app.ask.reader_render import render_reader_block
+
+        hits = _code_hits()
+        base["memory"] = {
+            "results": [h.model_dump() for h in hits],
+            "reader_block": render_reader_block(hits, "q"),
+        }
+        return base
+    if kind in ("moved_code", "moved_code_no_block"):
+        from server.memory.app.ask.reader_render import render_reader_block
+
+        hits = _moved_hits()
+        base["memory"] = {"results": [h.model_dump() for h in hits]}
+        if kind == "moved_code":
+            base["memory"]["reader_block"] = render_reader_block(hits, "q")
+        return base
+    if kind in ("summaries", "summaries_no_block", "summaries_by_claude_code"):
+        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+        from server.memory.domain.cut_mark import marked
+
+        hits = _summary_hits("claude-code" if kind == "summaries_by_claude_code" else "pr-bot")
+        base["memory"] = {"results": [h.model_dump() for h in hits]}
+        if kind != "summaries_no_block":
+            # as `search_sections` renders it
+            base["memory"]["reader_block"] = render_reader_block(
+                [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
+            )
+        return base
     if kind == "no_block":
         base["memory"].pop("reader_block")
         base["memory"].pop("reader_instructions")
@@ -141,6 +285,11 @@ SCENARIOS: list[tuple[str, list[tuple[str, dict[str, Any], str]]]] = [
     ("nothing_found", [("s7", {"query": "q"}, "empty")]),
     ("failed_legs", [("s8", {"query": "q"}, "failed_legs")]),
     ("plain_hit_lines_without_a_block", [("s9", {"query": "q"}, "no_block")]),
+    ("summaries_served_short", [("s10", {"query": "q", "bodies": "full"}, "summaries")]),
+    (
+        "summaries_served_short_without_a_block",
+        [("s11", {"query": "q", "bodies": "full"}, "summaries_no_block")],
+    ),
 ]
 
 
@@ -257,6 +406,126 @@ def test_every_scenario_answers_as_recorded(harness: Any) -> None:
         ), name
 
 
+def test_a_hit_whose_code_changed_names_its_state_and_commit_on_both_channels(
+    harness: Any,
+) -> None:
+    call, _ = harness
+    result = call("s-code", {"query": "q"}, "stale_code")
+    block = result["content"][0]["text"].split("Memory hits:\n")[1].split("\n\nKnowledge hits:")[0]
+    assert block.split("\n\n") == [
+        _INDEXED,
+        "[2026-03-02] [evict_rule] (semantic) (code_state=changed written=2026-04-01) (its code"
+        " changed since it was written, commit c0ffeec0ffee: check before relying on it)"
+        " text of evict_rule",
+        "[2026-03-02] [fresh_rule] (semantic) (code_state=fresh written=2026-04-01)"
+        " text of fresh_rule",
+        "[2026-03-02] [plain_fact] (semantic) text of plain_fact",
+    ]
+    stale, fresh, plain = result["structuredContent"]["memory"]["results"]
+    assert (stale["code_state"], stale["code_changed_since"]) == ("changed", _COMMIT)
+    # a hit that names no code reads as it did, without the fields
+    unlinked = {
+        "memory_key": "plain_fact",
+        "memory_type": "semantic",
+        "content_excerpt": "text of plain_fact",
+        "rank_score": 0.8,
+        "valid_at": "2026-03-02T00:00:00",
+        "source": "fact",
+    }
+    assert plain == unlinked
+    # a hit that names code keeps the day it was written beside its state
+    assert fresh == unlinked | {
+        "memory_key": "fresh_rule",
+        "content_excerpt": "text of fresh_rule",
+        "code_state": "fresh",
+        "created_at": _WRITTEN,
+    }
+
+
+def test_a_hit_whose_code_moved_names_where_it_is_now_on_both_channels(harness: Any) -> None:
+    call, _ = harness
+    result = call("s-moved", {"query": "q"}, "moved_code")
+    block = result["content"][0]["text"].split("Memory hits:\n")[1].split("\n\nKnowledge hits:")[0]
+    assert block.split("\n\n") == [
+        _INDEXED,
+        "[2026-03-02] [renamed_rule] (semantic) (code_state=moved written=2026-04-01)"
+        f" (code moved: {_MOVED_NOW}) text of renamed_rule",
+        "[2026-03-02] [edited_rule] (semantic) (code_state=changed written=2026-04-01) (its code"
+        " changed since it was written, commit c0ffeec0ffee: check before relying on it;"
+        f" {_MOVED_NOW}) text of edited_rule",
+        "[2026-03-02] [fresh_rule] (semantic) (code_state=fresh written=2026-04-01)"
+        " text of fresh_rule",
+    ]
+    renamed, edited, fresh = result["structuredContent"]["memory"]["results"]
+    # the lean result drops a link's empty fields, and the field itself from a hit with none
+    assert renamed["code_moved"] == [_MOVED]
+    assert edited["code_moved"] == [_MOVED | {"state": "changed", "changed_since": _COMMIT}]
+    assert "code_moved" not in fresh
+
+
+def test_a_later_page_names_where_moved_code_is_now_on_its_plain_lines(harness: Any) -> None:
+    call, _ = harness
+    result = call("s-moved-page", {"query": "q"}, "moved_code_no_block")
+    lines = result["content"][0]["text"].split("Memory hits:\n")[1].split("\n\n")[0].splitlines()
+    # the day beside a code state is the hit's write day, as on a block line
+    assert lines == [
+        _INDEXED,
+        "  - [renamed_rule] (ns=-) (code_state=moved written=2026-04-01)"
+        f" (code moved: {_MOVED_NOW}) text of renamed_rule",
+        "  - [edited_rule] (ns=-) (code_state=changed written=2026-04-01) (its code changed"
+        " since it was written, commit c0ffeec0ffee: check before relying on it;"
+        f" {_MOVED_NOW}) text of edited_rule",
+        "  - [fresh_rule] (ns=-) (code_state=fresh written=2026-04-01) text of fresh_rule",
+    ]
+
+
+def test_an_unlinked_hit_says_so_once_on_both_channels_with_the_text_it_was_written_with() -> None:
+    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+    from server.transport.mcp_tools import search_answer
+
+    def hit(key: str, text: str, **code: Any) -> Any:
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=text,
+            distance=0.2,
+            similarity=0.8,
+            created_at="2026-03-02T10:00:00",
+            **code,
+        )
+
+    cause = "The cause is in Printable (src/core/print_helpers.py:8)."
+    hits = [
+        hit("past_fix", cause, code_state="unlinked"),
+        hit("anchored", cause, code_state="fresh", code_rev="ba5e" * 10),
+        hit("plain_fact", "Lives in Berlin."),
+    ]
+    memory = MemorySearchOutput(results=hits, embedding_model="test").model_dump()
+    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    out = search_answer(payload, {"query": "q"}, "team", "")
+    said = code_change.compared(["unlinked", "fresh"])
+    assert out["content"][0]["text"].split("Memory hits:\n")[1].splitlines() == [
+        said,
+        f"  - [past_fix] (ns=-) (code_state=unlinked written=2026-03-02) {cause}",
+        f"  - [anchored] (ns=-) (code_state=fresh rev=ba5eba5eba5e written=2026-03-02) {cause}",
+        "  - [plain_fact] (ns=-) Lives in Berlin.",
+    ]
+    structured = out["structuredContent"]["memory"]
+    assert structured["code_note"] == said
+    past, anchored, plain = structured["results"]
+    assert (past["code_state"], past["content_excerpt"]) == ("unlinked", cause)
+    assert (anchored["code_rev"], anchored["content_excerpt"]) == ("ba5e" * 10, cause)
+    assert not {"code_state", "code_rev"} & set(plain)
+    # a section with no unlinked hit says nothing of one, and one that names no code nothing
+    memory = MemorySearchOutput(results=hits[1:], embedding_model="test").model_dump()
+    out = search_answer({**payload, "memory": memory}, {"query": "q"}, "team", "")
+    assert out["structuredContent"]["memory"]["code_note"] == _INDEXED
+    assert code_change.NOT_COMPARED not in out["content"][0]["text"]
+    memory = MemorySearchOutput(results=hits[2:], embedding_model="test").model_dump()
+    out = search_answer({**payload, "memory": memory}, {"query": "q"}, "team", "")
+    assert "code_note" not in out["structuredContent"]["memory"]
+
+
 def _knowledge_text(bodies: str) -> str:
     """The loom_search text for one knowledge hit as `knowledge.search` serves it."""
     from server.knowledge.api.models_knowledge import _SearchHit
@@ -289,6 +558,83 @@ def test_a_knowledge_hit_line_carries_its_chunk_text() -> None:
 
 def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
+
+
+@pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
+@pytest.mark.parametrize(
+    "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
+)
+def test_each_summary_hint_followed_with_the_listed_schema_reads_its_own_row(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, toolset: str, writer: str
+) -> None:
+    """The connection's default namespace is `team` and the summaries' rows are in `alice`,
+    the namespace their search addressed. On each toolset `loom_memory_get` lists every
+    argument a hint names, and called with exactly those arguments it reads that row's
+    namespace, agent and session: s1's hint reads s1's row and s2's reads s2's. A row the
+    connection's own default agent (`claude-code`) wrote is read under that agent too."""
+    import re
+
+    import server.transport.mcp_call as mcp_call
+    from server.memory.app import handlers
+    from server.transport import mcp_tools
+
+    call, _ = harness
+    kind = "summaries" if writer == "pr-bot" else "summaries_by_claude_code"
+    result = call("s-hint", {"query": "q", "bodies": "full"}, kind)
+    hints = [h["next"] for h in result["structuredContent"]["memory"]["results"] if "next" in h]
+    listing = asyncio.run(mcp_tools._tools_descriptor(toolset=toolset))
+    listed = next(t for t in listing if t["name"] == "loom_memory_get")["inputSchema"]
+    read: list[Any] = []
+
+    async def point_lookup(identity: Any, _input: Any) -> None:
+        read.append((identity.namespace, identity.agent, identity.session_id))
+
+    monkeypatch.setattr(handlers, "_point_lookup", point_lookup)
+    for hint in hints:
+        args = {k: json.loads(v) for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*")', hint)}
+        assert set(args) <= set(listed["properties"]), (toolset, hint)
+        params = {"name": "loom_memory_get", "arguments": args}
+        asyncio.run(
+            mcp_call._call_tool(
+                1,
+                params,
+                auth=_principal(),
+                client_name="claude-code",
+                mcp_session_id="s-hint",
+                toolset=toolset,
+            )
+        )
+    assert read == [("alice", writer, "s1"), ("alice", writer, "s2")]
+
+
+def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_copy(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared hit's `agent` is `_shared`, which no row of loom.memory carries, and its copy
+    is in loom.shared, which memory.get does not read. On the assistant toolset a read named
+    by the hit's own fields misses under `_shared`, then reads the key's row under any agent
+    of the caller's user: another row of the key, or none."""
+    import server.memory.store as memory_repo
+    import server.transport.mcp_call as mcp_call
+
+    read: list[tuple[str, str, str]] = []
+
+    async def get_by_key(identity: Any, key: str, **_: Any) -> None:
+        read.append((identity.namespace, identity.agent, key))
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    args = {"namespace": "alice", "memory_key": "pr/7", "agent": "_shared", "session_id": "-"}
+    asyncio.run(
+        mcp_call._call_tool(
+            1,
+            {"name": "loom_memory_get", "arguments": args},
+            auth=_principal(),
+            client_name="claude-code",
+            mcp_session_id="s-shared",
+            toolset="assistant",
+        )
+    )
+    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7")]
 
 
 if __name__ == "__main__" and "--write" in sys.argv:

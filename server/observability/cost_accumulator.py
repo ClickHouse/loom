@@ -18,10 +18,7 @@ log = logging.getLogger(__name__)
 
 # (input, output) USD per 1k tokens. Unlisted models bill $0 (the .get()
 # default below); embedders bill input only.
-PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
-    "text-embedding-3-small": (0.00002, 0.0),
-    "text-embedding-3-large": (0.00013, 0.0),
-    "text-embedding-ada-002": (0.0001, 0.0),
+_COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "gpt-4o-mini": (0.00015, 0.0006),
     "gpt-4o": (0.0025, 0.01),
     "gpt-4o-2024-08-06": (0.0025, 0.01),
@@ -59,11 +56,33 @@ PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "claude-opus-4-6": (0.005, 0.025),
     "claude-sonnet-5": (0.002, 0.010),
     "claude-sonnet-5-5": (0.002, 0.010),
-    "fake-ngram-3072": (0.0, 0.0),
-    "fake-ngram-1024": (0.0, 0.0),
-    "fake-ngram-512": (0.0, 0.0),
+    # Vertex standard regional text rates. Global rates may be lower.
+    "vertex:gemini-3.1-flash-lite": (0.000275, 0.00165),
+    "vertex:gemini-3.5-flash": (0.00165, 0.0099),
+    "vertex:gemini-3.5-flash-lite": (0.00033, 0.00275),
     "fake-echo-1": (0.0, 0.0),
 }
+
+
+# Pricing groups also declare which inference protocol each rate describes.
+_EMBEDDING_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
+    "text-embedding-3-large": (0.00013, 0.0),
+    "text-embedding-3-small": (0.00002, 0.0),
+    "text-embedding-ada-002": (0.0001, 0.0),
+    "fake-ngram-1024": (0.0, 0.0),
+    "fake-ngram-3072": (0.0, 0.0),
+    "fake-ngram-512": (0.0, 0.0),
+}
+PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
+    **_COMPLETION_PRICE_PER_1K_TOKENS,
+    **_EMBEDDING_PRICE_PER_1K_TOKENS,
+}
+
+
+def is_priced_for(model: str, *, embedding: bool) -> bool:
+    """Whether the table's rate is known for this model's inference protocol."""
+    models = _EMBEDDING_PRICE_PER_1K_TOKENS if embedding else _COMPLETION_PRICE_PER_1K_TOKENS
+    return model in models and is_priced(model)
 
 
 # An unlisted model bills $0 (the table's .get() default). Each such model is
@@ -124,9 +143,12 @@ def embed_cost_usd(model: str, tokens: int) -> float:
 
 # Prompt-cache pricing relative to the input rate: a 5-minute cache write is
 # 1.25x, a 1-hour write 2.0x, a read 0.1x. Fable/Mythos 5.1 read at a flat
-# $0.25 per M ($0.00025 per 1k) rather than 0.1x. OpenAI's automatic prefix
-# cache bills a cached prompt token at 0.5x and has no write charge. Pricing
-# cached tokens at the full input rate overstates spend (opus by ~9%,
+# $0.25 per M ($0.00025 per 1k) rather than 0.1x, and Opus 5.5 and Sonnet 5.5
+# at 0.05x ($0.20 and $0.10 per M). OpenAI's automatic prefix cache bills a
+# cached gpt-4o(-mini) prompt token at 0.5x, the rate an OpenAI model with no
+# flat entry below gets. The OpenAI clients report no cache write, so a
+# written token counts at the input rate; the GPT-6 family charges more for one.
+# Pricing cached tokens at the full input rate overstates spend (opus by ~9%,
 # gpt-4o-mini by ~34% over a week).
 CACHE_WRITE_5M_MULT = 1.25
 CACHE_WRITE_1H_MULT = 2.0
@@ -135,18 +157,22 @@ OPENAI_CACHE_READ_MULT = 0.5
 CACHE_READ_PER_1K_OVERRIDE: dict[str, float] = {
     "claude-fable-5-1": 0.00025,
     "claude-mythos-5-1": 0.00025,
-    # OpenAI's 0.5x cached-input rate holds for gpt-4o(-mini) only: the 4.1
-    # family reads cached tokens at 0.25x and the 5.x family at 0.1x of the
-    # input rate (list page) — flat per-1k figures here.
+    "claude-opus-5-5": 0.0002,
+    "claude-sonnet-5-5": 0.0001,
+    # GPT-4.1 reads cached tokens at 0.25x and GPT-5.x at 0.1x of the input
+    # rate (list page) — flat per-1k figures here.
     "gpt-4.1": 0.0005,
     "gpt-4.1-mini": 0.0001,
     "gpt-4.1-nano": 0.000025,
     "gpt-5.4": 0.00025,
     "gpt-5.5": 0.0005,
     "gpt-5.4-mini": 0.000075,
-    # GPT-6: 6.1 sol reads cached input at $0.10 per M, 6 sol at $0.20.
+    # GPT-6: 6.1 sol reads cached input at $0.10 per M, 6 sol at $0.20,
+    # 6 luna at $0.01, 6 astra at $1.00.
     "gpt-6.1-sol": 0.0001,
     "gpt-6-sol": 0.0002,
+    "gpt-6-luna": 0.00001,
+    "gpt-6-astra": 0.001,
 }
 _OPENAI_PREFIXES = ("gpt-", "o1", "o3", "o4", "chatgpt-", "text-embedding")
 
@@ -219,6 +245,7 @@ class _Accumulator:
     llm_input_tokens: int = 0
     llm_output_tokens: int = 0
     cost_usd: float = 0.0
+    cost_estimated: bool = False
     llm_calls: int = 0
     # Provider prompt-cache counters across the op's LLM calls: prompt tokens served from
     # the provider's cache and tokens written to it. Both are subsets of `llm_input_tokens`.
@@ -254,6 +281,7 @@ class _Accumulator:
             llm_input_tokens=self.llm_input_tokens,
             llm_output_tokens=self.llm_output_tokens,
             cost_usd=self.cost_usd,
+            cost_estimated=self.cost_estimated,
             llm_calls=self.llm_calls,
             llm_cache_read_tokens=self.llm_cache_read_tokens,
             llm_cache_write_tokens=self.llm_cache_write_tokens,
@@ -261,6 +289,7 @@ class _Accumulator:
         )
         self.embed_tokens = self.llm_input_tokens = self.llm_output_tokens = 0
         self.cost_usd, self.llm_calls = 0.0, 0
+        self.cost_estimated = False
         self.llm_cache_read_tokens = self.llm_cache_write_tokens = 0
         self.by_model = {}
         return snap
@@ -332,6 +361,39 @@ _current: contextvars.ContextVar[_Accumulator | None] = contextvars.ContextVar(
 )
 
 
+@dataclass
+class CostWatch:
+    """Spend observed across nested op contexts, without charging it a second time."""
+
+    cost_usd: float = 0.0
+    unknown: bool = False
+
+
+_watch: contextvars.ContextVar[CostWatch | None] = contextvars.ContextVar(
+    "loom_cost_watch", default=None
+)
+
+
+@contextmanager
+def watch_costs() -> Iterator[CostWatch]:
+    watch = CostWatch()
+    token = _watch.set(watch)
+    try:
+        yield watch
+    finally:
+        _watch.reset(token)
+
+
+def _observed(model: str, dollars: float) -> None:
+    from server.observability import provider_budget
+
+    provider_budget.observed(model, dollars)
+    watch = _watch.get()
+    if watch is not None:
+        watch.cost_usd += dollars
+        watch.unknown |= not is_priced(model)
+
+
 def begin_op() -> _Accumulator:
     """Bind a fresh accumulator to the current context and return it."""
     acc = _Accumulator()
@@ -344,19 +406,22 @@ def current() -> _Accumulator | None:
 
 
 def report_embed(model: str, tokens: int) -> None:
+    _observed(model, embed_cost_usd(model, tokens))
     acc = _current.get()
     if acc is None:
         return
     acc.add_embed(model, tokens)
 
 
-def report_charge(model: str, cost_usd: float) -> None:
+def report_charge(model: str, cost_usd: float, *, estimated: bool = False) -> None:
     """Charge one model call at a set price, for a call that cannot be priced from its
     tokens (the assistant's answer cut before its usage arrived, or on a model with no
     price): it counts as one call of `model` costing `cost_usd`, with no tokens."""
+    _observed(model, cost_usd)
     acc = _current.get()
     if acc is None:
         return
+    acc.cost_estimated |= estimated
     acc.add_charge(model, cost_usd)
 
 
@@ -373,6 +438,17 @@ def report_llm(
     uncached prompt share; pass the provider's cache counters separately so
     they are priced at the cache rates. A caller with no
     cache breakdown passes the whole prompt as `input_tokens`."""
+    _observed(
+        model,
+        turn_cost_usd(
+            model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read,
+            cache_creation_5m_tokens=cache_write_5m,
+            cache_creation_1h_tokens=cache_write_1h,
+        ),
+    )
     acc = _current.get()
     if acc is None:
         return

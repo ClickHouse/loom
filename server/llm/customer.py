@@ -55,7 +55,7 @@ _attribution: contextvars.ContextVar[Attribution | None] = contextvars.ContextVa
 _system: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "loom_model_call_system", default=False
 )
-# Inside a `loom` command (server/cli/app.py), which names its namespace or none.
+# Inside a `loom` command (server/cli/dispatch.py), which names its namespace or none.
 _cli: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_model_call_cli", default=False)
 
 # Not an org: the identity tuple's "none", and an org-wide token's wildcard.
@@ -93,6 +93,8 @@ class SwitchUnread(BackendUnavailableError):
 # provider fault, so a fail-open caller (a reranker, classify) lets these
 # through, and a job leaves its rows as they are to try again later; a queued
 # extraction request naming no customer still fails, since it never clears.
+# The code search's pick and the cause call after it keep the ranking and the
+# picks when the gateway refuses their call, and let require()'s holds through.
 HOLDS: tuple[type[LoomServerError], ...] = (
     Unattributed,
     ModelCallsDisabled,

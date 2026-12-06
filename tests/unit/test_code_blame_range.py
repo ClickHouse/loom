@@ -17,6 +17,7 @@ import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBlameRangeInput
 from server.code.app.index.gitrepo import GitError
 from server.code.domain.index import blame_range as br
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
@@ -244,7 +245,7 @@ class _Cfg:
     def __init__(self, namespace: str, branch: str) -> None:
         self.org, self.namespace, self.git_branch = ORG, namespace, branch
         self.git_dir, self.repo = GIT, "ClickHouse/ClickHouse"
-        self.git_remote = "https://github.com/ClickHouse/ClickHouse.git"
+        self.git_remote, self.forge = "https://github.com/ClickHouse/ClickHouse.git", ""
         self.label, self.source = f"{ORG}/{namespace}", "config"
 
 
@@ -276,6 +277,9 @@ class _Repo:
         return []
 
     async def review_comments_for(self, org, ns, paths, *, limit=30, humans_only=True):
+        return []
+
+    async def review_comments_on_prs(self, org, ns, numbers, paths, **_kw):
         return []
 
     async def items_by_number(self, org, ns, numbers):
@@ -319,16 +323,22 @@ class _Git:
 
 
 def mirror_on_disk(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    """The fake cfgs' mirror is present on this host, so no clone is started."""
+    """The fake cfgs' mirror is present on this host, so no clone is started, and every
+    commit it holds is inside the indexed heads."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / GIT).mkdir(parents=True)
 
-    from server.code.app.index import mirrors
+    from server.code.app.index import commit_coverage, gitrepo, mirrors
 
     async def _holds(cfg: Any, want: str, **_kw: Any) -> bool:
         return True
 
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
+        return True
+
     monkeypatch.setattr(mirrors, "holds", _holds)
+    monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
+    commit_coverage.reset()  # the ancestry answers are remembered per (mirror, commit, head)
 
 
 @pytest.fixture
@@ -536,10 +546,10 @@ async def test_trunk_and_sibling_namespaces_are_read_only_when_the_caller_may_re
     repo.all_state = _recorded_state
     readable = {"code-clickhouse-26-3"}
 
-    async def _only(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _only(org: str, ns: str, role: Any) -> bool:
         return ns in readable
 
-    monkeypatch.setattr(authz, "row_in_scope", _only)
+    monkeypatch.setattr(authz, "row_reach", _only)
     repo.rows[NS] = [
         {
             "pr_number": 100,
@@ -666,20 +676,155 @@ async def test_unresolved_window_and_ledger_failure_are_named(wired) -> None:
     assert not [c for c in git.calls if c[0] == "blame"]
 
     repo.fail_ledger = True
-    out = await h.handle_code_blame_range(
-        CodeBlameRangeInput(
-            stage="last_touched",
-            org=ORG,
-            namespace=NS,
-            path=PATH,
-            start_line=10,
-            end_line=12,
-            to_version="26.3",
+    with degradations.unit():
+        out = await h.handle_code_blame_range(
+            CodeBlameRangeInput(
+                stage="last_touched",
+                org=ORG,
+                namespace=NS,
+                path=PATH,
+                start_line=10,
+                end_line=12,
+                to_version="26.3",
+            )
         )
-    )
+        assert degradations.current() == ["code_index: merge_ledger_unread (RuntimeError)"]
     assert out.verdict == "candidates" and out.causes == ["ledger_failed"]
     assert out.legs["ledger"]["status"] == "failed" and out.epistemic == "exact"
     assert [c["evidence"] for c in out.candidates] == ["blame", "blame"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_function_or_comment_read_leaves_its_half_empty_and_named() -> None:
+    class _Down(_Repo):
+        async def functions_for_paths(self, org, ns, paths, *, limit=400, **_kw):
+            raise TimeoutError
+
+        async def review_comments_for(self, org, ns, paths, *, limit=30, humans_only=True):
+            raise RuntimeError("ch down")
+
+    with degradations.unit():
+        got = await h._symbol_and_comments(_Down(), ORG, NS, PATH, 10, 12)  # type: ignore[arg-type]
+        assert degradations.current() == [
+            "code_index: enclosing_function_unread (TimeoutError)",
+            "code_index: review_comments_unread (RuntimeError)",
+        ]
+    assert got == ({}, [])
+
+
+@pytest.mark.asyncio
+async def test_a_window_end_outside_the_indexed_head_does_not_resolve(wired, monkeypatch) -> None:
+    """The mirror holds LATER, a commit of the branch past the one the namespace indexes.
+    As a window end it answers as a ref the mirror lacks: nothing is blamed at it and the
+    ledger is not read. It resolves for a caller who may read a namespace whose indexed
+    head contains it, which would answer the same."""
+    import server.auth.authz as authz
+    from server.code.app.index import commit_coverage, gitrepo
+
+    repo, git, _ = wired
+    later, other_head = "7" * 40, "5" * 40
+    repo.state["code-clickhouse-26-3"] = other_head
+    readable: set[str] = set()
+
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
+        return ancestor != later or descendant == other_head
+
+    async def _only(org: str, ns: str, role: Any) -> bool:
+        return ns in readable
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
+    monkeypatch.setattr(authz, "row_reach", _only)
+    commit_coverage.reset()
+    base = {"stage": "last_touched", "org": ORG, "namespace": NS, "path": PATH}
+    lines = {"start_line": 10, "end_line": 12}
+    unknown = await h.handle_code_blame_range(
+        CodeBlameRangeInput(from_sha=BASE, to_version="27.9", **base, **lines)
+    )
+    for end in ({"from_sha": BASE, "to_sha": later}, {"from_sha": later}):
+        out = await h.handle_code_blame_range(CodeBlameRangeInput(**end, **base, **lines))
+        assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
+        side = "to" if "to_sha" in end else "from"
+        assert out.window["error"] == f"{side} did not resolve: {later}"
+        assert out.window[f"{side}_sha"] == "" and out.candidates == []
+    assert out.model_dump(exclude={"window", "trace_run_id"}) == unknown.model_dump(
+        exclude={"window", "trace_run_id"}
+    )
+    assert not [c for c in git.calls if c[0] in ("blame", "merge-base", "rev-list")]
+    assert repo.window_calls == []
+
+    readable.add("code-clickhouse-26-3")
+    git.times[later] = 1772000000
+    commit_coverage.reset()
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(from_sha=BASE, to_sha=later, **base, **lines)
+    )
+    assert out.window["to_sha"] == later and out.window["error"] == ""
+    assert ("blame", "-w", "-M", "--porcelain", "-L", "10,12", later, "--", PATH) in git.calls
+
+
+@pytest.mark.asyncio
+async def test_the_default_window_start_is_a_cut_this_namespaces_head_contains(
+    wired, monkeypatch
+) -> None:
+    """The oldest release cut is later than the commit this namespace indexes. It is no
+    start for a window that ends at the head, though the head of another namespace the
+    caller may read contains it."""
+    import server.auth.authz as authz
+    from server.code.app.index import commit_coverage, gitrepo
+
+    repo, git, _ = wired
+    other_head = "5" * 40
+    repo.state["code-clickhouse-26-3"] = other_head
+
+    async def _is_ancestor(git_dir: str, ancestor: str, descendant: str, **_kw: Any) -> bool:
+        return ancestor != BASE or descendant == other_head
+
+    async def _all(org: str, ns: str, role: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", _is_ancestor)
+    monkeypatch.setattr(authz, "row_reach", _all)
+    commit_coverage.reset()
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(
+            stage="last_touched", org=ORG, namespace=NS, path=PATH, start_line=10, end_line=12
+        )
+    )
+    assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
+    assert out.window["error"] == "from did not resolve: (no release cut known)"
+    assert out.window["from_sha"] == "" and out.window["to_sha"] == TO
+    assert not [c for c in git.calls if c[0] in ("blame", "merge-base")]
+
+
+@pytest.mark.asyncio
+async def test_the_default_window_end_is_the_indexed_head_or_no_answer(wired) -> None:
+    """A state read that fails is not a namespace with nothing indexed. The window's
+    default end is the head a second read returns, never the mirror's branch tip; a
+    head that stays unreadable fails the request."""
+    repo, git, _ = wired
+    all_state, failures = repo.all_state, [1]
+
+    async def _flaky(org: str, ns: str) -> dict[str, dict[str, Any]]:
+        if failures and failures.pop():
+            raise RuntimeError("state read failed")
+        return await all_state(org, ns)
+
+    repo.all_state = _flaky
+    args = {"stage": "last_touched", "org": ORG, "namespace": NS, "path": PATH}
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(from_sha=BASE, start_line=10, end_line=12, **args)
+    )
+    assert out.window["to_sha"] == TO and out.window["sources"]["to"] == "namespace_head"
+    assert not [c for c in git.calls if c[0] == "rev-parse" and "refs/heads/master" in c]
+
+    async def _down(org: str, ns: str) -> dict[str, dict[str, Any]]:
+        raise RuntimeError("state read failed")
+
+    repo.all_state = _down
+    with pytest.raises(RuntimeError, match="state read failed"):
+        await h.handle_code_blame_range(
+            CodeBlameRangeInput(from_sha=BASE, start_line=10, end_line=12, **args)
+        )
 
 
 @pytest.mark.asyncio
@@ -733,3 +878,33 @@ async def test_a_host_without_the_mirror_names_the_clone_and_runs_no_git(
     assert "https://" not in out.window["error"]
     assert out.verdict == "unknown" and out.causes == ["window_unresolved"]
     assert out.candidates == [] and git.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", NS), (ORG, "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_a_namespace_no_entry_indexes_reads_no_mirror(wired, monkeypatch, org, ns) -> None:
+    """ORG/NS is the scalar entry (`LOOM_CODE_*`). A namespace no entry indexes, in another
+    org or in the scalar entry's own, reads no mirror: the window names why and git never
+    runs. The scalar entry's own namespace still reads its mirror."""
+    _, git, _ = wired
+    monkeypatch.setattr(h.settings, "code_org", ORG)
+    monkeypatch.setattr(h.settings, "code_namespace", NS)
+    dirs: list[str] = []
+
+    async def _recorded(git_dir: str, *args: str, timeout_s: float = 20.0) -> str:
+        dirs.append(git_dir)
+        return await git(git_dir, *args, timeout_s=timeout_s)
+
+    monkeypatch.setattr(h.gitrepo, "run", _recorded)
+    window = {"path": PATH, "start_line": 10, "end_line": 12, "from_sha": BASE, "to_sha": TO}
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(stage="last_touched", org=org, namespace=ns, **window)
+    )
+    assert out.window["error"] == "no_git_mirror: the namespace has no repository entry"
+    assert out.verdict == "unknown" and out.candidates == [] and dirs == []
+    out = await h.handle_code_blame_range(
+        CodeBlameRangeInput(stage="last_touched", org=ORG, namespace=NS, **window)
+    )
+    assert out.window["error"] == "" and out.candidates and set(dirs) == {GIT}

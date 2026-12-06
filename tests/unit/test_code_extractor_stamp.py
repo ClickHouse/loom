@@ -126,6 +126,11 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "the SQL a Python file runs as statement records, facets and edges; "
         "off by default, applied by `loom code backfill --paths-file`, never by a stamp heal"
     ),
+    "crossref.py": (
+        "the code_crossref worker's pass over code_chunks into code_test_map; it reruns on "
+        "its own watermark when a namespace's git_head moves and ingest_file never calls it, "
+        "so a stamp heal could not refresh its rows"
+    ),
     "__init__.py": "package",
     "lang_tla.py": "TLA+ specs + TLC configs as symbols / chunks / edges / facets — a lane module, outside the stamp like lang_rust",
     "lang_flatbuffers.py": "FlatBuffers schemas — a lane module",
@@ -299,7 +304,6 @@ def test_stage_partition_is_pinned() -> None:
         ),
         "edge": (
             "edges_treesitter.py",
-            "crossref.py",
             "registration.py",
             "ts_receivers.py",
             "py_receivers.py",
@@ -329,7 +333,6 @@ def test_stage_partition_is_pinned() -> None:
         "chunker.py",
         "context_text.py",
         "cpp_receivers.py",
-        "crossref.py",
         "edges_treesitter.py",
         "lang_bash.py",
         "lang_python.py",
@@ -357,7 +360,6 @@ def test_stage_partition_is_pinned() -> None:
     )
     assert stage_modules("edge") == (
         "cpp_receivers.py",
-        "crossref.py",
         "edges_treesitter.py",
         "lang_bash.py",
         "lang_python.py",
@@ -377,7 +379,6 @@ def test_stage_partition_is_pinned() -> None:
     assert stage_modules("guard") == (
         "call_guards.py",
         "cpp_receivers.py",
-        "crossref.py",
         "edges_treesitter.py",
         "lang_bash.py",
         "lang_python.py",
@@ -845,3 +846,17 @@ def test_an_import_path_does_not_move_the_stamp_and_an_imported_name_does(
         base
     ), "binding a different name is a code change"
     assert stamp("from server.code.domain.util import g\nimport tree_sitter" + body) != base
+
+
+def test_the_crossref_pass_is_outside_the_stamp(tmp_path: pathlib.Path) -> None:
+    """`run_crossref_pass` is called by its own worker on a `git_head` watermark and by the
+    CLI, never by `ingest_file`, so a stamp heal cannot refresh the rows it writes: an edit
+    to the module must not move any stage stamp."""
+    assert "crossref.py" in NON_EXTRACTOR_MODULES
+    assert "crossref.py" not in EXTRACTOR_MODULES
+    assert all("crossref.py" not in mods for mods in STAGE_MODULES.values())
+    _write_modules(tmp_path)
+    (tmp_path / "crossref.py").write_bytes(b"NAME = 'crossref v1'\n")
+    recorded = compute_stage_stamps(tmp_path, {})
+    (tmp_path / "crossref.py").write_bytes(b"NAME = 'crossref v2'\n")
+    assert moved_stages(recorded, compute_stage_stamps(tmp_path, {})) == set()

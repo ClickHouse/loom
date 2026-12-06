@@ -102,6 +102,8 @@ describe("Header", () => {
     await waitFor(() => expect(listMine).toHaveBeenCalled());
     await userEvent.setup().hover(screen.getByRole("button", { name: "New" }));
     expect(await screen.findByRole("tooltip")).toHaveTextContent("New");
+    // the tooltip only repeats the name: it is not read again as the description
+    expect(screen.getByRole("button", { name: "New" })).not.toHaveAttribute("aria-describedby");
   });
 
   it("keeps New's focus when the window crosses lg and its tooltip comes or goes", async () => {

@@ -34,7 +34,7 @@ from server.core.errors import (
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
 from server.memory.domain import lock as _lock
-from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.memory_types import is_embedded, is_namespace_definition
 from server.memory.domain.proposal_review import enforce_review
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -45,9 +45,11 @@ from server.memory.domain.redaction_lineage import (
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     IdentityKey,
+    KeyInNamespace,
     MemoryRow,
     _hydrate,
     identity_key,
+    key_in_namespace,
     memory_head_state,
     parse_memory_value,
 )
@@ -1811,7 +1813,7 @@ async def history_target(org: str, memory_id: str, version: int) -> dict[str, An
     r = await pg.fetchrow(
         f"SELECT org, memory_id::text AS memory_id, namespace, {_meta('agent')} AS agent, "
         f"user_id, {_meta('session_id')} AS session_id, {_meta('memory_key')} AS memory_key, "
-        "version, content_sha256, row->'tags' AS tags "
+        "version, content_sha256, row->'tags' AS tags, row->>'source_trace' AS source_trace "
         "FROM loom.memory_revisions WHERE org = $1 AND memory_id = $2 AND version = $3 LIMIT 1",
         org,
         mid,
@@ -2085,6 +2087,35 @@ async def live_heads_in(
         *args,
     )
     return [decode_row(r["row"]) for r in rows]
+
+
+async def held_in(
+    org: str,
+    namespace: str,
+    *,
+    keys: Sequence[str],
+    after: KeyInNamespace | None = None,
+    limit: int = 5000,
+) -> list[tuple[KeyInNamespace, bool]]:
+    """A page of the namespace's heads whose key is one of `keys`, deleted ones included,
+    in key order after `after`, each with whether it is a namespace definition: what the
+    namespace holds or has held, its publication to ClickHouse owed or not."""
+    if pg.unstorable((org, namespace)):
+        return []
+    args: list[Any] = [org, namespace, limit]
+    where = "org = $1 AND namespace = $2"
+    if after is not None:
+        args += list(after)
+        where += " AND (agent, user_id, session_id, memory_key) > ($4, $5, $6, $7)"
+    args.append([k for k in keys if not pg.unstorable(k)])
+    where += f" AND memory_key = ANY(${len(args)}::text[])"
+    rows = await pg.fetch(
+        "SELECT agent, user_id, session_id, memory_key, row->>'memory_type' AS memory_type "
+        f"FROM loom.memory_current WHERE {where} "
+        "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT $3",
+        *args,
+    )
+    return [(key_in_namespace(r), is_namespace_definition(dict(r))) for r in rows]
 
 
 async def unpublished_keepers(

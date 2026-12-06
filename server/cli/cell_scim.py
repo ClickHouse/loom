@@ -14,7 +14,7 @@ from typing import Any
 from server.auth import claims, revocation, scim, scim_people, subject_revocation
 from server.auth.scim_routes import scim_settings_problem
 from server.cli import cell_control
-from server.core import cell, ch
+from server.core import cell, ch, principals
 from server.core.cell_ch import WHOLE_SQL, Refusal, Refused
 from server.core.datetimes import as_aware_utc
 from server.settings import settings
@@ -214,7 +214,7 @@ async def _cutoff(
             return True
         if not contract:
             return False
-        if subject_revocation.refusal(subject):
+        if principals.revocation_refusal(subject):
             raise _refuse("an unprovisioned account has no revocable subject")
         if subject.lower().startswith("sa:"):
             name = subject.lower().removeprefix("sa:").partition(":")[0]

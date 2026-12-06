@@ -1,10 +1,11 @@
-"""Bounded transformations for the team's GitHub record."""
+"""Bounded transformations for the team's tracker record, shared by its GitHub and Linear
+providers."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from server.core.github_values import PAGE_SIZE
@@ -16,6 +17,15 @@ from server.tracker.domain.columns import COLUMNS_READ
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
+
+
+class Scan(NamedTuple):
+    """One stream's scan as a provider hands it to the engine."""
+
+    rows_read: int
+    records: dict[str, list[dict[str, Any]]]  # rows to publish, by feed table
+    retracted: list[int]  # items retracted upstream, whose stored comments lose their text
+    cursor: Any  # the stream's next cursor, or None to keep the stored one
 
 
 class FeedCapacityError(RuntimeError):
@@ -81,7 +91,7 @@ def next_cursor(
     return max(previous or EPOCH, boundary)
 
 
-def _default(family: str) -> Any:
+def column_default(family: str) -> Any:
     if family.startswith("Array("):
         return []
     if family == "String":
@@ -93,7 +103,7 @@ def _default(family: str) -> Any:
     return 0
 
 
-def _names(value: Any, key: str) -> list[str]:
+def names(value: Any, key: str) -> list[str]:
     if not isinstance(value, list):
         return []
     return [str(row.get(key) or "")[:256] for row in value if isinstance(row, dict)][:100]
@@ -103,7 +113,7 @@ def item_row(repo: str, data: dict[str, Any], *, is_pr: bool) -> dict[str, Any]:
     repo = repository(repo)
     number = positive_id(data.get("number"))
     kind = "github_pr" if is_pr else "github_issue"
-    row = {name: _default(family) for name, family in COLUMNS_READ[kind + "s"].items()}
+    row = {name: column_default(family) for name, family in COLUMNS_READ[kind + "s"].items()}
     source_id = f"{repo}#{number}"
     user = data.get("user") or {}
     row.update(
@@ -133,8 +143,8 @@ def item_row(repo: str, data: dict[str, Any], *, is_pr: bool) -> dict[str, Any]:
         )
     else:
         row.update(
-            labels=_names(data.get("labels"), "name"),
-            assignees=_names(data.get("assignees"), "login"),
+            labels=names(data.get("labels"), "name"),
+            assignees=names(data.get("assignees"), "login"),
             state_reason=str(data.get("state_reason") or "")[:64],
         )
     return row

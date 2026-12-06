@@ -11,7 +11,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import served_content_sha256
+from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -43,6 +43,7 @@ from server.memory.store.sql import (
     _is_full_row,
     read_your_writes_enabled,
 )
+from server.observability import degradations
 
 # The key columns a bulk read locates its heads by before fetching the rows
 # without FINAL.
@@ -237,6 +238,81 @@ async def statuses_by_ids(
         }
         for r in await query_all_sliced(ch, sql, params, "ids")
     ]
+
+
+# The rows a memory was derived from: the `derived_from` links under its key that name
+# it. A tombstoned link counts too: a source an erasure removed is a source not known.
+# Read-your-writes, as the history below: the row may have been written a moment ago.
+_DERIVED_LINKS_SQL = """
+        SELECT toString(evidence_id) AS source_id
+        FROM loom.memory_belief_sources
+        WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+        GROUP BY evidence_id
+        HAVING argMax(memory_id, created_at) = {mid:UUID}
+           AND argMax(support_type, created_at) = 'derived_from'
+        ORDER BY evidence_id
+        LIMIT {limit:UInt32}
+        SETTINGS select_sequential_consistency = 1
+        """
+
+# Every class each id's versions held, from the history: a merged-away source is
+# tombstoned, and a row rewritten as `derived` held another class before. `AS id`, not
+# `AS memory_id`: a same-name alias shadows the column the filter reads.
+_VERSION_CLASSES_SQL = """
+        SELECT toString(memory_id) AS id,
+               argMax(memory_key, version) AS key,
+               source_class
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}
+        GROUP BY memory_id, source_class
+        ORDER BY id, source_class
+        LIMIT {cap:UInt32}
+        SETTINGS select_sequential_consistency = 1
+        """
+# The classes one id's versions can hold: more than the six there are.
+_CLASSES_PER_ID = 8  # not a setting: the bound of the statement above
+
+
+async def derived_sources(
+    org: str,
+    namespace: str,
+    memory_id: str,
+    memory_key: str,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """What a `derived` row was derived from, as [{memory_id, memory_key, source_class}]:
+    one entry per class each of its `derived_from` rows ever held, and per class its own
+    versions held (under its own id). A linked row the history does not hold comes with
+    an empty class; the derived row itself comes with the classes the history shows,
+    none while its first version is not there yet. At most `limit` linked rows are
+    read."""
+    ch = ch or _default_client()
+    scope: dict[str, Any] = {"org": org, "ns": namespace}
+    links = await ch.query_all(
+        _DERIVED_LINKS_SQL, params=scope | {"key": memory_key, "mid": memory_id, "limit": limit}
+    )
+    ids = [memory_id, *(str(r["source_id"]) for r in links)]
+    rows = await ch.query_all(
+        _VERSION_CLASSES_SQL, params=scope | {"ids": ids, "cap": len(ids) * _CLASSES_PER_ID}
+    )
+    out = [
+        {
+            "memory_id": str(r["id"]),
+            "memory_key": str(r["key"]),
+            "source_class": str(r["source_class"] or ""),
+        }
+        for r in rows
+    ]
+    held = {r["memory_id"] for r in out}
+    out += [
+        {"memory_id": mid, "memory_key": "", "source_class": ""}
+        for mid in ids
+        if mid != memory_id and mid not in held
+    ]
+    return out
 
 
 async def namespaces_of_id(
@@ -578,6 +654,105 @@ async def key_holds_established_fact(
         params={"org": org, "ns": namespace, "key": memory_key},
     )
     return int((row or {}).get("n") or 0) > 0
+
+
+async def rows_at_keys(
+    org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What the namespace holds at each of `memory_keys`, in at most two rows a key: the
+    namespace's own row (no agent, user or session) first, then rows of other
+    identities, live ones before deleted ones. Tombstones and every status are included,
+    with no value: the identity, `memory_id`, `status`, `tombstoned_at`, the stored
+    `content_sha256` and the copy lineage. ClickHouse's rows under either authority.
+    Two rows tell whether the key is free, whatever number of agents, users and sessions
+    hold it, so the answer never exceeds twice the keys."""
+    keys = sorted({k for k in memory_keys if k})
+    if not keys:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT memory_id, agent, user_id, session_id, memory_key, status, tombstoned_at,
+               content_sha256, cross_promoted_from_memory_id, cross_promoted_from_namespace
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_key IN {{keys:Array(String)}}
+        ORDER BY memory_key, (agent, user_id, session_id) = ('-', '-', '-') DESC,
+                 tombstoned_at IS NULL DESC
+        LIMIT 2 BY memory_key
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        params={"org": org, "ns": namespace, "keys": keys},
+    )
+    for r in rows:
+        r["content_sha256"] = hash_text(r.get("content_sha256"))
+    return rows
+
+
+async def pending_heads_by_keys(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Every pending proposal under `memory_keys`, of every identity of the namespace: the
+    key columns and the stored `content_sha256`, with no value. At most `cap + 1` rows, so
+    the caller can tell that the keys hold more than `cap`. Sequentially consistent, since
+    a decision is written from the answer; under Postgres, the authority's heads, which
+    are whole rows."""
+    keys = sorted({k for k in memory_keys if k})
+    if not keys:
+        return []
+    if pg.enabled():
+        heads = await pg_memory.live_key_heads(org, namespace, keys, scope=WHOLE_NAMESPACE)
+        rows = [h for h in heads if h.get("status") == "proposed"]
+    else:
+        ch = ch or _default_client()
+        rows = await ch.query_all(
+            f"""
+            SELECT {_LOCATE_COLUMNS}, content_sha256
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND memory_key IN {{keys:Array(String)}}
+              AND tombstoned_at IS NULL
+              AND status = 'proposed'
+            LIMIT {{cap:UInt32}}
+            {_SEQUENTIAL if read_your_writes_enabled() else ""}
+            """,
+            params={"org": org, "ns": namespace, "keys": keys, "cap": cap + 1},
+        )
+    for r in rows:
+        r["content_sha256"] = hash_text(r.get("content_sha256"))
+    return rows
+
+
+async def whole_rows(
+    org: str,
+    namespace: str,
+    heads: Sequence[dict[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, MemoryRow]:
+    """The whole row of each located head, by memory id, for a caller that writes a
+    version from it: read by its exact (memory_id, version) without FINAL, sequentially
+    consistent. A head that is whole already (the Postgres authority's) is not read
+    again."""
+    if not heads:
+        return {}
+    if all(_is_full_row(h) for h in heads):
+        return {str(h["memory_id"]): _hydrate(h) for h in heads}
+    ch = ch or _default_client()
+    fetched = await ch.query_all(
+        _BULK_FETCH_WHOLE_SQL + f"\n        {_SEQUENTIAL}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "pairs": [(str(h["memory_id"]), int(h["version"])) for h in heads],
+        },
+    )
+    return {str(r["memory_id"]): _hydrate(r) for r in fetched}
 
 
 async def actors_by_key(
@@ -1446,7 +1621,9 @@ async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
     """Overlay append-only usage counters when the totals table has data.
 
     Hot paths write `memory_usage_events`; the SummingMergeTree totals
-    become authoritative over the row's own counters once non-zero.
+    become authoritative over the row's own counters once non-zero. A failed read
+    keeps the row's own counters and is noted (`memory: usage_totals_unread`): every
+    caller answers a read (`memory.get`, `memory.get_by_id`, `memory.list`, the bulk get).
     """
     try:
         totals = await ch.query_one(
@@ -1467,7 +1644,8 @@ async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
                 "mid": row.memory_id,
             },
         )
-    except Exception:  # noqa: BLE001 — usage totals are optional; keep the row
+    except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the row
+        degradations.partial("memory", "usage_totals_unread", e)
         return row
     return _with_usage(row, totals)
 
@@ -1500,7 +1678,8 @@ async def overlay_usage_totals_many(
                 "mids": [str(r.memory_id) for r in rows],
             },
         )
-    except Exception:  # noqa: BLE001 — usage totals are optional; keep the rows
+    except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
+        degradations.partial("memory", "usage_totals_unread", e)
         return rows
     by_id = {str(t["memory_id"]): t for t in totals}
     return [_with_usage(r, by_id.get(str(r.memory_id))) for r in rows]
@@ -1599,36 +1778,42 @@ async def live_revisions(
 ) -> list[dict[str, Any]]:
     """The live heads of the rows named by `memory_ids` or by full identity
     (agent, user_id, session_id, memory_key), with the identifiers a citation needs
-    (memory_id, version, content hash) and no content, inside the caller's read `scope`.
-    The hash is the one memory.get serves (`_served_hashes`), for a row whose value is at
-    most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's hash can be
-    guessed, and these reports are unaudited reads, so it is left out as memory.list
-    leaves it out. Under Postgres a row is cited only while it is its key's live head at
-    the version read, in the same redaction state, so a delete, a rewrite or a redaction
-    ClickHouse has not published is not cited."""
+    (memory_id, version, status, content hash) and no content, inside the caller's read
+    `scope`. The hash is the one memory.get serves (`_served_hashes`), for a row whose
+    value is at most `hash_max_bytes`. A high-sensitivity row gets none: a short secret's
+    hash can be guessed, and these reports are unaudited reads, so it is left out as
+    memory.list leaves it out. `hash_withheld` says which rule left a hash out: 'high',
+    'size', or '' for a row that is hashed. Under Postgres a row is cited only while it
+    is its key's live head at the version read, in the same redaction state, so a delete,
+    a rewrite or a redaction ClickHouse has not published is not cited."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "ids": list(memory_ids),
-        "identities": list(identities),
-        # Each id and identity names one row.
-        "cap": len(memory_ids) + len(identities),
-    }
+    # Each id and identity names one row.
+    params: dict[str, Any] = {"org": org, "ns": namespace, "cap": len(memory_ids) + len(identities)}
+    # A branch is sent only for a list that names a row. Beside an `IN` over an empty
+    # list, a server that does not fold it away cannot prune the other branch by the
+    # sorting key or the memory_id index, and reads the whole namespace.
+    named: list[str] = []
+    if memory_ids:
+        params["ids"] = list(memory_ids)
+        named.append("memory_id IN {ids:Array(UUID)}")
+    if identities:
+        params["identities"] = list(identities)
+        named.append(
+            "(agent, user_id, session_id, memory_key)"
+            " IN {identities:Array(Tuple(String, String, String, String))}"
+        )
     # The id is selected under another name: an alias named memory_id would shadow the
     # column in WHERE.
     rows = await ch.query_all(
         f"""
         SELECT memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
-               agent, user_id, session_id, memory_type, source_class, updated_at
+               agent, user_id, session_id, memory_type, source_class, updated_at, status
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
-          AND (memory_id IN {{ids:Array(UUID)}}
-               OR (agent, user_id, session_id, memory_key)
-                  IN {{identities:Array(Tuple(String, String, String, String))}})
+          AND ({" OR ".join(named)})
           {scope_and(scope, params)}
         LIMIT {{cap:UInt32}}
         """,
@@ -1638,19 +1823,23 @@ async def live_revisions(
     if heads is not None:
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
-    hashable = (
-        []
-        if hash_max_bytes <= 0
-        else [
-            r for r in rows if r["sensitivity"] != "high" and int(r["value_len"]) <= hash_max_bytes
-        ]
-    )
+    for r in rows:
+        r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)
+    hashable = [r for r in rows if not r["hash_withheld"]]
     hashes = await _served_hashes(org, namespace, hashable, hash_max_bytes, ch, heads)
     for r in rows:
         r["memory_id"] = r.pop("id")
         del r["sensitivity"], r["value_len"], r["redacted"]
         r["content_sha256"] = hashes.get(_revision_key(r), "")
     return rows
+
+
+def _hash_withheld(r: dict[str, Any], hash_max_bytes: int) -> str:
+    """Why `live_revisions` reads no hash for the row: 'high' for a high-sensitivity
+    row, 'size' for a value over the bound (every value when the bound is 0), else ''."""
+    if r["sensitivity"] == "high":
+        return "high"
+    return "size" if hash_max_bytes <= 0 or int(r["value_len"]) > hash_max_bytes else ""
 
 
 def _row_key(r: dict[str, Any]) -> RowKey:

@@ -32,6 +32,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import readiness
 from server.core.secrets_at_rest import seal, unseal
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.repo_registry")
@@ -133,6 +134,8 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         exclude_generated=bool(r.get("exclude_generated", False)),
         scip_producer=str(r.get("scip_producer") or ""),
         row_kind=str(r.get("row_kind") or ""),
+        # A branch added from the page copies the vectors of the namespace it came from.
+        embed_reuse_from=str(r.get("base_namespace") or ""),
     )
 
 
@@ -149,7 +152,7 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
 
 async def read_registry(ch: Any | None = None) -> bool:
     """Read loom.code_repos into the snapshot now. False when that read failed
-    and the last snapshot was kept; True with self-service off."""
+    and the last snapshot was kept, noted; True with self-service off."""
     global _LOADED_AT
     if not settings.code_self_service_enabled:
         return True
@@ -164,10 +167,11 @@ async def read_registry(ch: Any | None = None) -> bool:
         set_registry_repos([row_to_config(r) for r in active], page)
         _LOADED_AT = time.monotonic()
         return True
-    except Exception as e:  # noqa: BLE001 — keep the last snapshot
+    except Exception as e:  # noqa: BLE001 — keep the last snapshot, which answers stale
         logger.warning(
             "code_repos: refresh failed, keeping %d entries: %s", len(registry_repos()), e
         )
+        degradations.partial("code_index", "registry_unread", e)
         return False
 
 
@@ -200,11 +204,19 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
     """Every process loads the registry before it serves and re-reads it every
     ``code_repos_refresh_seconds``, so an added repository or a new restriction
     reaches every replica within that time, whichever ops it serves. The same timer
-    re-reads the failing code-index tiers the health problem reports."""
-    from server.code.app.index import tier_health
+    re-reads what the health problems report of the entries: the failing code-index
+    tiers, how many entries nothing indexes, and the repositories whose memory links
+    trail their index. It also probes the sandbox once a repository job can be owed, so
+    a replica that started with no repository reports on the sandbox after the first one
+    is added through another."""
+    from server.code.app.index import ingest_trigger, sandbox, tier_health
+    from server.memory.app import code_link_lag
 
     await refresh_db_repos(force=True, ch=ch)
     await tier_health.refresh_failing(ch)
+    await ingest_trigger.refresh(ch)
+    await code_link_lag.refresh(ch)
+    await sandbox.probe_where_owed()
 
     async def _loop() -> None:
         from server.core.ch import set_query_tag
@@ -214,6 +226,9 @@ async def start_refresher(ch: Any | None = None) -> asyncio.Task[None]:
             await asyncio.sleep(max(1.0, float(settings.code_repos_refresh_seconds)))
             await refresh_db_repos(force=True, ch=ch)  # never raises
             await tier_health.refresh_failing(ch)  # never raises
+            await ingest_trigger.refresh(ch)  # never raises
+            await code_link_lag.refresh(ch)  # never raises
+            await sandbox.probe_where_owed()  # never raises: the probe catches its own
 
     return asyncio.create_task(_loop(), name="loom-code-repos-refresh")
 
@@ -246,6 +261,7 @@ async def insert_entry(
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
+    base_namespace: str = "",
     ch: Any | None = None,
 ) -> None:
     from datetime import UTC, datetime
@@ -269,6 +285,7 @@ async def insert_entry(
             "join_policy": join_policy,
             "github_token_enc": encrypt_token(github_token),
             "git_proxy_identity": git_proxy_identity,
+            "base_namespace": base_namespace,
             "created_by": created_by,
             "active": True,
             "created_at": now,
@@ -276,6 +293,20 @@ async def insert_entry(
             "version": time.time_ns(),
         }
     )
+
+
+async def registered(org: str, namespace: str) -> bool:
+    """Whether (org, namespace) holds an active registry row that is not a maintainer's
+    access row, read at the call: a repository another replica added is one before this
+    process's snapshot reads it. False with self-service off, where the snapshot reads no
+    registry either."""
+    if not settings.code_self_service_enabled:
+        return False
+    from server.code.store.index import CodeRepo
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        return await CodeRepo().is_registered_repository(org, namespace)
 
 
 async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:

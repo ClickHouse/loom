@@ -44,7 +44,8 @@ judged:
   `conflict_with`.
 - Under `newest_wins`, a value of the same shape with a different fill ("The office
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
-  unless the peer's `valid_at` is later than the new row's, which answers `conflict`.
+  unless the peer's `valid_at` is later than the new row's, or the peer's source stands
+  above the new row's ([standing](#standing)): either answers `conflict`.
 
 A `decision` row is identified by its key (category and scenario), not its text: in the
 write-time conflict check, a peer under another key is never a merge, a duplicate, a
@@ -52,7 +53,10 @@ refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisi
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
-`memory.consolidate` never takes it and the conflict resolver never judges one. Its
+`memory.consolidate` never takes it and the conflict resolver never judges one. Two
+definitions under different keys that hold one name with different text are listed by
+`memory.definitions.disputes`, which prefers neither and marks no row
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)). Its
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
@@ -82,7 +86,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                         | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
 | `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                             | Yes, `status='duplicate'` with `duplicate_of`.                     |
 | `conflict`  | Close to a peer but different.                                                                                                                                                                  | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later.                                                                                           | Yes; the replaced peer is superseded.                              |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                  | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
@@ -102,7 +106,9 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                      |
 
 Superseded rows are served only to reads that pass `include_superseded=true` (or an
-`as_of` read of a time they held), and a served one names its successor.
+`as_of` read of a time they held), and a served one names its successor. Under every
+policy, a row is retired only behind a row whose source stands at least as high
+([standing](#standing)).
 
 ### Pinned facts
 
@@ -196,9 +202,10 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 - an update it is sure of (confidence 0.98 or more) under `auto_reinforce` (the default)
   or `newest_wins` retires the older row, recorded for Undo (reason `conflict_resolver`),
-  when the older row's value was asserted first (to the nanosecond) and the two facts are
-  not dated the same day; otherwise the pair is flagged. Under `manual_review` it is
-  flagged;
+  when the older row's value was asserted first (to the nanosecond), the two facts are
+  not dated the same day and the newer row's source stands at least as high as the older
+  row's ([standing](#standing)); otherwise the pair is flagged. Under `manual_review` it
+  is flagged;
 - a contradiction at 0.95 or more, and an update between 0.95 and 0.98, flag both rows
   for review;
 - a compatible pair (elaboration, restatement, related, unrelated) at 0.90 or more has its
@@ -240,7 +247,55 @@ A write that retires rows through several paths leaves one record per path, and 
 that retires more than 200 rows splits them across several records. A record names each
 retired memory, the row it retired behind and the reason; it holds ids, keys and
 identity, never value text. On every path listed, a locked or pinned row, or one
-already retired since it was read, is left as it is.
+already retired since it was read, is left as it is, and so is a row whose source stands
+above the source of the row that would retire it.
+
+#### Standing
+
+A memory from a lower-standing source does not retire a higher-standing one on these
+paths. The older row stays live, both rows are flagged `conflicted` and cross-linked, and
+the pair waits in the Review queue like any other conflict: `conflicts.resolve` settles
+it, or a writer revises or deletes the row it names. Both rows are served until then, and
+the newer claim is never dropped.
+
+A row's standing is its `source_class`, raised by an attestation (`memory.verify`) that
+still binds its content. From highest to lowest:
+
+1. `asserted` and `observed`;
+2. `extracted` and `derived`;
+3. `imported`;
+4. `external`;
+5. a class that is unknown or cannot be read.
+
+- An attested row of any class but `external` stands above every unattested row, so an
+  unattested write does not retire an attested row of its own class. Attested `external`
+  content stands with unattested `extracted` content.
+- A `derived` row that would retire another counts no higher than the lowest class among
+  the rows it was derived from (its `derived_from` lineage and the classes its own
+  earlier versions held). One with no recorded source counts as `derived`; a recorded
+  source that cannot be read counts lowest.
+- A row whose class cannot be read retires nothing of a known class.
+- Rows of equal standing retire as the path's own rules say.
+
+The rule applies only where Loom would retire a row nobody named. A call that asks for
+the change itself is not held to it: `memory.update`, `memory.delete`,
+`conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate` and `memory.restore`
+act whatever the rows' sources.
+
+Each refusal leaves a `memory.auto_supersede_refused` audit row with `reason`
+`lower_standing_successor`, the `path` that refused (the retirement reason it would have
+recorded), and `kept`: the rows left live with the row each would have retired behind,
+as ids, keys and identity, never value text. A row already under review beside that row
+is not recorded again. The conflict resolver's own audit row carries the same `reason`
+on the pair.
+
+Only a refused templated substitution changes what the write answers: `conflict`, not
+`refines`, with the rows left live as its `peers` (a peer that did retire is not
+listed). A refusal on any other path is settled after the write's verdict. A write
+whose same-key retirement was refused, or a `memory.bulk_set` whose pair inside the
+batch was refused, answers the verdict and `status` the row was written with, and its
+`conflicted` list does not name the key; the pair shows in the Review queue, on a read
+of either row and in the audit row.
 
 A row is listed once a re-read after the write finds its superseded version at the head;
 one a later write overtook is not. One the re-read could not see is listed with
@@ -322,17 +377,35 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 | `memory.dedup_resolve`             | admin  | `keep_canonical`, `keep_duplicate` or `keep_both` for one pair, named by the `canonical_id` and `duplicate_id` that `memory.dedup_list` returns; `confirm_canonical_key` repeats the canonical row's key. |
 | `memory.dedup_collapse`            | writer | Every pair of a namespace (or key `prefix`) onto its canonical; no LLM; `dry_run` by default.                                                                                                             |
 | `memory.resolve_orphan_duplicates` | writer | Re-activate duplicates whose canonical is gone; `dry_run` to preview.                                                                                                                                     |
-| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` to preview.                                                                                                                      |
+| `memory.consolidate`               | writer | LLM-merge clusters of near-duplicates into one canonical each; `dry_run` previews at the same LLM cost.                                                                                                   |
 
 `keep_both` only clears the duplicate's tag, so a later write can flag the pair again.
 `memory.consolidate` makes one LLM call per cluster, skips rows younger than
 `min_age_seconds` (default one hour), and records lineage ([history and provenance](./history-and-provenance.md#lineage)).
+A `dry_run` call makes the same LLM call per cluster, writes no memory and records no
+consolidation run. A merging call asks the model again, so its merges can differ from the
+preview.
 
 ## Refusal: the blacklist
 
 `blacklist.add(pattern, scope)` registers a pattern no write may store. `memory.set` and
 `memory.update` answer 422 `BLACKLISTED` with the `pattern_id`, scope and reason. The
 bulk and extraction paths skip the entry and count it.
+
+A value its writer deleted is refused without a pattern
+([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
+`memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
+that is, or contains, the deleted one. An extraction skips such a fact:
+`memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
+the other facts.
+
+A copy rule's run writes copies, not `memory.set` writes
+([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
+(the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
+with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
+it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
+detection or the pinned-peer check: the copy is a proposal, and the administrator who
+accepts it judges it against what the namespace holds.
 
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
@@ -341,6 +414,23 @@ bulk and extraction paths skip the entry and count it.
 | `scope`        | `namespace` (default), `org` (needs org admin) or `global` (needs platform admin). |
 | `reason`       | Stored on the pattern and returned with every refusal.                             |
 | `sweep`        | Also tombstone the live rows the pattern already matches.                          |
+
+On `memory.set`, `memory.update` and the bulk and extraction paths, a pattern is matched
+against the value as stored, which is its JSON text, not the text the writer sent. A
+string value sits inside double quotes there. A character outside ASCII is
+stored as its `\uXXXX` escape in lowercase hex (`é` is `\u00e9`), a double quote as
+`\"`, a backslash as `\\` and a line break as `\n`. The substring `café` therefore
+does not match there, and `caf\u00e9` does; a JSON request body escapes that backslash once more
+(`"pattern": "caf\\u00e9"`). A regex is matched against the same text: it escapes the
+backslash (a lone `\u` is refused as an invalid pattern; write `caf\\u00e9`),
+and it anchors the start of a string value on the quote (`^"secret`, not `^secret`). A
+substring pattern is case-sensitive; a regex takes `(?i)`.
+
+`observe.record` and `decision.record` check other text. An observation's narrative holds
+a string tool input, output or error as sent and any other value as its JSON text, and a
+decision's fields are checked as plain text. In plain text `café` matches and `caf\u00e9`
+does not, so a pattern for a non-ASCII word, a quote or a line break is added in both
+spellings.
 
 `blacklist.add` is a writer op and an MCP tool (`loom_blacklist_add`), so an agent can
 honour "never remember my home address" inside the conversation. A token bounded to one
@@ -394,9 +484,16 @@ bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it e
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
 still accept a newly refused value.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) manages patterns, and each
-pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a person's
-data, use [erasure](./retention-and-erasure.md#erasure).
+The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
+section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+**Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
+and after each add) or as **Regular expression** (`regex`), and each listed pattern names
+its type in the same words. The patterns Settings suggests are regular expressions, and
+choosing one sets that type. Two notes under the form state the matching rule above: text
+matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
+most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
+person's data, use [erasure](./retention-and-erasure.md#erasure).
 
 ## Settings
 
@@ -420,10 +517,18 @@ See the [configuration reference](../../reference/configuration.md#conflict-dete
 
 - **A conflict is a flag, not a refusal.** Both rows are served until resolved. A reader
   should prefer the later `valid_at`, or ask.
+- **Standing compares sources, not truth.** A true correction from a lower-standing
+  source waits for review beside the row it corrects. When two `active` rows state one
+  attribute with two values, `memory.ask` answers from the later-written row whatever
+  their sources; a flagged pair is left as it is.
 - **Fake embedders give string-similarity verdicts.** A checkout's fake embedder does not
   model meaning. With adaptivity off, re-bench the fallback thresholds after changing
   the embedder.
 - **`conflicts.resolve` is admin**, but for a workload trust's agent on its own
   namespace. Any other writer settles its own contradiction with `memory.update` on the
   peer the `next` hint names.
-- **A pattern matches values, not keys**, and a substring pattern is case-sensitive.
+- **A pattern matches values, not keys**, and a substring pattern is case-sensitive. On
+  `memory.set`, `memory.update` and the bulk and extraction paths it reads the value's
+  stored JSON text, so a non-ASCII character, a quote or a line break in the value is
+  matched by its escape there. An observation's string tool fields and a decision's
+  fields are matched as plain text ([the blacklist](#refusal-the-blacklist)).

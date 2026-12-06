@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
@@ -38,6 +38,7 @@ from server.core.ch_errors import (
     error_line,
     is_replica_bound_error,
     is_shared_memory_limit,
+    is_throw_if_refusal,
     is_transient_network_error,
     is_unknown_quantized_setting,
     strip_quantized_setting,
@@ -144,6 +145,16 @@ def caller_shaped_ceilings() -> dict[str, float]:
     }
 
 
+def _lower(out: dict[str, Any], ceilings: dict[str, float] | dict[str, int]) -> None:
+    """Lower each setting in `out` to its ceiling; 0 or unset means unlimited."""
+    for name, ceiling in ceilings.items():
+        if ceiling <= 0:
+            continue
+        asked = float(out.get(name) or 0)
+        if asked <= 0 or asked > ceiling:
+            out[name] = int(ceiling) if float(ceiling).is_integer() else ceiling
+
+
 def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     """Lower each limit to its ceiling for a read-class statement inside a
     `caller_shaped()` block (0 in ClickHouse means unlimited, so an unset or 0
@@ -151,13 +162,36 @@ def _apply_caller_ceilings(out: dict[str, Any], cls: str) -> None:
     same statements `_reader_auth` sends as the reader user."""
     if not caller_shaped_var.get() or cls != "read":
         return
-    for name, ceiling in caller_shaped_ceilings().items():
-        if ceiling <= 0:
-            continue
-        asked = float(out.get(name) or 0)
-        if asked <= 0 or asked > ceiling:
-            out[name] = int(ceiling) if ceiling.is_integer() else ceiling
+    _lower(out, caller_shaped_ceilings())
     out["read_overflow_mode"] = "throw"
+
+
+# A block that must finish within a fixed envelope (a cell administration action)
+# runs every read statement under these ceilings, whatever code issues it. As with
+# the caller-shaped ceilings, each only lowers the statement's own value, and a cap
+# fails the read rather than truncating it.
+_ceilings_var: ContextVar[dict[str, int] | None] = ContextVar("ch_statement_ceilings", default=None)
+
+
+@contextmanager
+def statement_ceilings(**ceilings: int) -> Iterator[None]:
+    """Every read statement in this block runs at or under `ceilings`, ClickHouse
+    settings such as `max_memory_usage` or `max_result_bytes`."""
+    token = _ceilings_var.set({**(_ceilings_var.get() or {}), **ceilings})
+    try:
+        yield
+    finally:
+        _ceilings_var.reset(token)
+
+
+def _apply_statement_ceilings(out: dict[str, Any], cls: str) -> None:
+    ceilings = _ceilings_var.get()
+    if not ceilings or cls != "read":
+        return
+    _lower(out, ceilings)
+    out.update(
+        read_overflow_mode="throw", result_overflow_mode="throw", timeout_overflow_mode="throw"
+    )
 
 
 # An `insights.query` statement runs as the analyst user with the request's
@@ -406,9 +440,11 @@ _DDL_LEADS = (
 _WRITE_LEADS = ("INSERT", "UPDATE")
 _LEAD_RE = re.compile(LEADING_COMMENTS + r"([A-Za-z]+)")
 
-# A block that knows it runs long (a CLI mutation that waits on
-# `mutations_sync = 2`, a backfill) raises the bound for every statement it
-# issues, without touching the class defaults. Tasks spawned inside inherit it.
+# A block sets the bound for every statement it issues, lower or higher than the
+# class default: a CLI mutation that waits on `mutations_sync = 2` raises it, a
+# cell administration action lowers it. A statement that sets its own
+# `max_execution_time` keeps it (`_apply_class_timeout`). Tasks spawned inside
+# inherit the scope.
 statement_timeout_var: ContextVar[float] = ContextVar("ch_statement_timeout", default=0.0)
 
 
@@ -439,15 +475,22 @@ def statement_class(sql: str) -> str:
 
 def class_timeout_s(cls: str) -> float:
     """The deadline for `cls` in seconds; 0 means unbounded. A
-    `statement_timeout()` scope wins over the class default."""
+    `statement_timeout()` scope wins over the class default, and what is left of a
+    `best_effort()` block's deadline caps either (an unbounded one included)."""
     scoped = statement_timeout_var.get()
     if scoped > 0:
-        return scoped
-    if cls == "write":
-        return float(settings.ch_timeout_write_s)
-    if cls == "ddl":
-        return float(settings.ch_timeout_ddl_s)
-    return float(settings.ch_timeout_read_s)
+        bound = scoped
+    elif cls == "write":
+        bound = float(settings.ch_timeout_write_s)
+    elif cls == "ddl":
+        bound = float(settings.ch_timeout_ddl_s)
+    else:
+        bound = float(settings.ch_timeout_read_s)
+    claim = _best_effort_var.get()
+    if claim is not None and claim.deadline > 0:
+        left = max(claim.deadline - time.monotonic(), _PAST_DEADLINE_S)
+        bound = min(bound, left) if bound > 0 else left
+    return bound
 
 
 _DRIVER_DEFAULT_READ_TIMEOUT_S = 300  # not a setting: clickhouse-connect's own default
@@ -513,6 +556,103 @@ _SHORT_OF_MEMORY = _Refusals()
 # gate instead, so slow downloads cannot take the pool's slots. The connector
 # has room for them beside the pool.
 STREAM_SLOTS = 4
+# Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
+# the request pool, so a busy request pool cannot starve liveness writes and reads.
+# The connector has room for it beside the pool and `STREAM_SLOTS`.
+HEARTBEAT_SLOTS = 1
+
+_heartbeat_slot_var: ContextVar[bool] = ContextVar("ch_heartbeat_slot", default=False)
+
+
+@contextmanager
+def heartbeat_slot() -> Iterator[None]:
+    """Statements in this block take one of `HEARTBEAT_SLOTS` instead of a request
+    pool slot, so a full request pool cannot refuse a heartbeat and `loom.ch.pool.*`
+    gauges keep counting request statements alone."""
+    token = _heartbeat_slot_var.set(True)
+    try:
+        yield
+    finally:
+        _heartbeat_slot_var.reset(token)
+
+
+class BusyError(OverloadedError):
+    """A best-effort statement was refused before it was sent (`best_effort()`): its kind
+    already held its share of the pool, or the pool had no slot free at once."""
+
+
+# The bound of a best-effort statement sent once its block's deadline has passed.
+# not a setting: the least bound ClickHouse keeps, since 0 means no limit
+_PAST_DEADLINE_S = 0.001
+
+
+@dataclass
+class BestEffortSlots:
+    """The pool slots one kind of best-effort work holds at once, process-wide."""
+
+    limit: int
+    in_use: int = 0
+
+
+@dataclass
+class BestEffortClaim:
+    """One best-effort task's share of its kind's slots.
+
+    - `deadline` (a `time.monotonic()` instant, 0 = none): each statement is bounded on
+      the server and in the client by what is left of it, so work cut at its caller's wall
+      stops on ClickHouse too.
+    - `width`: shared by the claims of one caller, the slots they hold at once; a
+      statement past it waits for one of them, never for the pool's.
+    - `refused` is set once one of its statements found no slot, so a caller whose op
+      swallowed the BusyError still knows the answer is short.
+    - `held` is set once one of its statements took a slot: the work spent time in the
+      lane."""
+
+    slots: BestEffortSlots
+    width: asyncio.Semaphore
+    deadline: float = 0.0
+    refused: bool = False
+    held: bool = False
+
+
+_best_effort_var: ContextVar[BestEffortClaim | None] = ContextVar("ch_best_effort", default=None)
+
+
+@contextmanager
+def best_effort(claim: BestEffortClaim) -> Iterator[None]:
+    """Every statement in this block is best effort: work a request adds beside its own
+    reads, such as the code ops' lead block. Once one of its caller's slots is free
+    (`claim.width`), it takes a pool slot only when one is free at once and its kind holds
+    fewer than `claim.slots.limit`; otherwise it raises BusyError before it is sent, so it
+    never waits for a slot a request's own read could take."""
+    token = _best_effort_var.set(claim)
+    try:
+        yield
+    finally:
+        _best_effort_var.reset(token)
+
+
+def shared_context() -> Context:
+    """A copy of the current context without its `best_effort()` block, for a task whose
+    work outlives the block or is shared beyond it: a load other requests join, a
+    deferred write. Its statements hold no slot of the block's share, are never refused
+    for it and keep no deadline of the block's; a `statement_timeout()` around the block
+    (a claim's bound) still applies."""
+    ctx = copy_context()
+    ctx.run(_best_effort_var.set, None)
+    return ctx
+
+
+@contextmanager
+def shared_work() -> Iterator[None]:
+    """`shared_context()` for work awaited inline: a fill of a process-wide cache or
+    snapshot, whose answer every request reads. Its statements run outside the
+    `best_effort()` block, so a refusal is never kept as everyone's answer."""
+    token = _best_effort_var.set(None)
+    try:
+        yield
+    finally:
+        _best_effort_var.reset(token)
 
 
 def _short_of_memory(op_name: str, e: BaseException) -> OverloadedError:
@@ -597,6 +737,7 @@ def statement_settings(
         for name, value in traffic_class_settings(tclass).items():
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
+    _apply_statement_ceilings(out, cls)
     if session is not None:
         out.update(
             session_id=session.identifier,
@@ -736,9 +877,11 @@ _FENCE_MAX_S = 60
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
     longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none."""
+    none. A positive scoped statement bound can only shorten this receiver limit."""
     limit = float(settings.ch_timeout_write_s)
-    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    scoped = statement_timeout_var.get()
+    return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
 
 def start_guard(deadline_ms_sql: str) -> str:
@@ -755,7 +898,7 @@ def late_send(e: BaseException, what: str) -> Exception | None:
     None for any other error."""
     from server.core.errors import BackendUnavailableError
 
-    if DEADLINE_MESSAGE not in str(e):
+    if not is_throw_if_refusal(e, DEADLINE_MESSAGE):
         return None
     return BackendUnavailableError(f"{what} reached the server too late; retry")
 
@@ -888,6 +1031,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: asyncio.Semaphore | None
     _stream_slots: asyncio.Semaphore
+    _heartbeat_slots: asyncio.Semaphore
     _reconnect_lock: asyncio.Lock
     _coordination_idle: _CoordinationTransport | None
     _disconnecting: bool
@@ -912,6 +1056,7 @@ class CHClient:
             limit = int(settings.ch_pool_maxsize)
             d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_coordination_idle", None)
         d.setdefault("_disconnecting", False)
         if "_reconnect_lock" not in d:
@@ -990,8 +1135,8 @@ class CHClient:
 
     async def connect(self) -> None:
         limit = int(settings.ch_pool_maxsize)
-        # Streaming reads have connections of their own beside the pool; 0 is unbounded.
-        connector_limit = limit + STREAM_SLOTS if limit > 0 else 0
+        # Streaming reads and heartbeats have slots beside the pool; 0 is unbounded.
+        connector_limit = limit + STREAM_SLOTS + HEARTBEAT_SLOTS if limit > 0 else 0
         configuration = connection_kwargs()
         client = await _make_driver(configuration, connector_limit=connector_limit)
         # Settled before any task can use it: a reconnect publishes it only now.
@@ -1163,16 +1308,20 @@ class CHClient:
     async def _guard_schema(
         self, op_name: str, sql: str, cls: str, *, insert_table: str | None = None
     ) -> None:
+        # The pending set's ledger refresh is the process's: outside a best-effort block,
+        # whose refusal would leave the guard idle for every request until its next refresh.
         session = _coordination_session.get()
         if session is None:
-            await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
+            with shared_work():
+                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             return
         try:
             session.check(self)
             # The advisory ledger refresh uses the global client, outside the proof.
             token = _coordination_session.set(None)
             try:
-                await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
+                with shared_work():
+                    await guard_pending_schema(op_name, sql, cls, insert_table=insert_table)
             finally:
                 _coordination_session.reset(token)
             session.check(self)
@@ -1193,14 +1342,20 @@ class CHClient:
         retried batch lands once); a replica-bound server error gets up to two
         more connections; a class deadline and every other error raise at once."""
         self._ensure_state()
+        claim = await self._hold_best_effort(op_name)
         session = _coordination_session.get()
         took = False
+        took_heartbeat = False
         if session is not None:
             session.inflight += 1
         try:
             if session is not None:
                 session.check(self)
-            took = await self._acquire_slot(op_name)
+            if _heartbeat_slot_var.get():
+                await acquire_slot(self._heartbeat_slots, "heartbeat connection")
+                took_heartbeat = True
+            else:
+                took = await self._acquire_slot(op_name)
             if session is not None:
                 session.check(self)
                 result = await self._bounded(op_name, cls, fn)
@@ -1214,8 +1369,30 @@ class CHClient:
         finally:
             if session is not None:
                 session.inflight -= 1
+            if took_heartbeat:
+                self._heartbeat_slots.release()
             if took:
                 self._release_slot()
+            if claim is not None:
+                claim.slots.in_use -= 1
+                claim.width.release()
+
+    async def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
+        """Count a statement of a `best_effort()` block against its kind's slots, once one
+        of its caller's (`width`) is free, or raise BusyError, before it is sent, when its
+        kind's are held or the pool has no slot free at once. None outside such a block."""
+        claim = _best_effort_var.get()
+        if claim is None:
+            return None
+        await claim.width.acquire()
+        pool = self._slots
+        if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
+            claim.width.release()
+            claim.refused = True
+            raise BusyError(f"no ClickHouse slot free for best-effort work ({op_name})")
+        claim.slots.in_use += 1
+        claim.held = True
+        return claim
 
     async def _retry_ladder(self, op_name: str, fn, *, cls: str):  # type: ignore[no-untyped-def]
         """`_attempts`, with a 241 against the server's or the user's memory (shared by
@@ -1662,7 +1839,7 @@ class CHClient:
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
                         raise late from None  # a fresh send gets a new deadline
-                    if FENCE_MESSAGE not in str(e):
+                    if not is_throw_if_refusal(e, FENCE_MESSAGE):
                         raise
                     rmt_carry.invalidate(table)
 

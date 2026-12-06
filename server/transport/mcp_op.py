@@ -31,9 +31,11 @@ import re
 from collections.abc import Set
 from typing import Any
 
+from server.observability import invocation
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
 from server.operations.toolsets import hidden_from_mcp, resolve_toolset
+from server.transport.arg_check import bounded_json_string_size
 from server.transport.mcp_config import _ok
 from server.transport.mcp_ledger import emit_token_refusal
 
@@ -251,6 +253,10 @@ def catalog(
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
 # source, a wrong argument name.
+# One text for both writes: it names the person, as for an owner-only op below.
+_COPY_RULE_PERSON = (
+    "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
+)
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
     "memory.bulk_set": "call memory.set once per fact; a batch saves no round trip here",
@@ -263,6 +269,8 @@ _INSTEAD: dict[str, str] = {
         "only the user can unlock a memory: leave the key as it is and tell them it is "
         "locked. Don't look for another route, token or credential to unlock it yourself"
     ),
+    "memory.copy_rule.set": _COPY_RULE_PERSON,
+    "memory.copy_rule.delete": _COPY_RULE_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "knowledge.search": "call loom_search",
     "conversation.search": "call loom_search",
@@ -286,6 +294,14 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    # The answers an agent is graded against stay out of its context.
+    "knowledge.suites.publish": (
+        "file the case with knowledge.suites.add_draft; a maintainer publishes it"
+    ),
+    "knowledge.suites.get": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
+    "knowledge.suites.submit_results": "a runner records results; nothing to call",
+    "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
 }
 
 
@@ -295,17 +311,22 @@ _NEEDS_THE_USER = f"this needs the user: ask them to do it in the dashboard. {_N
 _NEEDS_AN_OPERATOR = f"this needs the user or an operator, outside this chat. {_NO_WORKAROUND}"
 # The hidden ops whose alternative is a write. On a connection that routes
 # reads only they get _READ_ONLY_CONNECTION instead of a route it cannot take.
-_WRITE_ALTERNATIVE = frozenset({"memory.bulk_set", "memory.delete_version"})
+_WRITE_ALTERNATIVE = frozenset(
+    {"memory.bulk_set", "memory.delete_version", "knowledge.suites.publish"}
+)
 _READ_ONLY_CONNECTION = (
     "this connection is read-only: tell the user the change needs a connection that "
     f"can write. {_NO_WORKAROUND}"
 )
 
 
-def hidden_refusal(name: str, toolset: str | None) -> dict[str, Any] | None:
+def hidden_refusal(
+    name: str, toolset: str | None, schema_profile: str | None = None
+) -> dict[str, Any] | None:
     """The refusal for an op that exists but is kept off MCP: that it is not on
-    MCP, and what to do instead, naming ops as the ``toolset`` listing does.
-    None when `name` is not a hidden op."""
+    MCP, and what to do instead, naming ops as the connection's listing does
+    (its ``?toolset=`` and ``?schema_profile=``). None when `name` is not a
+    hidden op."""
     from server.transport.mcp_tools import name_ops_for_toolset
 
     op = OPERATIONS_BY_NAME.get(name)
@@ -315,7 +336,7 @@ def hidden_refusal(name: str, toolset: str | None) -> dict[str, Any] | None:
         instead = _READ_ONLY_CONNECTION
     else:
         default = _NEEDS_THE_USER if "dashboard" in op.reach else _NEEDS_AN_OPERATOR
-        instead = name_ops_for_toolset(_INSTEAD.get(name, default), toolset)
+        instead = name_ops_for_toolset(_INSTEAD.get(name, default), toolset, schema_profile)
     return {
         "error": f"{name} exists but is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
@@ -341,10 +362,56 @@ def _result(req_id: Any, body: dict[str, Any], *, error: bool = False) -> dict[s
     )
 
 
-def route(req: Any, *, toolset: str | None, auth: Any) -> tuple[Any, dict[str, Any] | None]:
+# not a setting: the fixed request ID allowance for an op that retains no payload.
+_MAX_PRIVATE_REQUEST_ID_BYTES = 4096
+PRIVATE_REQUEST_ID_ERROR = "Request ID is invalid or too large for this operation"
+
+
+def private_op_name(req: dict[str, Any]) -> str | None:
+    """The op that retains no payload a `tools/call` reaches, directly or through
+    `loom_op`, or None."""
+    params = req.get("params")
+    if req.get("method") != "tools/call" or not isinstance(params, dict):
+        return None
+    name = params.get("name")
+    if not isinstance(name, str):
+        return None
+    if name != LOOM_OP_TOOL_NAME:
+        direct = TOOLS_BY_NAME.get(name)
+        return direct.name if direct is not None and direct.retains_no_payload else None
+    args = params.get("arguments")
+    op = args.get("op") if isinstance(args, dict) else None
+    if not isinstance(op, str):
+        return None
+    # The two spellings route() resolves: the exact name, then the first `_` as `.`.
+    named = op.strip()
+    for spelling in (named, named.replace("_", ".", 1)):
+        if retains_no_payload(spelling):
+            return spelling
+    return None
+
+
+def invalid_private_request_id(req: dict[str, Any]) -> bool:
+    """Check calls that need a bounded ID before routing or refusal."""
+    if private_op_name(req) is None or "id" not in req:
+        # A notification has no ID to bound and gets no response.
+        return False
+
+    request_id = req.get("id")
+    if isinstance(request_id, str):
+        return bounded_json_string_size(request_id, _MAX_PRIVATE_REQUEST_ID_BYTES) is None
+    if type(request_id) is int:
+        return request_id.bit_length() > 128
+    return True
+
+
+def route(
+    req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
+) -> tuple[Any, dict[str, Any] | None]:
     """`(req, None)` unchanged unless it is a `loom_op` call; the rewritten
     `tools/call` for a real op; or `(req, response)` for help / unknown ops.
-    `auth` is the verified token (None in open mode) a refusal is ledgered as."""
+    `auth` is the verified token (None in open mode) a refusal is ledgered as.
+    ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
         return req, None
     params = req.get("params")
@@ -359,12 +426,13 @@ def route(req: Any, *, toolset: str | None, auth: Any) -> tuple[Any, dict[str, A
         return req, None  # `_call_tool` refuses `loom_op` on the assistant toolset
     name = str(args.get("op") or "").strip()
     if name.lower() in _HELP:
+        invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
     by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
     op = by_name.get(name) or by_name.get(name.replace("_", ".", 1))
     writes = routes_writes(toolset)
-    if op is None and (hidden := hidden_refusal(name, toolset)) is not None:
+    if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")
         return req, _result(req.get("id"), hidden, error=True)
     if op is None or not _routed(op, writes):

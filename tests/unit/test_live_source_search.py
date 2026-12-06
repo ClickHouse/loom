@@ -35,13 +35,14 @@ async def _request(auth, *, bag=True, tail=True, protected=True):
 
 
 @pytest.fixture
-def native(monkeypatch):
+def native(monkeypatch, request):
     from server.knowledge.store import mirror_latch
     from server.settings import settings
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     auth = principal("viewer", org="org", namespaces=("allowed",), service_account=False)
+    kind = getattr(request, "param", "gdrive")
     source = SimpleNamespace(
         namespace="allowed",
         name="personal",
@@ -50,7 +51,8 @@ def native(monkeypatch):
         credential_mode="connected",
         owner_subject="canonical@example.test",
         access=MIRRORED_ACCESS,
-        kind="gdrive",
+        kind=kind,
+        items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
     )
     state = SimpleNamespace(
         auth=auth,
@@ -70,8 +72,12 @@ def native(monkeypatch):
     hit = live_search.live_provider_search.LiveProviderHit(
         "private-id",
         "Private title",
-        "https://drive.google.com/file/d/private-id",
-        "gdrive",
+        {
+            "gdrive": "https://drive.google.com/file/d/private-id",
+            "notion": "https://notion.so/private-id",
+            "linear": "https://linear.app/document/private-id",
+        }[kind],
+        kind,
         "private excerpt",
     )
 
@@ -156,6 +162,7 @@ async def test_live_search_requires_real_request_privacy_ownership(native, missi
     assert not native.started.is_set()
 
 
+@pytest.mark.parametrize("native", ["gdrive", "notion", "linear"], indirect=True)
 async def test_live_search_keeps_only_asker_connected_authorized_sources_and_original_authority(
     native,
 ):
@@ -168,6 +175,7 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
             {"owner_subject": "other@example.test"},
             {"active": False},
             {"access": "shared"},
+            {"kind": "recording"},
         )
     ] + [native.source]
     async with _request(native.auth):
@@ -175,11 +183,39 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert result is not None
         assert len(native.resolutions) == len(result.contributions) == 1
         assert result.contributions[0].authority is native.authorities[0]
+        assert all(hit.provider == native.source.kind for hit in result.hits)
         assert result.deadline == native.deadline
         assert await live_search.publish(result) is result
         assert result.fresh()
         assert native.events[:4] == ["subject", "sources", "latch", "resolve"]
         assert native.events.count("provider") == native.events.count("membership") == 1
+
+
+@pytest.mark.parametrize(
+    "project",
+    [
+        pytest.param({"type": "project", "slug_id": "123456789abc"}, id="slug-only"),
+        pytest.param({"type": "project", "id": "invalid"}, id="invalid-id"),
+    ],
+)
+async def test_linear_source_without_a_project_id_does_not_take_a_search_slot(
+    native, monkeypatch, project
+):
+    monkeypatch.setattr(live_search.settings, "knowledge_live_search_max_sources", 1)
+    ineligible = SimpleNamespace(
+        **{
+            **vars(native.source),
+            "kind": "linear",
+            "name": "ineligible",
+            "source_id": "ineligible-source",
+            "items": [project],
+        }
+    )
+    native.sources = [ineligible, native.source]
+    async with _request(native.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert result is not None and [hit.provider for hit in result.hits] == ["gdrive"]
+    assert [resolved[2] for resolved in native.resolutions] == [native.source.source_id]
 
 
 async def test_live_search_expiry_joins_the_started_native_call(native, monkeypatch):

@@ -4,12 +4,14 @@ cursor), the file-name mode and the commit-message mode."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import math
 import re
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -35,6 +37,7 @@ from server.code.app.grep_source import (
     ContextSource,
     collect_contexts,
     match_revisions,
+    match_window_source,
     page_contexts,
     recover_page_context,
     recover_source_chunks,
@@ -57,10 +60,12 @@ from server.code.domain import deadline as code_deadline
 from server.code.domain.index.grep_plan import ascii_lower
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.symbol_body import retained_source_lines
+from server.code.domain.units import estimate_json_tokens
 from server.code.store.index import CodeRepo
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import caller_shaped, class_timeout_s
 from server.core.errors import ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -160,10 +165,14 @@ async def _code_grep(
     # A continuation is a point read of the lines the first call extracted; a missing pool row
     # re-runs the grep and says so.
     if input.cursor:
-        page, fallback, offset = await _serve_grep_page(input, org, ns, repo, route, started)
+        page, fallback, offset = await _serve_grep_page(
+            input, org, ns, repo, route, started, scope=scope
+        )
         if page is not None:
             return page
-        return await _grep_page_by_rerun(input, offset=offset, reason=fallback, started=started)
+        return await _grep_page_by_rerun(
+            input, offset=offset, reason=fallback, started=started, exact_path=exact_path
+        )
     return await _grep_lines(
         repo,
         org,
@@ -367,6 +376,7 @@ async def _cover_batch_chunks(
     except TimeoutError:
         return chunks, "batch pattern scan timed out"
     except Exception as error:  # noqa: BLE001 — preserve exact hits on optional read failure
+        degradations.partial("code_index", "pattern_scan_dropped", error)
         logger.debug("batch pattern scan failed: %s", type(error).__name__)
         return chunks, "batch pattern scan failed"
     return sorted(chunks + witnesses, key=lambda row: (row["path"], row["start_line"])), ""
@@ -480,6 +490,8 @@ async def _grep_page_context(
                 repo, org, ns, scan.chunks, scan.matches, scan.match_commits, context_lines, budget
             )
             span_attrs(span, verified=len(complete_contexts))
+    # Without bodies, an excerpt carries the signature and docstring its hit sits under.
+    headers = not input.include_body
     source = await asyncio.to_thread(
         collect_contexts,
         scan.chunks,
@@ -488,6 +500,7 @@ async def _grep_page_context(
         _LINE_SCAN_MAX_CHARS,
         match_commits=scan.match_commits,
         complete_contexts=complete_contexts,
+        header_hits=matches if headers else None,
     )
     if input.context_lines:
         await recover_page_context(
@@ -499,10 +512,18 @@ async def _grep_page_context(
             context_lines,
             match_revisions(scan.matches, scan.match_commits),
             complete_contexts=complete_contexts,
+            headers=headers,
             max_source_bytes=_LINE_SCAN_MAX_CHARS,
             budget=budget,
         )
-    page = page_contexts(source, matches, context_lines, complete_contexts=complete_contexts)
+    page = page_contexts(
+        source, matches, context_lines, complete_contexts=complete_contexts, headers=headers
+    )
+    if headers:
+        # A cursor's pool keeps match windows: a later page reads its own headers.
+        source = match_window_source(
+            source, scan.matches, context_lines, complete_contexts=complete_contexts
+        )
     return page, source, context_lines, complete_contexts
 
 
@@ -514,7 +535,7 @@ async def _grep_lines(
     *,
     route: str,
     started: float,
-    scope: Any,
+    scope: SearchScope,
     line_re: Any,
     budget: code_deadline.Budget | None = None,
     offset: int = 0,
@@ -524,19 +545,23 @@ async def _grep_lines(
     limit = input.effective_limit
     served_limit = page_limit or limit
     as_of = _as_of_early(repo, org, ns)  # Beside the reads
-    scan = await _scan_grep_lines(
-        repo,
-        org,
-        ns,
-        input,
-        route=route,
-        scope=scope,
-        line_re=line_re,
-        budget=budget,
-        first_page=not offset,
-        limit=limit,
-        page_limit=served_limit,
-    )
+    # The scan's notes are the pool's, which later pages name again; this page's own
+    # reads (context, definitions, neighbours) note only on this page.
+    with degradations.unit():
+        scan = await _scan_grep_lines(
+            repo,
+            org,
+            ns,
+            input,
+            route=route,
+            scope=scope,
+            line_re=line_re,
+            budget=budget,
+            first_page=not offset,
+            limit=limit,
+            page_limit=served_limit,
+        )
+        scan_noted = degradations.current()
     route, related_pattern, note = scan.route, scan.related_pattern, scan.note
     trace_run_id = new_trace_run_id()
     matches = scan.matches[offset : offset + served_limit]
@@ -616,7 +641,10 @@ async def _grep_lines(
             context_source=context_source,
             complete_contexts=complete_contexts,
             match_commits=scan.match_commits,
+            scope=scope,
+            degraded=scan_noted,
         )
+    lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
     # one entry per matched FILE (ids and paths alike — grep has no unit ids,
     # so the outcome fold skips this op; the paths still feed opened_file)
     returned = matches + (extra_related.matches if extra_related is not None else [])
@@ -632,7 +660,7 @@ async def _grep_lines(
         op="code.grep",
         query=_grep_trace_query(input),
         route=route,
-        args=_grep_trace_args(input, context_lines=context_lines),
+        args=_grep_trace_args(input, context_lines=context_lines, lead=lead),
         returned_ids=files,
         returned_paths=files,
         returned_scores=[],
@@ -641,7 +669,8 @@ async def _grep_lines(
         + _context_tokens(context)
         + related_chars // 4
         + neighbour_tokens
-        + definitions_tokens(bodies),
+        + definitions_tokens(bodies)
+        + estimate_json_tokens(lead),
         abstain=not returned,
         retrieval_risk=risk,
         embedding_model="",
@@ -663,6 +692,7 @@ async def _grep_lines(
         abstain=not returned,
         retrieval_risk=risk,
         consumer=input.consumer,
+        lead_unread=_lead_unread(lead) or None,
     )
     if (
         not matches
@@ -678,6 +708,7 @@ async def _grep_lines(
             "a pattern list, code.symbol for a known name, or code.search for behavior."
         )
     output = CodeGrepOutput(
+        lead=lead,
         matches=[] if related_pattern else matches,
         related=related,
         next_cursor=next_cursor,
@@ -696,6 +727,72 @@ async def _grep_lines(
     )
     output._match_commits = scan.match_commits
     return output
+
+
+async def _grep_lead(
+    org: str,
+    ns: str,
+    input: CodeGrepInput,
+    bodies: dict[str, Any],
+    started: float,
+    budget: code_deadline.Budget | None,
+    offset: int,
+    related_pattern: str,
+) -> list[dict[str, Any]]:
+    """The `lead` block (`server.code.app.lead`) of a first page's enclosing definitions,
+    read once the page's other reads are done, within what the op's `lead` budget and the
+    caller's `deadline_ms` leave less the lessons read's bound when that read runs after the
+    handler (`result_lessons.lessons_read`), else less `RESERVE_S`. A definition the pattern
+    names leads before one that only holds a match. [] on a continuation page (`offset`), a
+    related answer (`related_pattern`), a page without bodies, `lead: false`, when no leg
+    started, or when the wall leaves no time to place `at_commit` (noted as
+    `lead_at_commit_deadline`); an `at_commit` that does not resolve raises. The call is
+    priced by the `lead` shape only when a leg ran (`Block.ran`)."""
+    definitions = bodies.get("definitions") or []
+    if not (input.lead and definitions) or offset or related_pattern:
+        return []
+    from server.code.app import lead as code_lead
+    from server.code.app import result_lessons
+    from server.observability.budget_shape import note_budget_shape
+
+    patterns = [input.pattern] if isinstance(input.pattern, str) else input.pattern
+    rows = code_lead.named_first(definitions, patterns)
+    lessons = result_lessons.lessons_read(input)
+    reserve = settings.code_enrich_timeout_s if lessons else code_lead.RESERVE_S
+    left = budget.left_ms if budget is not None else lambda: math.inf
+    # A commit that does not resolve refuses the call, as on code.test_gate; one the block's
+    # wall leaves no time to place serves no block. With no definition to lead with, the
+    # commit is not read.
+    at = input.at_commit if code_lead.lead_definition(rows) is not None else ""
+    wall = code_lead.wall_s("code.grep", started, reserve=reserve) if at else 0.0
+    limit = min(wall, left() / 1000.0 - reserve)
+    try:
+        pin = await code_lead.pin(org, ns, at, op="code.grep", limit_s=limit)
+    except TimeoutError:
+        degradations.partial("code_index", "lead_at_commit_deadline", "lead_wall")
+        return []
+    with code_span("grep.lead", results=len(definitions)):
+        block = await code_lead.definition_leads(
+            "code.grep",
+            org,
+            ns,
+            rows,
+            agent=input.agent,
+            user_id=input.user_id,
+            started=started,
+            cap_s=left() / 1000.0 - reserve,
+            reserve=reserve,
+            pin=pin,
+        )
+    if block.ran:
+        note_budget_shape(code_lead.LEAD_SHAPE)
+    return block.entries
+
+
+def _lead_unread(lead: list[dict[str, Any]]) -> str:
+    from server.code.app.lead import unread_of
+
+    return unread_of(lead)
 
 
 def _label_related(
@@ -964,6 +1061,7 @@ async def _extra_related_source(
         return None, {"partial": True, "partial_reason": f"{stage} timed out"}
     except Exception as error:  # noqa: BLE001 — preserve exact evidence on optional read failure
         logger.debug("%s failed: %s", stage, type(error).__name__)
+        degradations.partial("code_index", "related_source_dropped", error)
         return None, {"partial": True, "partial_reason": f"{stage} failed"}
     if batch and evidence is not None:
         bodies = await definitions_for(
@@ -1123,9 +1221,9 @@ async def _grep_neighbours(
         entries, capped, tokens = await _attach_enclosing_neighbours(
             repo, org, ns, anchors, rows, input.neighbour_k
         )
-    except Exception:
-        # A failed graph read leaves the grep hits intact.
+    except Exception as e:  # a failed graph read leaves the grep hits intact
         logger.warning("code.grep: neighbours block failed for %r", input.pattern, exc_info=True)
+        degradations.partial("code_index", "neighbours_dropped", e)
         return [], False, 0, route
     return entries, capped, tokens, route + "+neighbours"
 
@@ -1295,9 +1393,15 @@ def _context_tokens(context: dict[str, Any]) -> int:
     return sum(len(row["text"]) for row in context.get("contexts", ())) // 4
 
 
-def _grep_trace_args(input: CodeGrepInput, *, context_lines: int | None = None) -> dict[str, Any]:
+def _grep_trace_args(
+    input: CodeGrepInput,
+    *,
+    context_lines: int | None = None,
+    lead: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """The grep arguments that change the answer, for the trace row, so a flip between two
-    same-second calls (0 -> N matches) can be pinned on the argument that differed."""
+    same-second calls (0 -> N matches) can be pinned on the argument that differed; with
+    `lead` when it is false and the lead block's legs that did not answer (`lead_unread`)."""
     return answer_args(
         input,
         "mode",
@@ -1316,14 +1420,15 @@ def _grep_trace_args(input: CodeGrepInput, *, context_lines: int | None = None) 
         "include_dependencies",
         "context_lines",
         "prefer_complete_context",
+        "at_commit",
         context_lines=context_lines,
         paged=bool(input.cursor) or None,
+        lead=False if not input.lead else None,
+        lead_unread=_lead_unread(lead or []) or None,
     )
 
 
 def _grep_params_hash(input: CodeGrepInput) -> str:
-    import hashlib
-
     parts: dict[str, Any] = {
         "pattern": input.pattern,
         "regex": input.regex,
@@ -1335,6 +1440,17 @@ def _grep_params_hash(input: CodeGrepInput) -> str:
         parts["context_lines"] = input.context_lines
     # Ordering is stored in the pool so either server version can read a live page.
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _grep_path_scope(scope: SearchScope) -> str:
+    """Fingerprint the effective path filters for the signed grep pool id."""
+    parts = (
+        scope.exact_path,
+        sorted(set(scope.path_globs_re)),
+        sorted(set(scope.exclude_globs_re)),
+        sorted(set(scope.extensions)),
+    )
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
 
 
 def _issue_grep_cursor(
@@ -1352,19 +1468,24 @@ def _issue_grep_cursor(
     context_source: ContextSource | None = None,
     complete_contexts: CompleteContexts = frozenset(),
     match_commits: dict[tuple[str, int], str],
+    scope: SearchScope,
+    degraded: Sequence[str] = (),
 ) -> str:
     """Store every extracted line (served ones included, so offsets are
     pool positions) and return the cursor for the page after `served`;
-    "" when nothing was extracted past it or the tier is off."""
+    "" when nothing was extracted past it or the tier is off. `degraded`: the
+    scan's notes, which each later page names again."""
     from server.code.app import search_cursor as paging
 
     if not paging.enabled() or len(matches) <= served:
         return ""
     ph = _grep_params_hash(input)
+    # Older replicas pass this opaque identifier through when issuing the next page.
+    pool_id = f"{run_id}.{_grep_path_scope(scope)}"
     paging.put_pool(
         org,
         ns,
-        paging.pool_key("g", run_id),
+        paging.pool_key("g", pool_id),
         {
             "v": paging.CURSOR_VERSION,
             "kind": "g",
@@ -1376,17 +1497,44 @@ def _issue_grep_cursor(
             "line_mapping": _GREP_LINE_MAPPING_VERSION,
             "partial": partial,
             "partial_reason": partial_reason,
+            "degraded": list(degraded),
             **({"context_source": context_source} if context_source else {}),
             **({"complete_contexts": sorted(complete_contexts)} if complete_contexts else {}),
         },
         indexed_commit="",
         route="grep",
     )
-    return paging.encode(kind="g", run_id=run_id, offset=served, params=ph, indexed_commit="")
+    return paging.encode(kind="g", run_id=pool_id, offset=served, params=ph, indexed_commit="")
+
+
+def _pool_page(
+    pool: list[dict[str, Any]], commits: list[Any], offset: int, limit: int, excluded: set[str]
+) -> tuple[list[dict[str, Any]], dict[tuple[str, int], str], int]:
+    """The page from `offset`: up to `limit` matches outside the `excluded` paths, their
+    commits, and the pool position after the last match read."""
+    page: list[dict[str, Any]] = []
+    match_commits: dict[tuple[str, int], str] = {}
+    i = offset
+    while i < len(pool) and len(page) < limit:
+        m = pool[i]
+        commit = commits[i] if i < len(commits) else ""
+        i += 1
+        if str(m.get("path") or "") in excluded:
+            continue
+        match_commits[(m["path"], m["line"])] = str(commit or "")
+        page.append(m)
+    return page, match_commits, i
 
 
 async def _serve_grep_page(
-    input: CodeGrepInput, org: str, ns: str, repo: CodeRepo, route: str, started: float
+    input: CodeGrepInput,
+    org: str,
+    ns: str,
+    repo: CodeRepo,
+    route: str,
+    started: float,
+    *,
+    scope: SearchScope,
 ) -> tuple[CodeGrepOutput | None, str, int]:
     from server.code.app import search_cursor as paging
 
@@ -1395,36 +1543,34 @@ async def _serve_grep_page(
         fields = paging.decode(input.cursor, kind="g", params=ph)
     except paging.CursorError as e:
         raise ValidationError(f"invalid cursor: {e}") from e
+    pool_id = str(fields["r"])
+    saved_scope = pool_id.partition(".")[2]
+    if not saved_scope:
+        return None, "path_scope_unrecorded", 0
+    if saved_scope != _grep_path_scope(scope):
+        raise ValidationError("invalid cursor: it was issued with different path filters")
     offset = int(fields["o"])
     if paging.expired(fields):
         return None, "expired", offset
     with code_span("grep.page_read", route=route):
-        row = await _read_pool_settling(org, ns, paging.pool_key("g", str(fields["r"])), fields)
+        row = await _read_pool_settling(org, ns, paging.pool_key("g", pool_id), fields)
     if row is None:
         return None, "pool_not_found", offset
     payload = row["payload"]
     if payload.get("line_mapping") != _GREP_LINE_MAPPING_VERSION:
         return None, "source_line_mapping_changed", offset
+    degradations.restore(payload.get("degraded"))  # what the scan's fallbacks left
     pool = [dict(m) for m in (payload.get("matches") or [])]
     pool_commits = payload.get("match_commits") or []
     limit = input.effective_limit
-    excluded = set(input.exclude_unit_ids)
-    page: list[dict[str, Any]] = []
-    match_commits: dict[tuple[str, int], str] = {}
-    i = offset
-    while i < len(pool) and len(page) < limit:
-        m = pool[i]
-        commit = pool_commits[i] if i < len(pool_commits) else ""
-        i += 1
-        if str(m.get("path") or "") in excluded:
-            continue
-        match_commits[(m["path"], m["line"])] = str(commit or "")
-        page.append(m)
+    page, match_commits, i = _pool_page(
+        pool, pool_commits, offset, limit, set(input.exclude_unit_ids)
+    )
     has_more = i < len(pool)
     next_cursor = (
         paging.encode(
             kind="g",
-            run_id=str(fields["r"]),
+            run_id=pool_id,
             offset=i,
             params=ph,
             indexed_commit="",
@@ -1458,11 +1604,16 @@ async def _serve_grep_page(
             input.context_lines,
             revisions,
             complete_contexts=complete_contexts,
+            headers=not input.include_body,
             max_source_bytes=_LINE_SCAN_MAX_CHARS,
             budget=budget,
         )
         context = page_contexts(
-            source, page, input.context_lines, complete_contexts=complete_contexts
+            source,
+            page,
+            input.context_lines,
+            complete_contexts=complete_contexts,
+            headers=not input.include_body,
         )
     context_budget = _partial_fields(budget)
     trace_run_id = new_trace_run_id()
@@ -1532,22 +1683,31 @@ async def _serve_grep_page(
 
 
 async def _grep_page_by_rerun(
-    input: CodeGrepInput, *, offset: int, reason: str, started: float
+    input: CodeGrepInput, *, offset: int, reason: str, started: float, exact_path: str = ""
 ) -> CodeGrepOutput:
     """The pool row is gone: run the grep again deep enough to reach the
     offset, serve the slice past it, disclose why."""
     from server.code.app import search_cursor as paging
 
-    if input.prioritize_patterns and isinstance(input.pattern, list) and len(input.pattern) > 1:
+    if (
+        offset
+        and input.prioritize_patterns
+        and isinstance(input.pattern, list)
+        and len(input.pattern) > 1
+    ):
         raise ValidationError(f"grep cursor unavailable ({reason}); start a new search")
     limit = input.effective_limit
     fresh = input.model_copy(update={"cursor": "", "limit": min(200, offset + limit)})
-    out = await _code_grep(fresh, started=started, offset=offset, page_limit=limit)
+    out = await _code_grep(
+        fresh, started=started, offset=offset, page_limit=limit, exact_path=exact_path
+    )
     out.as_of = paging.disclose(out.as_of, page_commit="", offset=offset, fallback=reason)
     if reason == "source_line_mapping_changed":
         out.partial = True
         out.partial_reason = _notes(out.partial_reason, "cursor offset used another source mapping")
         out.note = _notes(out.note, "restart pagination for complete results")
+    elif reason == "path_scope_unrecorded":
+        out.note = _notes(out.note, "pagination restarted because the cursor's scope was not saved")
     set_code_span_attributes(page_offset=offset, page_fallback=reason)
     return out
 
@@ -1696,7 +1856,7 @@ async def _grep_message(
     *,
     route: str,
     started: float,
-    scope: Any = None,
+    scope: SearchScope,
     budget: code_deadline.Budget | None = None,
 ) -> CodeGrepOutput:
     """mode=message: the rendered text's literal spans
@@ -1924,7 +2084,7 @@ async def _message_literal_fallback(
     *,
     route: str,
     started: float,
-    scope: Any,
+    scope: SearchScope,
     budget: code_deadline.Budget | None,
 ) -> CodeGrepOutput | None:
     """The message pattern as a plain literal matches grep, marked `fallback: literal`; None

@@ -65,12 +65,24 @@ drain their rows.
   deleted from each MergeTree table that has an `org` column, and the rows
   are counted again. Any residue fails the run. Only ids of the minted shape
   are ever purged. Set `LOOM_IT_KEEP_ROWS=1` to keep them for debugging.
+- **Source worker rows.** A test that writes a source registry row for a
+  source worker, through an op or an insert, names its org to the
+  `worker_source_org` fixture. The fixture deletes the org's worker-marked
+  rows when the test ends and fails the test if one is left. `loom reconcile`
+  refuses a deployment that holds one, and the restore drills run before the
+  purge.
 - **Waiting.** Never sleep for a fixed time and then assert. Poll with
   `_eventually.eventually` (async) or `_eventually.wait_until` (sync). Both
   use a bounded monotonic deadline and report the last value they saw.
 - **Absence checks.** A "nothing was written" assertion first waits for a
   later positive event from the same emitter. Without that barrier, a slow
   flush reads as absence.
+- **System logs.** Flush the logs the test reads, by name
+  (`SYSTEM FLUSH LOGS query_log`). A bare `SYSTEM FLUSH LOGS` waits for every
+  system log, and one the test never reads can outlast the server's 180 s
+  bound on a loaded runner (ClickHouse error 159). A log's table exists from
+  its first flush, so a test that needs a table to exist names that log too.
+  `tests/unit/test_system_log_flush_names.py` rejects a bare flush.
 
 ## Tiers
 

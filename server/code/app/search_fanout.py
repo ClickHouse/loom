@@ -26,6 +26,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -63,6 +64,10 @@ async def fan_out(inp: CodeSearchInput, single: SingleSearch) -> CodeSearchOutpu
     org, _ = resolve_code_identity(inp.org, namespaces[0])
     await authorize(org, namespaces)
     validate(inp, namespaces)
+    # The listwise pick's word is of one ranking's first unit, and its call takes most of
+    # the fan-out's deadline: the namespaces are searched without it.
+    if inp.rerank == BUILTIN_PICK:
+        inp = inp.model_copy(update={"rerank": "none"})
     timeout_ms = int(settings.code_search_fanout_timeout_ms)
     answered, dropped = await run_all(inp, namespaces, single, timeout_ms=timeout_ms)
     # The per-namespace searches noted their shape in their own tasks; the fan-out is
@@ -116,13 +121,15 @@ async def readable_subset(
     """The namespaces the principal may read, and the rest as `{namespace, reason:
     "not_readable"}`. Only for namespaces LOOM added on its own (a release-branch fan-out,
     a trunk or sibling namespace); a list the caller named goes through `authorize`, which
-    fails closed."""
-    from server.auth.authz import row_in_scope
+    fails closed. One whose grant could not be read is skipped too and noted
+    (`identity: fanout_unverified`), naming no namespace."""
+    from server.auth.authz import row_reach
+    from server.observability import degradations
     from server.operations.base import Role
 
-    verdicts = await asyncio.gather(
-        *(row_in_scope(org, ns, Role.VIEWER, hides_answer=False) for ns in namespaces)
-    )
+    verdicts = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for ns in namespaces))
+    if None in verdicts:
+        degradations.partial("identity", "fanout_unverified")
     readable = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok]
     skipped = [
         {"namespace": ns, "reason": "not_readable"}

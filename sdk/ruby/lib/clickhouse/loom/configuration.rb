@@ -8,6 +8,10 @@ module ClickHouse
     class Configuration
       # The server and the token; nil falls back to LOOM_BASE_URL / LOOM_API_KEY.
       attr_accessor :base_url, :api_key
+      # An object with token(refused), or a Proc, that hands over the token for each
+      # request instead of a static api_key (see Credentials). A client given an api_key
+      # argument does not use it.
+      attr_accessor :token_provider
       # The identity every call is sent as; a call can override each one.
       attr_accessor :org, :namespace, :agent
       # Seconds to wait for the connection and for each answer.
@@ -16,6 +20,12 @@ module ClickHouse
       attr_accessor :retry_policy
       # Seconds one call may spend waiting out 429 answers; 0 raises the first one.
       attr_accessor :rate_limit_max_wait
+      # Where calls are logged: any object with debug, info, warn and error (a ::Logger,
+      # Rails.logger). nil, the default, logs nothing. See Logging.
+      attr_accessor :logger
+      # :debug, :info, :warn, :error or :off (or a Python level name); nil reads
+      # LOOM_LOG_LEVEL, else :warn.
+      attr_accessor :log_level
 
       def initialize
         @open_timeout = 10

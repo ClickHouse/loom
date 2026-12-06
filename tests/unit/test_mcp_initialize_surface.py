@@ -29,6 +29,7 @@ from server.operations import toolsets
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_config, mcp_primer, mcp_tools
 from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+from tests.unit._mcp_request import handle_request
 
 # ---- Tool annotations (derived from registry metadata) ----
 
@@ -184,7 +185,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(mcp, "_initialize_instructions", _instr)
     resp = asyncio.run(
-        mcp._handle_request(
+        handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             auth=None,
         )
@@ -204,7 +205,7 @@ def test_initialize_survives_instructions_failure(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(mcp, "_initialize_instructions", _boom)
     resp = asyncio.run(
-        mcp._handle_request(
+        handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             auth=None,
         )
@@ -236,7 +237,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **kw: emitted.append(kw))
 
     asyncio.run(
-        mcp._handle_request(
+        handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             auth=object(),
             client_name="cursor",
@@ -248,9 +249,19 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
 
     emitted.clear()
     asyncio.run(
-        mcp._handle_request(
+        handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             auth=None,
+        )
+    )
+    assert emitted == []
+    # a plugin connection in code mode inlines no profile: no profile read
+    asyncio.run(
+        handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            auth=object(),
+            toolset="coding",
+            schema_profile="plugin-code",
         )
     )
     assert emitted == []
@@ -269,7 +280,7 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _boom)
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _boom)
     resp = asyncio.run(
-        mcp._handle_request(
+        handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             auth=object(),
         )
@@ -434,7 +445,7 @@ def test_the_initialize_primer_names_only_tools_its_listing_carries(
 
     def _call(method: str) -> dict[str, Any]:
         out = asyncio.run(
-            mcp._handle_request(
+            handle_request(
                 {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}, toolset=toolset
             )
         )

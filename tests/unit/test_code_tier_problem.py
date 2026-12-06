@@ -734,6 +734,17 @@ def test_a_linked_or_changed_file_reads_refused_with_its_own_fix() -> None:
         assert health.fix.startswith("The tier refused a file it reads"), text
 
 
+def test_a_held_runs_record_gets_the_fix_of_the_refusal_it_carries() -> None:
+    held = "TierDegraded: svc: delta refused at cccccccccccc; held until its inputs change"
+    for cause, start in (
+        ("svc.json is a symlink or a symlink loop; not read", "The tier refused a file it reads"),
+        ("svc.json is 9 bytes; max 8", "The compiler tier's delta is larger"),
+        ("", "The compiler tier refused a delta and holds its run"),
+    ):
+        text = f"{held}\nFileRefused: /w/scip_go_delta_x/{cause}" if cause else held
+        assert tier_health.fix_for("file_refused", text).startswith(start), cause
+
+
 def test_a_harness_failure_quotes_the_tools_last_line() -> None:
     record = (
         "ToolOutputError: harness exit 1: Traceback (most recent call last):\n"

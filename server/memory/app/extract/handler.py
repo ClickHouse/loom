@@ -48,7 +48,6 @@ from server.memory.app.projection_errors import (
     record_input_projection_failure,
 )
 from server.observability import degradations as _degradations
-from server.observability import provider_health
 from server.observability.otel import traced
 
 log = logging.getLogger(__name__)
@@ -315,11 +314,15 @@ async def _set_record_from_messages(
             )
         ],
     )
-    bulk_out = await handle_memory_bulk_set(bulk_input)
-    # A refused record (blacklisted, pinned or locked key) gets no evidence, typed
-    # record or count: the message did not produce the stored row. A restatement of
-    # the stored value keeps its evidence.
-    written = [r for r in bulk_out.written if r.conflict_verdict not in REFUSED]
+    from server.memory.app.pipeline import drop_deleted_values
+
+    identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
+    kept, forgotten = await drop_deleted_values(get_client(), identity, bulk_input.entries)
+    results = (await handle_memory_bulk_set(bulk_input)).written if kept else []
+    # A refused record (a value its writer deleted, a blacklisted value, a pinned or
+    # locked key) gets no evidence, typed record or count: the message did not produce
+    # the stored row. A restatement of the stored value keeps its evidence.
+    written = [r for r in results if r.conflict_verdict not in REFUSED]
     evidence_ids = await evidence_task
     try:
         belief_source_links = await _link_written_memories_to_evidence(
@@ -346,11 +349,10 @@ async def _set_record_from_messages(
                 evidence_ids=evidence_ids,
             )
             if not projected:
-                # A scope skip, not a provider failure: keep it off /v1/health.
-                with provider_health.unrecorded():
-                    _degradations.note(
-                        "records", "projection_skipped", "read scope below the namespace"
-                    )
+                # A scope skip, not a provider failure: kept off /v1/health.
+                _degradations.partial(
+                    "records", "projection_skipped", "read scope below the namespace"
+                )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_records inline projection failed (non-fatal): %s", e)
             await record_input_projection_failure(
@@ -365,7 +367,7 @@ async def _set_record_from_messages(
     _account_build(input.namespace, llm.tokens_in, llm.tokens_out, len(written), len(msgs))
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
-        refused=refused_facts(bulk_out.written),
+        refused=[*forgotten, *refused_facts(results)],
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -447,6 +449,7 @@ async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> l
                         seen_verb_warnings.add(v_lc)
                         ontology_warnings.append(f"relation_verb:{v_lc} not in accepted ontology")
     except Exception as e:  # noqa: BLE001 — warnings are advisory
+        _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
         log.warning("ontology-warning check failed (non-fatal): %s", e)
     return ontology_warnings
 
@@ -815,7 +818,17 @@ def _extract_request_pins(input: Any) -> dict[str, Any]:
         "session_values": [
             str(v)[:8000] for v in (getattr(input, "session_values", None) or []) if v
         ][:100],
+        "changed_files": _changed_files(input),
     }
+
+
+def _changed_files(input: Any) -> list[tuple[str, str, tuple[str, ...]]] | None:
+    """The checkout's changed files a session capture reports, each with the time it was
+    last written and the definitions it names there; None when the request names none."""
+    files = getattr(input, "changed_files", None)
+    if files is None:
+        return None
+    return [(f.path, f.modified_at, tuple(f.definitions)) for f in files]
 
 
 def _extract_cache_fields(state: Any) -> dict[str, Any]:

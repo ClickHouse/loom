@@ -1,0 +1,40 @@
+{
+  "skills": [
+    {
+      "frontmatter": {
+        "name": "loom-memory",
+        "description": "Loom memory, not code. Use before you write to Loom, when the user states, decides or corrects a fact to keep, and at the end of a substantial task."
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "digest": "sha256:c60a13a71cc5c909ce8d3f9ec92c8583f267e40380ffd15e4d4e32f4e4ee6324",
+          "size": 4210
+        },
+        {
+          "path": "reference.md",
+          "digest": "sha256:73732b9c0c54e520243bab631a2e1b884402e94f3b300c36b7e5d109a655ea42",
+          "size": 8672
+        }
+      ]
+    },
+    {
+      "frontmatter": {
+        "name": "loom-code",
+        "description": "Use before you grep or open files to answer how Loom-indexed code works, where it is defined, who calls it, what a change touches."
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "digest": "sha256:2e9f5fcd0ccc7a2507d9e34a65c71a4df43a67ff3348ed70c1e888ad0301b714",
+          "size": 3094
+        },
+        {
+          "path": "reference.md",
+          "digest": "sha256:8b8e6f79534edb21f45d3012094da2e661eb1c9fd114564562bbb08f0f1a9084",
+          "size": 7594
+        }
+      ]
+    }
+  ]
+}

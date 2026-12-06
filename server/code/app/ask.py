@@ -23,13 +23,14 @@ from server.core.errors import error_kind
 from server.core.llm_free import refuse_synthesis
 from server.embedding.embedder import served_model_label
 from server.llm import customer
+from server.observability import degradations
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
 def _ask_search_kwargs(
-    input: CodeAskInput, abstain_threshold: float, noise_floor: float
+    input: CodeAskInput, abstain_threshold: float, noise_floor: float, confident_similarity: float
 ) -> dict[str, Any]:
     """Retrieval settings code.ask grounds its synthesis on. The token
     budget is the caller's when given, else the deployment default — the
@@ -44,6 +45,7 @@ def _ask_search_kwargs(
         "rerank_endpoint": input.rerank,
         "abstain_threshold": abstain_threshold,
         "noise_floor": noise_floor,
+        "confident_similarity": confident_similarity,
     }
 
 
@@ -62,6 +64,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
     except customer.HOLDS:
         raise
     except Exception as exc:  # noqa: BLE001 — lexical evidence remains useful without a provider
+        degradations.partial("embedder", "question_vector_dropped", exc)
         logger.warning("code.ask embedding provider unavailable: %s", error_kind(exc))
         embedder = None
 
@@ -74,7 +77,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
             override = settings.code_ask_llm_model
             llm = get_llm_client_for_model(override) if override else get_llm_client()
 
-    abstain_threshold, noise_floor = await resolve_code_thresholds(org, ns)
+    abstain_threshold, noise_floor, confident_similarity = await resolve_code_thresholds(org, ns)
     from server.code.app.answers import ask
 
     # The index head keys the negative cache; the block is the 30 s per-namespace one the
@@ -87,7 +90,9 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         question=input.question,
         embedder=embedder,
         llm=llm,
-        search_kwargs=_ask_search_kwargs(input, abstain_threshold, noise_floor),
+        search_kwargs=_ask_search_kwargs(
+            input, abstain_threshold, noise_floor, confident_similarity
+        ),
         allow_synthesis=input.synthesize,
         no_cache=input.no_cache,
         index_head=str(as_of.get("commit") or ""),

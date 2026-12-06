@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from server.core.ch_names import SCHEMA, physical
-from server.core.naming import MIRROR_REFUSED, mirror_name_sql
+from server.core.naming import MIRROR_REFUSED, STORE_REFUSED, mirror_name_sql, store_name_sql
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -32,7 +32,20 @@ _LIVE_ROWS = {
 def no_mirror_names(ch: Client) -> None:
     """Once the gate reserves `acl-<24 hex>` for mirrors, a namespace already of that form
     would be cut off from every token: refuse while one is registered or holds live rows
-    in ClickHouse. A scan of the namespace column finds the names; only their rows are
+    in ClickHouse."""
+    _refuse_while_held(ch, mirror_name_sql(), MIRROR_REFUSED)
+
+
+def no_store_names(ch: Client) -> None:
+    """Once the gate reserves `crs-<24 hex>` for code stores, a namespace already of that
+    form would be cut off from every token: refuse while one is registered or holds live
+    rows in ClickHouse."""
+    _refuse_while_held(ch, store_name_sql(), STORE_REFUSED)
+
+
+def _refuse_while_held(ch: Client, name_term: str, refused: str) -> None:
+    """Refuse the run while a namespace whose name `name_term` matches is registered or
+    holds live rows. A scan of the namespace column finds the names; only their rows are
     read whole, by key, to tell whether any is live."""
     db = physical(SCHEMA)
     # A dry run against a new server has not made the tables yet: nothing to find there.
@@ -49,14 +62,14 @@ def no_mirror_names(ch: Client) -> None:
         read = f"loom.{table}" + (" FINAL" if final else "")
         rows = ch.query(
             f"SELECT DISTINCT org, namespace FROM {read} WHERE (org, namespace) IN "
-            f"(SELECT org, namespace FROM loom.{table} WHERE {mirror_name_sql()}) "
+            f"(SELECT org, namespace FROM loom.{table} WHERE {name_term}) "
             f"AND {live}"
         ).result_rows
         for org, namespace in rows:
             found.setdefault(f"{org}/{namespace}", []).append(table)
     if found:
         raise RuntimeError(
-            f"{MIRROR_REFUSED}, and these exist: {_listed(found)}. With the "
+            f"{refused}, and these exist: {_listed(found)}. With the "
             "build before this one, erase what each holds (erasure.request), remove its code "
             "repository (code.repo.remove) and delete it (namespace.delete), then migrate again"
         )
@@ -71,4 +84,5 @@ def _listed(found: dict[str, list[str]]) -> str:
 
 PRECHECKS: dict[str, Callable[[Client], None]] = {
     "mirror_names_reserved.sql": no_mirror_names,
+    "store_names_reserved.sql": no_store_names,
 }

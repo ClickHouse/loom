@@ -17,18 +17,134 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 ## The PR plane
 
-| Table                     | Holds                                                                                                              | Filled by                                                                       |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
-| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker; `loom code backfill-prs` for the first months     |
-| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)     |
-| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously) |
-| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                 |
+| Table                     | Holds                                                                                                              | Filled by                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token) |
+| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                 |
+| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)             |
+| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                             |
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
-so "what changed on 2.4" reads the 2.4 namespace. `loom code backfill-prs` loads
-`LOOM_CODE_PR_BACKFILL_MONTHS` (12) of history for a new repository
+so "what changed on 2.4" reads the 2.4 namespace. A Forgejo entry's first sync starts
+at the oldest day of `LOOM_CODE_PR_BACKFILL_MONTHS` (12) and reads forward. A GitHub
+entry's sync reads the newest PRs since its cursor, so after the syncs each pass walks a
+GitHub entry with a token back through that window, a day at a time from where the last
+walk stopped. The walk reads at most `LOOM_CODE_PR_BACKFILL_PRS_PER_HOUR` (800) PRs an
+hour across all entries, each counted as it is read, which leaves most of a token's 5,000
+requests an hour to the syncs, and sends a token's search requests (one per 100 PRs of a
+day) at most one every 2.5 seconds, under GitHub's 30 a minute. It does not read a day's
+PRs the ledger already holds, so the days the sync filled cost their searches only, and
+when the hour's share, the pass budget or a GitHub error stops the walk inside a day, it
+keeps the PRs it read and the next pass reads the rest. A rate limit stops the walk on
+that token until the next pass, a day GitHub fails is read again an hour later, and a
+namespace being erased is not walked. A GitHub entry without a token is not walked:
+`loom code backfill-prs` runs the same walk on the anonymous limits, resuming at its
+cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
+
+### History stays inside the indexed head
+
+The worker fills `loom.code_pr_history` from the forge up to now, and the mirror follows
+its branch, whatever commit the index is at. A namespace that indexes an older commit (a
+release branch, a pinned deployment, a bisect checkout) holds changes its code does not
+have, such as a later fix and the test it added.
+
+A namespace therefore answers about a change only when its indexed head contains it. A
+change outside the head answers as one Loom has no record of: the same empty answer, with
+nothing that says the change exists. Two checks decide, one per source.
+
+- **The ledger.** The ingest pass, and `loom code backfill` for the commit it indexed,
+  find the newest ledger change among the head's first-parent commits and publish its
+  merge time as the `history_until` state row; a change merged after that time is not
+  read. The bound is the forge's recorded merge time, not the head's committer time: a
+  forge records a merge a second or more after the merge commit is made, and tens of
+  minutes after it under a merge queue. The head's committer time is used only when the
+  ledger names none of the head's last 200 first-parent commits.
+- **The mirror.** A commit a caller names, or one the mirror's history names for a PR,
+  counts when it is the indexed head or an ancestor of it. The mirror answers with
+  `git merge-base --is-ancestor`, remembered per commit and head.
+
+The issue and PR mirror (`code_gh_items`) follows the forge as the ledger does. A PR it
+records as merged after `history_until` is not read by its number: `code.history`
+(`numbers`), `code.verify_citations` (a `#N` citation) and the number lookups of memory
+grounding answer as for a number nobody recorded. An issue is not a change and an
+unmerged PR is outside every head, so both are read whole. One read takes the whole
+mirror: the `as_of` gate of memory grounding
+(`LOOM_MEMORY_ASK_PR_TEMPORAL_GATE`) asks when a number was opened, which is the
+forge's fact at any head, so a memory citing a PR opened after the anchor is dropped
+whether or not the index holds its merge.
+
+| Reads                                                                                                                                                                                                                                                                                                     | Bound                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                                             |
+| a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                                             |
+| a commit: `code.verify_citations`, `code.test_gate`, `code.tests_for` and the `lead` block of `code.symbol` and `code.grep` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                               | the indexed head                                                                                                                             |
+| a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
+| `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
+| `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
+| an unmerged change in the mirror: `open: true` on `code.review_brief`, the post-image of `pr_number` on `code.symbol`, `code.callers`, `code.callees` and `code.impact`, `head_sha` on `code.conventions`                                                                                                 | read against the indexed head while the change is unmerged or merged inside it; one merged after it reads as a head the mirror lacks (below) |
+| a change the caller sends: `pr_files` and `pr_diff` on those reads, `files` and `diff` on `code.conventions` and `code.test_gate`                                                                                                                                                                         | none: it is the caller's own, read as sent against the indexed head                                                                          |
+
+The mirror keeps a PR's `refs/pull/N/head` after the merge, so a read of an unmerged
+change by `pr_number` first asks whether the PR was merged after the indexed head. It
+was when its head is on the namespace's branch outside the indexed head, or when the
+ledger or the issue and PR mirror records its merge after `history_until` (a squash or a
+rebase leaves the head off the branch). Such a PR answers as one whose head the mirror
+lacks (`head_not_in_mirror`), on `code.review_brief` with `open: true` and on the
+post-image of `code.symbol`, `code.callers`, `code.callees` and `code.impact`.
+`code.conventions` places a `head_sha` the same way, with the `pr_number` sent beside
+it: a commit on the branch outside the indexed head, or the head of a PR recorded as
+merged after it, is read as a commit the mirror lacks. A post-image the caller sends
+(`pr_files`, `pr_diff`) is the caller's own and is read as sent; its brief takes a title
+and an author from the issue and PR mirror only for a PR that mirror does not record as
+merged after `history_until`.
+
+A read of the state or the records that fails places nothing, so the head is not read,
+and the server logs the failure as a warning. A read by `pr_number` then answers
+`head_not_in_mirror`. `code.conventions` answers with its diff-dependent rules `unknown`
+and the note `head_sha not placed`, and does not read the ledger's merge commit in the
+head's stead.
+
+Each such read places its head again, ahead of any cached post-image. One git process
+reads the PR head and the branch tip, and the mirror answers an ancestry question once
+per pair of commits, so a head, a branch tip and an indexed head that stand still cost
+that one process. The indexed head and the merge records are read every time, since
+either changes while the mirror stands still.
+
+`code.blame_range` and `code.first_build` also answer across the branches of one
+repository. For them a commit counts when the indexed head of the addressed namespace
+contains it, or the indexed head of another namespace of the same repository that the
+caller may read: a release-branch commit asked of the trunk, which that branch's own
+namespace would answer too. `code.first_build` does not ask the tracker for the builds
+of a change the ledger or the mirror holds outside those heads. The default start of a
+`code.blame_range` window, the oldest release cut, counts only inside the addressed
+namespace's own head.
+
+A namespace at its branch tip reads the whole ledger and every commit of its branch:
+each is inside the head. The `history_until` row is resolved again on every ingest pass,
+so a change the ledger learns after the index reached its commit is inside the bound one
+pass later. The `code_graph_stats` pass resolves it too, before it mines the test map's
+co-change rows, and retires the rows the ledger inside the head no longer yields. A pass
+reads 20,000 co-change pairs at most, the most co-changed first; a ledger that yields
+that many is read in part, so the pass adds the pairs it read and retires nothing. A
+namespace neither a pass nor a backfill has published for reads the whole ledger, and
+one with nothing indexed has no head to stay inside. `pr_leg_before` on `code.search`
+pins the history leg to an earlier instant on top of the bound.
+
+## Forgejo hosts
+
+An entry in `LOOM_CODE_REPOS_JSON` with `"forge": "forgejo"` and an HTTPS or SSH
+`git_remote` reads its merged PRs from that host's REST API (`https://<host>[:port]/api/v1`)
+into `loom.code_pr_history`; the Repositories page does not set `forge`. The entry's
+`github_token` is then the host's access token (scope `read:repository`; a public
+repository reads without one), never `LOOM_CODE_GITHUB_TOKEN`, which is not sent to a
+Forgejo host. The entry's `repo` is `host/owner/name`; its PR links are built from
+`git_remote`, port included. `backfill-prs` sorts by close time (`sort=recentclose`), which needs
+Forgejo 12 or later. Review comments, the issue mirror and open-PR heads stay GitHub-only. The API has no target-branch filter and
+no merged-date search, so the branch is matched on each PR's `base.ref` and
+`backfill-prs` walks closed PRs newest close first back to
+`LOOM_CODE_PR_BACKFILL_MONTHS`, resuming after the close time it stopped at.
 
 ## Which op answers which question
 
@@ -49,9 +165,28 @@ Arguments are in the [operations reference](../../reference/operations.md#code).
 
 `code.history` lists the merged PRs that most recently touched a symbol (`name` or
 `symbol_id`), a `path`, or given PR `numbers`: number, title, author, labels, and up to
-`reviews_per_pr` (default 3, `0` = none) human review comments on that file.
+`reviews_per_pr` (default 3, `0` = none) human review comments on that file. For a symbol
+or a path, `limit` (default 5, at most 50) and `offset` (at most 10,000) page back through
+the PRs of its files (every file that defines a name), newest first; a `numbers` lookup
+answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it.
+Its `regression_prs` names up to three PRs behind the summary's `named_fix_prs`,
+`reverts` and `caused_issues`, read from the whole window whatever `limit` serves. Each
+carries its title as the one-line cause, its merge date and `kinds` (`fix`, `revert`,
+`caused_issue` with the issue numbers). A fix says `fix_by`: `title` when its title says
+fix, crash, regression and the like, or `linked_issue` when it is counted only for closing
+an issue, which a feature or performance PR does too. A PR behind more of the counts comes
+first, then every entry before a `linked_issue` fix, then a fix before a revert before a
+PR issues trace back to, then the newest. When the PR changed test files, `test_gate` holds
+the `code.test_gate` arguments (`org`, `namespace`, `files`) that list how to run up to
+four of them in the namespace the history was read from: first those `code.test_gate` has
+a run recipe for (its built-in ones and `code_test_gate_run_templates`), then files named
+as tests, then fixtures that are tests only by their directory, with one file of each run
+command (such as one suite's directory) before a second of it. They are the paths the
+ledger lists for the PR, so one it deleted or a later PR renamed may be gone. The record
+is the PR ledger's; a test file is one `code.test_gate` counts as a test (a test
+directory, or a test file name in the languages it lists).
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
@@ -60,7 +195,11 @@ each blamed commit mapped to its PR. On a release-branch namespace it also reads
 trunk namespace's ledger, only when the caller may read the trunk; otherwise the
 trunk's rows are left out and `legs.ledger.skipped` names it. A release version
 resolves to its branch namespace's indexed head when the caller may read that
-namespace, else through the mirror's branch or `-new` tag.
+namespace, else through the mirror's branch or `-new` tag. A window end read from the
+mirror (a sha, a tag, a branch) resolves only
+[inside an indexed head](#history-stays-inside-the-indexed-head), the first of a
+version's refs that is; one outside answers `window_unresolved`, as a ref the mirror
+does not have.
 
 - `stage: "introduced"` (default) demotes backports, reverts and whitespace- or
   rename-only touches, and promotes a PR that names the enclosing function, drew a
@@ -74,7 +213,287 @@ so.
 
 `code.review_brief` reads the brief the ingest built when the PR merged: the class of
 every changed file, the touched functions with their callers and fan-in, the tests that
-cover them, and what reviewers said.
+cover them, and what reviewers said. The `history` section reads each touched function's
+record by its file and name (`path:symbol`), so a name many files define, such as a C++
+`REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
+`path:symbol` form does not parse, such as a path without an extension or with `[`, or a
+name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
+op's 300-character name bound; a record of another file's definition is `unknown`.
+A row whose counts make the section `regressions` carries that record's `regression_prs`,
+so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
+brief stored by an earlier build has the counts without it. When a tracker namespace a
+record may rest on, the one bound to the code namespace or the one the record says it
+read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
+that tracker out of its `qa` section. When its classification cannot be read, the brief
+leaves them out too and is not stored, so the next read builds it again.
+
+The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
+holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
+other than `gaps` or `unsettled` says that every check it rests on ran in full. The
+values are tried in this order:
+
+- `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
+  coverage claim of a touched function or setting says `uncovered`),
+  `symbol_with_regressions` (a fix PR or revert names a touched function),
+  `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
+- `unsettled`, when what the brief is of was not read in full:
+  - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
+    past the 200,000 characters of the diff impact reads), `paths:not_read:<n>` (source
+    paths past the 50 files impact reads);
+  - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
+    `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
+    for another read the section rests on that raised (`file_rows_for_paths`,
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
+    `git_head:unread`, and `detect_lang` for a file read by its text whose language
+    rule's parse could not run);
+  - `symbols:unmapped_changes` for a changed source line in no function that the brief
+    does not exempt (below), and `symbols:new_side_unread` for a changed source file
+    whose new side impact did not read to place the lines the diff adds (below), with
+    `symbols:code.impact:new_side_failed` when that read failed and a later read may
+    succeed;
+  - `symbols:drifted:<n>` for changed source files that differ between the diff's old
+    side and the commit the index rows are at;
+  - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
+    the ingest reads for its symbols and does not refuse;
+  - `symbols:index_error:<n>` for changed source files, or files in no language, whose
+    file row records an index error (a file over the size cap, a failed chunking or
+    parse), whose symbol rows are an older commit's or none;
+  - `symbols:not_read:<n>` for touched functions past the first 30;
+  - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
+    `overlay:partial` for one that did not read every changed file (its parse time was
+    spent, or a parse could not run here), whose parse of a file raised or ran past its
+    limits, or that parsed another head than the one the brief's diff is read at (a push
+    between the two reads, `head moved` in `overlay_note`);
+  - `brief:v<n>` for a brief stored at an older payload version, built by rules that
+    have changed since, when the read cannot rebuild it (see below).
+- `no_source_change`: every changed path is a test, a document, configuration, a file
+  the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
+  index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
+  CMake, a Kubernetes manifest and the rest) is source.
+- `unsettled`, when a check did not run in full, did not decide or rests on a co-change
+  alone: a read that raised (`tests:coverage_claim:TimeoutError`, named in the section's
+  `failed` too), a cap or a request an op refuses (`tests:not_claimed:<n>`,
+  `history:not_read:<n>`, `settings:not_read:<n>`), a row that did not decide
+  (`history:unknown:<n>`, `settings:unknown:<n>`), a bound tracker `code.symbol_history`
+  could not read (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed
+  open (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+  `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
+  `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
+  `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
+  changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
+  co-change does not show that the test runs the changed code.
+- `nothing_to_check`: each source line the PR changes is in no function and one the
+  brief exempts (below): a blank line or a C++ `//`, prose or doxygen comment line
+  (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
+  in a language the call graph is not built for: `symbols:no_indexed_paths`) is
+  `unsettled`.
+- `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
+  file-level, every setting is known and the rationale `clear` or `none`; each claim
+  rests on a coverage run or a test that names or includes its subject.
+- `""`: no brief was found (`source` is `missing`).
+
+The brief caps its fan-out: coverage claims for the first six touched functions and four
+settings, regression records for the first six touched definitions (a name in two files
+is two), facts for the first eight settings, and the first 30 touched functions. Each
+cap that leaves a subject out is a cause of its section, so the verdict stays
+`unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
+field's 300 characters, since every build refuses it the same way. The paths section
+stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
+every changed path. The `rationale` section is never stored, so a read that does not
+serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
+`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose reads
+raised is served and not stored, and the next read builds it again (the test home and the
+tests to run first are advice: a read of one that raised or was refused decides no verdict,
+though one that raised still keeps the brief unstored); so is an open PR's brief built
+without its diff, or from an overlay that was off (`overlay:error` when git could not read
+its diff), left a changed file unreached when its parse time was spent or its parse could
+not run here, or parsed another head. A parse of a file that raised or ran past its limits
+does the same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
+file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an older
+version is tried once (below).
+
+A change to what a brief stores or how its verdict reads it raises the payload version
+(`v` in the payload). A stored brief of the current version is served as it was built.
+A read of a brief of an older version builds it again, a merged PR's from its own merge
+commit and an open PR's at the same head, and stores the new brief in its place
+(`source` names the build); a read after that serves it as stored. The old brief is
+served instead, its verdict `gaps`, or `unsettled` with `brief:v<n>`, and `degraded`
+names `code.review_brief: stale_brief_served` with the reason. That happens when:
+
+- the read does not store (`store: false`, a measurement consumer, a posted diff);
+- the host has no mirror of the repository, its mirror does not hold the merge commit
+  or git cannot read it; a later read builds the brief once a mirror holds the merge;
+- an open PR's brief is found by its number on a merged read;
+- the build raised, found nothing (a merge commit whose subject names another PR
+  included) or was not stored.
+
+In the last case `degraded` lists `stale_brief_served (rebuild failed)`, then the
+build's notes. The stored row records the version that tried and those notes, and a
+later read by a build that has this rule, of the same or a lower version, serves it with
+the same notes and without a build. That holds whatever the cause, a passing failure on
+one host (a timed-out read, a git call that failed) included: the cost stays at one
+build per stored row and version, and the old brief answers until a build of a higher
+version tries again. Only a row whose marker could not be written is built again by the
+next read.
+
+A brief stored at a newer version than the serving build's, during a rolling upgrade,
+is served as it is.
+
+`code.impact` maps a diff on its old side onto the index rows, which are at the indexed
+head (at the merge commit when the ingest builds a merged PR's brief, before it moves
+the head). A merged PR's brief sends it the diff reversed, whose old side is the merge
+commit, so its lines fall on the functions the PR changed or added there; an open PR's
+brief sends the diff as written, whose old side is its base. A changed source file that
+differs between that old side and the commit the rows are at is `drifted`: its line
+numbers land on other code, so the brief reads the file as unread and translates no
+line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
+brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+hold, so its drift is read off the blobs it names: a file is drifted when the old blob
+its `index` line names is not the file at the path its lines are placed on (its new
+path; its old one for a file the diff deletes) at the commit the rows are at (one `git
+ls-tree`). A file that arrives at its path (one the diff adds, or a rename's or a copy's
+new path) is drifted only when that commit holds another file there; with none, no row
+holds its lines. A file git names with no `index` line and no hunk (a rename, a copy or
+a mode change that changes no line) has no line to place, nor does a post-image sent
+with no diff. A file with hunks and no `index` line, as in a diff not made by git, is
+drifted, as is a file two sections of the diff change (a series of patches). A function
+the PR changes in a test file is not listed: it is no coverage obligation.
+
+A source file is one a lane parser reads for its symbols, by the language its file row
+records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
+template and an extensionless script are source. A file the diff adds or deletes whole
+and the rows do not hold (one an open PR adds, one a merged PR deletes) is read by its
+text in the diff, off the request's event loop: an extensionless file in a script
+directory is shell when bash parses it, and when that parse could not run here the file
+is unread and the read failed, so the brief is not stored. The ingest records such a
+file as shell with its parse failed, not as a file in no language. A changed file the
+index holds no row of is read by its path and the repository's denylist: the ingest
+refused it, or reads no symbols of it, unless a lane parser reads a file of that path.
+
+Impact places each changed line on its own side of the diff. A line the diff removes is
+in the innermost function of the index rows at the old side that spans it. A line it
+adds is in a function only where the diff's new side holds one that spans it: an open
+PR's head, from its overlay's parse, where a function the PR adds holds its own lines;
+or the parent of a merged PR, whose reversed diff adds the lines the PR removed, parsed
+from the mirror as the ingest parses it, one file at a time on the overlay's parse pool
+and none started after `LOOM_CODE_PR_OVERLAY_PARSE_WINDOW_S`. A function of the new side
+is matched to the index's parser-tier rows of the file by the name the same parser gives
+it, so a function the compiler tier names otherwise (a C++ function in an anonymous
+namespace) is found under either name. A name the file holds as often on both sides
+pairs in line order. A name held a different number of times (an overload added or
+deleted), or one the index does not hold in the file (code a merged PR deleted), pairs
+none of its functions, and their lines are in no function. A Python definition starts at
+its `def` or `class`, and the decorators the diff adds or removes directly above it are
+its lines too. A changed source file whose new side impact did not read is
+`new_side_unread`: the overlay did not parse it, the file is absent at the parent or
+past the ingest's size cap, or its parse raised or ran past its limits, as every build
+of it leaves it. A read that failed and a later read may make (a git call that raised, a
+mirror not ready, a parse that did not run in the window or could not run here: no
+answer within its wall bound, a process killed twice or ended by a signal sent from
+outside, one that did not start or failed outside its parse, tree-sitter or a grammar
+loaded from outside the interpreter's site-packages) is `new_side_failed` too, a
+failed read, so the brief is served and not stored. Every line the diff adds there is in
+no function, and so is each line of a hunk sent with its header alone that replaces
+lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
+changed line is a line in no function, and so is every line of a source file an open PR
+deletes, which is `unmapped_changes` unless it is blank, a comment included.
+
+A changed source line in no function, outside every function or in a class body, is
+`unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and
+carriage returns) or one of these C++ comment lines, none ending with `\` or `??/`
+(which continues it onto the next line) or holding a carriage return (where a compiler
+starts a new line): a line comment, or a line inside a block comment that reads `* `
+(one space) and a doxygen command, or `* ` and two words or more of prose. In a prose
+line, punctuation after the first word, or a word (as the lexer splits it at `-` or `'`)
+spelled as a macro (two characters or more, all capitals, or holding `_`) or as an
+operator, a qualifier or a declarator keyword, makes it a continued expression or
+declarator. In either kind, an end with `;` or `,` does too, and so does a `\u`, `\U`,
+`\u{` or `\N{` escape where a doxygen command would be. A line holding `/*` or `*/` is a
+change, a whole `/* */` comment included: inside a block comment the diff leaves as it
+was, a `*/` ends that comment and turns the code below it on or off, and the hunk need
+not show where the comment opened. A Python `#` line is a change, since it may sit
+inside a module's string, and so is a blank Python line on the first two lines or a
+blank shell line on the first, where it moves the lines an interpreter line and an
+encoding cookie are read on. In C++, Python and shell, a blank line or a comment below a
+line that ends with `\` (or `??/`, which the rule reads as one in each of them) ends
+that line's macro or statement, so it is a change, and so is a comment that starts a run
+the hunk shows no line above (a diff with no context), or follows only blank lines of
+such a run, except at the top of the file, since it may sit below such a line. A blank
+line there is exempt, so the comment below it is what keeps such a change visible. A
+brace, a namespace line, an access specifier and an `#include` are code: each can move
+unchanged code into another scope or change which overload it calls. A comment in
+another language is a change, since the compiler reads some (a Go build constraint, a
+cgo preamble, a TypeScript reference). A prototype or a call in a class body can change
+what the class holds. A registration above a changed signature, or a member below a
+function's closing line, is in no function at the side that holds it. The rule reads the
+changed lines and the line above each run alone, so a blank line inside a multi-line
+string or a heredoc, a comment-like line inside a C++ raw string or a macro argument, or
+a declarator line whose macro is not spelled in capitals or with `_` (`* buf unused`,
+`* NonNull ptr`), reads as blank or as a comment.
+
+The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
+The fold is how the section shows them: their coverage claims and regression records
+are read all the same. The kinds follow the index's
+own name rules: `registration` (C++'s registry convention: `REGISTER_FUNCTION`,
+`registerStorageMergeTree`), `factory` (`create`), `constructor` (`A::A`, `__init__`)
+and `one_line` (a definition the parser holds as one line, such as a trivial override).
+A touched function is collapsed only when its whole parser extent is lines the diff adds
+in a block that deletes none, so wiring the PR changes keeps its row, and its call sites
+were counted for it alone (one definition of its name in the file). A function only the
+compiler tier holds (a file the parser does not read, a function a macro expands to)
+has no parser extent, so it keeps its row. Call sites are counted in both tiers,
+under each tier's id of the definition, and a site both record counts once. Then a
+registration function of at most eight lines is collapsed when it has at most one call
+site and that one is a registration (a registry method such as `registerFunction` is
+called by every registration; a `registerStorageFoo` whose creator lambda checks the
+engine's arguments keeps its row). A one-line definition, a
+factory or a constructor is collapsed only as a member of a class the PR adds in the same
+file (one the PR inserts into an existing class changes that class, so it keeps its
+row): a one-line definition when no call site is outside a registration; a factory or a
+constructor of at most eight lines when no call site is outside a registration or, with
+at most eight sites, outside the methods of its own class (the
+`std::make_shared<FunctionX>` in `FunctionX::create`). An open PR's diff is
+its head's, which the index rows are not at, so its brief collapses nothing. The
+section's `note` gives both counts.
+
+The first `tests` row, `kind: "run_first"`, names the tests to run first: the first five
+tests `code.test_gate` lists for the PR's diff, in its order, so every test that says
+`must_run` comes before a lead and the strongest evidence comes first. Files that share a
+run command are one test, and a file with no run command joins the first test that holds a
+file of its directory and name up to the first dot (a case's expected output beside its
+script; a dotfile's whole name); files with different run commands are never one test. A
+test of several files names its first five in `test_paths` and counts them in
+`test_paths_total`. Each test carries its run command (`run`, with `run_unknown: true` when
+the gate knows none) and the gate's `why`, `evidence` and `must_run` for its first file. The
+brief reads the gate's first 200 rows. `left_out` counts the test files the gate holds under
+none of the five, and `must_run_left_out` how many of them say `must_run`. A file past those
+200 rows and a lead the gate cut are counted whatever their run command, and the gate's
+count of cut leads is a lower bound. The row says `cut: true` when the gate did not read the
+whole change, or read a changed source file on another revision: a changed file is missing
+from the gate's `changed_files` (the files it read), the diff is longer than 200,000
+characters, the gate's causes say `truncated` (its call-graph walk or coverage read was
+cut), or a changed source file is drifted (the index holds it at another revision than the
+diff's old side, so its lines may map onto other definitions) or the drift read failed, or
+the brief was built with no diff (from its changed paths alone), when its list may name a
+file the PR deletes. Its list and counts are then of what it read. The gate reads test links
+at the revision the index holds, as the claim rows do, so the brief of a merged PR built
+after the index moved past it can name a test added since. A test file the PR deletes or
+renames away is no test to run: with the diff, its row among those the brief reads is
+neither listed nor counted. The row is advice no verdict rests on: a read of the gate that
+raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
+test, leaves the row out. A gate that names no test, or only deleted ones, but counts other
+tests or the leads it cut gives a row with no tests and their count in `left_out`. A brief
+stored with no `run_first` row says nothing of the tests to run first: `code.test_gate`
+lists them.
+
+Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
+`strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
+by repository path, and `tests_at_tier`, how many tests of that tier the claim listed (it
+lists at most five). The weaker tiers' tests are left out: a short name's grep can reach
+thousands of files.
 
 At the `standard` and `full` tiers the brief also has a `rationale` section: the design
 decisions and constraints (rows typed `decision`, or tagged `decision` or `constraint`,
@@ -88,7 +507,10 @@ rows, those with something to check first. It serves whole rows, `check` rows fi
 then constraints. `LOOM_CODE_REVIEW_BRIEF_RATIONALE_TOKENS` defaults to `0` (unlimited);
 a positive setting or request token budget trims whole rows to fit. Each row
 carries the pre-edit block's line for it with its value cut at the line length (source,
-`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. Each
+`(pinned)` and the code-change note kept), `pinned`, `code_state` and a `verdict`. The
+line shows a code state that is not `fresh`; `code_state` holds the state of every row.
+When a served row has a code state, `fresh` too, the section's `note` says what it was
+compared with: the repository as Loom indexed it, not the caller's checkout. Each
 changed file read is one `memory.for_file` read: four ClickHouse reads (files match, code
 links, their memories, the linked rows; a file with many links slices the last), each
 keeping up to 50 rows with up to `LOOM_MEMORY_FOR_FILE_WHOLE_TOKENS` × 48 bytes of value.
@@ -319,8 +741,24 @@ tracker-only parts as missing.
 
 - **No history, no answer.** With `LOOM_CODE_PR_HISTORY_ENABLED` off and no
   `backfill-prs`, the history tables are empty and the ops answer with nothing to rank.
+- **History stops at the indexed head.** A change merged after the newest one the
+  indexed commit contains is left out of ranking and linking, and reads as unknown by
+  its number or its merge commit ([the bound](#history-stays-inside-the-indexed-head)).
+  These follow the forge or the branch and are not bounded: an issue and an unmerged
+  PR in the issue and PR mirror (kind, title, state and dates, with no files), the
+  tracker's records other than the builds `code.first_build` reads, and the lag and
+  `clone_head` of `code.index_status`, which say how far the branch is ahead of the
+  index. An open PR that branched from a commit after the indexed head is read against
+  the index like any other, so a definition its base has and the index lacks reads as
+  one the PR adds. A PR merged by squash or rebase after the head that neither the
+  ledger nor the issue and PR mirror holds reads as an open one while its
+  `refs/pull/N/head` is on the mirror. A review brief stored while the head held its merge is
+  served by a host without the mirror when the ledger has no row for its PR. A test-map
+  row mined from a later change stays until the next `code_graph_stats` pass
+  (`LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS`, a week) retires it, and is not retired in
+  a namespace whose history inside the head yields 20,000 co-change pairs or more.
 - **Anonymous GitHub access** covers public repositories at the public rate limit; review
-  comments and the issue mirror need a token.
+  comments, the issue mirror and the history-window walk need a token.
 - **Open PRs are not indexed code.** `code.pr_check` sees an open PR's title and files,
   not its body or its symbols.
 - **Heuristic verdicts.** `code.pr_check` is uncalibrated by design; `code.blame_range`

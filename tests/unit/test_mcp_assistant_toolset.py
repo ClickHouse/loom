@@ -27,6 +27,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_primer
+from tests.unit._mcp_request import handle_request
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 
@@ -128,6 +129,20 @@ def test_forced_arguments_and_the_consumer_override_the_model(
         and "run_id" not in bound[1]
         and bound[1]["consumer"] == "loom-assistant"
     )
+
+
+def test_the_worklist_limit_is_forced_and_hidden(bound: list[dict[str, Any]]) -> None:
+    listed = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
+    props = listed["loom_namespace_worklist"]["inputSchema"]["properties"]
+    # The window stays for a host; the limit is the connection's, so it is not offered.
+    assert "limit" not in props and "window_days" in props
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"limit": 100, "window_days": 7})
+    assert bound[0]["limit"] == 5 and bound[0]["window_days"] == 7
+    # Another listing serves the op's own limit.
+    with pytest.raises(_Stop):
+        _call("loom_namespace_worklist", {"limit": 100}, toolset="readonly")
+    assert bound[1]["limit"] == 100
 
 
 def test_other_toolsets_keep_the_model_arguments(bound: list[dict[str, Any]]) -> None:
@@ -334,11 +349,11 @@ def test_initialize_and_the_prompt_write_no_profile_read_row(
     monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
     params = {"name": "loom"} if method == "prompts/get" else {}
     req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    out = asyncio.run(mcp._handle_request(req, auth=object(), toolset="assistant"))
+    out = asyncio.run(handle_request(req, auth=object(), toolset="assistant"))
     assert out is not None and "result" in out
     assert emitted == []
     # Elsewhere the prompt is a profile read and leaves its row.
-    asyncio.run(mcp._handle_request(req, auth=object(), toolset="core"))
+    asyncio.run(handle_request(req, auth=object(), toolset="core"))
     assert emitted
 
 
@@ -638,7 +653,11 @@ def test_an_assistant_call_reads_the_namespace_its_token_names(
     monkeypatch.setattr(mcp_identity, "caller_org", lambda _: "acme")
     monkeypatch.setattr(mcp_identity, "default_and_readable", _home)
     monkeypatch.setattr(mcp_identity, "readable_named_claims", _claims)
-    defaults = asyncio.run(mcp_identity._caller_defaults(object(), assistant=assistant))
+    from server.operations.base import Role
+    from tests.unit.principals import principal
+
+    token = principal(Role.VIEWER, org="acme", namespaces=tuple(claimed))
+    defaults = asyncio.run(mcp_identity._caller_defaults(token, assistant=assistant))
     assert defaults is not None and defaults["namespace"] == namespace
 
 
@@ -832,20 +851,21 @@ def test_an_assistant_memory_read_is_recorded_under_its_answer(
 def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The instructions and the assistant's tool descriptions name the citation forms
-    # server/assistant/app/citations.py checks, so the model is not steered to a form
-    # that always comes back unverified.
-    from server.assistant.app import citations, service
+    # Native receipts, rather than a second runtime's exposure polling, decide
+    # which returned sources a completed answer may cite.
+    from server.assistant.app import service
 
-    instructions = service.current_definition().agent_body()["instructions"]
-    # The citation bullet alone (the loaded instructions carry no indent).
-    bullet = instructions.split("cite it:", 1)[1].split("\n- ", 1)[0]
-    # The list of reads, exactly as the check counts them.
-    names = [op_name.replace(".", "_") for op_name in citations.RECORDING_READS]
-    listed = ", ".join(names[:-1]) + " or " + names[-1]
-    assert listed in " ".join(bullet.split()), listed
-    # Memory reads that record no exposure are not offered as citation sources.
-    assert "memory_history" not in bullet and "memory_provenance" not in bullet
+    instructions = service.current_definition().instructions
+    for form in (
+        "[memory:<key>@v<version>]",
+        "[doc:<source_uri>]",
+        "[doc:<source_uri> § <section>]",
+        "[code:<path>:<line>]",
+        "[help:<path> § <section>]",
+    ):
+        assert form in instructions
+    assert "Copy identifiers" in instructions and "during this answer" in instructions
+    assert "not evidence for this answer" in instructions
     monkeypatch.setattr(settings, "mcp_code_tools", False)
     by_name = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
     query = by_name[OPERATIONS_BY_NAME["insights.query"].mcp_tool_name]["description"]

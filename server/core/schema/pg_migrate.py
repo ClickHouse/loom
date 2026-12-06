@@ -35,7 +35,7 @@ from server.core.schema.journal import migration_number, sorted_migrations
 log = logging.getLogger(__name__)
 
 # A fixed key for pg_advisory_lock: every Loom process migrates under it.
-_LOCK_KEY = 0x6C6F6F6D_6D696772  # "loommigr"
+LOCK_KEY = 0x6C6F6F6D_6D696772  # "loommigr"
 
 
 def _ledger(schema: str) -> str:
@@ -97,7 +97,7 @@ async def migrate(
     *,
     connect: Callable[[], AbstractAsyncContextManager[Any]] | None = None,
     schema: str = "loom",
-    lock_key: int = _LOCK_KEY,
+    lock_key: int = LOCK_KEY,
 ) -> list[str]:
     """Apply every pending file; returns their names. Concurrent boots serialize on
     the advisory lock and the later ones find nothing pending. `connect`, `schema`
@@ -148,7 +148,7 @@ async def _failed_migration(
         pass
     if not task.done():
         task.cancel()
-    task.add_done_callback(pg._retrieve_task)
+    task.add_done_callback(pg.retrieve_task)
     try:
         await asyncio.wait({task}, timeout=max(0, end - time.monotonic()))
     except BaseException:  # noqa: BLE001 — preserve the first failure on repeated cancellation.
@@ -172,7 +172,7 @@ async def _failed_migration(
     finally:
         if not release.done():
             release.cancel()
-        release.add_done_callback(pg._retrieve_task)
+        release.add_done_callback(pg.retrieve_task)
 
 
 def _validated(
@@ -191,7 +191,7 @@ async def migrate_borrowed(
     mig_dir: Path = PG_MIGRATIONS_DIR,
     *,
     schema: str = "loom",
-    lock_key: int = _LOCK_KEY,
+    lock_key: int = LOCK_KEY,
 ) -> list[str]:
     """Apply on the owner's session; its supervisor owns all failure cleanup.
 
@@ -202,7 +202,7 @@ async def migrate_borrowed(
     return await _migrate(conn, files, indexes, schema, lock_key)
 
 
-async def _lock(conn: Any, key: int) -> None:
+async def lock(conn: Any, key: int) -> None:
     while True:
         set_query_tag("migrate.postgres.lock")
         if await conn.fetchval("SELECT pg_try_advisory_lock($1)", key):
@@ -211,7 +211,7 @@ async def _lock(conn: Any, key: int) -> None:
         await sleep(0.1)
 
 
-async def _unlock(conn: Any, key: int) -> None:
+async def unlock(conn: Any, key: int) -> None:
     if not await conn.fetchval("SELECT pg_advisory_unlock($1)", key):
         raise RuntimeError("Postgres migration advisory lock was lost")
 
@@ -240,7 +240,7 @@ async def _record_online(conn: Any, path: Path, schema: str, *, pending: bool) -
                 checksum(path),
             )
         # A visible ledger from a cancelled synchronous commit needs a fresh flush.
-        await conn.execute(pg._DURABLE_MESSAGE)
+        await conn.execute(pg.DURABLE_MESSAGE)
 
 
 async def _online(
@@ -251,17 +251,17 @@ async def _online(
     lock_key: int,
     files: list[Path],
 ) -> bool:
-    await _unlock(conn, lock_key)
+    await unlock(conn, lock_key)
     online_key = _online_key(schema, lock_key)
-    await _lock(conn, online_key)
+    await lock(conn, online_key)
     applied = await _applied(conn, schema, files)
     await pg_online_index.build(conn, index, recorded=path.name in applied)
     # A shipped blocking migrator may wait here; the concurrent build is over.
-    await _lock(conn, lock_key)
+    await lock(conn, lock_key)
     applied = await _applied(conn, schema, files)
     pending = path.name not in applied
     await _record_online(conn, path, schema, pending=pending)
-    await _unlock(conn, online_key)
+    await unlock(conn, online_key)
     return pending
 
 
@@ -273,7 +273,7 @@ async def _migrate(
     lock_key: int,
 ) -> list[str]:
     done: list[str] = []
-    await _lock(conn, lock_key)
+    await lock(conn, lock_key)
     if schema == "loom":
         await conn.execute(f"SET {pg.TENANCY_MARKER} = 'on'")
     await conn.execute("SET lock_timeout = '5s'")
@@ -302,7 +302,7 @@ async def _migrate(
 
         await cell_triggers.ensure(conn)
     # A caller may lend its marked session and retain unrelated session keys.
-    await _unlock(conn, lock_key)
+    await unlock(conn, lock_key)
     return done
 
 

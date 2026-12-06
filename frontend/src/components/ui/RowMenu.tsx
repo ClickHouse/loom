@@ -12,9 +12,10 @@ export interface RowMenuItem {
   /** A destructive action: Click UI's danger item. */
   danger?: boolean;
   disabled?: boolean;
-  /** Why the caller's role cannot use it: the item stays listed, `aria-disabled` and
-   *  described by this reason (said once below the items), and choosing it does nothing.
-   *  Radix's own `disabled` would drop it from keyboard focus, so its reason would go unread. */
+  /** Why the caller cannot use it now (their role, or a state such as items still to
+   *  re-read): the item stays listed, `aria-disabled` and described by this reason (said
+   *  once below the items), and choosing it does nothing. Radix's own `disabled` would drop
+   *  it from keyboard focus, so its reason would go unread. */
   reason?: string | null;
 }
 

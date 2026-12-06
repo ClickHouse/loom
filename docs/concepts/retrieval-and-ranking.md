@@ -1,3 +1,7 @@
+---
+description: Loom uses keyword and vector search to rank memories and signals when the results do not support an answer.
+---
+
 # Retrieval and ranking
 
 This page explains how `memory.search` finds rows. It runs several retrieval legs over
@@ -146,7 +150,11 @@ and without a reranker ([results](../benchmarks/results.md#longmemeval-s)).
 
 After ranking, the served window is shaped: `duplicate` and `superseded` rows are hidden
 unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept, and
-`exclude_keys` removes rows the caller already holds.
+`exclude_keys` removes rows the caller already holds. `kinds_first` serves the first
+page's rows of the named kinds (their `kind:<name>` tag) ahead of the rest, after every
+step that reads rank order, so the window and the abstain and confidence gates are those
+of the search without it. A row placed by something other than its rank, or by the
+stale-code move, keeps its position. A later page is served in rank order.
 
 ## Abstain
 
@@ -211,10 +219,10 @@ every candidate with its `similarity`, `entity_boost`, `rank_score`, `rank` and 
 plane it came from (`source`: `fact` or `chunk`). With
 `LOOM_SEARCH_TRACE_LOG_ENABLED=true` every search also appends a row to
 `loom.search_trace_log` (returned keys, scores, abstain, risk, latency), readable with
-`memory.search_trace_log`; the query text is stored only when the namespace consents to
-text capture. The dashboard's Recall Lab (`<server>/recall`) shows the rows the Memories
-list shows for a query: keyword matches, then `memory.search` hits with their
-`score_components`.
+`memory.search_trace_log`, whose empty answer names its reason in `empty_reason`; the
+query text is stored only when the namespace consents to text capture. The dashboard's
+Recall Lab (`<server>/recall`) shows the rows the Memories list shows for a query:
+keyword matches, then `memory.search` hits with their `score_components`.
 
 `memory.ask` retrieves the same way and then writes an answer from a narrower pool; see
 [search and ask](../features/memory/search-and-ask.md). The `loom_search` MCP tool (the

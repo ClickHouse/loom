@@ -48,11 +48,16 @@ _MAX_ENTRIES = 5000
 _cache: dict[tuple[str, str], tuple[float, bool | None]] = {}
 
 
+# Capture levels, least to most permissive: a read spanning several namespaces
+# captures at the first of these any one of them resolves to.
+LEVELS = ("off", "query", "all")
+
+
 def global_default() -> str:
     """The operator's level for namespaces that have not decided."""
     level = str(settings.langfuse_capture_io_level)
     # Fail closed on an unrecognised or empty value rather than assuming the permissive end.
-    return level if level in ("off", "query", "all") else "off"
+    return level if level in LEVELS else "off"
 
 
 def _level_for(override: bool | None) -> str:
@@ -84,9 +89,12 @@ async def resolve(org: str, namespace: str) -> str:
     return _level_for(override)
 
 
-# Least to most permissive: a read spanning several namespaces captures at the
-# first of these any one of them resolves to.
-_BY_RESTRICTION = ("off", "query", "all")
+async def resolve_or_off(org: str, namespace: str) -> str:
+    """`resolve`, failing closed to "off" when consent cannot be read."""
+    try:
+        return await resolve(org, namespace)
+    except Exception:  # noqa: BLE001 — fail closed, not open
+        return "off"
 
 
 async def resolve_most_restrictive(org: str, namespaces: list[str]) -> str:
@@ -102,7 +110,7 @@ async def resolve_most_restrictive(org: str, namespaces: list[str]) -> str:
     if not unique:
         return global_default()
     levels = await asyncio.gather(*(resolve(org, ns) for ns in unique))
-    return min(levels, key=_BY_RESTRICTION.index)
+    return min(levels, key=LEVELS.index)
 
 
 async def narrow_to(org: str, namespaces: list[str]) -> None:
@@ -182,4 +190,12 @@ def status() -> dict[str, Any]:
     return {"cached_namespaces": len(_cache), "global_default": global_default()}
 
 
-__all__ = ["global_default", "invalidate", "resolve", "resolve_most_restrictive", "status"]
+__all__ = [
+    "LEVELS",
+    "global_default",
+    "invalidate",
+    "resolve",
+    "resolve_most_restrictive",
+    "resolve_or_off",
+    "status",
+]

@@ -95,21 +95,21 @@
       "title": "Code ops per 5 min, by operation",
       "chart": "line",
       "source": "traces",
-      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 5 MINUTE) AS t, SpanAttributes['loom.operation'] AS op, count() AS calls FROM default.otel_traces WHERE ParentSpanId = '' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY t, op ORDER BY t"
+      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 5 MINUTE) AS t, SpanAttributes['loom.operation'] AS op, count() AS calls FROM default.otel_traces WHERE SpanAttributes['loom.call.root'] = 'true' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY t, op ORDER BY t"
     },
     {
       "id": "agents",
       "title": "Who is calling: per consumer/agent calls, p95 and abstain rate",
       "chart": "table",
       "source": "traces",
-      "sql": "SELECT coalesce(nullIf(SpanAttributes['loom.code.consumer'], ''), nullIf(SpanAttributes['loom.agent'], '-'), SpanAttributes['enduser.id']) AS who, SpanAttributes['loom.operation'] AS op, count() AS calls, round(quantile(0.95)(Duration / 1e6)) AS p95_ms, round(countIf(SpanAttributes['loom.code.abstain'] = 'true') / count(), 3) AS abstain_rate FROM default.otel_traces WHERE ParentSpanId = '' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY who, op ORDER BY calls DESC LIMIT 40"
+      "sql": "SELECT coalesce(nullIf(SpanAttributes['loom.code.consumer'], ''), nullIf(SpanAttributes['loom.agent'], '-'), SpanAttributes['enduser.id']) AS who, SpanAttributes['loom.operation'] AS op, count() AS calls, round(quantile(0.95)(Duration / 1e6)) AS p95_ms, round(countIf(SpanAttributes['loom.code.abstain'] = 'true') / count(), 3) AS abstain_rate FROM default.otel_traces WHERE SpanAttributes['loom.call.root'] = 'true' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY who, op ORDER BY calls DESC LIMIT 40"
     },
     {
       "id": "ops_latency",
-      "title": "p50 / p95 per code op (ms) — compare with budget_p99_ms in server/code/api/ops.py",
+      "title": "p50 / p95 per code op (ms, call span: gates, handler and post-handler rows) — compare with budget_p99_ms in server/code/api/ops.py",
       "chart": "table",
       "source": "traces",
-      "sql": "SELECT SpanAttributes['loom.operation'] AS op, count() AS calls, round(quantile(0.5)(Duration / 1e6)) AS p50_ms, round(quantile(0.95)(Duration / 1e6)) AS p95_ms, round(quantile(0.99)(Duration / 1e6)) AS p99_ms FROM default.otel_traces WHERE ParentSpanId = '' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY op ORDER BY calls DESC"
+      "sql": "SELECT SpanAttributes['loom.operation'] AS op, count() AS calls, round(quantile(0.5)(Duration / 1e6)) AS p50_ms, round(quantile(0.95)(Duration / 1e6)) AS p95_ms, round(quantile(0.99)(Duration / 1e6)) AS p99_ms FROM default.otel_traces WHERE SpanAttributes['loom.call.root'] = 'true' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY op ORDER BY calls DESC"
     },
     {
       "id": "ops_waterfall",
@@ -120,17 +120,17 @@
     },
     {
       "id": "errors",
-      "title": "Failed code requests by op and status",
+      "title": "Failed code calls by operation and outcome",
       "chart": "line",
       "source": "traces",
-      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 15 MINUTE) AS t, SpanAttributes['loom.operation'] AS op, SpanAttributes['http.status_code'] AS status, count() AS n FROM default.otel_traces WHERE ParentSpanId = '' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND toUInt16OrZero(SpanAttributes['http.status_code']) >= 400 AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY t, op, status ORDER BY t"
+      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 15 MINUTE) AS t, SpanAttributes['loom.operation'] AS op, SpanAttributes['loom.call.outcome'] AS outcome, count() AS n FROM default.otel_traces WHERE SpanAttributes['loom.call.root'] = 'true' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND outcome IN ('error', 'refusal', 'timeout') AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY t, op, outcome ORDER BY t"
     },
     {
       "id": "stale_share",
       "title": "Share of code answers served from a stale index",
       "chart": "line",
       "source": "traces",
-      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 30 MINUTE) AS t, round(countIf(SpanAttributes['loom.code.stale'] = 'true') / count(), 3) AS stale_share, count() AS answers FROM default.otel_traces WHERE ParentSpanId = '' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND mapContains(SpanAttributes, 'loom.code.stale') AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY t ORDER BY t"
+      "sql": "SELECT toStartOfInterval(Timestamp, INTERVAL 30 MINUTE) AS t, round(countIf(SpanAttributes['loom.code.stale'] = 'true') / count(), 3) AS stale_share, count() AS answers FROM default.otel_traces WHERE SpanAttributes['loom.call.root'] = 'true' AND SpanAttributes['loom.operation'] LIKE 'code.%' AND mapContains(SpanAttributes, 'loom.code.stale') AND Timestamp > now() - INTERVAL 24 HOUR GROUP BY t ORDER BY t"
     },
     {
       "id": "abstain_rate",

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from loom.pointers import DEFAULT_POINTERS, block_for, search_request
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -102,6 +104,42 @@ class CodeClient:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.search", body)
 
+    async def pointer_block(
+        self,
+        prompt: str,
+        *,
+        namespace: str,
+        top_k: int = DEFAULT_POINTERS,
+        checkout_prefix: str = "",
+        org: str = "",
+        server_defaults: bool = False,
+    ) -> str:
+        """The code pointer block for a task prompt, to put above it before a
+        coding agent starts, built by the rule of the coding-agent plugins'
+        prompt hook: the same query, and the same gate and text for the same
+        answer. "" when the index does not stand behind its answer (it
+        abstains, or does not label the answer low risk), the answer holds no
+        place to edit, or the prompt is one the hook sends no pointer search
+        for (`loom.pointers`). A plugin also sends a request of several lines
+        with its lines, so its answer for such a prompt can differ.
+
+        One `code.search` on the code namespace `namespace` (`org` empty = this
+        Agent's) with no source, no reranker and no model-backed leg: the query
+        embedding is its one model call. With `server_defaults` the search runs
+        the reranker and the model-backed legs the deployment configures, a
+        model call each for every block. It sends at most 2,000 characters of
+        the request inside the prompt, with credentials replaced;
+        `loom.pointers.search_request(prompt)` is the body. `top_k` is the most
+        pointers listed (1 to 5); `checkout_prefix` is written before each path
+        (`repo/`) for an agent whose working directory is above the checkout.
+        A failed request raises: start the agent with no block."""
+        request = search_request(prompt, top_k=top_k, server_defaults=server_defaults)
+        if request is None:
+            return ""
+        body = {"org": org or self._agent.org, "namespace": namespace, **request}
+        reply = await self._agent.transport.post("/v1/code.search", body)
+        return block_for(prompt, request, reply, checkout_prefix=checkout_prefix)
+
     async def grep(
         self,
         pattern: str,
@@ -119,6 +157,8 @@ class CodeClient:
         exclude_globs: list[str] | None = None,
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
+        lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact literal (or RE2 regex) match over indexed chunks; every hit
         carries its enclosing symbol (`scope`) and that unit's span
@@ -148,7 +188,13 @@ class CodeClient:
         `mode="message"` takes a RENDERED error/log message and returns the
         statement whose template printed it (`verdict` raised_at |
         no_template_match, `template`, `error_code`). A regex-shaped literal
-        that matches nothing is run once as a regex; `note` says so."""
+        that matches nothing is run once as a regex; `note` says so.
+        A first page with bodies starts with a `lead` block: the callers through
+        overrides, test coverage and changing PRs of the enclosing definition the
+        pattern names, read within the op's latency budget; `lead=False` leaves it
+        out (sent only then). `at_commit` (a commit the indexed head contains, such as
+        a reviewed PR's merge commit) makes the block answer as of it: the PRs merged by
+        it, and the tests and callers in files it holds (sent only when set)."""
         body: dict[str, Any] = {
             "pattern": pattern,
             "regex": regex,
@@ -175,6 +221,10 @@ class CodeClient:
             body["exclude_globs"] = list(exclude_globs)
         if langs:
             body["langs"] = list(langs)
+        if not lead:
+            body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.grep", body)
 
     async def files(
@@ -272,6 +322,8 @@ class CodeClient:
         pr_number: int = 0,
         namespaces: list[str] | None = None,
         presence: bool = False,
+        lead: bool = True,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Exact definition lookup by (qualified) name — or by `path:line`
         ("src/Foo.cpp:123"), which returns the innermost function containing
@@ -279,6 +331,14 @@ class CodeClient:
         PRs, tested usage examples, and lessons from the memory plane.
 
         Set `example_context_lines` to include retained source around usage examples.
+
+        The answer starts with a `lead` block for the first function, method, class
+        or type definition outside test files and documents: its callers through
+        overrides, test coverage and the PRs that changed it, read within the op's
+        latency budget. `lead=False` leaves it out (sent only then). `at_commit` (a
+        commit the indexed head contains, such as a reviewed PR's merge commit) makes
+        the block answer as of it: the PRs merged by it, and the tests and callers in
+        files it holds (sent only when set).
 
         `uses_brief=True` makes a lookup that resolves to
         one definition carry a compact `uses` block: `count`, `files`, the
@@ -290,7 +350,9 @@ class CodeClient:
         enclosing scope — what a code.grep on the name would return — minus
         the definition itself, capped at `uses_limit` (`uses_truncated`
         says when the cap held). `uses=False` drops a deployment-default
-        block.
+        block. The reply carries `uses` only when a read answered: an
+        empty list means no line was found, and `uses_skipped` names why
+        a requested read gave none.
 
         `near_paths` (up to 20 files you are looking at) or `pr_number` (a
         merged PR in the ledger) ranks several matching definitions by the
@@ -329,6 +391,10 @@ class CodeClient:
         if presence or namespaces:
             body["presence"] = True
             body["namespaces"] = list(namespaces or [])
+        if not lead:
+            body["lead"] = False
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.symbol", body)
 
     async def callers(
@@ -457,17 +523,24 @@ class CodeClient:
         diff: str = "",
         depth: int = 2,
         limit: int = 30,
+        at_commit: str = "",
     ) -> dict[str, Any]:
         """Pre-PR obligations for a change: `tests` to run in evidence order
         (each with `why`, and `run` or `run_unknown`), `untested` touched
-        symbols no test reaches, and `obligations` — true while either list
-        is non-empty. Pass the unified diff for hunk-level touched symbols;
-        files alone means every function in them."""
+        definitions a coverage run measured unexecuted, `unlinked` ones the
+        index links no test to, and `obligations` — true while `tests` or
+        `untested` is non-empty. Pass the unified diff against the indexed
+        revision to touch only the definitions its changed lines sit in;
+        files alone means every function in them. `at_commit` (a commit the indexed
+        head contains) answers as of that commit: the test files it does not
+        hold are left out."""
         body: dict[str, Any] = {"depth": depth, "limit": limit}
         if files:
             body["files"] = files
         if diff:
             body["diff"] = diff
+        if at_commit:
+            body["at_commit"] = at_commit
         return await self._agent.transport.post("/v1/code.test_gate", body)
 
     async def trace(
@@ -607,12 +680,16 @@ class CodeClient:
         symbol_id: str = "",
         path: str = "",
         limit: int = 5,
+        offset: int = 0,
         reviews_per_pr: int | None = None,
     ) -> dict[str, Any]:
-        """The merged PRs that last touched a symbol or path; each row carries
-        up to `reviews_per_pr` (server default 3, max 10, 0 = none) human
-        review comments on that file and `review_count`."""
+        """The merged PRs that last touched a symbol or path, newest first: `limit`
+        (at most 50) of them after skipping `offset`; each row carries up to
+        `reviews_per_pr` (server default 3, max 10, 0 = none) human review comments
+        on that file and `review_count`."""
         body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "path": path, "limit": limit}
+        if offset:
+            body["offset"] = offset
         if reviews_per_pr is not None:
             body["reviews_per_pr"] = reviews_per_pr
         return await self._agent.transport.post("/v1/code.history", body)

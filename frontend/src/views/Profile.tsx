@@ -26,7 +26,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
 import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { pluginInstallLines } from "../lib/clients";
+import { claudePluginEndpoint, pluginInstallLines } from "../lib/clients";
 import { PopoverTrigger } from "../components/ui/Menu";
 import { fieldError, ListRow, LoadingSkeleton, PageHeader, TipTarget, Unavailable } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
@@ -382,6 +382,7 @@ function Header({
     <>
       <PageHeader
         title="Your AI profile"
+        description="Manage the context your connected AI clients load at the start of a session."
         actions={
           <Unavailable reason={newReason}>
             <Button type="primary" htmlType="button" iconLeft="plus" onClick={onNew} data-opener="new">
@@ -395,11 +396,6 @@ function Header({
           <ScopeBadge kind="namespace" value={namespace} />
         </span>
       </PageHeader>
-      {/* Left to the title on a phone, where the sections need the room. */}
-      <p className="hidden text-sm text-text-muted sm:block">
-        One profile. Every AI you use reads it before responding.
-      </p>
-
       <div className="flex items-center gap-4 mt-4 text-xs">
         <ActivityChip empty={empty} />
         {entries.length > 0 && (
@@ -618,7 +614,8 @@ async def turn(user_msg, history):
     return "".join(b.text for b in resp.content if b.type == "text")`;
 
 function ReachSection() {
-  const plugin = pluginInstallLines("claude-code") ?? "";
+  // The plugin's hooks and tools follow its complete `server_url`, this server's endpoint.
+  const plugin = `${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(`${window.location.origin}/mcp`)}"`;
   return (
     <section className="mt-8 rounded-lg border border-border bg-surface">
       <div className="px-4 py-3 border-b border-border">

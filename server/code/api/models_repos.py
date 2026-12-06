@@ -15,17 +15,17 @@ from server.settings.catalog import GIT_PROXY_IDENTITY
 _GIT_PROXY_IDENTITY_OR_EMPTY = f"^(?:{GIT_PROXY_IDENTITY.pattern})?$"
 
 # ============================================================
-# code.repos — every configured repo the caller may read
+# code.repos — readable repositories and permitted access metadata
 # ============================================================
 
 
 class CodeReposInput(_CodeIdentity):
-    """Lists the code namespaces (repo@branch entries) configured on this
-    deployment that the caller is authorized to read, across orgs — each row
-    carries its org. Transport authz targets the default code namespace when
-    there is one to use; the handler then checks each entry separately, so
-    unreadable entries are omitted, never 403'd, and the dashboard renders an
-    empty state."""
+    """List readable repositories and permitted request-only or adoption metadata.
+
+    Each row names its organization. Rows with readable=False expose namespace
+    metadata without populated index counts or watermarks; other inaccessible
+    entries are omitted.
+    """
 
     # A caller standing in one checkout (the plugin's code shunt, from the origin
     # remote) names it, and the answer is that repository's entries only — one status
@@ -36,8 +36,10 @@ class CodeReposInput(_CodeIdentity):
     # The checkout's remotes as ordered candidates (origin, upstream, then the rest;
     # each owner/name or a URL, as `repo`). The first candidate with an indexed entry
     # the caller reads wins; when none has one, a candidate that is a GitHub fork is
-    # retried as its parent, then its source. The answer rows then say how they matched
-    # (`matched_via`).
+    # retried as its parent, then its source. GitHub is asked only about a candidate
+    # that names it (a github.com URL or `github.com/owner/name`, not a bare owner/name),
+    # and only with LOOM_CODE_FORK_UPSTREAM_LOOKUP_ENABLED on. The answer rows then say
+    # how they matched (`matched_via`).
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace` and `tier_health` are always
@@ -56,11 +58,17 @@ class CodeRepoSummary(ProjectedRow):
     org: str
     namespace: str
     repo: str
+    # The repository as one key with its host (`github.com/owner/name`,
+    # `git.example.com/team/app`): `repo_key` of the entry's name and remote. `repo` alone
+    # does not say the host of an entry the operator named `owner/name`, so a client
+    # compares this with a checkout's remote to tell the entry from a namesake on another
+    # host. Empty on a row the caller may not read.
+    repo_key: str = ""
     branch: str
     git_head: str = ""
     clone_head: str = ""
     clone_fetched_at: str = ""  # The mirror's last fetch
-    fetch_overdue: bool = False  # Older than code_fetch_stale_after_seconds
+    fetch_overdue: bool = False  # As code.index_status reports it
     fast_tier_lag: int = -1
     scip_lag: int = -1  # the entry's own compiler tier
     scip_py_lag: int = -1
@@ -70,10 +78,8 @@ class CodeRepoSummary(ProjectedRow):
     indexed_at: str = ""  # git_head watermark's updated_at
     last_refresh_at: str = ""
     counts: dict[str, int] = Field(default_factory=dict)
-    # False only for org-admin-shaped callers (flat ADMIN+) who hold no grant
-    # on the entry: they see it exists so they can adopt it (bootstrap of an
-    # auto-registered, ownerless code namespace). Everyone else never sees
-    # entries they cannot read.
+    # Whether the caller may read code; False rows expose permitted request-only or
+    # adoption metadata without populated index counts or watermarks.
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
     # render Join / Request access / Cancel without a second call. `my_status` is
@@ -138,8 +144,8 @@ class CodeRepoSummary(ProjectedRow):
 
 
 class CodeReposOutput(BaseModel):
-    # One row per entry the caller reads (plus unreadable rows an org admin may adopt),
-    # narrowed to the `repo` / `repos` match when either was given; [] when none.
+    # Readable entries and permitted request-only or adoption metadata, narrowed to
+    # the `repo` / `repos` match when either was given; [] when none.
     repos: list[CodeRepoSummary]
 
 

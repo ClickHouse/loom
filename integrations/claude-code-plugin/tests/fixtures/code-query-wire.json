@@ -11,7 +11,8 @@
       "include_history": false,
       "include_examples": false,
       "uses": false,
-      "uses_brief": false
+      "uses_brief": false,
+      "lead": false
     },
     "code.callers": {
       "org": "o",
@@ -38,12 +39,14 @@
       "route": "hybrid",
       "abstain": false,
       "retrieval_confidence": 0.8,
+      "retrieval_risk": "low",
       "results": [
         {
           "path": "src/parser.py",
           "start_line": 10,
           "end_line": 14,
           "symbol": "Parser.parse_record",
+          "kind": "function",
           "signature": "(value)"
         }
       ]
@@ -132,7 +135,8 @@
       "include_history": false,
       "include_examples": false,
       "uses": false,
-      "uses_brief": false
+      "uses_brief": false,
+      "lead": false
     },
     "response": {
       "definitions": [

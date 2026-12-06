@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.core.ch import sequential_reads
-from server.core.naming import mirror_name_sql
+from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.receipts import receipt_version
@@ -149,9 +149,9 @@ async def list_completed_requests(
     ch: _CHClient | None = None,
 ) -> list[LedgerRow]:
     """Sagas the ledger holds as `completed` whose census ran at or after `since`
-    (naive UTC). After a rollout, `loom erasure-re-verify --completed-since` looks
-    for the orphan row links they left: a build before N's tables completed without
-    erasing them."""
+    (naive UTC). `loom erasure-re-verify --completed-since` looks in their scope for the
+    orphan row links a build before N's tables left, and for the read receipts that landed
+    after their census."""
     ch = ch or _default_client()
     where = "status = 'completed' AND verified_at >= {since:DateTime} AND " + LIVE_LEDGER
     params: dict[str, Any] = {"since": since}
@@ -209,16 +209,16 @@ async def insert_request_checkpoint(
     await ch.insert("loom.erasure_requests", [dict(row)])
 
 
-# The ledger holds a list scope as `{"namespaces": [...], ...}`. `only_mirrors` also reads
+# The ledger holds a list scope as `{"namespaces": [...], ...}`. `only_reserved` also reads
 # the bare-array form, which the ledger never holds: `begin_erasure` stores every list as
 # an object.
 _LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
-# Leaves out the sagas whose scope names mirrors only (`scopes.only_mirrors`), which only a
-# platform admin's list shows.
-NOT_ONLY_MIRRORS = (
-    f" AND NOT (scope_type = 'namespace' AND {mirror_name_sql('scope_value')})"
+# Leaves out the sagas whose scope names mirrors and code stores only (`scopes.only_reserved`),
+# which only a platform admin's list shows.
+NOT_ONLY_RESERVED = (
+    f" AND NOT (scope_type = 'namespace' AND {reserved_name_sql('scope_value')})"
     f" AND NOT (scope_type = 'namespace_list' AND notEmpty({_LIST_NAMESPACES})"
-    f" AND arrayAll(x -> {mirror_name_sql('x')}, {_LIST_NAMESPACES}))"
+    f" AND arrayAll(x -> {reserved_name_sql('x')}, {_LIST_NAMESPACES}))"
 )
 
 

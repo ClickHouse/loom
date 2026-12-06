@@ -158,7 +158,7 @@ def test_has_json_comments_ignores_slashes_inside_strings() -> None:
 
 
 def test_claude_code_capture_writes_env_preserving_settings(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     scfg = tmp_path / ".claude" / "settings.json"
@@ -173,6 +173,11 @@ def test_claude_code_capture_writes_env_preserving_settings(
         "LOOM_API_KEY": "CAP",
     }
     assert d["theme"] == "dark"  # unrelated settings preserved
+    # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
+    assert (
+        'claude plugin install loom@loom --config "server_url=https://hosted.example/mcp'
+        '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
+    )
 
 
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,29 +218,83 @@ def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyP
     )
 
 
-def test_plugin_mcp_json_mounts_the_coding_toolset() -> None:
-    """The coding-agent plugin's own MCP block: the coding
-       toolset on the URL, a localhost default when LOOM_BASE_URL is unset, and the
-       bearer from a `headersHelper` that reads the same places the hooks do
-    — no export is required."""
+def test_kiro_entry_goes_under_mcp_servers_in_its_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kiro's IDE and CLI read `~/.kiro/settings/mcp.json`: a remote server is
+    `url` + `headers` under `mcpServers`, and the file's other servers stay."""
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    cfg = tmp_path / ".kiro" / "settings" / "mcp.json"
+    assert cli._resolve_install_path("kiro") == cfg
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(json.dumps({"mcpServers": {"git": {"command": "uvx"}}}))
+    p = argparse.ArgumentParser()
+    cli._add_install_flags(p)
+    args = p.parse_args(
+        ["--client", "kiro", "--server-url", "https://h", "--token", "T", "--toolset", "coding"]
+    )
+    assert cli._cmd_install(args) == 0
+    assert json.loads(cfg.read_text())["mcpServers"] == {
+        "git": {"command": "uvx"},
+        "loom": {
+            "url": "https://h/mcp?toolset=coding",
+            "headers": {"Authorization": "Bearer T"},
+        },
+    }
+
+
+def test_kiro_is_detected_by_its_settings_directory_and_a_dry_run_writes_nothing(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no `--client`, `~/.kiro/settings/` is what makes `loom install` wire Kiro, on
+    the server-default toolset; a dry run names the file, masks the token and writes
+    nothing."""
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
+    assert cli._detect_installed_clients() == []
+    cfg = tmp_path / ".kiro" / "settings" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    assert cli._detect_installed_clients() == ["kiro"]
+
+    p = argparse.ArgumentParser()
+    cli._add_install_flags(p)
+    args = p.parse_args(["--server-url", "https://h", "--token", "SECRET-TOKEN", "--dry-run"])
+    assert cli._cmd_install(args) == 0
+    out = capsys.readouterr().out
+    assert "Auto-detected client(s): kiro" in out
+    assert str(cfg) in out
+    assert '"url": "https://h/mcp"' in out
+    assert "SECRET-TOKEN" not in out and "<token>" in out
+    assert not cfg.exists()
+
+
+def test_plugin_mcp_json_uses_the_complete_endpoint_option() -> None:
+    """The plugin mounts one endpoint option with a complete coding-toolset default
+    and gets credentials from its header helper."""
     from pathlib import Path
 
     root = Path(cli.__file__).resolve().parents[2]
     block = json.loads((root / "integrations/claude-code-plugin/.mcp.json").read_text())
     loom = block["mcpServers"]["loom"]
-    # The URL is the install-time option, whose default keeps
-    # the LOOM_BASE_URL-then-localhost behaviour (Claude Code expands the env form
-    # inside a substituted default — verified on 2.1.273)
-    # The toolset is the plugin's `toolset` setting (default `coding`)
-    # The fragment hands the header helper the project directory (never sent)
-    assert (
-        loom["url"]
-        == "${user_config.server_url}/mcp?toolset=${user_config.toolset}#${CLAUDE_PROJECT_DIR}"
-    )
+    assert loom["url"] == "${user_config.server_url}"
     manifest = json.loads(
         (root / "integrations/claude-code-plugin/.claude-plugin/plugin.json").read_text()
     )
-    assert manifest["userConfig"]["toolset"]["default"] == "coding"
+    assert manifest["userConfig"]["server_url"]["default"] == (
+        "${LOOM_BASE_URL:-http://localhost:7777}/mcp?toolset=coding&schema_profile=plugin"
+    )
+    assert "toolset" not in manifest["userConfig"]
+    assert "mode" not in manifest["userConfig"]
+    description = manifest["userConfig"]["server_url"]["description"]
+    assert "mode=memory" in description and "mode=code" in description
     assert "headers" not in loom
     assert "bin/loom-mcp-headers.mjs" in loom["headersHelper"]
     assert (root / "integrations/claude-code-plugin/bin/loom-mcp-headers.mjs").is_file()

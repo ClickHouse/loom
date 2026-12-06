@@ -167,21 +167,16 @@ export function ghRepoSlug(value) {
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
 }
 
-/** A command line that may be a `&&` / `;` chain: the first segment that is a
- *  gh issue search, or null. Pipelines and redirects still disqualify a
- *  segment (their output is not a question), quotes are honoured. */
+/** The issue-search shape of a command that is one `gh` call, or null. A
+ *  command of several parts is not judged (isCompoundCommand, or a `&` that
+ *  starts a second command), and a redirect or an expansion disqualifies it
+ *  (its output is not a question); quotes are honoured. */
 export function ghIssueSearchInCommand(command) {
-  const c = String(command || "");
-  if (!c.trim()) return null;
-  for (const seg of splitOutsideQuotes(c, LIST_SEPARATORS)) {
-    const s = seg.trim();
-    if (!s) continue;
-    const bare = s.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
-    if (/[|>`$]/.test(bare)) continue;
-    const shape = ghIssueSearchShape(shTokens(s));
-    if (shape) return shape;
-  }
-  return null;
+  const s = String(command || "").trim();
+  if (!s || isCompoundCommand(s)) return null;
+  const bare = s.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "");
+  if (/[&>`$]/.test(bare)) return null;
+  return ghIssueSearchShape(shTokens(s.replace(/;\s*$/, "")));
 }
 
 /** `awk '/re/…' files`, `sed -n '/re/p' file`, `git grep [-n] pattern files`
@@ -220,7 +215,8 @@ export function patternSearchShape(cmd, t) {
 
 /** The span a shell read asks for: {kind:"read", file, offset, limit} — the
  *  same shape Read(offset, limit) carries, so classifyRead judges both alike
- *  (limit null = to the end of the file). null when the command is not a
+ *  (limit null = to the end of the file; a limit with no offset = the file's
+ *  last `limit` lines, `tail -n N`). null when the command is not a
  *  line-range read of one file (pattern-driven sed/awk, -c bytes, several
  *  files, unknown flags with values). */
 export function parseRangedShellRead(cmd, argv) {
@@ -386,6 +382,14 @@ export function parseBashBulk(command) {
 /** A command's list separators: `;`, `&&`, `||` and newlines. */
 const LIST_SEPARATORS = [";", "&&", "||", "\n"];
 
+/** True when a command has more than one part: a `;` / `&&` / `||` / newline
+ *  list or a pipeline, outside quotes. The shunt never refuses one: a refusal
+ *  withholds every part, and only one of them is the read it judged. */
+export function isCompoundCommand(command) {
+  const parts = splitOutsideQuotes(String(command || ""), [...LIST_SEPARATORS, "|"]);
+  return parts.filter((part) => part.trim()).length > 1;
+}
+
 /** `text` cut at each of `separators` that sits outside quotes; quotes are
  *  kept in the pieces. Longer separators are tried first so `||` is not
  *  read as two pipes. */
@@ -474,4 +478,139 @@ export function parseBashBulkSegments(command) {
     out.push({ ...bulk, cmd: tokens(stages[0].trim())[0], cwd });
   }
   return out;
+}
+
+// Programs that write no file. The ones with an option or an operand that
+// writes one or runs a program are among them only without it (READS_WITH),
+// and `git` only for the subcommands that read. `awk` is not: its script can
+// redirect to a file and run a command.
+const READ_PROGRAMS = new Set([
+  "basename",
+  "cat",
+  "cd",
+  "cmp",
+  "column",
+  "cut",
+  "diff",
+  "dirname",
+  "du",
+  "echo",
+  "egrep",
+  "fgrep",
+  "find",
+  "git",
+  "grep",
+  "head",
+  "ls",
+  "more",
+  "nl",
+  "printf",
+  "pwd",
+  "rg",
+  "sed",
+  "sort",
+  "stat",
+  "tac",
+  "tail",
+  "tr",
+  "tree",
+  "true",
+  "uniq",
+  "wc",
+  "which",
+]);
+const GIT_READS = new Set(["blame", "diff", "grep", "log", "ls-files", "rev-parse", "show", "status"]);
+// A sed script, its spaces taken out, that prints, deletes or quits by line
+// number or pattern and does nothing else: a `w` command or flag writes a
+// file, and GNU's `e` runs a program.
+const SED_READS = /^(?:(?:(?:\d+|\$|\/[^/]*\/)(?:,(?:\+?\d+|\$|\/[^/]*\/))?)?!?[pdq=](?:;|$))+$/;
+
+/** sed that edits no file in place, reads no script from a file and runs
+ *  only scripts of SED_READS: the words after `-e`, else its first operand.
+ *  A script in the same word as its `-e` is not read. In place is `-i`, BSD's
+ *  `-I`, and `--in-place` cut to any length: GNU takes a long option cut short
+ *  (`--in`), so `--file`, `--expression=` and `--expression` are read so too. */
+function sedReads(rest) {
+  if (rest.some((w) => /^-[A-Za-z]*(?:[iIf]|e.)|^--(?:[if]|e[^=]*=)/s.test(w))) return false;
+  const named = rest.filter((_, i) => /^-[A-Za-z]*e$|^--e[a-z]*$/.test(rest[i - 1] || ""));
+  const scripts = named.length ? named : rest.filter((w) => !w.startsWith("-")).slice(0, 1);
+  return scripts.length > 0 && scripts.every((script) => SED_READS.test(script.replace(/\s+/g, "")));
+}
+
+/** The arguments a program of READ_PROGRAMS writes no file and runs no
+ *  program with, for the programs that have one that does. */
+const READS_WITH = {
+  // `-C <dir>` and `-c <name=value>` take a value, which is not the subcommand.
+  git: (rest) => {
+    const sub = rest.find((w, i) => !w.startsWith("-") && !["-C", "-c"].includes(rest[i - 1]));
+    return GIT_READS.has(sub || "") && !rest.some((w) => w.startsWith("--output"));
+  },
+  sed: sedReads,
+  find: (rest) => !rest.some((w) => /^-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(w)),
+  rg: (rest) => !rest.some((w) => w.startsWith("--pre")),
+  // `-o <file>` is where the result goes, and `--output` cut to any length.
+  sort: (rest) => !rest.some((w) => /^-[A-Za-z]*o|^--o/.test(w)),
+  tree: (rest) => !rest.some((w) => /^-o|^--output/.test(w)),
+  // So is a second operand; a bare `-`, the standard input, is an operand.
+  uniq: (rest) => rest.filter((w) => w === "-" || !w.startsWith("-")).length < 2,
+};
+// What a redirect that writes no file looks like: to the null device, or one
+// stream into another.
+const NO_FILE_REDIRECT = /\d*>>?\s*\/dev\/null(?![\w./-])|\d*>&\d+/g;
+
+/** `command` without its quoted text, or null where it holds what the shell
+ *  runs or what the quote rules here do not read: a substitution or an escape
+ *  outside single quotes (an escaped quote inside double ones), and a quote
+ *  left open. */
+function unquotedText(command) {
+  let out = "";
+  let quote = "";
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    const next = command[i + 1];
+    if (quote !== "'") {
+      if (ch === "`" || (ch === "$" && (next === "(" || next === "'"))) return null;
+      if (ch === "\\" && (!quote || next === '"')) return null;
+    }
+    if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else out += ch;
+  }
+  return quote ? null : out;
+}
+
+/**
+ * True when `command` reads as one that wrote no file: every part of it,
+ * across `;`, `&&`, `||`, `|` and newlines, starts one of READ_PROGRAMS with
+ * arguments it writes nothing with, and nothing is redirected to a file. A
+ * hook that acts on changed files asks git for them only after a command this
+ * is false for.
+ *
+ * Deliberately narrow, the other way round from the shunt's parser: a false
+ * positive loses a changed file's test line, a false negative costs one git
+ * call. So a substitution, a subshell, a brace group, a background job, an
+ * escape outside single quotes, a program this list does not hold (a test
+ * run, an interpreter, `awk`, `xargs`), a program named in quotes and an empty
+ * command are all "may have written". Quoted text is the program's own
+ * (`grep "a > b"`, `grep 'a\|b'`), except a substitution inside double
+ * quotes, which the shell runs.
+ */
+export function readsOnly(command) {
+  const c = String(command || "").replace(NO_FILE_REDIRECT, " ");
+  if (!c.trim()) return false;
+  const bare = unquotedText(c);
+  if (bare === null || /[>(){}]|&(?!&)/.test(bare.replace(/&&/g, " "))) return false;
+  return splitOutsideQuotes(c, [...LIST_SEPARATORS, "|"]).every((part) => {
+    if (/^\s*["']/.test(part)) return false;
+    // A word is what the shell joins of its quoted and bare pieces. A leading
+    // `VAR=value` sets the environment of the program after it.
+    const words = splitOutsideQuotes(part, [" ", "\t"])
+      .filter(Boolean)
+      .map((w) => w.replace(/["']/g, ""))
+      .filter((w, i, all) => !all.slice(0, i + 1).every((x) => /^\w+=/.test(x)));
+    if (!words.length) return !part.trim();
+    const [program, ...rest] = words;
+    return READ_PROGRAMS.has(program) && (READS_WITH[program]?.(rest) ?? true);
+  });
 }

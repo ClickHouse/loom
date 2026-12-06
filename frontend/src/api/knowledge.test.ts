@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  checkQuote,
   downloadKnowledge,
   fetchKnowledgePreview,
   ingestKnowledge,
@@ -362,5 +363,27 @@ describe("moveKnowledge", () => {
     expect(sent).toHaveLength(2);
     expect(r.found).toBe(false);
     expect(r.results).toHaveLength(MOVE_MAX);
+  });
+});
+
+describe("checkQuote", () => {
+  it("sends one citation of the document at the revision given, and answers its verdict", async () => {
+    const answer = { verdict: "found", reason: "", recheck: `7:27:${"0".repeat(64)}`, text_sha256: "1".repeat(64) };
+    const fetchMock = stubFetch(200, JSON.stringify({ citations: [answer], verdict_counts: { found: 1 } }));
+    await expect(checkQuote(id, "notes/billing.md", 4, "Invoices go out on Fridays.")).resolves.toEqual(answer);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/v1/knowledge.citations.check");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      org: "dev",
+      namespace: "team",
+      citations: [{ ref: { key: "notes/billing.md", version: 4 }, quote: "Invoices go out on Fridays." }],
+    });
+  });
+
+  it("throws the server's refusal as an ApiError", async () => {
+    stubFetch(429, '{"detail":{"code":"RATE_LIMITED","message":"slow down"}}', { "X-Request-Id": "req-9" });
+    const err = await rejection(checkQuote(id, "notes/billing.md", 4, "Invoices go out on Fridays."));
+    expect(err.code).toBe("RATE_LIMITED");
+    expect(err.requestId).toBe("req-9");
   });
 });

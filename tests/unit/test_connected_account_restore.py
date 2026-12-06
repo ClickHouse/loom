@@ -29,6 +29,9 @@ class _RestoreWorld(_World):
         self.account_history = [self.rows[_KEY]]
         self.source_history = [self.source]
         monkeypatch.setattr(accounts.store, "_default_client", lambda: self)
+        from server.knowledge.app import crawl_restore
+
+        monkeypatch.setattr(crawl_restore, "get_client", lambda: self)
 
     async def put(self, row, **kwargs):
         await super().put(row, **kwargs)
@@ -43,6 +46,9 @@ class _RestoreWorld(_World):
         ]
 
     async def query_all(self, query, params, **kwargs):
+        if query.startswith("SELECT DISTINCT org FROM loom.knowledge_sources "):
+            assert "WHERE credential_mode = 'crawl' " in query
+            return []  # This connection-only world contains no crawl source.
         if "FROM loom.connected_accounts" in query:
             assert "FINAL" not in query
             assert "credential_enc" not in query and "account_email_enc" not in query
@@ -72,6 +78,13 @@ class _RestoreWorld(_World):
     async def query_one(self, query, params=None, **kwargs):
         if "FROM loom.worker_status" in query:
             return {"n": 0}
+        if query.startswith("SELECT 1 AS present FROM loom.knowledge_sources"):
+            assert "FINAL" not in query and "LIMIT 1" in query
+            if any(
+                row.kind == "mcp" or row.credential_mode == "worker" for row in self.source_history
+            ):
+                return {"present": 1}
+            return None
         if "SELECT count() AS n FROM loom.connected_accounts" in query:
             if params is None:
                 return {"n": len(self.account_history)}

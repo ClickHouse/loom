@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.delete_marks import carried_trace
 
@@ -80,7 +80,7 @@ async def list_conflicted(
         return []
     if scope.narrowed:
         # A peer outside the scope is not named, not even by its id.
-        visible = await _ids_in_scope(
+        visible = await ids_in_scope(
             ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
         )
         located = [
@@ -113,49 +113,48 @@ async def list_conflicted(
     return out
 
 
-async def _ids_in_scope(
+async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """The ids among `memory_ids` whose rows lie inside `scope`."""
-    if not memory_ids:
-        return set()
+    """The ids among `memory_ids` whose rows lie inside `scope`. A row's `conflict_with`
+    has no cap, so the ids are bound a slice at a time; no id, no statement."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))}
-    rows = await ch.query_all(
-        f"""
+    sql = f"""
         SELECT DISTINCT toString(memory_id) AS mid
         FROM loom.memory
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
-        """,
-        params=params,
-    )
-    return {str(r["mid"]) for r in rows}
+        """
+    return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
-async def count_conflicted(
+async def count_review(
     org: str,
     namespace: str,
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> int:
-    """The badge's number: live conflicted rows in the namespace, under FINAL
-    like the listing so a resolved pair is not counted from a stale version —
-    but without the value column, which reads 33 MB per tick on a namespace
-    of large values."""
+) -> tuple[int, int]:
+    """The Review queue badge's numbers, live conflicted rows and pending proposals in
+    the namespace, from one read under FINAL like the listings so a resolved pair or a
+    decided proposal is not counted from a stale version — but without the value column,
+    which reads 33 MB per tick on a namespace of large values."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     rows = await ch.query_all(
         f"""
-        SELECT count() AS n
+        SELECT countIf(status = 'conflicted') AS conflicted,
+               countIf(status = 'proposed') AS proposed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND status = 'conflicted' AND tombstoned_at IS NULL{scope_and(scope, params)}
+          AND status IN ('conflicted', 'proposed')
+          AND tombstoned_at IS NULL{scope_and(scope, params)}
         """,
         params=params,
     )
-    return int((rows[0] if rows else {}).get("n") or 0)
+    row = rows[0] if rows else {}
+    return int(row.get("conflicted") or 0), int(row.get("proposed") or 0)
 
 
 async def conflicted_keys(

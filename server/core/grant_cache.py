@@ -29,7 +29,7 @@ import itertools
 import logging
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -38,6 +38,7 @@ from typing import Any
 from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
+from server.core.logging_config import log_value
 from server.core.principals import has_aliases
 from server.settings import settings
 
@@ -126,7 +127,7 @@ def _served(hit: _Entry, writes: int | None) -> bool:
 
 
 async def _shared_load(
-    loading: _Loading, key: _Key, writes: int | None, start: Callable[[], Awaitable[Any]]
+    loading: _Loading, key: _Key, writes: int | None, start: Callable[[], Coroutine[Any, Any, Any]]
 ) -> Any:
     """One read per key at a time. A request joins the read in flight when it
     began at the mark the request reads at; a stale watermark (a negative mark)
@@ -137,7 +138,10 @@ async def _shared_load(
     if pending is not None and (pending[1] == writes or (_unread(writes) and _unread(pending[1]))):
         task = pending[0]
     else:
-        task = asyncio.ensure_future(start())
+        from server.core.ch import shared_context
+
+        # shared: the read runs outside the starter's best-effort block
+        task = asyncio.get_running_loop().create_task(start(), context=shared_context())
         loading[key] = (task, writes)
         _running.add(task)
         task.add_done_callback(functools.partial(_loaded, loading, key))
@@ -224,7 +228,9 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
             settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0},
         )
     except Exception as e:  # noqa: BLE001 — the grant write landed; the TTL bounds it elsewhere
-        log.warning("grant cache: watermark for org %s not written: %s", org, e)
+        log.warning(
+            "grant cache: watermark for org %s not written: %s", log_value(org), log_value(e)
+        )
     from server.core import pg
 
     # Who may read which peer changed: a write admitted before it starts over.

@@ -21,6 +21,7 @@ from server.knowledge.store import pg_documents
 from server.knowledge.workers import pg_delivery as worker
 from server.settings import settings
 from server.workers.registry import _WORKERS
+from tests.unit.ch_fake import server_error
 
 
 def _delivery(uri: str, *, targets: int, attempts: int = 0) -> pg_documents.Delivery:
@@ -48,7 +49,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         if rows[0]["source_uri"] == "retire-refused":
             raise documents_repo.OlderNotRetired(RuntimeError("refused"))
         if rows[0]["source_uri"] == "outlasts":  # a send the lease's end cut off
-            late = late_send(RuntimeError(f"DB::Exception: {DEADLINE_MESSAGE}"), "a write")
+            late = late_send(
+                server_error(f"{DEADLINE_MESSAGE}: while executing throwIf"),
+                "a write",
+            )
             assert late is not None
             raise late
         seen["published"].append((rows[0]["source_uri"], set(retire_older)))

@@ -96,8 +96,9 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "--port",
         type=int,
         default=int(os.environ.get("LOOM_BIND_PORT", "7777")),
+        help="Port to bind (default: LOOM_BIND_PORT, 7777)",
     )
-    p_serve.add_argument("--log-level", default="info")
+    p_serve.add_argument("--log-level", default="info", help="uvicorn's log level")
     p_serve.add_argument(
         "--reload",
         action="store_true",

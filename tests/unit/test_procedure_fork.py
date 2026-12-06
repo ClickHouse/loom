@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core.errors import ValidationError
 from server.operations.base import Role
 
 
@@ -174,7 +175,7 @@ def test_fork_refuses_to_overwrite_an_existing_target(monkeypatch: pytest.Monkey
         auth=_auth(namespaces=("team", "library")),
         target_has={"procedure_ship_it": {"situation": "s", "name": "ship_it", "steps": ["x"]}},
     )
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValidationError, match="already exists"):
         asyncio.run(
             handle_procedure_fork(
                 ProcedureForkInput(
@@ -235,3 +236,27 @@ def test_reset_evidence_is_pure_and_keeps_attributes() -> None:
     assert all(n.stats.runs == 0 and not n.fail_prone and not n.dead_end for n in r.nodes)
     assert all(e.weight == 0 and e.ok_weight == 0 and e.fail_weight == 0 for e in r.edges)
     assert g.nodes[1].fail_prone is True  # input untouched
+
+
+def test_fork_refuses_a_source_with_no_name_unless_given_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    nameless = {**_source(), "name": ""}
+    monkeypatch.setattr(sys.modules[__name__], "_source", lambda: nameless)
+    _wire(monkeypatch, auth=_auth(namespaces=("team", "library")))
+    with pytest.raises(ValidationError, match="no name; pass new_name"):
+        asyncio.run(
+            handle_procedure_fork(
+                ProcedureForkInput(
+                    org="o",
+                    namespace="team",
+                    from_namespace="library",
+                    memory_key="procedure_ship_it",
+                )
+            )
+        )

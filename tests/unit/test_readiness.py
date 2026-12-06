@@ -152,11 +152,11 @@ def test_the_assistant_check_is_registered_only_where_one_is_configured(monkeypa
     from server.settings import settings
 
     monkeypatch.setattr(settings, "ready_requires_mirrors", False)
-    monkeypatch.setattr(settings, "assistant_librechat_url", "")
+    monkeypatch.setattr(settings, "assistant_enabled", False)
     monkeypatch.setattr(readiness, "_CHECKS", {})
     boot.register_readiness_checks(object())
     assert "assistant" not in readiness.names()
-    monkeypatch.setattr(settings, "assistant_librechat_url", "http://librechat:3080")
+    monkeypatch.setattr(settings, "assistant_enabled", True)
     boot.register_readiness_checks(object())
     # Reported, never required: a deployment whose assistant is down still serves.
     assert "assistant" in readiness.names()
@@ -429,15 +429,15 @@ async def test_usage_labels_drain_with_a_waited_insert(monkeypatch) -> None:
     seen: list[dict] = []
 
     class _CH:
-        async def insert(self, table, rows, *, settings=None):
+        async def insert(self, table, rows, *, settings=None, **_):
             seen.append(settings)
 
     usage._reset_for_tests()
-    usage._USAGE_BUFFER.append({"memory_id": "m"})
+    usage._USAGE_BUFFER.append({"memory_id": "m", "actor": ""})
     monkeypatch.setattr(usage, "_default_client", lambda: _CH())
     await usage.drain()
     assert seen == [async_insert_settings(background=True)]
-    assert "_usage.drain()" in inspect.getsource(boot.drain_writes)
+    assert "_usage.drain(wait_s=" in inspect.getsource(boot.drain_writes)
     usage._reset_for_tests()
 
 

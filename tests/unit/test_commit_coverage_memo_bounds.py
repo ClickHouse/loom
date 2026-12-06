@@ -26,7 +26,7 @@ def test_the_ancestry_memo_answers_the_call_that_fills_it(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
     monkeypatch.setattr(cc, "_MEMO_MAX", 2)
-    answers = [asyncio.run(cc._covered("/g", f"{i:040x}", "f" * 40)) for i in range(5)]
+    answers = [asyncio.run(cc.covered("/g", f"{i:040x}", "f" * 40)) for i in range(5)]
     assert answers == [True] * 5
     assert len(cc._MEMO) <= 2
 

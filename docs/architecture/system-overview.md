@@ -108,9 +108,10 @@ HTTP answers with a status and a `detail` body, MCP with a result that carries `
 ### HTTP
 
 `build_router()` in `server/transport/http.py` adds one `POST /v1/<op>` route per op.
-`BodyLimitMiddleware` first refuses a body over `LOOM_MAX_REQUEST_BYTES` (32 MiB) with 413;
-0 disables the cap. Each request then passes these phases in order (`_make_endpoint`). A
-refusal ends the request.
+`BodyLimitMiddleware` refuses oversized bodies with 413. `LOOM_MAX_REQUEST_BYTES`
+(32 MiB) sets the global cap; 0 disables only that cap. Fixed cell administration
+caps remain. Each request then passes these phases in order (`_make_endpoint`).
+A refusal ends the request.
 
 Refusals and handled operation errors retain the request id, schema version and any trace or rate-limit
 headers already established by admission. The error response also keeps its own
@@ -146,14 +147,16 @@ Why this order:
 controls. When either raises, the call is admitted and the failure is counted and logged
 at most once a minute (`gates._fail_open`). Authentication and authorization fail closed.
 
-**Unknown arguments.** Input models ignore unknown keys, so `server/transport/arg_check.py`
+**Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
 joining the header components with commas; the JSON names stay unchanged.
 A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
-`traffic_class`, `explain`, the idempotency key) are never reported.
+`traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
+of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
+naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of
 the call. The budget-violation row (over `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`),
@@ -163,7 +166,7 @@ carries `log_comment = "<op> <request_id>"` ([query attribution](clickhouse.md#q
 
 ### MCP
 
-`POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_handle_request`). It serves the
+`POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
 protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
 echoes the client's version when supported and the latest otherwise. There are no
 server-initiated events.
@@ -201,16 +204,27 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
   Coding instructions distinguish issue investigation, known-definition reads and
   literal searches. Code-linked project knowledge explains what retrieval adds to
   a source-file read; argument descriptions carry the inputs for each workflow.
-- **Offer an entrypoint.** Search and operation discovery request upfront schema
-  loading where listed; other tools can be discovered when needed. The loading
+- **Offer an entrypoint.** The `coding` toolset requests upfront schema loading
+  for the pre-edit read, literal search and, outside the compact profile, the
+  definition lookup. Every other toolset, a union such as `coding+tracker`
+  included, requests it for general and code search, the definition lookup,
+  literal search and operation discovery where listed. Other tools can be
+  discovered when needed. The loading
   setting applies to registry operations and synthetic tools. Clearing it leaves
   loading to the client. A loading hint never invokes a tool or widens its roster.
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.
   Listings follow registry order and do not embed caller-specific context.
-  Code search uses the deployment's body mode and response budget over both HTTP
+  Code search runs with the deployment's body mode and response budget over both HTTP
   and MCP. Exact symbol matches include their complete retained source in automatic
   body mode; incomplete source is disclosed as elided.
+  An MCP search reply lists places: path, span, definition, the rank each leg gave
+  it and its matching lines. It carries source when the call asks with
+  `bodies: "auto"`, and for a first result of at most 30 lines that no other result
+  competes with. A session re-reads a reply on every later request, so source the
+  caller did not ask to read costs more than the read it saves. For a reply of places
+  the op runs without a response budget and the call's `token_budget` bounds the
+  places: a budget on the op would elide the bodies the matching lines come from.
   MCP result shaping retains requested definition bodies without a separate size cap.
   Chunk responses omit a presentation prefix only when its entire text already
   occurs in the retained source; distinct context and continuation headers stay.
@@ -242,7 +256,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
    code identity, and `working_memory.*` and `conversation.update`, where `run_id` scopes
-   or binds the row.
+   or binds the row. A read is labelled with it. A call that takes no run still carries
+   the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
+   `run.begin` records on the run it opens.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A

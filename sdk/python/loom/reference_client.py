@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from loom.errors import LoomError
-from loom.run import AMBIENT_RUN_HEADER, RECALL_READ_PATHS
+from loom.run import RECALL_READ_PATHS, run_header
 from loom.transport import Transport, consumer_label
 
 # Traffic classes `namespace.register` accepts as `traffic_class`.
@@ -240,10 +240,10 @@ class ReferenceClient:
         self.calls_by_op: dict[str, int] = {}
         self.failures_by_code: dict[str, int] = {}
         self.catalogue: ProbeReport | None = None
-        # An injected transport is the caller's: its consumer, its lifetime. Reads under
+        # An injected transport is the caller's: its consumer, its lifetime. Calls under
         # an open run are labelled only through a transport that takes `extra_headers`.
         self._owns_transport = transport is None
-        self._labels_reads = transport is None or _takes_extra_headers(transport)
+        self._labels_calls = transport is None or _takes_extra_headers(transport)
         self._transport: Any = transport or Transport(
             base_url or os.environ.get("LOOM_BASE_URL", "http://localhost:7777"),
             api_key or os.environ.get("LOOM_API_KEY"),
@@ -270,14 +270,14 @@ class ReferenceClient:
 
     # -- the one call path ---------------------------------------------------
 
-    def _run_label(self, op: str) -> dict[str, Any]:
-        """`post_with_meta` keyword arguments labelling a recall read with the open
-        run, where a body run_id would filter. Empty on any other call, and on every
-        call through an injected transport that takes no `extra_headers` (its reads
+    def _run_label(self) -> dict[str, Any]:
+        """`post_with_meta` keyword arguments labelling a call with the open run: the
+        header names the run on an op whose input has no `run_id`, and on a recall
+        read, where a body run_id would filter. Empty with no open run, and on every
+        call through an injected transport that takes no `extra_headers` (its calls
         then go unlabelled)."""
-        if self._labels_reads and self.run_id and f"/v1/{op}" in RECALL_READ_PATHS:
-            return {"extra_headers": {AMBIENT_RUN_HEADER: self.run_id}}
-        return {}
+        header = run_header(self.run_id) if self._labels_calls else {}
+        return {"extra_headers": header} if header else {}
 
     def identity(self, op: str) -> dict[str, Any]:
         """The identity fields every request carries for this op."""
@@ -291,7 +291,7 @@ class ReferenceClient:
             if self.session_id is not None:
                 ident["session_id"] = self.session_id
             # On a recall read (RECALL_READ_PATHS) a body run_id filters to the run's own
-            # rows; `call` labels those reads with the run's header instead.
+            # rows; `call` labels every call with the run's header, those reads included.
             if self.run_id and op.startswith("memory.") and f"/v1/{op}" not in RECALL_READ_PATHS:
                 ident["run_id"] = self.run_id
         return ident
@@ -337,7 +337,7 @@ class ReferenceClient:
                 f"/v1/{op}",
                 body,
                 timeout_s=timeout_s if timeout_s is not None else self.timeout_s,
-                **self._run_label(op),
+                **self._run_label(),
             )
         except Exception as e:  # noqa: BLE001 — fail-soft: never crash the host session
             # A failed call reports no attempt count; it is counted once.
@@ -598,10 +598,10 @@ class ReferenceClient:
         return await self.call("code.outcome", body, required=("recorded",))
 
     async def run_begin(self, goal: str, **fields: Any) -> CallResult:
-        """Open a run: until `run_complete`, memory calls carry its `run_id`,
-        except recall reads (`RECALL_READ_PATHS`), where a body run_id filters
-        to the run's own rows; those are labelled with it (`X-Loom-Run-Id`)
-        instead, so the ledger still joins what the run read to what it did."""
+        """Open a run: until `run_complete`, every call is labelled with it
+        (`X-Loom-Run-Id`), so the ledger joins what the run read to what it did.
+        Memory calls also carry its `run_id` in the body, except recall reads
+        (`RECALL_READ_PATHS`), where a body run_id filters to the run's own rows."""
         r = await self.call("run.begin", {"goal": goal, **fields}, required=("run_id",))
         if r.ok:
             self.run_id = str(r.data["run_id"])

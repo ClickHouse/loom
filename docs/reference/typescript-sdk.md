@@ -18,7 +18,8 @@ The SDK's version is the server release's
 ([supported versions](../operations/supported-versions.md)). A release not yet on npm
 installs from its assets
 ([installing from a GitHub Release](../development/release-process.md#installing-from-a-github-release)).
-For a clone at `<clone>`, build it with
+The source build requires Node 22.22 or later on the 22.x line, Node 24.11 or later
+on the 24.x line, or Node 26 or later. For a clone at `<clone>`, build it with
 `npm --prefix <clone>/sdk/typescript ci && npm --prefix <clone>/sdk/typescript run build`,
 then run `npm install <clone>/sdk/typescript` in your project.
 
@@ -26,8 +27,8 @@ The package ships ESM and CommonJS builds with their own declaration files and
 imports no Node built-in when it loads; signing in loads `node:fs` and the
 other built-ins it needs on first use. The framework adapters are their own entry
 points: `@clickhouse/loom/integrations/ai-sdk`, `@clickhouse/loom/integrations/langchain`,
-`@clickhouse/loom/integrations/mastra`, `@clickhouse/loom/integrations/openai-agents` and
-`@clickhouse/loom/integrations/strands`.
+`@clickhouse/loom/integrations/langgraph`, `@clickhouse/loom/integrations/mastra`,
+`@clickhouse/loom/integrations/openai-agents` and `@clickhouse/loom/integrations/strands`.
 
 ## Credentials
 
@@ -104,18 +105,39 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `runId` per call. Its verbs: `remember`, `recall`, `ask`, `ingest`,
   `outcome`, `contextPack`, `canCall`, `mentor`, `guide`, `session(sessionId)` and
   `tools(scope)`. An agent named `""`, `"-"` or `"*"` becomes
-  `sdk-ts:<script>` with a warning.
+  `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
+  session's options or the tools' scope) carries it in the body and in the
+  `X-Loom-Run-Id` header, so the server records the call under the run also when
+  the op's input has no `run_id`.
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
   that share one client.
 
 ### Options
 
-`LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs`, `retry`,
+`LoomClientOptions`: `baseUrl`, `apiKey`, `timeoutMs` (each attempt's wait,
+60 s by default), `retry`,
 `ratelimitMaxWaitS` (15 s by default; 0 disables 429 waiting), `consumer`,
 `onBehalfOf` (sent as `X-Loom-On-Behalf-Of`; the server honours it only when
 the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `logLevel`, and injectable
 `fetch`, `sleep` and `now` for tests. Per call (`CallOptions`): `timeoutMs`,
-`idempotencyKey`, `requestId`, `signal` and `retry`.
+`idempotencyKey`, `requestId`, `signal`, `retry` and `runId`, which labels the
+call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
+`run_id` on a read filters to the run's own rows). An id that is not a header
+value (a character outside printable ASCII) is not sent.
+
+While `timeoutMs` is unset, an op the server declares a longer client timeout for
+(`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
+per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
+`knowledge.move`, `knowledge.restore` and `knowledge.source.worker_preview`, the time
+Node's built-in `fetch` waits for response headers. Under the Postgres storage authority
+each of the first five can wait inside the call until no server process can still be
+copying what it removes into ClickHouse
+([publication](../architecture/storage-authority.md#publication)); the preview runs its
+selection proof inline, up to 242 s ([source
+registration](../architecture/mcp-source-worker-boundary.md#source-registration)). A
+client-wide `timeoutMs` applies to every op, these included; a per-call `timeoutMs`
+changes one call alone. On Node, an attempt longer than 300 s needs a `fetch` whose
+dispatcher waits as long for headers.
 
 ## Typed operations
 
@@ -123,7 +145,7 @@ the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.
@@ -230,6 +252,16 @@ still uses the Agent's namespace. Code results remain valid JSON under `maxResul
 with explicit omissions. See [code tools](../guides/code-tools.md) for request bounds,
 model guidance and uncertainty.
 
+`bot.pointerBlock(prompt, { namespace: "code-repo" })` returns the code pointer block
+to put above a coding agent's task prompt, or `""`, built by the coding-agent plugins'
+rule: the same query, and the same gate and text for the same answer. `topK` (1 to 5,
+default 3) caps the pointers, `checkoutPrefix` is written before each path and `org`
+names the namespace's org when it is not the Agent's. It sends one `code.search` with no
+reranker and no model-backed leg (`serverDefaults: true` leaves both to the deployment's
+settings), and of the prompt at most 2,000 characters of the
+request inside it, with credentials replaced; `pointerRequest(prompt)` returns that body.
+See [code pointers for a task prompt](../guides/issue-code-pointers.md).
+
 ```ts
 const session = bot.session("thread-42", { userId: "u1", flushEvery: 8 });
 const { system, messages } = await session.resume({ query: "resume the billing migration" });
@@ -268,6 +300,19 @@ dependency (`ai` 7.x, which needs Node 22.12 or later). See
 search `knowledge.search` and `memory.search` and return one `Document` per chunk
 or memory. See [Frameworks](../features/integrations/frameworks.md#langchain).
 
+## LangGraph.js adapter
+
+`LoomStore(agent, { tags?, searchTopKCap?, capture? })` from
+`@clickhouse/loom/integrations/langgraph` extends `BaseStore` from
+`@langchain/langgraph-checkpoint`, an optional peer dependency (1.2.3 or later in the 1.x
+line). Pass it to `compile({ store })`. Namespaces and keys become the same memory keys
+and tags as the Python store, so both SDKs read each other's items. A compiled graph's
+store wrapper drops `index` and `ttl`, so graph puts are semantic with no TTL; a direct
+`batch()` put keeps both. `listNamespaces` works on the store but not from graph nodes.
+Writes need a nonempty namespace, and a ranked search asks for at most `searchTopKCap`
+(default 50, 1 to 500) candidates. See
+[Frameworks](../features/integrations/frameworks.md#langgraph).
+
 ## Mastra adapter
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
@@ -277,8 +322,8 @@ dependency (`@mastra/core` 1.83.x, which needs Node 22.13 or later).
 the native `MemoryStorage` domain. Bind one canonical end-user resource to each instance;
 it becomes the actual Loom `user_id` for threads, messages and resource working memory.
 Combine it with `MastraCompositeStore({ id, domains: { memory: storage } })` and
-`@mastra/memory` with semantic recall and observational memory disabled. `storeId`
-defaults to `default` and separates applications under one Loom agent and user.
+a `Memory` from `@mastra/memory@1.41.2` with semantic recall and observational memory disabled.
+`storeId` defaults to `default` and separates applications under one Loom agent and user.
 Lists scan all matching scoped rows; partial updates use hash preconditions. First
 resource updates require server support for `memory.set.if_match_sha256="absent"`;
 older servers safely refuse creation. Deletes use exact observed versions and reject

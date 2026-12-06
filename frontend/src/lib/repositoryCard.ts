@@ -298,19 +298,6 @@ export function primaryAction(card: Pick<RepositoryCard, "code" | "record">): Pr
   return null;
 }
 
-/**
- * Whether a restricted namespace can be approved at all. Neither
- * `tracker.source.list` nor `code.repos` says who maintains a namespace before
- * the click — `pending_admins` arrives only on the join response and on
- * `namespace.list_mine` rows already pending. Until the list carries the live-admin
- * count, the answer is "unknown" and Request stays enabled.
- */
-export function canBeApproved(_ns: Pick<TrackerSourceNamespace, "namespace">): boolean | null {
-  return null;
-}
-
-export const NO_APPROVER = "no maintainer can approve yet";
-
 /** The caller maintains the repository but this token does not name it:
  *  say so (`unreadable_reason`). The UI never offers to adopt a repository: whoever adds
  * one is its maintainer, and an indexer-registered one

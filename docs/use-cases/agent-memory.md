@@ -206,9 +206,16 @@ on your own repository.
 ### Conversation recall
 
 On 100 paired LongMemEval-S questions with the same `gpt-5` reader, answers from Loom's
-retrieved memories scored 94% against 90% from the whole history, with 91% fewer reader
-prompt tokens (excluding the one-time cost of building the memory); the accuracy
+retrieved memories scored 94% against 90% from the whole history. The accuracy
 difference is not statistically established.
+
+Building the memory used about 1.5 million extraction tokens per history. The benchmark
+counts reader and judge prompts for retrieval and only reader prompts for the whole
+history. Even with the judge prompts included for retrieval, the difference is about
+94,000 prompt tokens per question. Those averages give an estimated break-even
+of 16 questions over the same history. The benchmark used one question per history.
+The estimate omits query embedding, reranking and answer output tokens, and does not
+price model calls.
 [With and without Loom](../benchmarks/results.md#with-and-without-loom)
 
 ## Pass a coding task's review rule to the next session
@@ -217,7 +224,7 @@ Start the [single-user quickstart](../getting-started/quickstart.md#fast-path-re
 The calls below use its loopback HTTP endpoint with authentication off. They save a
 disposable example rule, not a claim about your repository's test policy. No model key
 is needed for this exact-key check. An authenticated deployment instead needs the
-[token and identity fields](../getting-started/quickstart.md#4-first-memory-over-http)
+[token and identity fields](../getting-started/quickstart.md)
 for the caller's permitted namespace; do not expose the single-user endpoint to a team.
 
 Save the review rule for an example coding task:

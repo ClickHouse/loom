@@ -46,8 +46,11 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
 3. **Register the source.** Any signed-in member of the org can, from the dashboard's
    _Add a tracker_ flow ([tracker overview](overview.md#adding-a-tracker-from-the-dashboard))
    or with the ops below; the registrant becomes the first `admin` of the tracker
-   namespaces. Before anything is written Loom checks that the host resolves to a public
-   address (`HOST_REFUSED`), that the credential is read-only (`CREDENTIAL_NOT_READONLY`,
+   namespaces. A sign-in carries the `writer` role, which `tracker.source.add`,
+   `set_mapping`, `rotate` and `remove` ask of the token itself: they name no namespace,
+   so no grant raises a token whose own role is `viewer`. Before anything is written
+   Loom checks that the host resolves to a public address (`HOST_REFUSED`), that the
+   credential is read-only (`CREDENTIAL_NOT_READONLY`,
    `CREDENTIAL_READONLY_MODE`), that it can connect (`SOURCE_UNREACHABLE`) and that the
    schema or mapping meets the contract (`CONTRACT_FAILED`). Read-only means every access
    type `SHOW GRANTS` and `SHOW GRANTS FINAL` list, the granted roles' types included,

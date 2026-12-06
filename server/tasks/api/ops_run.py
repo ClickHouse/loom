@@ -14,6 +14,10 @@ from server.tasks.api.models_run import (
     RunGradeOutput,
     RunListInput,
     RunListOutput,
+    RunRelianceInput,
+    RunRelianceOutput,
+    RunRetractCreditInput,
+    RunRetractCreditOutput,
 )
 from server.tasks.app.run import (
     handle_run_begin,
@@ -21,6 +25,8 @@ from server.tasks.app.run import (
     handle_run_get,
     handle_run_grade,
     handle_run_list,
+    handle_run_reliance,
+    handle_run_retract_credit,
 )
 
 run_begin = Operation(
@@ -57,6 +63,17 @@ run_get = Operation(
     audit=False,
 )
 
+run_reliance = Operation(
+    name="run.reliance",
+    maturity="experimental",
+    input_model=RunRelianceInput,
+    output_model=RunRelianceOutput,
+    handler=handle_run_reliance,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
 run_list = Operation(
     name="run.list",
     input_model=RunListInput,
@@ -79,4 +96,24 @@ run_grade = Operation(
     audit=True,
 )
 
-OPERATIONS: list[Operation] = [run_begin, run_complete, run_get, run_list, run_grade]
+run_retract_credit = Operation(
+    name="run.retract_credit",
+    maturity="experimental",
+    input_model=RunRetractCreditInput,
+    output_model=RunRetractCreditOutput,
+    handler=handle_run_retract_credit,
+    # Retracting twice cancels once: the second call finds every net at zero.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+)
+
+OPERATIONS: list[Operation] = [
+    run_begin,
+    run_complete,
+    run_get,
+    run_reliance,
+    run_list,
+    run_grade,
+    run_retract_credit,
+]

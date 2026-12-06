@@ -3,8 +3,8 @@
 `GET /` and every page path (`/memories`, `/admin/review_queue`, ...) answer
 `index.html` with the boot snippet; `/assets/*` serves the built Vite bundle
 and `/favicon.svg` the tab icon. Only the first path segments of the app's
-views (`PAGE_SEGMENTS`) are pages, with `assistant`, and `/me`, where a sign-in
-lands; any other path keeps the router's 404.
+views (`PAGE_SEGMENTS`) are pages, with `assistant` and `help` for bookmarked
+addresses, and `/me`, where a sign-in lands; any other path keeps the router's 404.
 """
 
 from __future__ import annotations
@@ -27,14 +27,16 @@ _FRONTEND_DIST = FRONTEND_DIST
 MAX_ASSET_PATH_CHARS = 1024  # not a setting: longer than any bundle path
 
 # The first URL segment of every dashboard view: `viewToPath` over `ALL_VIEWS`
-# in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant`:
-# a bookmarked address; the dashboard lands on the account's landing page and opens
-# the assistant over it.
+# in frontend/src/lib/state.ts (a unit test keeps the two equal), and `assistant` and
+# `help`, bookmarked addresses the dashboard answers: it opens the assistant over the
+# account's landing page, or the page a `help` address names on the docs site
+# (docs/architecture/rolling-upgrades.md, rules 46 and 71).
 PAGE_SEGMENTS = frozenset(
     {
         "admin",
         "assistant",
         "conversations",
+        "copy-rules",
         "flow",
         "graph",
         "help",
@@ -45,6 +47,7 @@ PAGE_SEGMENTS = frozenset(
         "repositories",
         "runs",
         "settings",
+        "skills",
         "spaces",
         "tasks",
     }
@@ -159,7 +162,7 @@ async def _page(request: Request) -> Response:
     sso = settings.oauth_login_provider == "oidc"
     signup_open = settings.self_signup_served()
     # Whether the assistant panel's chat is set up; its starters read Loom either way.
-    assistant_on = bool(settings.assistant_librechat_url)
+    assistant_on = bool(settings.assistant_enabled)
     nonce = secrets.token_urlsafe(16)
     boot_snippet = (
         f'<script nonce="{nonce}">'

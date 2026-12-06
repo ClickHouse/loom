@@ -57,8 +57,16 @@ starts one asyncio task per enabled spec and owns its loop:
   `<worker>: DEGRADED — N consecutive failures` at ERROR and marks the worker
   degraded in the status registry.
 - **Partial passes.** A pass that finishes while one of its legs failed
-  (`pass_context.note_failure`) counts toward the failure streak but keeps its
-  normal interval, because the rest of its work is still wanted on time.
+  (`pass_context.note_failure`) counts toward the failure streak. On a worker
+  whose interval is longer than `LOOM_WORKER_PARTIAL_RETRY_S` (an hour), the
+  next pass runs after that long, doubled for each further failing pass in a
+  row, up to the interval. A failed leg of such a worker is retried after an
+  hour, and a leg that keeps failing reaches its third failing pass, and
+  DEGRADED, about three hours after the first. The retry is the whole pass,
+  work that succeeded included; the doubling bounds how often it reruns. A
+  worker whose interval is no longer than that setting keeps its interval. A
+  pass that did work in a private source scope (`private_sync.scope`) leaves
+  the failure streak as it was and is never DEGRADED.
 - **Idle interval.** A clean pass that found nothing to do
   (`pass_context.mark_idle()`) waits the row's idle interval when it has one,
   so a worker whose work arrives in bursts polls often while there is work and
@@ -109,7 +117,7 @@ without workers never accepts a revoked token.
    workers. A worker with a second flag (`+ LOOM_…` in the column) runs only
    when both are on: `code_backport_gaps` needs `LOOM_CODE_PR_HISTORY_ENABLED`,
    `code_coverage_notify` needs `LOOM_CODE_INTEL_ENABLED`.
-2. Change its cadence, if needed, with the **Cadence setting**.
+2. For a configurable worker, change its cadence with the **Cadence setting**.
 3. Restart that container, then confirm the worker's state (below).
 
 Turning on an LLM-backed worker (`profile_consolidation`, `reflection_distill`,
@@ -132,10 +140,9 @@ Turning on an LLM-backed worker (`profile_consolidation`, `reflection_distill`,
 Each namespace has a rolling 24-hour spend cap, `LOOM_DEFAULT_DAILY_COST_CAP_USD`
 (default `1.0`; `0` disables it), overridden per namespace by
 `daily_cost_cap_usd` (editable on the dashboard's **Usage** view). Over the
-cap, LLM-backed workers skip the namespace, and LLM-backed request paths stop
-spending instead of failing: `memory.ask` and `knowledge.synthesize` abstain
-with `budget_capped`, and `code.search` query expansion and `code.ask`
-synthesis are skipped. Plain reads and writes are never refused for cost.
+cap, the [guarded workers and request paths](../features/observability/cost-and-usage.md#daily-spend-caps)
+skip their model work or refuse. Plain reads and writes are never refused for
+cost.
 `cost.summary` and `cost.budget_status` report spend; see
 [Cost and usage](../features/observability/cost-and-usage.md).
 
@@ -169,8 +176,8 @@ that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 | **What it does**    | The first sentence of the worker module's docstring.                                                                                                                                                                                                                                   |
 | **Switched on by**  | The environment variable of the row's `enabled` field (plus `also_requires`), or "always on".                                                                                                                                                                                          |
 | **Default**         | That setting's value as it loads with a real LLM provider and nothing else set (a validator resolves some: the conflict resolver is off with the fake provider). A deployment's `.env` can differ; the stock stack is described in the [quickstart](../getting-started/quickstart.md). |
-| **Cadence setting** | The interval's environment variable, or `<module>.<attribute>` when the interval is a constant in the worker module.                                                                                                                                                                   |
-| **Default (s)**     | The interval's default in seconds (blank for a module constant).                                                                                                                                                                                                                       |
+| **Cadence setting** | The interval's environment variable, or `fixed` when the registry supplies a constant.                                                                                                                                                                                                 |
+| **Default (s)**     | The default or fixed interval in seconds.                                                                                                                                                                                                                                              |
 
 The generator (`scripts/codegen/docs_reference.py`, `render_workers`) reads
 `_WORKERS` and the settings defaults; `make lint` fails when this page is stale.
@@ -203,16 +210,17 @@ adding its row.
 
 | Worker | What it does | Switched on by | Default | Cadence setting | Default (s) |
 | --- | --- | --- | --- | --- | --- |
-| `adoption_telemetry` | Send a completed 12-hour adoption report to the event collector. | `LOOM_ADOPTION_TELEMETRY_ENABLED` | True | `LOOM_ADOPTION_TELEMETRY_INTERVAL_SECONDS` | 3600 |
+| `adoption_telemetry` | Send live domain snapshots and completed adoption reports to the event collector. | `LOOM_ADOPTION_TELEMETRY_ENABLED` | True | fixed | 300 |
 | `audit_verifier` | Audit tamper-detection worker. | `LOOM_AUDIT_VERIFIER_ENABLED` | True | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | 3600 |
 | `code_backport_gaps` | Nightly set-wide backport report: for every merged trunk PR of the last `LOOM_CODE_BACKPORT_GAPS_DAYS` that the maintainers labelled for backport (`pr-must-backport*` on loom's ledger, QA's… | `LOOM_CODE_BACKPORT_GAPS_ENABLED` + `LOOM_CODE_PR_HISTORY_ENABLED` | True | `LOOM_CODE_BACKPORT_GAPS_INTERVAL_SECONDS` | 86400.0 |
+| `code_calibration` | Calibration for the code plane: a namespace gets its own thresholds once it is embedded, and again when the embedder changes. | `LOOM_CODE_CALIBRATION_ENABLED` | False | `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | 3600 |
 | `code_coverage_import` | Daily measured-coverage import (`server.code.app.index.coverage_import`). | `LOOM_CODE_COVERAGE_IMPORT_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | False | `LOOM_CODE_COVERAGE_IMPORT_INTERVAL_SECONDS` | 86400.0 |
 | `code_coverage_notify` | Coverage-watch delivery. | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | True | `LOOM_CODE_COVERAGE_NOTIFY_INTERVAL_SECONDS` | 60 |
 | `code_crossref` | SQL <-> C++ crossref for each C++ entry whose `git_head` moved since its last run: `code_test_map` rows linking test queries to the files that register the functions and settings they use. | `LOOM_CODE_CROSSREF_ENABLED` | True | `LOOM_CODE_CROSSREF_INTERVAL_SECONDS` | 1800 |
 | `code_embed_recovery` | Embedding recovery for the code plane (mirror of the memory plane's embedding worker). | `LOOM_CODE_EMBED_RECOVERY_ENABLED` | False | `LOOM_CODE_EMBED_RECOVERY_INTERVAL_SECONDS` | 30 |
 | `code_graph_stats` | Weekly graph statistics: PageRank over the include graph, per-file degrees, and the test↔source map. | `LOOM_CODE_GRAPH_STATS_ENABLED` | False | `LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS` | 604800 |
-| `code_ingest` | Per-merge fast-tier ingest for the code plane. | `LOOM_CODE_INGEST_ENABLED` | False | `LOOM_CODE_INGEST_INTERVAL_SECONDS` | 120 |
-| `code_pr_history` | Merged-PR history sync from the GitHub REST API (cursor-resumable). | `LOOM_CODE_PR_HISTORY_ENABLED` | False | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | 900 |
+| `code_ingest` | Per-merge fast-tier ingest for the code plane. | `LOOM_CODE_INGEST_ENABLED` | True | `LOOM_CODE_INGEST_INTERVAL_SECONDS` | 120 |
+| `code_pr_history` | Merged-PR history sync from the GitHub REST API, or a Forgejo host's (cursor-resumable). | `LOOM_CODE_PR_HISTORY_ENABLED` | False | `LOOM_CODE_PR_HISTORY_INTERVAL_SECONDS` | 900 |
 | `code_scip_apply` | Apply staged SCIP deltas to the compiler-grade tier. | `LOOM_CODE_SCIP_APPLY_ENABLED` | False | `LOOM_CODE_SCIP_APPLY_INTERVAL_SECONDS` | 60 |
 | `code_scip_delta` | Per-merge compiler-tier freshness: scip-clang deltas. | `LOOM_CODE_SCIP_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_DELTA_INTERVAL_SECONDS` | 300 |
 | `code_scip_full` | C++ full re-index, one entry per pass. | `LOOM_CODE_SCIP_FULL_ENABLED` | True | `LOOM_CODE_SCIP_FULL_INTERVAL_SECONDS` | 900 |
@@ -222,6 +230,7 @@ adding its row.
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED` | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED` | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
+| `curator` | The curator's scheduled pass: once a cadence, in each namespace whose mode is not `off`, count what `curator.status` reports and record the pass as one run ledger row; in `assist` mode, also ask a… | `LOOM_CURATOR_ENABLED` | False | fixed | 300 |
 | `delete_version_check` | Finish the checks memory.delete_version owes after its tombstone. | `LOOM_DELETE_VERSION_CHECK_ENABLED` | True | `LOOM_DELETE_VERSION_CHECK_INTERVAL_SECONDS` | 60 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
@@ -235,9 +244,10 @@ adding its row.
 | `knowledge_ingest` | Runs ingestion jobs (`server/knowledge/app/ingest_run.py`). | `LOOM_KNOWLEDGE_INGEST_ENABLED` | True | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | 0 |
 | `knowledge_pg_delivery` | Knowledge delivery worker: publishes the knowledge documents a request committed to the Postgres authority but did not publish to ClickHouse (`server.knowledge.app.pg_delivery`), and sweeps expired… | `LOOM_PG_DELIVERY_ENABLED` | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `knowledge_source_push` | Renew bounded Drive channel sets; ordinary source polling remains independent. | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | 300 |
-| `knowledge_source_retire` | Finish queued source deletions even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
+| `knowledge_source_requests` | Starts the sync turn of each document source a sync request waits on (`server.knowledge.app.source_requests`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 60 |
+| `knowledge_source_retire` | Finish queued source deletions, and queue the copies of an assigned source nobody verified within the copy age bound, even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
 | `knowledge_source_sync` | Pulls each registered document source's changed files into its namespace's documents (`server.knowledge.app.source_sync`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
-| `mcp_session_run_sweep` | MCP session run sweeper. | always on |  | `LOOM_MCP_SESSION_RUN_SWEEP_INTERVAL_SECONDS` | 60 |
+| `mcp_session_run_sweep` | Idle run sweeper: completes an MCP session's implicit run, and a run its client opened and never completed, once no request reaches it within its idle window. | always on |  | `LOOM_MCP_SESSION_RUN_SWEEP_INTERVAL_SECONDS` | 60 |
 | `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before), then follow every repository's… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |
 | `memory_webhook_deliver` | Memory webhooks: POST the outbox's due events to their webhooks. | `LOOM_MEMORY_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_MEMORY_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |

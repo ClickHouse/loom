@@ -55,8 +55,12 @@ def _repo_cfg(org: str, ns: str) -> Any:
 
 
 async def _full_sha(cfg: Any, commit: str) -> str:
-    """A 40-hex SHA as given; an abbreviation resolved through the mirror."""
-    from server.code.app.index import gitrepo
+    """A 40-hex SHA as given; an abbreviation resolved through the mirror, for a commit
+    the indexed head contains. The mirror runs ahead of the index, so an abbreviation of
+    a commit the index has not reached answers as one the mirror lacks: the watch of a
+    commit still to come names it in full."""
+    from server.code.app.index import gitrepo, history_bound
+    from server.code.store.index import CodeRepo
 
     sha = commit.strip().lower()
     if _FULL_SHA.match(sha):
@@ -68,12 +72,14 @@ async def _full_sha(cfg: Any, commit: str) -> str:
     git_dir, gap = await history_dir(cfg)
     if gap:
         raise ValidationError(f"commit {commit!r} not resolved ({gap}); pass the full 40-hex SHA")
+    not_yet = f"commit {commit!r} is not in the mirror yet; pass the full 40-hex SHA"
     try:
-        return await gitrepo.resolve_commit(git_dir, sha)
+        full = await gitrepo.resolve_commit(git_dir, sha)
     except (ValueError, gitrepo.GitError) as e:
-        raise ValidationError(
-            f"commit {commit!r} is not in the mirror yet; pass the full 40-hex SHA"
-        ) from e
+        raise ValidationError(not_yet) from e
+    if not await history_bound.holds(CodeRepo(), cfg.org, cfg.namespace, git_dir, full):
+        raise ValidationError(not_yet)
+    return full
 
 
 def _caller_subject() -> str:

@@ -36,6 +36,16 @@ def test_every_tile_reads_its_declared_source_within_a_time_window() -> None:
         assert _TIME_BOUND.search(t["sql"]), f"{t['id']}: no time bound"
 
 
+def test_request_tiles_count_call_roots() -> None:
+    # The request span a call runs under is a root too, so `ParentSpanId = ''`
+    # would count every call twice.
+    for t in _tiles():
+        assert "ParentSpanId = ''" not in t["sql"], t["id"]
+    errors = next(t["sql"] for t in _tiles() if t["id"] == "errors")
+    assert "SpanAttributes['loom.call.root'] = 'true'" in errors
+    assert "SpanAttributes['loom.call.outcome'] AS outcome" in errors
+
+
 def test_every_alert_names_its_condition_and_reason() -> None:
     alerts = [t["alert"] for t in _tiles() if "alert" in t]
     assert alerts

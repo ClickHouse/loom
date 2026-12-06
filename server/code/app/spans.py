@@ -59,6 +59,8 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "path_prefix",  # the scope a code.grep ran under
         "fanout",
         "fanout_dropped",  # namespaces fanned out / dropped
+        "lead_unread",  # the lead block's legs that did not answer, `leg:why`
+        "at_dropped",  # test files a read at an older commit left out
     }
 )
 _MAX_STR = 64
@@ -142,6 +144,7 @@ _STAGE_ALIASES: dict[str, str] = {
     "fuse": "fusion",
     "history_leg": "history",
     "history_route": "history",
+    "definition_leg": "definition",
     "symbol_leg": "symbol",
     "fan_in_hubs": "fan_in",
     "expand_top_to_file": "bodies",

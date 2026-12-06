@@ -45,3 +45,65 @@ def test_pack_evidence_limits_each_group_before_overflow() -> None:
     second_a = packed.rendered.find("[a2")
     assert first_b != -1 and second_a != -1
     assert first_b < second_a
+
+
+def test_a_line_left_out_takes_its_sentence_with_it() -> None:
+    """Room for what was compared is taken with the line it is about: a list that leaves
+    its only unlinked line out has the whole budget for its other lines."""
+    plain = [
+        EvidenceItem(citation=f"memory:ns/{key}", text=key * 40, score=score)
+        for key, score in (("a", 3.0), ("b", 2.0))
+    ]
+    past = EvidenceItem(citation="memory:ns/c", text="c" * 40, score=1.0, code_state="unlinked")
+    both = pack_evidence(plain, char_budget=10_000).rendered
+    packed = pack_evidence([*plain, past], char_budget=len(both))
+    assert packed.rendered == both and packed.truncated
+    # with room for the line and its sentence the list opens with it
+    whole = pack_evidence([*plain, past], char_budget=10_000).rendered.splitlines()
+    assert whole[0] == "Loom shows no code comparison for memories marked unlinked."
+    assert len(whole) == 4
+
+
+def test_a_line_names_the_day_it_is_given_under_the_label_of_that_day() -> None:
+    """A search hit's line says when the text it serves was written, a line read from a
+    memory's row when the memory was first written; a line with no code state says neither."""
+    hit = EvidenceItem("memory:ns/a", "a", code_state="moved", code_written="2026-04-01T08:00:00")
+    row = EvidenceItem(
+        "memory:ns/b", "b", code_state="changed@c0ffee", code_first_written="2026-03-02T10:00:00"
+    )
+    plain = EvidenceItem("memory:ns/c", "c", code_first_written="2026-03-02T10:00:00")
+    assert pack_evidence([hit, row, plain], char_budget=10_000).rendered.splitlines()[1:] == [
+        "- [memory:ns/a code_state=moved written=2026-04-01] a",
+        "- [memory:ns/b code_state=changed@c0ffee first_written=2026-03-02] b",
+        "- [memory:ns/c] c",
+    ]
+
+
+_LINK = {"code_rev": "ba5e" * 10, "code_written": "2026-04-01T08:00:00"}
+
+
+def test_a_line_carries_only_the_labels_a_reader_acts_on() -> None:
+    """A plain fact names no source and a fresh link no state, commit or day, and the list
+    then opens with no sentence about them. Any other source, a writer, and a link that
+    is not fresh are on the line in full."""
+    fresh = EvidenceItem("memory:ns/a", "a", code_state="fresh", score=3.0, **_LINK)
+    assert pack_evidence([fresh], char_budget=10_000).rendered == "- [memory:ns/a] a"
+    theirs = EvidenceItem("memory:ns/b", "b", author=" by=human:bob", score=2.0)
+    chunk = EvidenceItem("memory:ns/c#s1", "c", source="chunk", score=1.0)
+    assert pack_evidence([fresh, theirs, chunk], char_budget=10_000).rendered.splitlines() == [
+        "- [memory:ns/a] a",
+        "- [memory:ns/b by=human:bob] b",
+        "- [memory:ns/c#s1 source=chunk] c",
+    ]
+    for state, label in (
+        ("changed@c0ffee", "changed@c0ffee"),
+        ("moved", "moved"),
+        ("missing@c0ffee", "missing@c0ffee"),
+        ("unresolved", "unresolved"),
+    ):
+        stale = EvidenceItem("memory:ns/d", "d", code_state=state, **_LINK)
+        assert pack_evidence([fresh, stale], char_budget=10_000).rendered.splitlines() == [
+            "code_state and rev describe the repository as indexed, not your checkout.",
+            "- [memory:ns/a] a",
+            f"- [memory:ns/d code_state={label} rev=ba5eba5eba5e written=2026-04-01] d",
+        ]

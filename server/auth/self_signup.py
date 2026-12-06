@@ -7,7 +7,7 @@ choose. The token carries:
     org        = settings.self_signup_org (a request naming another is refused)
     namespaces = [<the namespace>]
     roles      = ['writer']: a name a setting or a grant empowers cannot
-                 be claimed (`_refuse_empowered`)
+                 be claimed (`refuse_empowered`)
     sa         = false  (user token, not service account)
 
 For trusted-network deployments where reachability is the access
@@ -29,6 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
+import idna
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -50,6 +51,9 @@ from server.core.errors import GrantBusyError
 from server.settings import settings
 
 router = APIRouter()
+
+_EMAIL_ATOM = r"(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]|[^\x00-\x7f])+"
+_SIGNUP_EMAIL_LOCAL = re.compile(rf"{_EMAIL_ATOM}(?:\.{_EMAIL_ATOM})*")
 
 
 async def provision_account(
@@ -205,6 +209,28 @@ async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> Se
         return await _claim_checked(input, org, namespace, subject, ch)
 
 
+def _valid_signup_email(email: str) -> bool:
+    local, _, domain = email.rpartition("@")
+    if not local.isprintable() or not domain.isprintable():
+        return False
+    if not _SIGNUP_EMAIL_LOCAL.fullmatch(local):
+        return False
+    local_bytes = len(local.encode("utf-8"))
+    if local_bytes > 64:
+        return False
+    # The stored spelling is the sign-in identifier, so refuse compatibility mappings.
+    try:
+        ascii_domain = idna.encode(domain, strict=True).decode("ascii")
+    except idna.IDNAError:
+        return False
+    _, dot, suffix = ascii_domain.rpartition(".")
+    return (
+        bool(dot)
+        and local_bytes + 1 + len(ascii_domain) <= 254
+        and (suffix.startswith("xn--") or (len(suffix) >= 2 and suffix.isalpha()))
+    )
+
+
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
@@ -219,10 +245,10 @@ async def _claim_checked(
     )
     if existing is not None or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
-    await _refuse_empowered(ch, org, namespace)
+    await refuse_empowered(ch, org, namespace)
 
-    contact_email = (input.email or "").strip().lower()
-    if "@" not in contact_email or "." not in contact_email.split("@", 1)[1]:
+    contact_email = input.email.strip().lower()
+    if not _valid_signup_email(contact_email):
         raise HTTPException(
             status_code=400,
             detail={
@@ -257,7 +283,7 @@ async def _claim_checked(
         )
     ttl_seconds = int(input.ttl_days) * 86400
     # Sign-up confers no role: the email is unverified and a platform-admin
-    # handle cannot be claimed here (`_refuse_empowered`).
+    # handle cannot be claimed here (`refuse_empowered`).
     token = mint_token(
         subject=subject,
         org=org,
@@ -353,7 +379,7 @@ def _claimable_namespace(name: str) -> str:
     return namespace
 
 
-async def _refuse_empowered(ch: Any, org: str, name: str) -> None:
+async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
     grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
     rule or a task it posted in the org, read case-folded as grants are;
@@ -615,7 +641,7 @@ async def _provision_agent(
     if existing is not None or await directory().in_use(org, namespace, ch=ch):
         raise _name_claimed(namespace)
     # A person claims the account later under the name, as its subject.
-    await _refuse_empowered(ch, org, namespace)
+    await refuse_empowered(ch, org, namespace)
 
     claim_code = secrets.token_urlsafe(18)
     sa_hash = hashlib.sha256(f"agent:{org}:{namespace}:{time.time_ns()}".encode()).hexdigest()[:6]

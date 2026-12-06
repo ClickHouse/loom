@@ -13,13 +13,14 @@ from fastapi import Request, Response
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
-    IdentityIncompleteError,
     LoomServerError,
+    UnknownBranchError,
     WrongCellError,
     classified,
     unverified_class,
 )
 from server.core.naming import present
+from server.identity.app.caller_home import caller_org
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -30,28 +31,18 @@ from server.transport.mcp_config import (
     _err,
     _ok,
 )
+from server.transport.mcp_op import invalid_private_request_id
+from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
 
 
 async def _may_read(auth: AuthInfo, org: str, ns: str) -> tuple[bool, bool]:
-    """(allowed, unverified): whether the gate admits `auth` to read (org, ns)
-    — the claim, a grant (or an inheriting service account's creator's), the
-    org-readable code rule and the restricted two-factor check, decided by
-    `check_authorized` alone — and, for a refusal, whether it was made
-    because a read it needed failed (server.auth.fail_closed): still
-    refused, but the server's failure."""
-    from server.auth.authz import check_authorized
-    from server.operations.base import Role
+    """(allowed, unverified): `gates.may_read`, the one check both transports make."""
+    from server.transport import gates
 
-    try:
-        await check_authorized(auth, Role.VIEWER, org=org, namespace=ns)
-    except PermissionError as e:
-        return False, bool(getattr(e, "unverified", False))
-    except IdentityIncompleteError:
-        return False, False
-    return True, False
+    return await gates.may_read(auth, org, ns)
 
 
 # Where a person asks for a memory namespace's grant in the dashboard, in the namespace
@@ -76,9 +67,12 @@ def _not_accessible_result(
     *,
     assistant: bool = False,
     unverified: bool = False,
+    away: bool = False,
 ) -> dict[str, Any]:
     """A namespace the token may not read. `assistant`: the connection is the assistant
     toolset, which reaches neither loom_search nor loom_op, so neither is suggested.
+    `away`: the call names an org other than the caller's, where no default fills an
+    omitted namespace, so omitting it is not suggested.
     `unverified`: the check itself failed (a grant could not be read), so a collection's
     refusal asks for no grant: the caller may hold one and should retry. A plain
     namespace's refusal is the same either way."""
@@ -117,13 +111,17 @@ def _not_accessible_result(
                 ns,
             )
     msg = f"{noun} {ns!r} is not in your accessible list and you don't have an active grant on it."
+    grant = f"a grant from the dashboard {DASHBOARD_REQUEST}"
+    omit = "Omit the namespace argument to use your default namespace"
     if assistant:
-        msg += (
-            f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
-            if collection
-            else " Omit the namespace argument to use your default namespace, or request a "
-            f"grant from the dashboard {DASHBOARD_REQUEST}."
-        )
+        if collection:
+            msg += (
+                f" Ask the collection's admin for a grant on it or a collection above it.{creator}"
+            )
+        elif away:
+            msg += f" Request {grant}."
+        else:
+            msg += f" {omit}, or request {grant}."
     elif collection:
         # Never "omit the namespace": a write meant for the collection would land in the
         # default namespace instead.
@@ -132,16 +130,16 @@ def _not_accessible_result(
             f"collection.list (through loom_op) lists the collections you can read.{creator}"
         )
     else:
-        reads = (
-            "your namespaces and the collections you can read"
-            if knowledge_search_reads_collections()
-            else "your namespaces"
-        )
-        msg += (
-            f" Next: {NAMESPACE_NEXT}. Omit the namespace argument to use your default "
-            f"namespace (loom_search reads {reads}), or request a grant from the dashboard "
-            f"{DASHBOARD_REQUEST}.{creator}"
-        )
+        msg += f" Next: {NAMESPACE_NEXT}."
+        if away:
+            msg += f" Request {grant}.{creator}"
+        else:
+            reads = (
+                "your namespaces and the collections you can read"
+                if knowledge_search_reads_collections()
+                else "your namespaces"
+            )
+            msg += f" {omit} (loom_search reads {reads}), or request {grant}.{creator}"
         return _refusal_body(msg, ns, next=NAMESPACE_NEXT)
     return _refusal_body(msg, ns)
 
@@ -181,8 +179,9 @@ async def _plane_namespace(
     """For a code/tracker tool's inaccessible `namespace`: the namespace it
     resolves to (and the resolution noted for the result),
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
-    exists (the caller refuses as before). A resolution the caller cannot
-    read either is refused on the real namespace. Beside it, whether that
+    exists (the caller refuses as before). A repository's name the caller
+    cannot read is refused on the real namespace; a commit-hash near miss
+    resolves only to a namespace the caller reads. Beside it, whether that
     refusal was made because a read it needed failed."""
     from server.code.domain.index.repos import registry_unread
     from server.transport import access_refusal as ar
@@ -203,9 +202,20 @@ async def _plane_namespace(
             return _not_accessible_result(tool_name, auth, to, unverified=unverified), unverified
         nr.RESOLVED.set({"from": ns, "to": to})
         return to, False
+    # The same name with a longer or shorter commit hash. Only what the caller reads
+    # counts, so a namespace it cannot read neither resolves nor changes the answer.
+    checks = {c: await _may_read(auth, org, c) for c in nr.revision_matches(ns, known)}
+    near = [c for c, (allowed, _) in checks.items() if allowed]
+    # A check that could not run leaves the matches unknown: the call resolves to none,
+    # and the refusal, the one an unconfigured name gets, names no unchecked match.
+    unchecked = {c for c, (_, unverified) in checks.items() if unverified}
+    if len(near) == 1 and not unchecked:
+        nr.RESOLVED.set({"from": ns, "to": near[0]})
+        return near[0], False
     if registry_unread():
         return None, False  # a code name not listed yet is no unknown name: refuse as before
-    return nr.unknown_result(ns, nr.suggest(ns, nr.suggestable(org, auth.can_access))), False
+    names = [s for s in nr.suggestable(org, auth.can_access) if s not in unchecked]
+    return nr.unknown_result(ns, nr.suggest(ns, names)), bool(unchecked)
 
 
 async def _verify_bearer(request: Request) -> AuthInfo | None:
@@ -224,6 +234,8 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
+    # Whether the client asks for no tool schema loaded upfront (a plugin connection).
+    set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
     from server.auth.gateway import is_end_user
     from server.auth.jwt import authenticate_token
@@ -286,9 +298,11 @@ def _echo_request_id(payload: Any) -> str | int:
     """
     reqs = payload if isinstance(payload, list) else [payload]
     for req in reqs:
-        rid = req.get("id") if isinstance(req, dict) else None
+        if not isinstance(req, dict):
+            continue
+        rid = req.get("id")
         if isinstance(rid, (str, int)) and not isinstance(rid, bool):
-            return rid
+            return _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else rid
     return _TRANSPORT_ERROR_ID
 
 
@@ -394,7 +408,7 @@ async def _screen_tool_call(
     code/tracker tool's resolves to the namespace it names, rewritten into
     the arguments in place. Returns the
     refusal response, or None to dispatch. A malformed `params` /
-    `arguments` passes through: `_handle_request` answers it. `consumer`: the one the
+    `arguments` passes through: `_dispatch_request` answers it. `consumer`: the one the
     connection names, which a refusal row carries below a token's claim."""
     from server.transport import namespace_resolve as nr
 
@@ -436,9 +450,13 @@ async def _screen_tool_call(
     target_org = req_org or auth.org
     if not req_ns:
         return None
+    # No default fills an omitted namespace outside the caller's own org.
+    away = req_org not in (None, caller_org(auth))
 
     try:
-        return await _screen_namespace(req, tool_name, args, auth, target_org, req_ns, consumer)
+        return await _screen_namespace(
+            req, tool_name, args, auth, target_org, req_ns, consumer, away=away
+        )
     except WrongCellError as e:
         # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
         # 409 with no JSON-RPC frame and lose the batch's other answers.
@@ -453,6 +471,49 @@ async def _screen_tool_call(
         raise
 
 
+async def _branch_namespace(
+    req: dict[str, Any],
+    tool_name: Any,
+    args: dict[str, Any],
+    auth: AuthInfo,
+    target_org: str,
+    org: str,
+    req_ns: str,
+    consumer: str,
+) -> str | dict[str, Any] | None:
+    """For a code tool's `namespace` spelled `<repository>@<branch>` (as
+    `gates.with_branch_name` reads it on every transport): the namespace of that
+    branch, written into `args`; the UNKNOWN_BRANCH result, ledgered, for a branch the
+    caller cannot read; the refusal of the name given, ledgered as the server's, when
+    a read check could not run; None for any other name. `org` is the one the branch
+    resolves in, `gates.org_for_op`'s, as on HTTP."""
+    from server.transport import namespace_resolve as nr
+
+    if "@" not in req_ns or not str(tool_name or "").startswith("loom_code_"):
+        return None
+
+    async def readable(ns: str) -> tuple[bool, bool]:
+        return await _may_read(auth, org, ns)
+
+    try:
+        to = await nr.resolve_branch(org, req_ns.strip(), readable)
+    except UnknownBranchError as e:
+        from server.transport.mcp_refusals import refusal_result
+
+        _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)
+        return _ok(req.get("id"), refusal_result(e))
+    except PermissionError:
+        refusal = _not_accessible_result(tool_name, auth, req_ns, unverified=True)
+        code = str(refusal["structuredContent"]["code"])
+        _ledger_refusal(
+            tool_name, auth, error_code=code, org=target_org, server_fault=True, consumer=consumer
+        )
+        return _ok(req.get("id"), refusal)
+    if to:
+        args["namespace"] = to
+    return to
+
+
 async def _screen_namespace(
     req: dict[str, Any],
     tool_name: Any,
@@ -461,11 +522,25 @@ async def _screen_namespace(
     target_org: str,
     req_ns: str,
     consumer: str,
+    *,
+    away: bool,
 ) -> dict[str, Any] | None:
     """The screen's namespace check: None when the caller may read `req_ns`
     (or the code/tracker index it resolves to, written into `args`), else
-    the refusal, ledgered."""
-    allowed, given_unverified = await _may_read(auth, target_org, req_ns)
+    the refusal, ledgered. `away`: the call names an org other than the caller's."""
+    from server.transport import gates
+
+    # A code call that omits `org` acts in the code plane's, as on HTTP: the org its
+    # branch resolves in and the namespace it names is then read in.
+    branch_org = gates.org_for_op("code.", args.get("org"), auth) or target_org
+    branch = await _branch_namespace(
+        req, tool_name, args, auth, target_org, branch_org, req_ns, consumer
+    )
+    if isinstance(branch, dict):
+        return branch  # UNKNOWN_BRANCH
+    read_org = branch_org if branch else target_org
+    req_ns = branch or req_ns
+    allowed, given_unverified = await _may_read(auth, read_org, req_ns)
     if not allowed:
         # A code/tracker tool's `namespace` that is not a namespace resolves
         # to one or says so — never the claim text meant for a real refusal.
@@ -483,6 +558,7 @@ async def _screen_namespace(
                 req_ns,
                 assistant=consumer == ASSISTANT_CONSUMER,
                 unverified=given_unverified,
+                away=away,
             )
             unverified = given_unverified
         # The org the token may act in, as HTTP records the same refusal.

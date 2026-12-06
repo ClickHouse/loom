@@ -286,6 +286,31 @@ async def test_a_conflict_write_carries_verdict_peers_and_the_update_hint(monkey
 
 
 @pytest.mark.asyncio
+async def test_a_refused_substitution_answers_conflict_with_only_the_peers_left_live(
+    monkeypatch,
+) -> None:
+    # Two refined peers: one retires, the other outranks the new row and is left live.
+    kept_id = "44444444-4444-4444-4444-444444444444"
+    retired = _peer(similarity=0.97)
+    kept = _peer(memory_id=kept_id, memory_key="deploy_day_ops", similarity=0.9)
+    _wire(
+        monkeypatch,
+        ConflictResult(verdict="refines", peers=[retired, kept], refined_peers=[retired, kept]),
+    )
+
+    async def _refuse_one(*, refused: list[str], **_: Any) -> int:
+        refused.append(kept_id)
+        return 1
+
+    monkeypatch.setattr(cf, "apply_refines", _refuse_one)
+    out = await write_mod.handle_memory_set(_input())
+    assert out.conflict_verdict == "conflict"
+    assert [p.memory_id for p in out.peers] == [kept_id]
+    assert "memory.update(memory_key='deploy_day_ops'" in out.next
+    assert "'deploy_day'" not in out.next, "the retired row is not offered for an update"
+
+
+@pytest.mark.asyncio
 async def test_a_clear_write_has_an_empty_next_and_no_peers(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     out = await write_mod.handle_memory_set(_input())

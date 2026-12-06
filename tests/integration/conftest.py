@@ -21,6 +21,9 @@ log line can be found by its request id.
 At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
+A source registry row written for a source worker is deleted when its test
+ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
+one, and the restore drills run before the purge.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import collections
 import os
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -46,6 +49,7 @@ from tests.integration._resources import (
     minted_orgs,
     purge,
     purge_pg,
+    remove_worker_sources,
 )
 
 _TIERS = {
@@ -187,6 +191,21 @@ def ch_client() -> Iterator[Any]:
         client.close()
 
 
+@pytest.fixture
+def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
+    """Call it with each org the test writes a worker-marked source row in, by an op or
+    by an insert; it answers the org. The rows are deleted when the test ends, passed
+    or failed, and a row that survives fails the test (`remove_worker_sources`)."""
+    orgs: list[str] = []
+
+    def hold(org: str) -> str:
+        orgs.append(org)
+        return org
+
+    yield hold
+    remove_worker_sources(ch_client, orgs)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_implicit_clickhouse() -> Iterator[None]:
     """Without LOOM_CH_HOST, building any ClickHouse client skips the test.
@@ -271,6 +290,14 @@ def _code_registry_read() -> Iterator[None]:
     repos._registry_loaded = True
     yield
     repos._registry_loaded = before
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _operations_imported() -> None:
+    """The server imports every op at boot (`server.transport.http`); in-process calls
+    import them first too, or the first `code.symbol` lead leg imports the registry for
+    its policy gate inside the call, and the definition's bounded reads time out."""
+    import server.operations.registry  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

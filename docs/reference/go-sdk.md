@@ -80,6 +80,8 @@ The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `
 
 ## Handle errors and deadlines
 
-Pass a `context.Context` to each operation. The SDK leaves retries to the caller. For an HTTP error, use `errors.As` to read `*loom.Error` and match on `Code`. Use `Retryable` and `RetryAfter` when deciding whether to retry. When present, `RequestID` identifies the request in server logs. Check the [HTTP idempotency contract](http-api.md#idempotency) before resending writes whose outcome is unknown.
+The SDK leaves retries to the caller. For an HTTP error, use `errors.As` to read `*loom.Error` and match on `Code`. Use `Retryable` and `RetryAfter` when deciding whether to retry. When present, `RequestID` identifies the request in server logs.
+
+A timeout does not tell you whether a write took effect. Check the [HTTP idempotency contract](http-api.md#idempotency) before resending writes whose outcome is unknown.
 
 Use the [HTTP API](http-api.md), [Python SDK](python-sdk.md), or [TypeScript SDK](typescript-sdk.md) for Loom operations beyond the Go client's memory methods. See the [Go source](https://github.com/ClickHouse/loom/tree/main/sdk/go) for the client and tests.

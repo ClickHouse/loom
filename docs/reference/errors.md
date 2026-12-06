@@ -106,11 +106,9 @@ JSON-RPC error frame but show a tool result to the model:
   or a batch outside 1 to 64 answers 200), method
   not found `-32601`, invalid params `-32602` (a `tools/call` without a string
   `name` or with non-object `arguments`, an unknown resource), unsupported protocol version `-32022`, and a server fault
-  `-32000 "tool execution failed"`. A fault Loom names (`OVERLOADED`,
-  `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) puts its code and message in
-  that error with the HTTP `detail` plus `status` in `error.data`; any other fault says
-  only `internal error` and the request id, with `code` `INTERNAL_ERROR`. Either way
-  `error.data` carries `category` and `retryable`.
+  `-32000`. A handler fault names the operation and request ID in its message.
+  `error.data` carries `category` and `retryable`. See the
+  [MCP error fields and recovery guidance](./mcp.md#errors).
 
 Codes an op call answers only over MCP: `NAMESPACE_NOT_ACCESSIBLE` (a namespace the token
 neither names nor holds a grant on), `ORG_MISMATCH` (an `org` argument the token
@@ -137,8 +135,8 @@ SDK has no class for raises the class its HTTP status maps to (a 409
 | `AUTH_UNAVAILABLE`          | 503    | Yes, after `Retry-After` (5 s). The process has not loaded the token revocation list yet, or, as a [cell](../architecture/cells.md), has not read its own rows or is configured as its cell's row does not accept, or runs with `LOOM_CELL` unset on a deployment whose cell state gates it (another process behind the same address may serve the call); the op did not run, so the SDKs retry it for any op. |
 | `SCHEMA_PENDING`            | 503    | After the migration it names has run. No `Retry-After`: the wait is an operator action, not a timer.                                                                                                                                                                                                                                                                                                           |
 | `ANALYSIS_UNAVAILABLE`      | 503    | After the analyst user is written as the allowlist says; `loom doctor` (`analysis_user_failing`) names the fix. A replica whose probe has no answer from ClickHouse, or a ClickHouse short of memory, answers `OVERLOADED` instead.                                                                                                                                                                            |
-| `ASSISTANT_UNAVAILABLE`     | 503    | After the assistant can answer in the web process serving the request: no LibreChat is configured (`LOOM_ASSISTANT_LIBRECHAT_URL`), auth is off (an answer is delegated from its caller's token), or this process's setup has not succeeded yet (at boot, or again after LibreChat refused the stored key); `/v1/health` (`assistant_service_failing`) names a setup try that failed.                          |
-| `ASSISTANT_UPSTREAM_FAILED` | 503    | Yes, by asking again after `retry_after_s`: LibreChat was unreachable, refused the answer, ended it with an error or ran past its limit. Each answer spends model budget, so the SDKs do not resend one on their own; `retryable` is `true` from the chat route and `false` from the `assistant.ask` op, which is not idempotent, so asking again is the caller's choice.                                      |
+| `ASSISTANT_UNAVAILABLE`     | 503    | After native assistant configuration is valid: enablement, authentication, provider credentials, model and price must permit an answer. Health reports a configured assistant that cannot answer.                                                                                                                                                                                                              |
+| `ASSISTANT_UPSTREAM_FAILED` | 503    | By asking again explicitly: a native model or tool failed, a citation was unverified, or an answer bound was exhausted. Each answer spends model budget, so the SDKs do not resend one on their own; `retryable` is `true` from the chat route and `false` from the `assistant.ask` op, which is not idempotent, so asking again is the caller's choice.                                                       |
 | `CODED_WIDTH_MISMATCH`      | 503    | After the embedder and the vector tables agree on a width; `/v1/health` (`coded_width_mismatch`) names the fix. A `memory.set`, `bulk_set`, `update` or `knowledge.*` write left nothing behind.                                                                                                                                                                                                               |
 | `TENANCY_REFUSED`           | 503    | No: this cell's Postgres refused a write from a session of this server that lost its tenancy marker; an operator points `LOOM_PG_DSN` straight at Postgres, past any pooler, and `loom doctor` names it.                                                                                                                                                                                                       |
 | `GATEWAY_REQUIRED`          | 503    | After a setting moves the call to a listed host: a model call named a host `LOOM_INFERENCE_GATEWAY_HOSTS` does not list while `LOOM_INFERENCE_GATEWAY_REQUIRED` (or a token exchange) is on. The error names the host. A server whose saved model configuration is refused answers every data-plane request with it, naming no host, until a replacement is saved or the configuration is reset.               |
@@ -152,13 +150,11 @@ SDK has no class for raises the class its HTTP status maps to (a 409
 state, not because the request is wrong; they send no `Retry-After` since only an
 operator's fix ends them, and the SDKs never resend an answer the server classes
 `configuration`.
-`ASSISTANT_UNAVAILABLE` is classed the same and sends no `Retry-After`. It ends on its
-own while the web process's setup is still running or retrying (each web process sets
-the assistant up on its own, and `/v1/health` reports the process that answers it); no
-LibreChat, auth off, or a setup problem whose fix `/v1/health` names needs an operator.
-Its `detail.reason` says which: `starting` ends on its own; `failing` is retried by the
-process but its fix is named in `/v1/health`; `not_configured` and `auth_off` need an
-operator ([the assistant's refusals](../architecture/assistant.md#the-bridge-each-callers-own-identity)).
+`ASSISTANT_UNAVAILABLE` is classed the same and sends no `Retry-After`. Its
+`detail.reason` names the disabled assistant, authentication, missing credentials,
+unknown price, missing model or unusable provider configuration. An operator fixes
+configuration; the server does not provision another runtime or retry setup in the
+background. See [assistant setup](../operations/assistant.md).
 
 The SDKs' default policy is under [Python SDK](./python-sdk.md#retries-and-logging) and
 [TypeScript SDK](./typescript-sdk.md#retries-pacing-and-logging); the codes they never
@@ -173,10 +169,10 @@ resend are in each page's Errors section. Each op's kind is in the
 | `UNKNOWN_ARGUMENT`                  | 422  | An op that changes state (any op that is not read-only) got a key that is a near miss for one of its fields (`namepsace`, `tag`). Nothing was written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Use the field in `did_you_mean`. Read ops serve unknown keys instead and name them in `ignored_args`; see [HTTP API](./http-api.md#unknown-and-removed-fields).                                                                                                                                                                                                                                                                                                                                                                        |
 | `IDENTITY_INCOMPLETE`               | 400  | A namespace-scoped token called without `org` and `namespace`, or a `read_scope` read without the `user_id` / `session_id` it binds to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Put the identity in the body. This is not a permissions failure; the token may be fine.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `AUTH_INVALID`                      | 401  | No bearer where auth is required, a header that is not `Bearer <token>`, or a malformed, expired, revoked or unverifiable token.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Mint or fetch a fresh token. A stale `LOOM_API_KEY` in the environment wins over `~/.loom/token`; check which one the client sends.                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `AUTH_INSUFFICIENT`                 | 403  | The token's role or namespace access does not cover the op (over MCP the result carries `required_role`). The assistant's refusals carry `reason`: `org_wide`, `narrowed` or `token_expires_soon` with `left_s` ([the assistant's refusals](../architecture/assistant.md#the-bridge-each-callers-own-identity)).                                                                                                                                                                                                                                                                                                                                                                                 | A namespace that does not exist is refused with the same code as one the token may not read, so check the name against `namespace.list_mine` first. Then compare the op's role in the [operations reference](./operations.md) with the token (`GET /v1/whoami`) and ask a namespace admin for a grant.                                                                                                                                                                                                                                 |
+| `AUTH_INSUFFICIENT`                 | 403  | The token's role or namespace access does not cover the op (over MCP the result carries `required_role`). The assistant's refusals carry `reason`: `org_wide`, `narrowed` or `token_expires_soon` with `left_s` ([the assistant's refusals](../architecture/assistant.md#each-callers-own-identity)).                                                                                                                                                                                                                                                                                                                                                                                            | A namespace that does not exist is refused with the same code as one the token may not read, so check the name against `namespace.list_mine` first. Then compare the op's role in the [operations reference](./operations.md) with the token (`GET /v1/whoami`) and ask a namespace admin for a grant; a namespace-scoped token (one with `ns_roles`) is raised by minting one with the role on the namespace, not by a grant, which admits it only to read a repository.                                                              |
 | `POLICY_FORBIDDEN`                  | 403  | A history-policy rule denied the call (`decision`, `determining_rules`, `errors`) with `LOOM_POLICY_MODE=enforce`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Read `determining_rules`; `errors` tells "denied by policy" from "could not evaluate". See [Tokens and grants](../guides/tokens-and-grants.md).                                                                                                                                                                                                                                                                                                                                                                                        |
 | `RESOURCE_NOT_FOUND`                | 404  | The addressed row, namespace or document does not exist, or is not visible to the caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Check the identity tuple and key. Ops addressed only by an org-wide id answer as for a missing row (`found: false`, `updated: false`, `redacted: false`, `removed: false`) when the caller lacks the op's role on the row's namespace, rather than 404, so they never confirm it exists ([row-scoped operations](../architecture/security.md#row-scoped-operations)).                                                                                                                                                                  |
-| `PRECONDITION_FAILED`               | 409  | `if_match_sha256` does not match the live row: another writer changed it. Under the Postgres authority, also an erasure that removed some of a snapshot's memories from the namespace while a `namespace.restore` of it ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `detail.current_sha256` is the live hash. Re-read if your change depends on the new value, then resend with that hash; no separate read is needed to retry a blind overwrite. For the restore (no hash), retry it: it leaves out the erased memories.                                                                                                                                                                                                                                                                                  |
+| `PRECONDITION_FAILED`               | 409  | `if_match_sha256` does not match the live row: another writer changed it. Under the Postgres authority, also an erasure that removed some of a snapshot's memories from the namespace while a `namespace.restore` of it ran. For `memory.copy_rule.set`, a save that names another source than the saved rule's, or a new rule in a namespace that already holds 100.                                                                                                                                                                                                                                                                                                                            | `detail.current_sha256` is the live hash. Re-read if your change depends on the new value, then resend with that hash; no separate read is needed to retry a blind overwrite. For `memory.verify`, read the row again and attest what it says: resending the returned hash attests content nobody read, and the 409 of a `high` row carries none. For the restore (no hash), retry it: it leaves out the erased memories. For `memory.copy_rule.set` (no hash): delete the rule to change its source, or another to make room.         |
 | `WRONG_CELL`                        | 409  | The org the call acts in is placed in another [cell](../architecture/cells.md) of this deployment, or in none and the caller is not scoped to it; nothing was written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Call the org's cell: `detail.cell` names it when this cell knows where the org is placed ('' otherwise), and `GET /cells/lookup?org=` on the router gives its cell and host; a new org reaches a cell through a request with a token of that org.                                                                                                                                                                                                                                                                                      |
 | `PINNED_CONFLICT`                   | 409  | `memory.set` on a key, or close to a fact, that is pinned. A write that does not pin never replaces a pinned memory. `detail.pinned_blocker_id` names the blocking row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Change it with `memory.update` (keeps the pin) or `memory.pin` (re-pins), or store the new fact under its own key.                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `IDEMPOTENT_CONFLICT`               | 409  | An `Idempotency-Key` (or MCP `_idempotency_key`) reused with a different body for the same op and caller.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Use a new key per distinct request. Resending the original body with the old key replays the stored answer.                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -224,6 +220,10 @@ Each code below is an anchor: `errors.md#<code in lowercase>` is the address an 
 
 Raised in `server/memory/app/profile.py`.
 
+#### `ADMINISTRATION_UNPROVISIONED`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `ADMISSION_CONTENDED`
 
 HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
@@ -242,11 +242,11 @@ HTTP 403, raised as `server.core.errors.AssistantSelfCallError`. An assistant an
 
 #### `ASSISTANT_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The assistant cannot answer in this web process: no LibreChat is configured (`LOOM_ASSISTANT_LIBRECHAT_URL`), auth is off (an answer is delegated from its caller's token), or this process's setup has… Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native assistant cannot answer: it is disabled, authentication is off, or its provider, model price or credentials are missing. Category `configuration`, retryable: no.
 
 #### `ASSISTANT_UPSTREAM_FAILED`
 
-HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. LibreChat could not give this answer: it was unreachable, refused the request, ended the answer with an error, or ran past the answer's limit. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
 
 #### `AUTH_INSUFFICIENT`
 
@@ -266,7 +266,7 @@ HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHou
 
 #### `BACKEND_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, or a cell's tenancy read or placement failed; the router's lookup and operator API send the code when their directory fails. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, or the router's directory failed, or the git mirror an `at_commit` read needs is not ready yet or git did not answer. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
 
 #### `BAD_BRANCH`
 
@@ -326,7 +326,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `BAD_NAME`
 
-Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `BAD_NAMESPACE`
 
@@ -388,9 +388,17 @@ Raised in `server/memory/app/session_brief.py`.
 
 Raised in `server/memory/app/ops.py`.
 
+#### `CELL_NOT_READY`
+
+Raised in `server/router/app.py`. Category `configuration`, retryable: no.
+
 #### `CHAR_LIMIT_EXCEEDED`
 
 Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `server/memory/app/write.py`.
+
+#### `CLAIM_LOST`
+
+HTTP 409, raised as `server.core.errors.ClaimLostError`. 409 — the turn a worker subject claimed on a document source is no longer its own: the turn ran past its bound, the source's registration was rewritten (changed, paused or removed), the claim is not… Category `input`, retryable: no.
 
 #### `CODED_WIDTH_MISMATCH`
 
@@ -426,7 +434,7 @@ Raised in `server/knowledge/app/conversations.py`.
 
 #### `CONNECTION_UNAVAILABLE`
 
-Raised in `server/knowledge/app/connected_accounts.py`.
+Raised in `server/knowledge/app/connected_accounts.py`, `server/knowledge/app/connected_sources.py`.
 
 #### `CONSTRAINT_VIOLATION`
 
@@ -450,7 +458,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `CREDENTIAL_REFUSED`
 
-Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/sources.py`.
+Raised in `server/knowledge/app/connected_sources.py`, `server/knowledge/app/crawl_sources.py`, `server/knowledge/app/sources.py`.
 
 #### `CROSS_SITE_REQUEST`
 
@@ -648,6 +656,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/insights/app/admin_routes.py`.
 
+#### `NAMESPACE_HOLDS_ASSIGNED_SOURCE`
+
+HTTP 409, raised as `server.core.errors.NamespaceHoldsAssignedSourceError`. 409 — the namespace holds a document source assigned to its agent's worker subject, so the agent does not lend it to another agent: who reads those copies is not widened in Loom. Category `input`, retryable: no.
+
 #### `NAMESPACE_INACTIVE`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -718,7 +730,7 @@ Raised in `server/router/app.py`. Category `input`, retryable: no.
 
 #### `OVERLOADED`
 
-HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's transfers or streams, an override's lock, a namespace's document-source lease or… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the document bucket's… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `OVERRIDE_NOT_STORED`
 
@@ -730,7 +742,7 @@ Raised in `server/auth/login.py`.
 
 #### `PERSONAL_NAMESPACE`
 
-Raised in `server/knowledge/app/sources.py`.
+Raised in `server/identity/app/namespace.py`, `server/knowledge/app/sources.py`.
 
 #### `PINNED_CONFLICT`
 
@@ -750,7 +762,7 @@ HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres,
 
 #### `PRECONDITION_FAILED`
 
-HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, an `approved_sha256` that no longer matches the definition's text, or an erasure that landed while a `namespace.restore` ran. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 409, raised as `server.core.errors.PreconditionFailedError`. 409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that landed while a `namespace.restore` ran, or a copy rule saved with another source or past the 100 its namespace holds. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `PROBE_BUSY`
 
@@ -854,7 +866,7 @@ Raised in `server/memory/app/profile.py`.
 
 #### `SELF_SERVICE_OFF`
 
-Raised in `server/code/app/repo_admin.py`, `server/tracker/app/sources.py`.
+Raised in `server/code/app/repo_admin.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SELF_SIGNUP_DISABLED`
 
@@ -888,6 +900,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/auth/self_signup.py`.
 
+#### `SOURCE_ADDRESS_TAKEN`
+
+HTTP 409, raised as `server.core.errors.SourceAddressTakenError`. 409 — a document that a worker subject uploads for its source has an address another writer's live document already holds. Category `input`, retryable: no.
+
 #### `SOURCE_DELETE_PENDING`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -904,6 +920,14 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 Raised in `server/tracker/app/sources.py`.
 
+#### `SOURCE_MANAGED_BY_REGISTRANT`
+
+Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sources.py`.
+
+#### `SOURCE_METADATA_LOCKED`
+
+Raised in `server/knowledge/app/writes.py`.
+
 #### `SOURCE_NOT_FOUND`
 
 Raised in `server/knowledge/app/sources.py`.
@@ -918,7 +942,11 @@ Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_REPLACED`
 
-HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request); act on the current one. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one. Category `input`, retryable: no.
+
+#### `SOURCE_RETIRING`
+
+HTTP 409, raised as `server.core.errors.SourceRetiringError`. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet. Category `input`, retryable: no.
 
 #### `SOURCE_TAGS_LOCKED`
 
@@ -927,6 +955,22 @@ Raised in `server/knowledge/app/writes.py`.
 #### `SOURCE_UNREACHABLE`
 
 Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+
+#### `SOURCE_WORKER_NAMESPACE`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
+
+#### `SOURCE_WORKER_NAMESPACE_SHARED`
+
+HTTP 409, raised as `server.core.errors.SourceWorkerNamespaceSharedError`. 409 — the agent whose namespace it is has lent it to another agent, so no document source is assigned to a worker subject there: the copies would reach readers the assignment never named. Category `input`, retryable: no.
+
+#### `SOURCE_WORKER_OWNED`
+
+Raised in `server/knowledge/app/sources.py`.
+
+#### `SOURCE_WORKER_SELF_ASSIGNED`
+
+Raised in `server/knowledge/app/assigned_sources.py`.
 
 #### `SUBSTRING_NOT_FOUND`
 
@@ -959,6 +1003,10 @@ Raised in `server/identity/app/me_service_accounts.py`.
 #### `UNKNOWN_ARGUMENT`
 
 Raised in `server/transport/arg_check.py`. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `UNKNOWN_BRANCH`
+
+HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call named `<repository>@<branch>` and the repository indexes no such branch the caller can read. Category `input`, retryable: no.
 
 #### `UNKNOWN_FIELD`
 

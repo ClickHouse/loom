@@ -70,11 +70,22 @@ class _LessonsOut(BaseModel):
 
     # The memories about the answer's top files, best first, capped at
     # `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt,
-    # code_state}, with `changed_since` and `supersedes_key` when they apply. `code_state` is
-    # the worst state of the row's links to code in the file: `fresh`, `moved`, or
-    # `changed`, `unresolved` or `missing` when that code differs from what the memory was
-    # written against; '' for a row that names the file only. `changed_since` is the commit
-    # that put its code in a `changed`, `unresolved` or `missing` state, when known;
+    # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and
+    # `supersedes_key` when set.
+    # `code_state` is the worst state of the row's links to code in the file: `fresh`,
+    # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
+    # memory was written against; `unlinked` for a row with no link whose text names a
+    # file by its path, which the read has no comparison for; '' for a row that names the
+    # file only in `files`. `rev` is the first 12 characters of the commit that link was
+    # anchored at, `first_written` the day a row with a code state was first written,
+    # which a later write of its text does not move. `code_state` and `rev` describe
+    # the repository as indexed, not the caller's checkout. `changed_since` is
+    # the commit that put its code in a `changed`, `unresolved` or `missing` state, when
+    # known; `code_moved` lists its links to code in the file that is now at another path
+    # or symbol than the memory was written against, each a code link's non-empty fields:
+    # where the code is (`path`, with `symbol`, `start_line` and `end_line` for a
+    # definition), its `state` (with `changed_since` when it changed) and what the
+    # memory's text still calls it (`was_path`, with `was_symbol` for a definition);
     # `supersedes_key` the key of the older row it replaces.
     lessons: list[dict[str, Any]] = Field(default_factory=list)
     # How many rows about those files the lessons' token cap or a cut left out, with
@@ -96,8 +107,8 @@ class _PrPostImage(BaseModel):
         default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
     )
     # The PR's unified diff against its merge-base (at most 1,500,000 characters):
-    # its hunks say which functions the PR modifies, and its paths name the files
-    # it deletes.
+    # its hunks say which functions the PR modifies, its paths name the files it
+    # deletes, and its `index` lines name each file's old blob.
     pr_diff: str = Field(default="", max_length=PR_DIFF_MAX_CHARS, json_schema_extra=MCP_HIDDEN)
     # The PR's head and base commits as the caller knows them; they label the
     # answer (`overlay_head_sha`) and never reach git. '' = derived from the text.
@@ -170,6 +181,13 @@ def _drop_empty_presence_keys(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _lead_first(data: dict[str, Any]) -> dict[str, Any]:
+    """The `lead` block first on the wire when it holds an entry, off it otherwise: an
+    agent reads the answers a text search cannot give before the source."""
+    lead = data.pop("lead", None)
+    return {"lead": lead, **data} if lead else data
+
+
 def _drop_unfired_symbol_blocks(data: dict[str, Any]) -> dict[str, Any]:
     """The neighbours block and the citing documents ride only when they
     fired, so a plain lookup's payload carries neither."""
@@ -182,9 +200,14 @@ def _drop_unfired_symbol_blocks(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _drop_unset_symbol_context(data: dict[str, Any]) -> dict[str, Any]:
-    """The uses-brief and ranking disclosures ride only when they say
-    something: `uses_tokens` when a block was budgeted, `picked_by` when
-    context was given. Otherwise neither key is on the wire."""
+    """The uses and ranking disclosures ride only when they say something:
+    `uses` when a read answered (an empty list is an answer), `uses_skipped`
+    when a requested read did not, `uses_tokens` when a block was budgeted,
+    `picked_by` when context was given. Otherwise the key is off the wire."""
+    if data.get("uses") is None:
+        data.pop("uses", None)
+    if not data.get("uses_skipped"):
+        data.pop("uses_skipped", None)
     if not data.get("uses_tokens"):
         data.pop("uses_tokens", None)
     if not data.get("picked_by"):

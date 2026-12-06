@@ -1,9 +1,14 @@
 """The hook contract uses requests and replies served by the existing wire models."""
 
+import asyncio
 import json
 from pathlib import Path
+from unittest.mock import patch
 
-from server.code.api.models_search import CodeSearchOutput
+import pytest
+from pydantic import ValidationError
+
+from server.code.api.models_search import QUERY_MAX_CHARS, CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
     CodeCallersInput,
     CodeCallersOutput,
@@ -12,14 +17,238 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
+from server.code.app.index.ingest_parse import _PARSERS, parse_file
+from server.code.app.search import priors, rerank, shape
+from server.code.app.search.definitions import _traces
+from server.code.app.search.state import CodeSearchResult
+from server.code.app.symbol import neighbours
+from server.code.domain import deadline
+from server.code.domain.extract import lang_detect, treesitter
+from server.code.domain.extract.chunker import chunk_file
+from server.code.domain.index import verdicts
+from server.code.domain.units import CodeUnit
+from server.settings import Settings
+
+_FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
+_PY = b'''\
+import os
+from helpers import retry
+
+LIMITS = {"attempts": 3, "backoff_seconds": 2, "deadline_seconds": 30, "jitter": True}
+
+
+def upload(bucket, key):
+    """Send one object."""
+    return retry(lambda: os.stat(key), LIMITS)
+
+
+class Uploader:
+    """Sends objects to one bucket."""
+
+    def send(self, key):
+        return upload(self.bucket, key)
+'''
+_CONFTEST = b'''\
+import pytest
+
+from app.db import connect
+
+
+@pytest.fixture
+def temp_database(tmp_path):
+    """A database in a temporary directory, closed after the test."""
+    database = connect(tmp_path / "uploads.db")
+    database.execute("CREATE TABLE uploads (bucket TEXT, key TEXT, attempts INTEGER)")
+    yield database
+    database.close()
+'''
+_WORKFLOW = b"""\
+from praktika import Workflow
+
+from ci.jobs import integration_tests, style_check, unit_tests
+
+workflow = Workflow.Config(
+    name="PullRequest",
+    event=Workflow.Event.PULL_REQUEST,
+    jobs=[style_check, unit_tests, integration_tests],
+    enable_cache=True,
+    enable_report=True,
+)
+"""
+_RB = b"""\
+class S3Uploader
+  def upload(bucket, key)
+    with_retries(3) { client.put_object(bucket: bucket, key: key) }
+  end
+end
+"""
+
+
+def _intent() -> dict:
+    return json.loads((_FIXTURES / "search-intent.json").read_text())
+
+
+def _language(path: str) -> str:
+    return treesitter.lang_for_path(path) or lang_detect.detect_by_extension(path)
+
+
+def test_prompt_pack_reads_a_query_as_the_search_ranking_does():
+    """The hook drops the tests and the documents a query did not ask for; it must read
+    the query as the ranking that lifted them does."""
+    wire = _intent()
+    assert set(wire["test_words"]) == priors._TEST_INTENT_TOKENS
+    assert set(wire["doc_words"]) == priors._DOC_INTENT_TOKENS
+    assert (
+        wire["long_query_lexemes"] == Settings.model_fields["code_search_query_max_tokens"].default
+    )
+    assert wire["intent_head_lexemes"] == priors._INTENT_HEAD_LEXEMES
+    for case in wire["intent"]:
+        assert priors.asks_for_tests(case["query"]) == case["tests"], case["query"]
+        assert priors.asks_for_docs(case["query"]) == case["docs"], case["query"]
+
+
+def test_prompt_pack_reads_a_bug_report_as_the_search_does():
+    """The hook asks for the listwise pick, and holds the answer to its confidence, only
+    for a query the search runs the pick for."""
+    wire = _intent()
+    assert wire["issue_min_words"] == shape._ISSUE_MIN_WORDS
+    assert tuple(wire["issue_word_prefixes"]) == shape._ISSUE_TOKEN_PREFIXES
+    for case in wire["issue"]:
+        read = shape.classify_query_shape(case["query"]) == "issue"
+        assert read == case["issue"], case["query"]
+
+
+def test_prompt_pack_sends_a_deadline_the_search_takes():
+    """The hook sends `deadline_ms` with the search it asks the pick for, held to the
+    bounds the search has: a refused request is a prompt with no pointers."""
+    wire = _intent()
+    assert wire["deadline_min_ms"] == deadline.MIN_MS
+    assert wire["deadline_max_ms"] == deadline.MAX_MS
+    for sent in (wire["deadline_min_ms"], wire["deadline_max_ms"]):
+        request = CodeSearchInput(query="upload fails", deadline_ms=sent)
+        budget = deadline.start(request.deadline_ms)
+        assert budget is not None and budget.ms == sent
+    with pytest.raises(ValidationError):
+        CodeSearchInput(query="upload fails", deadline_ms=wire["deadline_max_ms"] + 1)
+    # What the floor keeps the hook from sending: no deadline at all, and a refusal.
+    assert deadline.start(CodeSearchInput(query="upload fails", deadline_ms=0).deadline_ms) is None
+    with pytest.raises(ValidationError):
+        CodeSearchInput(query="upload fails", deadline_ms=-1)
+
+
+def test_prompt_pack_prints_a_cause_sentence_no_longer_than_the_search_serves():
+    """The hook drops a cause sentence over the length the search serves one at. The
+    fixture holds the figure to the search here, and the plugin's tests hold the hook to
+    the fixture."""
+    assert _intent()["cause_max_chars"] == rerank._CAUSE_MAX_CHARS
+
+
+def test_prompt_pack_texts_name_what_the_search_starts_a_pick_with():
+    """The hook's header, its notes and the integration page say how much of the deadline
+    the search needs left to start a pick, which is how low the pick's bound can be set.
+    The fixture holds the figure to the search here, and the plugin's tests hold the texts
+    to the fixture."""
+    floor = _intent()["pick_start_floor_ms"]
+    units = [CodeUnit(unit_id="u", path="a.py", start_line=1, end_line=1)]
+    started = []
+
+    async def pick(picker, query, ranked):
+        started.append(query)
+        return ranked, 1, "high"
+
+    def cut_with(left_ms: int) -> list[str]:
+        budget = deadline.Budget(ms=left_ms)
+        with (
+            patch.object(rerank, "_pick_units", pick),
+            patch.object(deadline.Budget, "left_ms", lambda self: left_ms),
+        ):
+            plan = ("builtin:pick", 1, 0, object())
+            asyncio.run(rerank._rerank_stage(plan, "q", units, {}, CodeSearchResult(budget=budget)))
+        return budget.cut
+
+    assert cut_with(floor - 1) == ["rerank skipped"] and started == []
+    assert cut_with(floor) == [] and started == ["q"]
+
+
+def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():
+    """The hook searches with one line cut at 2,000 characters. The frame lookup reads a
+    frame from the start of a line and the innermost one last, so it reads none from that
+    query: the hook sends the request with its lines as `report`, to the same bound."""
+    case = _intent()["report"]
+    request = CodeSearchInput(query=case["query"], report=case["prompt"])
+    assert _traces(request.query)[0] == []
+    frames = [frame["function"] for frame in _traces(request.report)[0][0]]
+    assert frames == case["frames"]
+    assert case["max_chars"] == QUERY_MAX_CHARS
+
+
+def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():
+    wire = _intent()
+    held = wire["definition_source_paths"]
+    for path in held:
+        assert _language(path) in _PARSERS, path
+    # An extension the server reads as one of those languages is held too, or the
+    # fixture names it as a file whose every unit counts.
+    languages = {_language(path) for path in held}
+    named = [path.lower() for path in (*held, *wire["other_paths"])]
+    for ext in sorted({*treesitter._CPP_EXTS, *lang_detect.LANG_BY_EXTENSION}):
+        if _language(f"a{ext}") in languages:
+            assert any(path.endswith(ext) for path in named), ext
+
+
+def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
+    pytest.importorskip("tree_sitter_python")
+    wire = _intent()
+    parsed = parse_file("src/io/upload.py", _PY)
+    assert parsed is not None
+    kinds = {chunk.kind for chunk in chunk_file(parsed)}
+    assert {"function", "class_skeleton", "file_header", "other"} <= kinds
+    assert kinds <= {*wire["definition_kinds"], "file_header", "other"}
+    # A language with no parser has no definition to return: every chunk is `other`.
+    text = parse_file("app/services/s3_uploader.rb", _RB)
+    assert text is not None
+    assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
+
+
+def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():
+    """A query that asks for tests is answered with a pytest fixture or a CI definition
+    written as assignments: neither is a function chunk, and neither path is one the
+    hook reads as a test, so the hook counts their kind when the query asks for tests."""
+    pytest.importorskip("tree_sitter_python")
+    wire = _intent()
+    for path, source, needle in (
+        ("conftest.py", _CONFTEST, b"def temp_database"),
+        ("ci/workflows/pull_request.py", _WORKFLOW, b"workflow = "),
+    ):
+        parsed = parse_file(path, source)
+        assert parsed is not None
+        line = source[: source.index(needle)].count(b"\n") + 1
+        kinds = {
+            chunk.kind for chunk in chunk_file(parsed) if chunk.start_line <= line <= chunk.end_line
+        }
+        assert kinds and kinds <= set(wire["test_intent_kinds"]), path
+        assert not priors._noise_path(path), path
+
+
+def test_prompt_pack_calls_source_what_the_index_calls_source():
+    """The hook sends no pointer into a file a fix is not made in. The path rule is the
+    hook's own; where the index has a notion of source the two agree: a path the hook
+    keeps as source is source to the index and not one its ranking demotes as a test or
+    as prose, a file with one of the index's document suffixes is a document to the
+    hook, and so is a file the ranking reads as a change log by its name."""
+    wire = _intent()
+    for path in wire["source_paths"]:
+        assert verdicts.classify_path(path) == verdicts.PATH_CLASS_SRC, path
+        assert not priors._noise_path(path), path
+        assert not priors.is_prose_path(path), path
+    for suffix in neighbours._DOC_SUFFIXES:
+        assert any(path.endswith(suffix) for path in wire["document_paths"]), suffix
+    for path in wire["change_log_paths"]:
+        assert priors.is_prose_path(path), path
 
 
 def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
-    fixture = (
-        Path(__file__).resolve().parents[2]
-        / "integrations/claude-code-plugin/tests/fixtures/code-query-wire.json"
-    )
-    wire = json.loads(fixture.read_text())
+    wire = json.loads((_FIXTURES / "code-query-wire.json").read_text())
     models = {
         "code.symbol": (CodeSymbolInput, CodeSymbolOutput),
         "code.callers": (CodeCallersInput, CodeCallersOutput),

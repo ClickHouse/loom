@@ -12,8 +12,9 @@ from server.code.api.models_ingest import (
     CodeReindexOutput,
 )
 from server.code.app.common import require_code_intel, resolve_code_identity
+from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
-from server.core.errors import ValidationError
+from server.core.errors import NotFoundError, ValidationError
 from server.core.paths import REPO_ROOT
 
 logger = logging.getLogger(__name__)
@@ -24,11 +25,17 @@ _PROBES_PATH = REPO_ROOT / "bench" / "fixtures" / "code_calibration_probes.jsonl
 async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
     """Operator repair: move the git watermark (e.g. back N commits after a
     bad pass, or to a specific sha). The ingest worker re-walks from there;
-    all writes are idempotent upserts, so re-walking is always safe."""
+    all writes are idempotent upserts, so re-walking is always safe. A
+    namespace no repository entry indexes is refused: no ingest walks it."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     if not input.git_head or len(input.git_head) != 40:
         raise ValidationError("git_head must be a full 40-char commit sha")
+    if repo_for_namespace(org, ns) is None:  # as code.refresh: not configured is a 404
+        raise NotFoundError(
+            f"namespace {org}/{ns} has no repository entry, so no ingest walks it; "
+            "code.repos lists the indexed namespaces"
+        )
     repo = CodeRepo()
     previous = await repo.get_state(org, ns, "git_head")
     await repo.set_state(
@@ -42,18 +49,26 @@ async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
 
 
 async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutput:
-    """Derive code-specific abstention thresholds from the authored probe
-    corpus (query/positive/hard-distractor triples over the indexed repo)
-    and persist them as this namespace's calibration. Cosine distributions
-    for code differ from prose — the namespace must not inherit
+    """Derive this namespace's calibration from the authored probe corpus and
+    persist it: the code-specific abstention thresholds and the confident-hit
+    cosine at the top of the `retrieval_confidence` scale. The probes are
+    query/positive/hard-distractor triples over the indexed repo. Cosine
+    distributions for code differ from prose — the namespace must not inherit
     prose-derived gates."""
+    require_code_intel()
+    org, ns = resolve_code_identity(input.org, input.namespace)
+    return await calibrate_namespace(org, ns)
+
+
+async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
+    """Derive and persist one code namespace's calibration, for the handler (after its
+    auth and identity) and the `code_calibration` worker (under the namespace's own
+    customer). Raises `ValidationError` when the probe corpus is too small or the
+    embedder cannot be probed; the stored row stays."""
     from server.memory.app.embedder_calibration import (
         calibrate_embedder,
         persist_namespace_calibration,
     )
-
-    require_code_intel()
-    org, ns = resolve_code_identity(input.org, input.namespace)
 
     if not _PROBES_PATH.exists():
         raise ValidationError(f"probe corpus missing: {_PROBES_PATH}")
@@ -92,6 +107,7 @@ async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutpu
     return CodeCalibrateOutput(
         noise_floor=calibration.noise_floor,
         abstain_threshold=calibration.abstain_threshold,
+        rerank_skip_above=calibration.rerank_skip_above,
         embedder_model=calibration.embedder_model,
         positives=len(positives),
         distractors=len(distractors),

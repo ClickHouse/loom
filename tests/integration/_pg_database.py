@@ -33,12 +33,15 @@ async def create_database(admin_dsn: str) -> tuple[str, str]:
     return name, with_database(admin_dsn, name)
 
 
-async def drop_database(admin_dsn: str, name: str) -> None:
+async def drop_database(admin_dsn: str, name: str, *, force: bool = True) -> None:
+    """Drop `name`; without `force`, an open backend refuses the drop instead."""
     import asyncpg
 
     admin = await asyncpg.connect(admin_dsn)
     try:
-        await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        await admin.execute(
+            f'DROP DATABASE IF EXISTS "{name}"' + (" WITH (FORCE)" if force else "")
+        )
     finally:
         await admin.close()
 

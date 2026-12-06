@@ -46,9 +46,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import {
   branchState,
-  canBeApproved,
   maintainsOutOfScope,
-  NO_APPROVER,
   OUT_OF_SCOPE_MAINTAINER,
   primaryAction,
   RECORD_NOUN,
@@ -61,6 +59,7 @@ import {
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
 import { oneOf } from "../lib/oneOf";
+import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
 import { useStore } from "../lib/state";
 
@@ -139,6 +138,10 @@ export function branchHealth(b: CodeRepoSummary): Health {
     return { text: "Not indexed", state: "neutral", rank: 3, detail: "Nothing is indexed on this branch yet." };
   if (b.searchable === false)
     return { text: "Not searchable", state: "neutral", rank: 2, detail: building?.title ?? "Not searchable yet." };
+  if (b.fetch_overdue && b.fast_tier_lag <= 0) {
+    const f = freshness(b);
+    return { text: f.label, state: FRESH_STATE[f.tone], rank: 4, detail: `${f.detail} ${heads(b)}` };
+  }
   // The server answers -1 when it can't read the clone: say so rather than up to date or behind.
   if (b.fast_tier_lag < 0)
     return {
@@ -239,7 +242,6 @@ function StandingChip({
   mono = false,
   state: st,
   disabled,
-  disabledReason,
   onClick,
   extraTip,
 }: {
@@ -247,13 +249,12 @@ function StandingChip({
   mono?: boolean;
   state: TrackerNamespaceState;
   disabled: boolean;
-  disabledReason?: string | null;
   onClick?: () => void;
   extraTip?: string;
 }) {
   const meta = STATE_META[st];
   const label = meta.word ? `${name} · ${meta.word}` : name;
-  const tip = disabledReason ?? `${HINT[st]}${extraTip ? ` · ${extraTip}` : ""}`;
+  const tip = `${HINT[st]}${extraTip ? ` · ${extraTip}` : ""}`;
   return (
     <Chip
       label={label}
@@ -261,7 +262,7 @@ function StandingChip({
       icon={<Icon name={meta.icon} size="xs" aria-hidden="true" />}
       onClick={onClick}
       disabled={disabled || !onClick}
-      ariaLabel={`${name}: ${disabledReason ? disabledReason : standingWord(st)}`}
+      ariaLabel={`${name}: ${standingWord(st)}`}
       tip={tip}
       className={st === "closed" || st === "registering" ? "text-text-muted" : ""}
     />
@@ -315,20 +316,10 @@ function RecordChip({
   onCancel: () => void;
 }) {
   const st = r.state;
-  const approvable = st === "approval" ? canBeApproved(r.ns) : null;
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  return (
-    <StandingChip
-      name={name}
-      state={st}
-      disabled={busy || approvable === false}
-      disabledReason={approvable === false ? NO_APPROVER : null}
-      onClick={onClick}
-      extraTip={r.ns.repos.join(", ")}
-    />
-  );
+  return <StandingChip name={name} state={st} disabled={busy} onClick={onClick} extraTip={r.ns.repos.join(", ")} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -530,7 +521,6 @@ function RecordFacetLine({
   actions: RecordActionProps;
 }) {
   const f = r.freshness;
-  const unapprovable = r.namespaces.some((n) => n.state === "approval" && canBeApproved(n.ns) === false);
   return (
     <>
       <div className="text-xs text-text-muted tabular-nums flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -571,9 +561,6 @@ function RecordFacetLine({
           </li>
         ))}
       </ul>
-      {unapprovable && (
-        <p className="mt-1 text-xs text-text-muted">{NO_APPROVER[0].toUpperCase() + NO_APPROVER.slice(1)}.</p>
-      )}
       {r.joined.length > 0 && (
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
           {r.joined.map((n) => (
@@ -926,6 +913,11 @@ export const RepositoryCard = memo(function RepositoryCard({
                     namespace={docs.namespace}
                     place={{ label: card.repo, noun: "repository" }}
                     manageable={canCallOn("knowledge.source.rotate", docs, whoami)}
+                    connectedManageable={
+                      canCallOwnConnections(whoami) &&
+                      whoami?.org === docs.org &&
+                      canCallOn("knowledge.source.add", docs, whoami)
+                    }
                     busy={anyBusy}
                   />
                 </Suspense>

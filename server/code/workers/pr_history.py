@@ -1,18 +1,22 @@
-"""Merged-PR history sync from the GitHub REST API (cursor-resumable).
+"""Merged-PR history sync from the GitHub REST API, or a Forgejo host's (cursor-resumable).
 
 Keeps `loom.code_pr_history` current so code.history / code.examples /
-context packs can rank by ownership and recency. The cursor is the max
-`updated_at` seen (monotone under GitHub's sort=updated&direction=asc);
-re-seeing the tail is absorbed by deterministic RMT upserts. A rate-limit
-or 5xx leaves the cursor unmoved — pass over, never a gap.
+context packs can rank by ownership and recency. Each pass syncs the PRs updated
+since `pr_cursor` (the max `updated_at` seen; re-seeing the tail is absorbed by
+deterministic RMT upserts), then walks GitHub entries back through
+`code_pr_backfill_months` from `pr_backfill_date`, a day at a time. A rate limit
+or 5xx leaves the cursor it hit unmoved.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
@@ -24,6 +28,14 @@ logger = logging.getLogger("loom.workers.code_pr_history")
 
 _warned_no_token = False
 _BUDGET_FRACTION = 0.75
+# The history walk's state, this process's: the worker runs under one lease, so a
+# restart or a lease handover can spend one more hour's share once.
+_walked: list[tuple[float, int]] = []  # (when, PRs read)
+_walk_failed: dict[tuple[str, str], float] = {}  # (org, namespace) -> when GitHub failed it
+_searched: dict[str, float] = {}  # token -> when its last search request went out
+_HOUR_S = 3600.0  # not a setting: the share and the back-off after a GitHub error are hourly
+# GitHub's search API allows 30 requests a minute; 2.5 s apart leaves room for another reader.
+_SEARCH_GAP_S = 2.5  # not a setting: GitHub's search limit sets it
 
 
 @dataclass
@@ -31,6 +43,7 @@ class CodePrHistoryResult:
     heads_filled: int = 0
     prs_upserted: int = 0
     reviews_upserted: int = 0
+    prs_backfilled: int = 0
     cursor: str = ""
     errors: list[str] = field(default_factory=list)
     note: str = ""
@@ -44,6 +57,7 @@ async def run_pass() -> CodePrHistoryResult:
         rec.outcome = {
             "prs_upserted": result.prs_upserted,
             "reviews_upserted": result.reviews_upserted,
+            "prs_backfilled": result.prs_backfilled,
             "heads_filled": result.heads_filled,
             "cursor": result.cursor,
             "errors": len(result.errors),
@@ -65,6 +79,7 @@ async def _run(result: CodePrHistoryResult) -> None:
     # entry early in the list cannot keep the later ones from ever syncing.
     configured = configured_repos()
     repos = rotate_to(configured, pass_context.resume_cursor())
+    walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):
         if budget.exhausted():
             pass_context.set_cursor(cfg.namespace)
@@ -83,20 +98,167 @@ async def _run(result: CodePrHistoryResult) -> None:
         nxt = repos[i + 1] if i + 1 < len(repos) else configured[0]
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
-        if cfg.provider != "github":
+        if not cfg.pr_source:
             result.note = f"PR history is not available for {cfg.provider} remotes"
             continue
         try:
             if await awaits_first_index(cfg, repo):
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
-            await _sync_repo(cfg, repo, result)
-            await _sync_items(cfg, repo, result)
-            await _fill_pr_heads(cfg, repo, result)
+            if await _sync_repo(cfg, repo, result):
+                walkable.append(cfg)
+            if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
+                await _sync_items(cfg, repo, result)
+                await _fill_pr_heads(cfg, repo, result)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
             pass_context.note_failure(e, cfg.namespace)
+    await _backfill_windows(walkable, repo, budget, result)
+
+
+async def _backfill_windows(
+    repos: list[Any], repo: Any, budget: Any, result: CodePrHistoryResult
+) -> None:
+    """A bounded step of each GitHub entry's walk back through `code_pr_backfill_months`,
+    in order, after the syncs, for each entry whose sync answered. GitHub's sync reads
+    the newest PRs since its cursor, so without the walk a repository's ledger starts on
+    the day of its first pass; Forgejo's sync starts at the window's oldest day and
+    needs none. The walk spends what is left of `code_pr_backfill_prs_per_hour` over the
+    last hour, each PR charged as it is read. A rate limit stops it for every entry on
+    that token until the next pass, and a GitHub error stops that entry's walk for an
+    hour."""
+    from server.clients.github import RateLimited
+
+    def wrote(n: int) -> None:
+        result.prs_backfilled += n
+
+    limited: set[str] = set()
+    for cfg in repos:
+        left = _hour_left()
+        if left <= 0 or budget.exhausted():
+            return
+        if not await _walkable(cfg, limited):
+            continue
+        pass_context.set_namespace(cfg.namespace)
+        try:
+            step = await walk_window(
+                cfg,
+                repo,
+                months=settings.code_pr_backfill_months,
+                max_prs=left,
+                stop=budget.exhausted,
+                wrote=wrote,
+            )
+        except Exception as e:  # one entry's walk must not stop the others'
+            result.errors.append(f"{cfg.label} backfill: {type(e).__name__}")
+            logger.exception("code_pr_history: backfill of %s failed", cfg.label)
+            pass_context.note_failure(e, cfg.namespace)
+            continue
+        if isinstance(step.error, RateLimited):
+            limited.add(cfg.github_token)
+            result.note = f"{cfg.label} backfill: {step.error}"
+        elif step.error is not None:
+            _walk_failed[(cfg.org, cfg.namespace)] = time.monotonic()
+            logger.warning(
+                "code_pr_history: %s backfill stopped at %s: %s",
+                cfg.label,
+                step.resume_day,
+                step.error,
+            )
+            result.errors.append(f"{cfg.label} backfill: {step.error}")
+
+
+def _hour_left() -> int:
+    now = time.monotonic()
+    _walked[:] = [(t, n) for t, n in _walked if now - t < _HOUR_S]
+    return settings.code_pr_backfill_prs_per_hour - sum(n for _, n in _walked)
+
+
+async def _walkable(cfg: Any, limited: set[str]) -> bool:
+    """A GitHub entry with a token this pass has not seen rate limited, whose walk has
+    not failed in the last hour, and that no erasure is purging."""
+    from server.code.app.index import erasing
+
+    if cfg.pr_source != "github" or not cfg.github_token or cfg.github_token in limited:
+        return False  # the anonymous 60 requests an hour belong to the sync
+    failed = _walk_failed.get((cfg.org, cfg.namespace))
+    if failed is not None and time.monotonic() - failed < _HOUR_S:
+        return False  # a day GitHub fails is read again an hour later, not every pass
+    return not await erasing.being_erased(cfg.org, cfg.namespace)
+
+
+@dataclass
+class WindowStep:
+    prs: int = 0
+    resume_day: str = ""  # the day the next step reads first
+    error: Exception | None = None  # the GitHub read that stopped the step, cursor kept
+
+
+async def walk_window(
+    cfg: Any,
+    repo: Any,
+    *,
+    months: int,
+    max_prs: int,
+    stop: Callable[[], bool] = lambda: False,
+    progress: Callable[[str], None] = lambda _line: None,
+    wrote: Callable[[int], None] = lambda _prs: None,
+) -> WindowStep:
+    """GitHub's merged PRs one calendar day at a time, backward from `pr_backfill_date`
+    (today on the first step) to the window's oldest day. merged_at is immutable, so the
+    walk is gapless and resumable, and `loom code backfill-prs` runs the same walk to
+    its end. A day's PRs the ledger already holds are not read again. Each PR read is
+    charged to this process's hour as it is read, whatever its write does; `wrote` hears
+    each write's count. The step reads at most `max_prs` PRs and asks `stop` between
+    them: a day cut by either, or by a GitHub error, writes the PRs it read, and the
+    next step reads the rest. One token's search requests are paced to GitHub's search limit."""
+    from server.clients.github import GitHubError, merged_prs_window
+
+    org, ns, token = cfg.org, cfg.namespace, cfg.github_token
+    oldest = naive_utc_now().date() - timedelta(days=30 * months)
+    cursor = await repo.get_state(org, ns, "pr_backfill_date")
+    day = date.fromisoformat(cursor) if cursor else naive_utc_now().date()
+    out, taken = WindowStep(), 0  # taken: PRs this step read
+
+    async def pace() -> None:
+        last = _searched.get(token, -_SEARCH_GAP_S)
+        if (wait := last + _SEARCH_GAP_S - time.monotonic()) > 0:
+            await asyncio.sleep(wait)
+        _searched[token] = time.monotonic()
+
+    while day >= oldest and taken < max_prs and not stop():
+        held = await repo.pr_numbers_merged_on(org, ns, day)
+        read: list[Any] = []
+        whole = False
+        try:
+            window = merged_prs_window(
+                cfg.repo, token, day.isoformat(), base=cfg.git_branch, skip=held, pace=pace
+            )
+            async with contextlib.aclosing(window):
+                async for pr in window:
+                    read.append(pr)
+                    taken += 1
+                    _walked.append((time.monotonic(), 1))
+                    if taken >= max_prs or stop():
+                        break
+                else:
+                    whole = True
+        except GitHubError as e:
+            out.error = e
+        if read:
+            rows = await pr_rows(repo, org, ns, read)
+            pass_context.check_stop()  # after the reads: a lost lease writes nothing
+            await repo.insert_rows("code_pr_history", rows)
+            out.prs += len(rows)
+            wrote(len(rows))
+        if not whole:
+            break
+        progress(f"  {day}: {len(read)} merged PRs (total {out.prs})")
+        day -= timedelta(days=1)
+        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
+    out.resume_day = day.isoformat()
+    return out
 
 
 def _pass_budget() -> Any:
@@ -151,12 +313,30 @@ async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str
     ]
 
 
-async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
+async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
+    """The PRs merged into the entry's branch since `since`, from its PR source."""
+    if cfg.pr_source == "forgejo":
+        from server.clients import forgejo
+        from server.code.domain.index.remote import forgejo_api_repo
+
+        api = forgejo_api_repo(cfg.git_remote)
+        return await forgejo.merged_prs_since(
+            api, cfg.github_token, since, max_prs=40, base=cfg.git_branch
+        )
+    from server.clients.github import merged_prs_since
+
+    return await merged_prs_since(
+        cfg.repo, cfg.github_token, since, max_prs=40, base=cfg.git_branch
+    )
+
+
+async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
+    """The PRs merged since the cursor; False when the forge did not answer."""
     global _warned_no_token
-    from server.clients.github import GitHubError, RateLimited, merged_prs_since
+    from server.clients.github import GitHubError, RateLimited
 
     token = cfg.github_token
-    if not token:
+    if not token and cfg.pr_source == "github":
         # Public repos read fine anonymously (60 req/h shared per IP; one
         # pass is ~1 request). A private repo 404s and lands in errors —
         # the operator sees it on the Health tab instead of a silent no-op.
@@ -180,32 +360,35 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> None:
     try:
         # Only PRs merged INTO this entry's branch: a release-branch namespace
         # is about its backports, not master's firehose.
-        prs = await merged_prs_since(cfg.repo, token, since, max_prs=40, base=cfg.git_branch)
+        prs = await _merged_prs(cfg, since)
     except RateLimited as e:
         result.note = f"rate limited: {e}"
-        return
+        return False
     except GitHubError as e:
         # Logged as well as counted: a private repo 404ing or a revoked token
         # would otherwise show only as a count on the Health tab.
-        logger.warning("code_pr_history: %s github error (cursor kept): %s", cfg.label, e)
+        logger.warning(
+            "code_pr_history: %s %s error (cursor kept): %s", cfg.label, cfg.pr_source, e
+        )
         result.errors.append(f"{cfg.label}: {e}")
-        return
+        return False
 
     if not prs:
         result.cursor = cursor_raw
-        return
+        return True
 
     rows = await pr_rows(repo, org, ns, prs)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     await repo.insert_rows("code_pr_history", rows)
     result.prs_upserted = len(rows)
-    if token and settings.code_pr_reviews_enabled:
+    if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(
             cfg, repo, org, ns, [pr.number for pr in prs]
         )
     new_cursor = max(pr.updated_at for pr in prs).isoformat()
     await repo.set_state(org, ns, "pr_cursor", new_cursor)
     result.cursor = new_cursor
+    return True
 
 
 async def _sync_reviews(cfg: Any, repo: Any, org: str, ns: str, pr_numbers: list[int]) -> int:

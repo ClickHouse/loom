@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_context import (
@@ -26,10 +27,21 @@ from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
+from server.core.ch import current_query_tag, set_query_tag
+from server.core.errors import OverloadedError
+from server.observability import degradations
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
-_MAP_CACHE: TtlCache[tuple[str, str, str, int], str] = TtlCache(900.0, maxsize=200)
+
+@dataclass(frozen=True)
+class _MapArtifact:
+    text: str
+    commit_sha: str
+
+
+_MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(900.0, maxsize=200)
 
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
@@ -135,8 +147,8 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
 
     # Orientation mode: repo map + top module cards.
     with code_span("context_pack.orientation"):
-        map_text = await _render_map(repo, org, ns, "", input.token_budget)
-    map_text = await _with_repo_docs(org, ns, map_text, input.token_budget)
+        artifact = await _render_map(repo, org, ns, "", input.token_budget)
+    map_text = await _with_repo_docs(org, ns, artifact.text, input.token_budget)
     map_text, _ = fit_pack_budget(map_text, input.token_budget)
     tokens = estimate_tokens(map_text)
     return CodeContextPackOutput(
@@ -205,8 +217,8 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
     with code_span("map.render"):
-        text = await _render_map(repo, org, ns, input.module_prefix, input.token_budget)
-    head = await repo.get_state(org, ns, "git_head")
+        artifact = await _render_map(repo, org, ns, input.module_prefix, input.token_budget)
+    text = artifact.text
     tokens = estimate_tokens(text)
     # the header line alone means no module cards matched the prefix
     entries = max(0, text.count("\n- **")) + text.count("\n- `")
@@ -241,12 +253,38 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
     return CodeMapOutput(
         map=text,
         tokens_used=tokens,
-        commit_sha=head,
+        commit_sha=artifact.commit_sha,
         trace_run_id=trace_run_id,
     )
 
 
 async def _render_map(
+    repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
+) -> _MapArtifact:
+    set_query_tag(current_query_tag() or "code.map")
+    for _ in range(settings.code_map_render_attempts):
+        head = await repo.get_state(org, ns, "git_head")
+        key = (org, ns, module_prefix, token_budget, head)
+        cached = _MAP_CACHE.get(key)
+        if cached is not None:
+            return cached
+        # Each attempt's notes are its own: only the served attempt's reach the response.
+        with degradations.scoped() as noted:
+            text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
+            kept = degradations.keepable()
+        # Detect a completed index advance, not a snapshot of its progressive writes.
+        if await repo.get_state(org, ns, "git_head") != head:
+            continue
+        artifact = _MapArtifact(text=text, commit_sha=head)
+        if kept:
+            _MAP_CACHE.put(key, artifact)
+        else:  # a map a read left smaller is served, not kept
+            degradations.restore(noted)
+        return artifact
+    raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
+
+
+async def _build_map_text(
     repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
 ) -> str:
 
@@ -254,16 +292,11 @@ async def _render_map(
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
     from server.embedding.embedder import get_embedder
 
-    key = (org, ns, module_prefix, token_budget)
-    cached = _MAP_CACHE.get(key)
-    if cached is not None:
-        return cached
-
     model = ""
     try:
         model = get_embedder().model_name
-    except Exception:  # noqa: BLE001 — summaries read with no model
-        pass
+    except Exception as exc:  # noqa: BLE001 — summaries read with no model
+        degradations.partial("code_index", "map_summaries_dropped", exc)
     rows = await repo.top_summaries(org, ns, model, module_prefix=module_prefix, limit=60)
     callers, cards = await _call_graph_hubs(repo, org, ns, model, module_prefix)
     lines = ["# Repo map (include-graph and call-graph hubs; per-merge fresh)"]
@@ -277,7 +310,8 @@ async def _render_map(
     # excluded.
     try:
         hubs = await code_fan_in.top_under(repo, org, ns, module_prefix, limit=10)
-    except Exception:  # noqa: BLE001 — the file cards stand alone
+    except Exception as e:  # noqa: BLE001 — the file cards stand alone
+        degradations.partial("code_index", "most_called_dropped", e)
         hubs = []
     if hubs:
         head = "## Most-called symbols" + (f" under {module_prefix}" if module_prefix else "")
@@ -291,7 +325,6 @@ async def _render_map(
                 lines.pop()
                 break
     text, _ = fit_pack_budget("\n".join(lines), token_budget)
-    _MAP_CACHE.put(key, text)
     return text
 
 
@@ -304,8 +337,9 @@ async def _call_graph_hubs(
         callers = await repo.top_files_by_callers(org, ns, path_prefix=module_prefix, limit=20)
         paths = [str(r["path"]) for r in callers]
         cards = await repo.cards_for_paths(org, ns, model, paths) if paths else {}
-    except Exception:
+    except Exception as e:  # the include-graph map is served without the call-graph hubs
         logger.info("code map: call-graph hubs unavailable for %s/%s", org, ns, exc_info=True)
+        degradations.partial("code_index", "call_graph_hubs_dropped", e)
         return [], {}
     return callers, cards
 

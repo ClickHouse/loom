@@ -5,6 +5,7 @@ to its own, drops the rows past the cut."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app.context_pack import handle_context_pack
 from server.memory.domain.context_layout import served_rows
+from server.memory.domain.read_receipts import MEMORY, Item
 from tests.unit.checked_pack_fakes import install_pack_stack, install_pack_target
 
 
@@ -123,6 +125,65 @@ def test_a_chunk_the_pack_serves_records_its_parent_fact(monkeypatch: pytest.Mon
     )
     assert "a part of a long value" in out.sections["memories"]
     assert out._served_rows == [("ns", "long_fact")]
+    # the read held the passage, not the row: its receipt carries no row version
+    assert out._served_items == [Item(MEMORY, "ns", "long_fact", 0)]
+
+
+def _fact(key: str, text: str, score: float, **fields: Any) -> NS:
+    hit = {
+        "namespace": "ns",
+        "memory_key": key,
+        "parent_memory_key": "",
+        "content_excerpt": text,
+        "source": "fact",
+        "source_resource_id": "",
+        "rank_score": score,
+        "temporal_anchor": "",
+        "valid_at": "",
+        "memory_type": "semantic",
+    }
+    return NS(**{**hit, **fields})
+
+
+def test_a_receipt_names_the_row_a_line_was_printed_from_at_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key holds a row for each session that wrote it, and the two share a citation:
+    the pack prints the better one, and its receipt names that row's version, whichever
+    row another leg of the search read. A whole body read after the search is the row
+    the text came from, not the search document the hit was."""
+    _stub_all_but_the_stack(monkeypatch, [_entry("pinned", "pin", 20)])
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        return NS(
+            results=[
+                _fact("shared", "the other session's row", 0.4, version=5),
+                _fact("shared", "the row printed", 0.9, version=7),
+                _fact("body", "a whole body", 0.8, version=8, _row_version=9),
+                _fact("summary", "no stored row", 0.7, version=1, source="summary"),
+            ],
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", token_budget=2000)
+        )
+    )
+    assert "the row printed" in out.rendered and "the other session's row" not in out.rendered
+    assert out._served_items == [
+        Item(MEMORY, "ns", "pin"),  # a stack entry: by its key, for the notes of its read
+        Item(MEMORY, "ns", "shared", 7),
+        Item(MEMORY, "ns", "body", 9),
+    ]
+    assert [row for row in out._served_rows if row[1] != "summary"] == [
+        (item.namespace, item.key) for item in out._served_items
+    ]
 
 
 def test_a_key_holding_a_hash_is_recorded_whole(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,12 +265,13 @@ def test_a_pack_cut_to_its_budget_records_nothing_past_the_cut(
     assert len(kept) < 8
 
 
-def test_a_pack_whose_search_abstained_records_none_of_its_hits(
+def test_a_pack_whose_search_abstained_serves_none_of_its_hits_and_receipts_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The answer marks an abstaining memories section as no answer, and a client drops
-    it (the prompt-recall hook does), so its rows, and the decisions among them, are not
-    recorded; the stack beside it still is."""
+    it (the prompt-recall hook does), so its rows, and the decisions among them, do not
+    count as served; the stack beside it still does. The text prints them all the same,
+    so each has its receipt, as `memory.search` gives an abstaining answer's rows."""
     _stub_all_but_the_stack(monkeypatch, [_entry("pinned", "pin", 20)])
 
     async def _search(*a: Any, **k: Any) -> Any:
@@ -247,6 +309,12 @@ def test_a_pack_whose_search_abstained_records_none_of_its_hits(
     )
     assert "weak match weak" in out.rendered
     assert out._served_rows == [("ns", "pin")]
+    assert "weak match dec" in out.rendered
+    assert out._served_items == [
+        Item(MEMORY, "ns", "pin"),
+        Item(MEMORY, "ns", "weak"),
+        Item(MEMORY, "ns", "dec"),
+    ]
 
 
 async def _no_records(*a: Any, **k: Any) -> dict[str, Any]:
@@ -264,3 +332,176 @@ def test_a_stack_procedure_from_another_namespace_records_there(
         )
     )
     assert out._served_rows == [("ns", "pin"), ("proj-a", "deploy")]
+
+
+def _link(path: str, name: str, state: str, code_namespace: str = "code-a") -> dict[str, Any]:
+    return {"code_namespace": code_namespace, "path": path, "qualified_name": name, "state": state}
+
+
+def _pack_of_linked_hits(
+    monkeypatch: pytest.MonkeyPatch, links: dict[str, Any], homes: dict[str, str] | None = None
+) -> Any:
+    """The pack of a search whose hits are `links`' keys, each annotated with its links
+    and read from namespace `homes[key]` (the request's own, `ns`, when not named)."""
+    _stub_all_but_the_stack(monkeypatch, [])
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        hits = [
+            NS(
+                namespace=(homes or {}).get(key, "ns"),
+                memory_key=key,
+                parent_memory_key="",
+                content_excerpt=f"about {key}",
+                source="fact",
+                source_resource_id="",
+                rank_score=0.9,
+                temporal_anchor="",
+                valid_at="",
+                memory_type="semantic",
+                _code_links=of_key,
+            )
+            for key, of_key in links.items()
+        ]
+        return NS(
+            results=hits,
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    return asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", token_budget=2000)
+        )
+    )
+
+
+def test_code_places_lists_where_each_served_record_was_found_in_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By citation, the path, name and code namespace of each link whose code was found
+    (fresh, moved or changed), once each: what a client that holds the checkout compares
+    a prompt with. A link whose code was not found names no file a read could reach, and
+    a record with more places than the list holds is listed with none: a part of the list
+    would not say whether a prompt names the record's code."""
+    out = _pack_of_linked_hits(
+        monkeypatch,
+        {
+            "fix": [
+                _link("src/b.py", "pkg.b::save", "changed"),
+                _link("src/a.py", "pkg.a::load", "fresh"),
+                _link("src/a.py", "pkg.a::load", "fresh"),
+                _link("src/moved.py", "pkg.moved::run", "moved", "code-b"),
+                _link("src/gone.py", "pkg.gone::old", "missing"),
+                _link("src/guess.py", "pkg.guess::maybe", "unresolved"),
+            ],
+            "six": [_link(f"src/m{i}.py", "", "fresh") for i in range(6)],
+            "seven": [_link(f"src/m{i}.py", "", "fresh") for i in range(7)],
+            "gone": [_link("src/gone.py", "pkg.gone::old", "missing")],
+            "plain": None,
+        },
+    )
+    assert "about seven" in out.sections["memories"]
+    assert out.section_meta["memories"]["code_places"] == {
+        "memory:ns/fix": [
+            {"path": "src/a.py", "name": "pkg.a::load", "code_namespace": "code-a"},
+            {"path": "src/b.py", "name": "pkg.b::save", "code_namespace": "code-a"},
+            {"path": "src/moved.py", "name": "pkg.moved::run", "code_namespace": "code-b"},
+        ],
+        "memory:ns/six": [
+            {"path": f"src/m{i}.py", "name": "", "code_namespace": "code-a"} for i in range(6)
+        ],
+    }
+
+
+def test_code_places_is_absent_when_no_served_record_was_found_in_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _pack_of_linked_hits(
+        monkeypatch,
+        {"gone": [_link("src/gone.py", "pkg.gone::old", "missing")], "plain": None, "bare": []},
+    )
+    assert "about plain" in out.sections["memories"]
+    assert "code_places" not in out.section_meta["memories"]
+
+
+@pytest.mark.parametrize(
+    ("home", "listed"),
+    [
+        ("ns", True),  # the request's own namespace
+        ("code-a", True),  # the repository's code namespace, where its team's rows are
+        ("other", False),  # another namespace the search read: no read of the file reads it
+    ],
+)
+def test_a_place_is_listed_only_for_a_record_the_read_of_its_file_prints(
+    monkeypatch: pytest.MonkeyPatch, home: str, listed: bool
+) -> None:
+    """One linked memory and the two reads a coding plugin makes of it. context.pack lists
+    its place exactly when memory.for_file, asked as the plugin's file hook asks (the
+    session's namespace, the repository's code namespace beside it, the path), prints the
+    record: the plugin leaves a listed record to that read."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import code_link_reads as app_reads
+    from server.memory.app.for_file import handle_memory_for_file
+    from server.memory.store import code_links as store_links
+    from tests.unit.ch_fake import RecordingCH
+
+    link = _link("src/a.py", "pkg.a::load", "fresh") | {"namespace": home, "memory_id": "id-fix"}
+    out = _pack_of_linked_hits(monkeypatch, {"fix": [link]}, {"fix": home})
+    places = out.section_meta["memories"].get("code_places", {})
+    assert (f"memory:{home}/fix" in places) is listed
+
+    row = {
+        "memory_id": "id-fix",
+        "memory_key": "fix",
+        "memory_type": "semantic",
+        "value": '"`load` dropped the last row."',
+        "tags": ["repo:0123456789"],
+        "confidence": 0.7,
+        "pinned": 0,
+        "agent": "claude-code",
+        "updated_at": datetime(2026, 9, 11, 12, 0),
+        "created_at": datetime(2026, 3, 2, 9, 0),
+        "matched_files": [],
+    }
+
+    def memory_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # The row names no file itself: only its link reaches it, in its own namespace.
+        reached = params["ns"] == home and "id-fix" in params.get("linked", [])
+        return [row] if reached else []
+
+    async def for_paths(
+        org: str, trunks: list[str], paths: list[str], *, namespaces: list[str], **k: Any
+    ) -> list[dict[str, Any]]:
+        held = link["code_namespace"] in trunks and link["path"] in paths
+        return [link] if held and home in namespaces else []
+
+    async def as_given(org: str, links: Any) -> Any:
+        return links
+
+    async def readable(*a: Any, **k: Any) -> bool:
+        return True
+
+    RecordingCH().on("FROM loom.memory FINAL", memory_rows).install(
+        monkeypatch, "server.memory.app.for_file"
+    )
+    monkeypatch.setattr(store_links, "for_paths", for_paths)
+    monkeypatch.setattr(app_reads, "current_links", as_given)
+    monkeypatch.setattr(app_reads, "readable_namespaces", as_given)
+    monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr("server.auth.authz.row_in_scope", readable)
+    block = asyncio.run(
+        handle_memory_for_file(
+            MemoryForFileInput(
+                org="o",
+                namespace="ns",
+                path="src/a.py",
+                tags=["repo:0123456789"],
+                extra_namespaces=["code-a"],
+            )
+        )
+    ).rendered
+    assert ("`load` dropped the last row." in block) is listed

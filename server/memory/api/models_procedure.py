@@ -251,9 +251,9 @@ class ProcedureEvolveInput(BaseModel):
     # Consecutive failed runs that quarantine the procedure;
     # None = LOOM_PROCEDURE_STRIKE_LIMIT (3), 0 = never.
     strike_limit: int | None = Field(default=None, ge=0, le=100)
-    # Cost tie-break on an accepted revision: revert when its
-    # successful runs cost more than this fraction above the prior revision's
-    # (first of duration, steps, tokens both reported); both sides need
+    # Cost tie-break on an accepted revision: revert when its successful runs cost
+    # more than this fraction above the accepted graph's, over every revision number it
+    # served under (first of duration, steps, tokens both reported); both sides need
     # `gate_cost_min_samples` costed successes (default: gate_min_runs).
     # 0 disables the cost check.
     gate_cost_tolerance: float = Field(default=0.25, ge=0.0, le=10.0)
@@ -284,10 +284,11 @@ class ProcedureEvolveOutput(BaseModel):
     # sprt: accumulated log-likelihood ratio (positive favours "the revision
     # made things worse"); the verdict fires when it crosses a boundary.
     gate_llr: float = 0.0
-    gate_before: dict[str, int] = Field(default_factory=dict)  # {total, ok} prior revision
+    # {total, ok} of the accepted graph, over every revision number it served under.
+    gate_before: dict[str, int] = Field(default_factory=dict)
     gate_after: dict[str, int] = Field(default_factory=dict)  # {total, ok} revision under test
-    # Median cost of successful runs per side, and why a
-    # revision that passed the success gate was still reverted ("cost").
+    # Median cost of the accepted graph's successful runs, over every revision number it
+    # served under.
     gate_cost_before: dict[str, float] = Field(default_factory=dict)
     # Median cost of the successful runs on the revision under test.
     gate_cost_after: dict[str, float] = Field(default_factory=dict)
@@ -339,12 +340,17 @@ class ProcedureReviseOutput(BaseModel):
     version: int
     # The new revision number; runs recorded from now on count against it.
     revision: int
-    # The revision it replaces (restored if the gate reverts).
+    # The last number the accepted graph served under before `revision`. The gate judges
+    # `revision` on that graph's runs under it and the earlier numbers it served under;
+    # after a withdrawal the accepted graph serves again as `revision`.
     prior_revision: int
     # Hash of the proposed topology; the gate uses it to recognise a rejected one.
     digest: str
     # The linear step list derived from the new graph.
     steps: list[str] = Field(default_factory=list)
+    # `opened` (a revision under test), `superseded` (it replaced one under test) or
+    # `withdrawn` (the accepted graph was proposed again: nothing is under test).
+    outcome: Literal["opened", "superseded", "withdrawn"] = "opened"
 
 
 class ProcedureForkInput(BaseModel):

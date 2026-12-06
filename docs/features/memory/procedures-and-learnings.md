@@ -150,14 +150,23 @@ a run (with an empty path) for any procedure key in `memories_used`; an agent th
 ### Revisions are gated
 
 `procedure.revise` takes a full `graph` and a `reason`, keeps the statistics of surviving
-node ids, and holds the prior graph as `pending_revision`. Later runs carry the new
-revision, and `procedure.evolve` compares them with the prior revision's:
+node ids, serves the new graph at once, and holds the last accepted graph as
+`pending_revision`. Later runs carry the new revision, and `procedure.evolve` compares them
+with the accepted revision's. A revision proposed while another is still under test
+replaces it (`superseded` in the history) and is judged against the same accepted
+revision. Proposing the accepted graph again withdraws the revision under test, even if
+that graph was once rejected. The reply's `outcome` is `opened`, `superseded` or
+`withdrawn`. After a withdrawal or a revert the accepted graph serves under a new revision
+number, and the gate judges the next revision on the accepted graph's runs under every
+number it served under, success and cost alike.
 
-| Gate                         | Parameters (defaults)                                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.  |
-| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                 |
-| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the prior's is reverted (`gate_cost_min_samples`). |
+The gate:
+
+| Gate                         | Parameters (defaults)                                                                                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gate_mode="sprt"` (default) | Sequential probability ratio test: `gate_min_drop` 0.15, `gate_alpha` 0.05, `gate_beta` 0.20, `gate_max_runs` 50, `gate_min_runs` 3.                                                      |
+| `gate_mode="margin"`         | A fixed `gate_margin` on the success-rate difference.                                                                                                                                     |
+| Cost                         | A revision whose successful runs cost more than `gate_cost_tolerance` (0.25) above the accepted graph's, pooled over every number it served under, is reverted (`gate_cost_min_samples`). |
 
 The sequential test decides as soon as the evidence is strong enough. A reverted revision
 goes into `rejected_revisions`, and `procedure.revise` refuses to re-propose it unless
@@ -210,7 +219,15 @@ unfiltered recall, because it is a hypothesis about process, not a fact. Read re
 with `memory.search(memory_type="reflection")`.
 
 - `run.complete(reflection=...)` writes the agent's own lesson ([runs](../runs.md)).
-- The `reflection_distill` worker (off by default; makes model calls) pairs confidently
+- The `reflection_distill` worker (off by default; makes model calls) labels each session
+  from its digest and, when the session's run recorded them, the run's goal and final
+  response. The run is the one the digest records or, when it records none, the newest run
+  of the same agent, user and session. A session whose run is still active waits for the
+  run to complete, up to `reflection_distill_active_run_wait_hours` after it began. Meanwhile
+  it takes no label and none of the pass's `reflection_distill_max_judged_per_pass` slots:
+  the pass reads past it, at most `reflection_distill_max_pages_per_pass` pages of that
+  many sessions. Keep the wait shorter than `reflection_distill_lookback_days`: a session
+  still waiting when its digest leaves the lookback is never labelled. It pairs confidently
   failed sessions with their nearest successful ones and distils the difference.
 
 ## Learnings review queue
@@ -294,6 +311,7 @@ candidate does. Field lists:
 
 Definition drafts from knowledge gaps and query history are visible only to namespace
 admins, including their queue counts and lineage. Approving one publishes its complete
-value, including supporting SQL, to namespace readers. See [definition
+value, including supporting SQL and the tables and columns the source read for it, to
+namespace readers. See [definition
 drafts](../../architecture/definition-drafts.md) for source setup, review conflicts and
 interrupted promotion.

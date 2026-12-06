@@ -6,7 +6,7 @@ reads are server/memory/app/conflicts.py."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -334,6 +334,15 @@ def stamp_intra_batch_supersessions(
                 e["superseded_by"] = str(newer.get("memory_id") or "")
         out.append((str(older.get("memory_id") or ""), str(newer.get("memory_id") or "")))
     return out
+
+
+def refused_refines(result: ConflictResult, refused: list[str]) -> ConflictResult:
+    """A `refines` verdict as it landed: `conflict` with the peers left live once any
+    of them was not retired (`refused`: their ids, flagged for review instead)."""
+    if not refused:
+        return result
+    kept = [p for p in result.refined_peers if p.memory_id in refused]
+    return replace(result, verdict="conflict", peers=kept, refined_peers=[])
 
 
 def canonical(text: str) -> str:

@@ -109,10 +109,12 @@ The views' `updated_at` tracks item and comment publication in the record, so a 
 imported after its item remains visible to incremental tracker reads.
 
 Incremental lists do not report deletions. To erase copied content, stop every scheduled
-writer, erase the affected raw rows, comments and repository configuration or cursors,
-and exclude the repository before restarting. Dropping a Loom namespace removes Loom's
-derived data; it does not erase the team's database or backups. Initialization binds a
-record to one deployment and organization. Use a separate record for another deployment.
+writer, erase the affected raw rows, comments and repository configuration, cursors and
+provider marker (`feed_providers`), and exclude the repository before restarting.
+Dropping a Loom namespace removes Loom's derived data; it does not erase the team's
+database or backups. Initialization binds a record to one deployment and organization.
+Use a separate record for another deployment.
 
+The same record can also hold Linear teams; see the [Linear feed](linear-feed.md).
 See the [feed architecture](../../architecture/github-feed.md) for cursor boundaries,
 concurrency and ownership.

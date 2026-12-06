@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
+    DEFAULT_BASE_URL,
     default_base_url,
     error_line,
     jwt_claims,
@@ -1341,10 +1342,14 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--server-url", default=default_base_url())
+    p.add_argument(
+        "--server-url",
+        default=default_base_url(),
+        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
+    )
     p.add_argument("--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)")
     p.add_argument("--org", default=None, help="Org (default: the token's `org` claim)")
-    p.add_argument("--namespace", required=True)
+    p.add_argument("--namespace", required=True, help="Namespace to export, or to import into")
 
 
 def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -1369,7 +1374,11 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         default=None,
         help="Export at most N most-recent rows (smoke runs; default: all)",
     )
-    p_exp.add_argument("--dry-run", action="store_true")
+    p_exp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Read the namespace and list the files it would write; write nothing",
+    )
     p_exp.add_argument(
         "--no-evidence",
         action="store_true",
@@ -1405,8 +1414,10 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         help="Writer agent of the imported rows (default: okf-import). Required with "
         "--prune; use one agent per bundle imported into a namespace.",
     )
-    p_imp.add_argument("--user-id", default="-")
-    p_imp.add_argument("--session-id", default="-")
+    p_imp.add_argument("--user-id", default="-", help="user_id of the imported rows (default: -)")
+    p_imp.add_argument(
+        "--session-id", default="-", help="session_id of the imported rows (default: -)"
+    )
     p_imp.add_argument(
         "--keep-sessions",
         action="store_true",
@@ -1420,7 +1431,12 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         action="store_true",
         help="Re-attest concepts carrying a human: verification, as the caller",
     )
-    p_imp.add_argument("--dry-run", action="store_true")
+    p_imp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Lint the bundle and read the namespace, then list the rows it would write or "
+        "prune; write nothing",
+    )
     p_imp.add_argument(
         "--no-evidence", action="store_true", help="Skip evidence/ and digests/ (concepts only)."
     )

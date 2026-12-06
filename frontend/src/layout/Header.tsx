@@ -78,7 +78,7 @@ export function Header() {
   };
 
   return (
-    <header className="min-h-14 border-b border-border bg-surface flex flex-wrap md:flex-nowrap items-center gap-x-2 gap-y-1.5 md:gap-3 px-3 py-2 md:px-5 md:py-0 shrink-0">
+    <header className="workspace-header min-h-14 border-b border-border flex flex-wrap md:flex-nowrap items-center gap-x-2 gap-y-1.5 md:gap-3 px-3 py-2 md:px-5 md:py-0 shrink-0">
       {/* Left cluster — namespace context. Capped so a long namespace truncates
           instead of squeezing the search. */}
       {/* On a phone it takes the room the actions leave (a basis of 0, so the row never
@@ -131,14 +131,7 @@ export function Header() {
               // Icon-only below lg: the tooltip names it there, as every icon button's does.
               tip={newWorded ? undefined : "New"}
               trigger={
-                // A tooltip that only repeats the name is not read again as its description.
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  iconLeft="plus"
-                  aria-label="New"
-                  aria-describedby={undefined}
-                >
+                <Button type="secondary" htmlType="button" iconLeft="plus" aria-label="New">
                   <NewLabel />
                 </Button>
               }
@@ -197,8 +190,9 @@ export function Header() {
                 className="inline-flex items-center gap-2 h-8 pl-1 pr-2 rounded-sm hover:bg-surface-2 data-[state=open]:bg-surface-2 transition-colors"
               >
                 <Avatar text={(whoami.subject || "?").charAt(0)} aria-hidden="true" />
-                <span className="text-sm text-text hidden lg:inline truncate max-w-[140px]" aria-hidden="true">
-                  {whoami.subject}
+                <span className="hidden xl:grid min-w-0 max-w-32 text-left" aria-hidden="true">
+                  <span className="truncate text-xs font-medium text-text">{whoami.subject}</span>
+                  <span className="truncate text-xs text-text-muted">{whoami.org}</span>
                 </span>
               </button>
             }
@@ -242,8 +236,9 @@ function Menu({
   return (
     <Dropdown modal={false}>
       {/* One tree with or without a tip, so a change of width keeps the trigger (and its
-          focus); MenuTrigger keeps its own open state under the tooltip's. */}
-      <Tip content={tip ?? label} disabled={!tip}>
+          focus); MenuTrigger keeps its own open state under the tooltip's. The tip only
+          names a trigger that shows no word: it is not read again. */}
+      <Tip content={tip ?? label} disabled={!tip} describes={false}>
         <MenuTrigger>{trigger}</MenuTrigger>
       </Tip>
       {/* Radix names the menu after its trigger with aria-labelledby, which outranks

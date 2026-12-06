@@ -22,6 +22,9 @@ Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
 tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
 commands (prepare, attach, update) compare across a cell's live processes
 (docs/architecture/cells.md); the leader sweeps its old keys as it sweeps the instances'.
+A workers child, which writes no instance row, runs only that cell heartbeat in its own
+loop (`start_cell_heartbeat`); the commands pick heartbeats by instance row, so none reads
+the child's yet.
 """
 
 from __future__ import annotations
@@ -36,11 +39,12 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import cache
 from typing import Any
 
 from server.core import cell, cell_router, deployment_config, readiness
-from server.core.ch import query_tag, set_query_tag
+from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -76,6 +80,8 @@ _on_beat: Callable[[Any], Awaitable[None]] = _no_read
 _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at once
 # (monotonic read time, the live rows of this deployment); None = never read.
 _live: tuple[float, list[dict[str, Any]]] | None = None
+_live_seq = 0
+_live_cached_seq = 0
 
 
 def _this_process() -> tuple[int, str, datetime]:
@@ -145,20 +151,55 @@ async def beat(ch: Any, *, stopped: bool = False) -> None:
     await ch.insert(TABLE, [row(stopped=stopped)])
 
 
+def _attach_observation(participant_id: str) -> dict[str, Any] | None:
+    """Unsupported lifecycle or sub-millisecond cadence reports no attach capability."""
+    from server.core.provider_process import participant_proof
+    from server.core.retirement import get_gate
+
+    role = get_gate().role
+    if role not in ("server", "worker"):
+        return None
+    try:
+        proof = participant_proof()
+    except ValueError:
+        return None
+    period = Decimal(str(settings.instance_heartbeat_seconds))
+    # A role is installed, so the proof is certified or empty (/proc unreadable).
+    if not proof or not period.is_finite():
+        return None
+    numerator, denominator = period.as_integer_ratio()
+    period_ms, remainder = divmod(numerator * 1000, denominator)
+    if remainder:
+        return None
+    return {
+        "protocol": 1,
+        "role": role,
+        "participant_id": participant_id,
+        "host_proof": proof,
+        "keys_fp": deployment_config.fingerprints(settings)["keys_fp"],
+        "accepting": not cell.gate_reason(),
+        "period_ms": period_ms,
+    }
+
+
 def cell_row() -> dict[str, Any]:
     """What this process reports about its cell (`loom.cell_heartbeats`). Beside the
     fingerprint's version and fields, its JSON carries keys no fingerprint compares
-    (docs/architecture/cells.md, "The heartbeat's keys"): `serves` (LOOM_SERVES_TRAFFIC),
+    (docs/architecture/cells.md, "The heartbeat's keys"): `serves` (LOOM_SERVES_TRAFFIC
+    on a server, false on a worker), `attach_observation` (this process's guarded birth),
     `participant_id` (this process's registered provider identity), `marked`
     (whether this process's pooled sessions keep the tenancy marker, null until a
     cell-state read lands), and with LOOM_CELL set, until the `first` row is read and then
     on a first cell only, `router` and `router_why` (`cell_router.router_key`)."""
     from server.core.provider_process import process_identity
+    from server.core.retirement import get_gate
 
+    participant_id = str(process_identity())
     reported = {
         **cell.as_value(cell.mine()),
-        "serves": bool(settings.serves_traffic),
-        "participant_id": str(process_identity()),
+        "serves": bool(settings.serves_traffic) and get_gate().role != "worker",
+        "participant_id": participant_id,
+        "attach_observation": _attach_observation(participant_id),
         "marked": cell.marked(),
         **cell_router.router_key(),
     }
@@ -174,10 +215,31 @@ async def cell_beat(ch: Any) -> None:
     await ch.insert(CELL_TABLE, [cell_row()])
 
 
+async def _cell_loop(ch: Any) -> None:
+    set_query_tag(QUERY_TAG)
+    while True:
+        await asyncio.sleep(float(settings.instance_heartbeat_seconds))
+        try:
+            with heartbeat_slot():
+                await cell_beat(ch)
+        except Exception as error:  # noqa: BLE001 — the next tick retries a missed observation.
+            log.warning("cell heartbeat failed: %s: %s", type(error).__name__, error)
+
+
+async def start_cell_heartbeat(ch: Any) -> asyncio.Task[None]:
+    """Write the workers child's first cell heartbeat, then refresh it every interval
+    in the returned task; a failed first write raises, so the child does not boot."""
+    with query_tag(QUERY_TAG), heartbeat_slot():
+        await cell_beat(ch)
+    return asyncio.create_task(_cell_loop(ch), name="loom-worker-cell-heartbeat")
+
+
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
     """Newest live beat per process. Ordinary reads cache this process's kind;
     security checks can include every process sharing the database."""
-    global _live
+    global _live, _live_seq, _live_cached_seq
+    _live_seq += 1
+    seq = _live_seq
     rows = await ch.query_all(
         f"""
         SELECT instance_id,
@@ -206,7 +268,8 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
         },
     )
     out = [dict(r) for r in rows]
-    if not all_deployments:
+    if not all_deployments and seq >= _live_cached_seq:
+        _live_cached_seq = seq
         _live = (time.monotonic(), out)
     return out
 
@@ -249,6 +312,15 @@ def live_rows() -> list[dict[str, Any]]:
     return _live[1]
 
 
+def every_live_replica_at(migration: int) -> bool:
+    """Whether every live replica of this deployment runs `migration` or later, as of
+    the last read. A table that migration adds is written only then: an older replica's
+    erasure has no step for it, so a row written while one serves could outlive an
+    erasure it runs. Unknown (no recent heartbeat read) counts as no."""
+    live = live_rows()
+    return bool(live) and all(int(r["schema_version"] or 0) >= migration for r in live)
+
+
 def live_hosts() -> int | None:
     """Distinct hosts with a live serving row in this deployment, as of the
     last read: a workers-only process (LOOM_SERVES_TRAFFIC=false) shares no
@@ -289,8 +361,9 @@ async def tick(ch: Any, *, leader: bool) -> None:
     old keys. Never raises."""
     live: list[dict[str, Any]] | None = None
     try:
-        await beat(ch)
-        live = await read_live(ch)
+        with heartbeat_slot():
+            await beat(ch)
+            live = await read_live(ch)
     except Exception as e:  # noqa: BLE001 — a missed beat must not stop the loop
         log.warning("instance heartbeat failed: %s: %s", type(e).__name__, e)
     if live is not None:  # the beat reached ClickHouse
@@ -299,7 +372,8 @@ async def tick(ch: Any, *, leader: bool) -> None:
         except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
             log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
     try:
-        await cell_beat(ch)
+        with heartbeat_slot():
+            await cell_beat(ch)
     except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
         log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
     await deployment_config.check(ch)
@@ -361,15 +435,17 @@ async def stop(ch: Any) -> None:
 
     try:
         async with asyncio.timeout(STOP_S):
-            with query_tag(QUERY_TAG), statement_timeout(STOP_S):
+            with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():
                 await beat(ch, stopped=True)
     except Exception as e:  # noqa: BLE001 — shutdown goes on; the row ages out
         log.warning("instance row not marked stopped: %s: %s", type(e).__name__, e)
 
 
 def _reset_for_tests() -> None:
-    global _live, _pruned_at, _on_beat
+    global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat
     _live = None
+    _live_seq = 0
+    _live_cached_seq = 0
     _pruned_at = -math.inf
     _on_beat = _no_read
 
@@ -391,6 +467,7 @@ __all__ = [
     "read_recent",
     "schema_version",
     "start",
+    "start_cell_heartbeat",
     "stop",
     "tick",
 ]

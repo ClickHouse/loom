@@ -1735,16 +1735,22 @@ async def _retire_memories_behind_repairs(
             len(memories),
         )
         return 0
+    from server.memory.app import standing as row_standing
     from server.memory.app.auto_resolution import (
         NEWEST_WINS_CONTRADICTION,
         RetirementTracker,
+        kept_entries,
         owe_retirements,
         record_or_owe,
+        refuse_outranked,
     )
     from server.memory.domain.lock import refuses_cross_key_retirement
 
-    # The tracker also refuses a row retired since the read (it is not re-pointed).
-    tracker = RetirementTracker(refuses_cross_key_retirement)
+    # The tracker also refuses a row retired since the read (it is not re-pointed), and
+    # one whose standing is above the row that carries the new value: that pair goes to
+    # review.
+    behind = await row_standing.behind(input.org, input.namespace, victims, ch=ch)
+    tracker = RetirementTracker(refuses_cross_key_retirement, behind=behind)
     agent = str(getattr(input, "agent", "") or "")
     intent = await owe_retirements(
         org=input.org,
@@ -1774,6 +1780,12 @@ async def _retire_memories_behind_repairs(
             reason=NEWEST_WINS_CONTRADICTION,
             agent=agent,
             intent=intent,
+        )
+        await refuse_outranked(
+            org=input.org,
+            namespace=input.namespace,
+            kept=kept_entries(tracker.outranked, victims),
+            path=NEWEST_WINS_CONTRADICTION,
         )
     log.info("newest_wins retired %d memories behind %d repaired triples", n, len(repairs))
     return n

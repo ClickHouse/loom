@@ -22,6 +22,7 @@ import server.memory.store.rows
 import server.memory.store.shared  # noqa: F401
 from server.core import ch as ch_mod
 from server.core import rmt_carry
+from tests.unit.ch_fake import server_error
 from tests.unit.schema_ddl import column_names, ddl
 
 TABLE = "loom.memory"
@@ -424,6 +425,7 @@ class _Driver:
         self.statements: list[str] = []
         self.lands = 1
         self.stray = 0
+        self.error: Exception | None = None
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         class _Described:
@@ -447,16 +449,16 @@ class _Driver:
     async def data_insert(self, ctx: Any) -> Any:
         """The guarded send: the statement the first block opens with, its
         settings, and as many rows written as `self.lands` says; the server's
-        refusal when `self.stray` (the guard's throwIf)."""
+        refusal when `self.stray` (the guard's throwIf), or `self.error`."""
         (first, *_rest) = list(ctx.next_block())
         self.statements.append(first.prefix.decode())
         self.sent.append((ctx.table, dict(ctx.settings or {})))
         if getattr(self, "late", False):
-            raise RuntimeError("Code: 395. DB::Exception: rmt carry deadline.")
+            raise server_error(f"{ch_mod.DEADLINE_MESSAGE}: while executing throwIf")
         if self.stray:
-            raise RuntimeError(
-                "Code: 395. DB::Exception: rmt carry fence. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"
-            )
+            raise server_error(f"{ch_mod.FENCE_MESSAGE}. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)")
+        if self.error is not None:
+            raise self.error
         return SimpleNamespace(written_rows=self.lands)
 
 
@@ -574,6 +576,19 @@ def test_a_guarded_batch_that_landed_nothing_after_an_alter_is_refused(
     assert rmt_carry._TABLES[TABLE].stored is None
     # The server answered that query (its own refusal): nothing is held back.
     assert not rmt_carry._pinned and not rmt_carry._inflight
+
+
+async def test_an_error_echoing_a_guard_keeps_the_native_error_and_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    native = server_error(f"other. SQL: throwIf(1, '{ch_mod.FENCE_MESSAGE}')")
+    driver.error = native
+    before = TABLE_STATE.stored
+    with pytest.raises(type(native)) as caught:
+        await client.insert(TABLE, [_row("k1")])
+    assert caught.value is native
+    assert TABLE_STATE.stored is before
 
 
 @pytest.mark.parametrize(("request_s", "response_s"), [(28.0, 0.0), (0.0, 28.0), (14.0, 14.0)])
@@ -734,9 +749,11 @@ def test_a_batch_carries_its_start_deadline_and_one_too_late_is_refused(
     driver.late = True
     from server.core.errors import BackendUnavailableError
 
+    before = TABLE_STATE.stored
     with pytest.raises(BackendUnavailableError, match="too late"):
         asyncio.run(client.insert(TABLE, [_row("k2")]))
-    assert TABLE_STATE.stored is not None  # its lists are still right
+    assert TABLE_STATE.stored is before  # its lists are still right
+    assert not rmt_carry._pinned and not rmt_carry._inflight
 
 
 async def test_a_write_that_failed_before_any_send_holds_nothing() -> None:

@@ -2,8 +2,8 @@
  * A namespace's document sources: the shared folders, project document stores, page
  * stores' pages and meeting transcripts its documents are pulled from, each with its
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
- * (for the namespace in view): a reader sees them and an admin manages them: Add a
- * source, Check, Sync now, Rotate credential, Retire.
+ * (for the namespace in view): a reader sees them. An admin manages the shared-credential
+ * sources, and a writer manages the sources they added from their own connected account.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -13,29 +13,45 @@ import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources } from "../api/knowledgeSources";
+import { listKnowledgeSources, syncKnowledgeSourceNow } from "../api/knowledgeSources";
+import { useStore } from "../lib/state";
+import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import {
+  actorScope,
+  copiesExpired,
+  detailsHidden,
+  isAssignedSource,
+  isWorkerSource,
   kindLabel,
   SYNC_OFF,
   syncBadge,
   syncCounts,
+  syncRequestWords,
   unconvertedDetail,
   type KnowledgeSource,
+  type PlaceNoun,
   type SyncTone,
 } from "../lib/knowledgeSources";
-import { isOpAbsent } from "../lib/trackerSources";
+import { isOpAbsent } from "../lib/opAbsent";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
-import { toast } from "../components/Toast";
+import { BusyButton } from "../components/ui/BusyButton";
+import { toast, toastError } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
+import type { SourceDestinations } from "./SourceDestination";
 
 const AddSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AddSourceDialog })),
+);
+// The Library's add dialog, where the person picks the destination.
+const AddSourceToDestination = lazy(() =>
+  import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
 );
 const CheckSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.CheckSourceDialog })),
@@ -47,6 +63,9 @@ const RotateSourceDialog = lazy(() =>
 const SourceDetailsDialog = lazy(() =>
   import("../flows/SourceDetailsDialog").then((m) => ({ default: m.SourceDetailsDialog })),
 );
+const EditSourceItemsDialog = lazy(() =>
+  import("../flows/EditSourceItemsDialog").then((m) => ({ default: m.EditSourceItemsDialog })),
+);
 const SourcePushDialog = lazy(() => import("../flows/SourcePushDialog").then((m) => ({ default: m.SourcePushDialog })));
 const RetireSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.RetireSourceDialog })),
@@ -56,15 +75,24 @@ const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning
 
 type State =
   | { kind: "loading" }
-  | { kind: "ready"; sources: KnowledgeSource[]; enabled: boolean; accepts: boolean }
+  | { kind: "ready"; sources: KnowledgeSource[]; enabled: boolean; accepts: boolean; selfService: boolean }
   | { kind: "absent" }
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
 
-type Verb = "check" | "sync" | "rotate" | "retire" | "push";
+type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
-  const badge = syncBadge(s.sync);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents);
+  // The server shows a connected source's sync state only to its verified owner, a
+  // crawl source's only to a current operator, an assigned source's to every reader of
+  // its namespace, and any other worker source's to nobody.
+  const worker = isWorkerSource(s);
+  const assigned = isAssignedSource(s);
+  // What an assigned source waits for, in words: its badge alone would hide the remedy.
+  const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
+  const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
+  const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   return (
@@ -76,9 +104,30 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
-          <TipTarget tip={badge.tip}>
-            <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
-          </TipTarget>
+          {assigned && (
+            // The account host assigned it and is the only place it is changed.
+            <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
+              Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
+              <NameBadge name={s.managed_by ?? ""} quiet />.
+            </span>
+          )}
+          {assigned ? (
+            <TipTarget tip={badge.tip}>
+              <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
+            </TipTarget>
+          ) : privateSync ? (
+            <span className="text-xs text-text-muted">
+              {worker
+                ? "Sync state is not shown for worker sources"
+                : s.owned_by_caller
+                  ? "Your access to this source could not be verified"
+                  : "Sync state is not available to you"}
+            </span>
+          ) : (
+            <TipTarget tip={badge.tip}>
+              <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
+            </TipTarget>
+          )}
           {s.sync.last_synced_at && (
             <span className="text-xs text-text-muted">
               synced <ListTime time={s.sync.last_synced_at} quiet />
@@ -101,6 +150,8 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             )}
           </div>
         )}
+        {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
+        {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
         )}
@@ -111,23 +162,17 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
 }
 
 /** The place a list belongs to: what the add dialog's title names, and what the copy calls it. */
-export type SourcesPlace = { label: string; noun: "repository" | "namespace" | "collection" };
+export type SourcesPlace = { label: string; noun: PlaceNoun };
 
-export function SourcesList({
-  org,
-  namespace,
-  place,
-  manageable,
-  busy = false,
-  section,
-  panel,
-}: {
+interface SourcesListProps {
   org: string;
   /** The namespace the sources live in. */
   namespace: string;
   place: SourcesPlace;
-  /** The caller may call the source ops on the namespace: every verb. */
+  /** The caller is the namespace's admin: they add and manage shared-credential sources. */
   manageable: boolean;
+  /** The caller may add a source from their own connected account and manage the ones they own. */
+  connectedManageable?: boolean;
   /** Another change on the page is running: Add waits for it. */
   busy?: boolean;
   /** Render as the Library's own section under this heading: a button named for it, in
@@ -137,44 +182,124 @@ export function SourcesList({
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
-}) {
+  /** The Library's collections: the add dialog then lets the person pick where the copies
+   *  go, this place first. Without it (a repository's card) the place is fixed. */
+  destinations?: SourceDestinations;
+}
+
+export function SourcesList(props: SourcesListProps) {
+  const scope = useStore(actorScope);
+  return (
+    <ScopedSourcesList
+      key={JSON.stringify([props.org, props.namespace, props.manageable, props.connectedManageable, scope])}
+      {...props}
+    />
+  );
+}
+
+function ScopedSourcesList({
+  org,
+  namespace,
+  place,
+  manageable,
+  connectedManageable = false,
+  busy = false,
+  section,
+  panel,
+  destinations,
+}: SourcesListProps) {
+  const subject = useStore((s) => s.whoami?.subject);
+  const canAdd = manageable || connectedManageable;
   const [state, setState] = useState<State>({ kind: "loading" });
   const headingId = useId();
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const phone = useMedia(PHONE_QUERY);
   const heading = useRef<HTMLHeadingElement>(null);
+  const listFocus = useRef<HTMLElement>(null);
   // The panel sits below the header, past the page's other controls: opening it moves
   // the focus to its heading, so the list is next in the tab order.
   useEffect(() => {
     if (open) heading.current?.focus();
   }, [open]);
   const [nonce, setNonce] = useState(0);
+  const [reading, setReading] = useState(true);
+  const [reloadingItems, setReloadingItems] = useState(false);
+  // Set whenever an item editor closes: Edit items waits for a read that succeeds, so it
+  // never opens on items the server may no longer hold.
+  const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
+  // An ended session keeps open dialogs and their input; no new action starts until sign-in.
+  const expired = useStore((s) => s.sessionExpired);
+  const blocked = busy || reloadingItems || expired;
+  // Each pick sets a new object, so picking the note's source again moves the focus again.
+  const [connection, setConnection] = useState<{ kind: string } | null>(null);
+  const connectionKind = connection?.kind ?? null;
+  const connectionNote = useRef<HTMLDivElement>(null);
+  // The note appears at the list's end, away from the menu that opened it: its link takes
+  // focus so a keyboard or screen-reader user lands on what appeared.
+  useEffect(() => {
+    if (connection) requestAnimationFrame(() => connectionNote.current?.querySelector("a")?.focus());
+  }, [connection]);
   // Details is a read: any reader may open it.
   const [details, setDetails] = useState<string | null>(null);
   const id = { org, namespace };
-  const reload = () => setNonce((n) => n + 1);
+  const reload = () => {
+    // A fresh read shows the source's current state, so the connection hint has done its job.
+    setConnection(null);
+    setReading(true);
+    setNonce((n) => n + 1);
+  };
 
+  // Signing in again after an ended session reads the list again, so a read the session's
+  // end refused does not leave the section hidden.
   useAbortableEffect(
     async (signal, live) => {
+      if (expired) {
+        // A read the session's end cut short clears its busy marks; sign-in reads again.
+        setReading(false);
+        setReloadingItems(false);
+        return;
+      }
+      setReading(true);
       try {
         const r = await listKnowledgeSources(id, { signal });
         if (!live()) return;
-        setState({ kind: "ready", sources: r.sources, enabled: r.enabled, accepts: r.accepts_sources !== false });
+        setItemsStale(false);
+        setState({
+          kind: "ready",
+          sources: r.sources,
+          enabled: r.enabled,
+          accepts: r.accepts_sources !== false,
+          selfService: r.self_service !== false,
+        });
       } catch (e) {
         if (!live()) return;
         if (isOpAbsent(e)) setState({ kind: "absent" });
-        else if (e instanceof ApiError && (e.status === 403 || e.status === 401)) setState({ kind: "refused" });
+        else if (e instanceof ApiError && e.status === 403) setState({ kind: "refused" });
+        // An ended session keeps the list it showed; the read after sign-in replaces it.
+        else if (e instanceof ApiError && e.status === 401)
+          setState((prior) => (prior.kind === "ready" ? prior : { kind: "error", error: e }));
         else setState({ kind: "error", error: e });
+      } finally {
+        if (live()) {
+          setReading(false);
+          setReloadingItems(false);
+        }
       }
     },
-    [org, namespace, nonce],
+    [org, namespace, nonce, expired],
   );
 
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
-    if (!manageable) return [];
+    // The server serves only removal for a worker source; the dashboard offers none. An
+    // assigned one is changed where it was assigned, never here: a writer of its
+    // namespace may ask for its next turn, and the subject that assigned it may retire it.
+    const assigned = isAssignedSource(s);
+    if (isWorkerSource(s) && !assigned) return [];
+    const connected = s.credential_mode === "connected";
+    const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
     const check: RowMenuItem = { label: "Check", icon: "check", onSelect: act("check") };
     const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
@@ -182,26 +307,103 @@ export function SourcesList({
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
     const closed = state.kind === "ready" && !state.accepts;
-    const items = closed ? [check, retire] : [check, sync, rotate, retire];
-    if (!closed && ["gdrive", "notion", "linear"].includes(s.kind)) {
-      items.splice(2, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
+    // An ended session gives every item a reason, which keeps each focusable; otherwise
+    // another change on the page, or the read after an item editor closes, disables them.
+    const disable = (items: RowMenuItem[]) =>
+      items.map((item) => ({
+        ...item,
+        disabled: busy || reloadingItems,
+        reason: item.reason ?? (expired ? "Sign in again to use this." : null),
+      }));
+    if (assigned) {
+      // A request starts no turn on a source whose access the provider withdrew.
+      const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
+      const asks = !closed && (manageable || connectedManageable);
+      // The server takes an assigned source's removal only from the subject that assigned it.
+      const removes = !!subject && s.managed_by === subject;
+      return disable([
+        ...(asks ? [{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }] : []),
+        ...(removes ? [retire] : []),
+      ]);
     }
-    return items.map((item) => ({ ...item, disabled: busy }));
+    // The namespace's admin may check, sync or retire another person's connected source; only
+    // its owner edits its items or manages its connection.
+    if (connected && !(connectedManageable && owned))
+      return manageable ? disable(closed ? [check, retire] : [check, sync, retire]) : [];
+    // Apart from a connected source, the dashboard acts only on a shared source its
+    // namespace reads. A crawl source's ops need an org admin and options the dashboard
+    // does not edit, and a mode or access a later build wrote is not served, so only Retire
+    // remains.
+    const served = s.credential_mode === "shared" && s.access === "namespace";
+    if (!connected) {
+      if (!manageable) return [];
+      if (!served) return disable([retire]);
+    }
+    // With self-service off the deployment refuses a rotation too; a sync still runs.
+    const rotates = state.kind === "ready" && state.selfService && served;
+    const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
+    // Editing items needs the source's details, which the server may withhold from an owner
+    // whose account standing it cannot confirm; check, sync, retire and the connection stay.
+    if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear"].includes(s.kind))
+      items.splice(1, 0, {
+        label: "Edit items",
+        icon: "pencil",
+        onSelect: act("edit"),
+        reason: expired
+          ? "Sign in again to edit items."
+          : itemsStale && reading
+            ? "Loading the current items."
+            : itemsStale
+              ? "Refresh sources to load the current items."
+              : null,
+      });
+    if (!closed && owned)
+      items.splice(items.indexOf(sync), 0, {
+        label: "Manage connection",
+        icon: "connect",
+        onSelect: () => setConnection({ kind: s.kind }),
+      });
+    // Push notifications serve only a shared-credential source read by the whole namespace.
+    if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
+      items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
+    }
+    return disable(items);
   };
   const close = (v: boolean) => {
     if (!v) setActing(null);
+  };
+  // A source added to this place. Its first sync waits for the sync worker's pass; where
+  // everyone who can see the place reads the copies (`shared`), a request starts the turn
+  // sooner, so the toast offers one. With sync off nothing runs, and the list says so.
+  const added = (name: string, shared: boolean) => {
+    const syncs = state.kind === "ready" && state.enabled;
+    const requestSync = () => {
+      syncKnowledgeSourceNow(id, name, false).then(
+        (out) => {
+          toast(syncRequestWords(out), "ok");
+          reload();
+        },
+        (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
+      );
+    };
+    toast(
+      syncs ? `Added ${name}. The first sync runs at the next scheduled pass.` : `Added ${name}`,
+      "ok",
+      syncs && shared ? { action: { label: "Sync now", run: requestSync } } : {},
+    );
+    reload();
   };
 
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
   const empty = state.kind === "ready" && state.sources.length === 0;
-  const closedAndEmpty = empty && !state.accepts;
-  const nothingForReader = empty && !manageable;
+  const closedAndEmpty = empty && (!state.accepts || !state.selfService);
+  const nothingForReader = empty && !canAdd;
   const loading = state.kind === "loading";
-  const failedForReader = state.kind !== "ready" && !loading && !manageable;
+  const failedForReader = state.kind !== "ready" && !loading && !canAdd;
   if (section && (closedAndEmpty || nothingForReader || loading || failedForReader)) return null;
   const list = (
-    <div className="space-y-1.5">
+    <section ref={listFocus} aria-label={`Document sources · ${place.label}`} tabIndex={-1} className="space-y-1.5">
       {state.kind === "loading" && (
         <LoadingSkeleton label={`Loading the ${place.noun}'s document sources`}>
           <Skeleton className="h-4 w-1/2" />
@@ -223,50 +425,117 @@ export function SourcesList({
           {manageable && state.sources.length > 0 ? "; retire these when they are no longer needed." : "."}
         </p>
       )}
-      {state.kind === "ready" && state.accepts && state.sources.length === 0 && (
+      {state.kind === "ready" && state.accepts && !state.selfService && (
+        <p className="text-xs text-text-muted">Adding document sources is turned off on this deployment.</p>
+      )}
+      {state.kind === "ready" && state.accepts && state.selfService && state.sources.length === 0 && (
         <p className="text-xs text-text-muted">
           No document sources.{" "}
-          {manageable
+          {canAdd
             ? `Add a source and Loom keeps the ${place.noun}'s documents in step with it.`
-            : `Anyone with admin on the ${place.noun} adds them.`}
+            : `The ${place.noun}'s writers and admins add them.`}
         </p>
       )}
       {state.kind === "ready" && state.sources.length > 0 && (
-        <ul className="space-y-1.5" aria-label="Document sources">
+        <ul className="space-y-1.5" aria-label="Document sources" aria-busy={reading || reloadingItems || undefined}>
           {state.sources.map((s) => (
             <SourceRow key={s.name} s={s} items={menu(s)} onOpen={() => setDetails(s.name)} />
           ))}
         </ul>
       )}
-      {manageable && state.kind === "ready" && state.accepts && (
-        <Button type="empty" htmlType="button" iconLeft="plus" disabled={busy} onClick={() => setAdding(true)}>
+      {canAdd && state.kind === "ready" && state.accepts && state.selfService && (
+        <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
           Add a source
         </Button>
       )}
       {details && (
         <Suspense fallback={null}>
-          <SourceDetailsDialog org={org} namespace={namespace} name={details} onClose={() => setDetails(null)} />
+          <SourceDetailsDialog
+            org={org}
+            namespace={namespace}
+            name={details}
+            noun={place.noun}
+            onClose={() => setDetails(null)}
+          />
         </Suspense>
       )}
-      {adding && (
+      {adding && destinations && (
+        <Suspense fallback={null}>
+          <AddSourceToDestination
+            org={org}
+            opened={{ namespace, label: place.label, noun: place.noun }}
+            admin={manageable}
+            destinations={destinations}
+            onOpenChange={(v) => {
+              if (!v) setAdding(false);
+            }}
+            onAdded={(name, to, shared) => {
+              if (to.namespace === namespace) {
+                added(name, shared);
+                return;
+              }
+              // It landed elsewhere: the list in view holds nothing new to read, and Open
+              // is the toast's one action. Sync now is on the source's row there.
+              toast(`Added ${name} to ${to.title}`, "ok", {
+                action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
+              });
+            }}
+          />
+        </Suspense>
+      )}
+      {adding && !destinations && (
         <Suspense fallback={null}>
           <AddSourceDialog
             open
             org={org}
             namespace={namespace}
             label={place.label}
+            noun={place.noun}
+            allowShared={manageable}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
-            onAdded={(name) => {
-              toast(`Added ${name}`, "ok");
-              reload();
-            }}
+            onAdded={(name, _to, shared) => added(name, shared)}
           />
         </Suspense>
       )}
+      {connectionKind && (
+        <div ref={connectionNote} className="text-sm">
+          <ExternalLink href={`/settings/connected-accounts?kind=${connectionKind}`}>
+            Manage your connection
+          </ExternalLink>{" "}
+          Reconnecting replaces your connection and retires the sources that use it, with their imported copies: add
+          them again afterwards.
+        </div>
+      )}
+      {state.kind === "ready" && (
+        <BusyButton type="secondary" htmlType="button" busy={reading} disabled={blocked} onClick={reload}>
+          Refresh sources
+        </BusyButton>
+      )}
       {acting && (
         <Suspense fallback={null}>
+          {acting.verb === "edit" && (
+            <EditSourceItemsDialog
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              canManage={acting.source.credential_mode === "connected" ? connectedManageable : manageable}
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                listFocus.current?.focus();
+              }}
+              onClose={() => {
+                setActing(null);
+                setReloadingItems(true);
+                setItemsStale(true);
+                reload();
+              }}
+              onUpdated={() => {
+                toast(`Updated ${acting.source.name}`, "ok");
+              }}
+            />
+          )}
           {acting.verb === "push" && (
             <SourcePushDialog
               org={org}
@@ -277,7 +546,14 @@ export function SourcesList({
             />
           )}
           {acting.verb === "check" && (
-            <CheckSourceDialog open org={org} namespace={namespace} name={acting.source.name} onOpenChange={close} />
+            <CheckSourceDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              connected={acting.source.credential_mode === "connected"}
+              onOpenChange={close}
+            />
           )}
           {acting.verb === "sync" && (
             <SyncNowDialog
@@ -285,6 +561,7 @@ export function SourcesList({
               org={org}
               namespace={namespace}
               name={acting.source.name}
+              assigned={isAssignedSource(acting.source)}
               onOpenChange={close}
               onRequested={reload}
             />
@@ -310,13 +587,15 @@ export function SourcesList({
               namespace={namespace}
               name={acting.source.name}
               enabled={state.kind === "ready" && state.enabled}
+              access={acting.source.access}
+              assigned={isAssignedSource(acting.source)}
               onOpenChange={close}
               onRetired={reload}
             />
           )}
         </Suspense>
       )}
-    </div>
+    </section>
   );
   if (!section) return list;
   const count = state.kind === "ready" ? state.sources.length : 0;

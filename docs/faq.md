@@ -12,13 +12,19 @@ on a laptop, `loom up` boots one in a few minutes: [quickstart](getting-started/
 
 ### How do I give Claude Code, Codex or Cursor long-term memory?
 
-Use the Claude Code or Codex plugins for session-start context and capture, or connect any
-other MCP client with `loom install --client <name>` (see [MCP clients](features/integrations/mcp-clients.md)).
-Boot a server via the [quickstart](getting-started/quickstart.md). Cursor gets the MCP
-entry and the `loom` and `loom-code` skills (no hooks for session-start context; not yet
-tested in Cursor); transcript capture comes from the separate `sessionEnd` hook. See
-[Connect a coding agent](getting-started/connect-a-coding-agent.md) and
-[Cursor](features/integrations/cursor.md).
+Use the Claude Code or Codex plugins for session-start context and capture.
+Cursor saves and recalls memories through MCP. Use the [Cursor plugin](features/integrations/cursor.md#plugin)
+for a local single-user server or a team server with OAuth. For a team server without
+OAuth, configure MCP with [`loom install --client cursor`](features/integrations/cursor.md#mcp-tools)
+and [install the skills separately](features/integrations/standalone-skills.md).
+The local single-user MCP connection and read-only memory search are tested in Cursor.
+
+The Cursor plugin does not load memory at session start. To record conversations,
+turn on conversation logging for the namespace and register the separate
+[`sessionEnd` hook](features/integrations/cursor.md#transcript-capture).
+
+For other supported MCP clients, see [`loom install`](reference/cli.md#connect-a-client).
+To start a Loom server, follow the [quickstart](getting-started/quickstart.md).
 
 ### Why are my search results nonsense?
 
@@ -89,6 +95,11 @@ The plugin attaches the index only when the session starts inside a git checkout
 remote is an indexed repository you can read. Start the session from the repository's
 checkout, check the repository is listed under **Repositories** in the dashboard (`<server>/repositories`), and see
 [when the code index is used](getting-started/connect-a-coding-agent.md#when-the-code-index-is-used).
+If the tools are attached but the agent never calls them, see
+[Claude does not call Loom tools](features/integrations/claude-code.md#claude-does-not-call-loom-tools)
+and [diagnose agents that never call the tools](guides/agent-platforms.md#diagnose-agents-that-never-call-the-tools).
+Retrieval helps a coding agent that already has a checkout in specific cases; see
+[using retrieval inside a coding agent](guides/repository-questions.md#using-retrieval-inside-a-coding-agent).
 
 ## Running it
 
@@ -98,11 +109,15 @@ No. Loom runs against ClickHouse OSS too, and the laptop stack starts one in Doc
 the intended production path because single-node OSS has no replication or point-in-time
 recovery. See [deployment](operations/deployment.md).
 
-### Can I use Anthropic or Gemini models?
+### Can I use Anthropic, Gemini, Bedrock or a gateway?
 
-Yes. The LLM provider can be OpenAI or Anthropic, and embeddings can come from OpenAI,
-Gemini or a local CPU model. Changing the embedding model changes the vector space, so run
-`loom reembed` afterwards. See [LLM and embeddings](architecture/llm-architecture.md).
+Yes. The LLM provider can be OpenAI, Anthropic, Amazon Bedrock, Vertex AI, a local model
+server, or an inference gateway that serves the OpenAI Responses, Anthropic Messages or
+Chat Completions API. Embeddings can come from OpenAI, Gemini, Bedrock, an
+OpenAI-compatible endpoint or a local CPU model. Changing the embedding model changes
+the vector space, so run `loom reembed` afterwards. See [models and
+keys](getting-started/models-and-keys.md) and [LLM and
+embeddings](architecture/llm-architecture.md).
 
 ### How do I give someone access?
 
@@ -119,10 +134,11 @@ namespace. See [tokens and grants](guides/tokens-and-grants.md).
 ### Why is an operation missing from my MCP tool list?
 
 The MCP listing depends on the toolset (`?toolset=` or `LOOM_MCP_TOOLSET`, default
-`core`), and code tools are listed only with `LOOM_MCP_CODE_TOOLS=true`. Under `all`, an
-op that neither the core nor the atomic roster lists and that is marked `experimental` is
-left out. Every op is still callable by name through `loom_op` (reads only on
-`readonly`), over HTTP and from the SDKs. See [MCP toolsets](reference/mcp.md#toolsets).
+`core`); for some toolsets, code tools also depend on `LOOM_MCP_CODE_TOOLS`. Under
+`all`, an op that neither the core nor the atomic roster lists and that is marked
+`experimental` is left out. Every op is still callable by name through `loom_op` (reads
+only on `readonly`), over HTTP and from the SDKs. See [MCP
+toolsets](reference/mcp.md#toolsets).
 
 ### How good is the retrieval, and how do you know?
 

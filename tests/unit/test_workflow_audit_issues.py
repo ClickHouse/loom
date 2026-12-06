@@ -188,9 +188,46 @@ class WorkflowAuditIssues(unittest.TestCase):
             {AUDIT.fingerprint(group["rule"], group["path"]) for group in groups.values()},
         )
 
+    def test_finding_with_several_primary_lines_counts_each_line(self):
+        def marking(lines):
+            row = finding()
+            for line in range(1, lines):
+                row["locations"].append(copy.deepcopy(row["locations"][0]))
+                row["locations"][line]["concrete"]["location"]["start_point"]["row"] = 4 + line
+            return AUDIT.public_findings([row])
+
+        groups = marking(2)
+        self.assertEqual(
+            [group["path"] for group in groups.values()], [".github/workflows/example.yml"]
+        )
+        self.assertEqual([len(group["observations"]) for group in groups.values()], [2])
+        # A line added to or removed from the finding changes the state, so the issue updates.
+        states = {AUDIT.state_hash(next(iter(marking(n).values()))) for n in (1, 2, 3)}
+        self.assertEqual(len(states), 3)
+        # A one-line finding builds the group it built before, so open issues keep their state.
+        self.assertEqual(
+            AUDIT.state_hash(next(iter(marking(1).values()))),
+            AUDIT.state_hash(
+                {
+                    "rule": "undocumented-permissions",
+                    "path": ".github/workflows/example.yml",
+                    "observations": [("Low", "High")],
+                }
+            ),
+        )
+
     def test_invalid_paths_and_report_shape_fail_before_api(self):
+        no_primary = finding()
+        no_primary["locations"] = []
+        two_files = finding()
+        two_files["locations"].append(copy.deepcopy(two_files["locations"][0]))
+        two_files["locations"][1]["symbolic"]["key"]["Local"]["verbatim_path"] = (
+            "./.github/workflows/other.yml"
+        )
         for value in (
             None,
+            [no_primary],
+            [two_files],
             [finding(path="../secret.yml")],
             [finding(path=".github/workflows/../../secret.yml")],
             [finding(severity="invalid")],

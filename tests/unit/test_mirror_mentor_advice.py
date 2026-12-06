@@ -70,7 +70,7 @@ def privacy(kind):
 def test_mentor_never_inspects_or_warms_private_request_advice(world, kind, cached):
     if cached:
         profile = SimpleNamespace(facts={}, hints=(), hint=lambda code: None)
-        mentor._cache[("org-a", "team-a", "reader")] = (1000.0, profile)
+        mentor._cache_put(("org-a", "team-a", "reader"), 1000.0, profile)
     original_cache = dict(mentor._cache)
 
     def exercise():

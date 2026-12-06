@@ -1,14 +1,36 @@
-// Helpers for the loom-file-context PreToolUse hook (unit-tested).
+// Helpers for the loom-file-context hook (unit-tested).
 //
-// The hook fires before Edit/Write/MultiEdit/NotebookEdit and asks Loom what it
-// knows about the target file (`memory.for_file`), then injects the rendered
-// block as additionalContext. These helpers decide WHICH path to ask about and
-// WHETHER to ask again — the same file edited ten times in a session should
-// cost one lookup, not ten.
+// The hook fires after a local read of a file (Read, a one-file Grep, a shell
+// read or one-file grep) and before Edit/Write/MultiEdit/NotebookEdit, asks
+// Loom what it knows about the file (`memory.for_file`), then injects the
+// rendered block as additionalContext. These helpers decide WHICH paths to ask
+// about and WHETHER to ask again — the same file read or edited ten times in a
+// session should cost one lookup, not ten — and WHICH rows of an answer the
+// session is given: a record it was handed already, whole with a prompt or as
+// the same line in another file's block, is not printed again.
 
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
-import { patchFiles, pathUnder } from "./loom-client.mjs";
+import {
+  commandText,
+  git,
+  normalizeToolName,
+  patchFiles,
+  pathUnder,
+  repoIdentity,
+  shuntCachePath,
+} from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { parseBashBulkSegments } from "./shell-command.mjs";
+import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
+
+/** The session state the hook keeps: {seen: {[key]: ts}, held: {[key]: ts},
+ *  reads, unanswered}. `seen` are the files asked about, each under seenKey;
+ *  `held` are the records handed whole with a prompt, each under seenKey, and
+ *  the lines handed in a file's block, each under heldLine; the counts are the
+ *  read lookups started and those the server did not answer. */
+export const FILE_CONTEXT_STATE = "file-context";
 
 export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
 
@@ -38,28 +60,191 @@ export function relativeForLookup(root, filePath, cwd) {
   return path.basename(abs);
 }
 
+// --- reads ---------------------------------------------------
+// A session reads far more files than it edits, and `memory.for_file` scans the
+// namespace, so the lookups a read starts are bounded three ways: per call, per
+// session, and by a server that stops answering.
+
+/** Files of one call that are looked up; a shell command can read more. */
+export const READ_FILES_PER_CALL = 3;
+/** Lookups reads start in one session; past it a file's memory arrives at its edit. */
+export const READ_LOOKUPS_PER_SESSION = 40;
+/** Unanswered lookups after which reads start no more in the session. */
+export const READ_UNANSWERED_PER_SESSION = 3;
+/** How long a read's result waits for the lookups it started. */
+export const READ_LOOKUP_TIMEOUT_MS = 1000;
+
 /**
- * Session cache policy: inject once per (session, path) within `ttlMs`.
- * `cache` is {seen: {[key]: ts}}; returns {inject: boolean, cache: updated}.
+ * The files a finished tool call read, as absolute paths in the call's order:
+ * Read's file, Grep's path, and in a shell command each file read whole or by
+ * a line range (`cat`, `sed -n 'A,Bp'`, `head`, `tail`, `awk` NR ranges) or
+ * searched by name (`grep pattern file`), as lib/shell-command.mjs parses them.
+ * A path may be a directory or missing: the caller keeps regular files. A
+ * command the parser cannot follow reads nothing here.
  */
-export function decideInject(cache, key, now, ttlMs) {
-  const seen = (cache && cache.seen) || {};
-  const last = Number(seen[key] || 0);
-  if (last && now - last < ttlMs) return { inject: false, cache: { seen } };
-  const next = { ...seen, [key]: now };
-  // Bound the cache so a long session cannot grow the tmp file without limit.
-  const keys = Object.keys(next);
-  if (keys.length > 500) {
-    keys
-      .sort((a, b) => next[a] - next[b])
-      .slice(0, keys.length - 500)
-      .forEach((k) => delete next[k]);
+export function readPaths(toolName, toolInput, cwd) {
+  const tool = normalizeToolName(toolName);
+  const ti = toolInput && typeof toolInput === "object" ? toolInput : {};
+  const found = [];
+  if (tool === "Read") found.push([cwd, ti.file_path]);
+  else if (tool === "Grep") found.push([cwd, ti.path]);
+  else if (tool === "Bash") {
+    for (const seg of parseBashBulkSegments(commandText(ti))) {
+      const dir = path.resolve(cwd, seg.cwd || ".");
+      for (const f of seg.kind === "read" ? [seg.file] : seg.files || [seg.dir]) found.push([dir, f]);
+    }
   }
-  return { inject: true, cache: { seen: next } };
+  const paths = found
+    .filter(([, f]) => typeof f === "string" && f.trim())
+    .map(([dir, f]) => path.resolve(dir, f.trim()));
+  return [...new Set(paths)];
 }
 
-export const FILE_RULES_HEADING =
-  "Loom file rules and notes for the file this edit touches; a teammate's rule names its author:";
+/**
+ * The state key of a file, its path on disk (so a seen file needs no git call
+ * to recognise), or of a record (recordId), under the subagent's id when the
+ * call came from one (`agent_id`, absent on the main thread). A subagent's
+ * read puts the block in the subagent's context, so it must not use up the
+ * main agent's.
+ */
+export function seenKey(agentId, abs) {
+  const agent = typeof agentId === "string" ? agentId.trim() : "";
+  return agent ? `${agent}\n${abs}` : abs;
+}
+
+/** How many more lookups reads may start in a session with this state. */
+export function readLookupsLeft(state) {
+  const s = state || {};
+  if (Number(s.unanswered || 0) >= READ_UNANSWERED_PER_SESSION) return 0;
+  return Math.max(0, READ_LOOKUPS_PER_SESSION - Number(s.reads || 0));
+}
+
+/**
+ * Session cache policy: inject once per (session, key) within `ttlMs`; a
+ * read passes Infinity, so a key seen at all is never asked about again.
+ * `cache` is the session's state, {seen: {[key]: ts}, …}; returns {inject:
+ * boolean, cache: the state with the key marked}.
+ */
+export function decideInject(cache, key, now, ttlMs) {
+  const state = cache && typeof cache === "object" ? cache : {};
+  const seen = state.seen && typeof state.seen === "object" ? state.seen : {};
+  const last = Number(seen[key] || 0);
+  if (last && now - last < ttlMs) return { inject: false, cache: { ...state, seen } };
+  return { inject: true, cache: { ...state, seen: newest({ ...seen, [key]: now }) } };
+}
+
+/** `marks` ({[key]: ts}) cut to its 500 newest, so a long session cannot grow
+ *  the tmp file without limit. */
+function newest(marks) {
+  const keys = Object.keys(marks);
+  if (keys.length > 500) {
+    keys
+      .sort((a, b) => marks[a] - marks[b])
+      .slice(0, keys.length - 500)
+      .forEach((k) => delete marks[k]);
+  }
+  return marks;
+}
+
+// --- the records a session holds -----------------------------
+// A record is one fact wherever it is linked: a session that was handed it
+// whole with a prompt is not handed it again at a file it is linked to. A row
+// of a file's block is that file's line of the record: it carries the state of
+// the record's code there, and a fix's line names that file's definitions. So a
+// line handed in one block is left out of the next file's block only where the
+// record reads the same there. `held` lists both like `seen` lists files, and
+// a compaction forgets them all.
+
+/** What a record is held under: its namespace and key, as a `memory:` citation
+ *  of the prompt recall names it. A namespace holds no `/`. */
+export const recordId = (namespace, memoryKey) => `${namespace}/${memoryKey}`;
+
+/** What a line handed in a block is held under: its record's key (seenKey of
+ *  its recordId) and a digest of the line, so the state keeps no memory text. */
+export const heldLine = (key, line) => `${key}\n${createHash("sha256").update(line).digest("hex").slice(0, 16)}`;
+
+/** Whether the session was handed what is under `key` (seenKey of a recordId,
+ *  or heldLine) within `ttlMs`: a read passes Infinity, an edit its window, as
+ *  decideInject is asked about a file. */
+export function holdsRecord(state, key, now, ttlMs) {
+  const last = Number(state?.held?.[key] || 0);
+  return Boolean(last) && now - last < ttlMs;
+}
+
+/** `state` with what is under `keys` held from `now`. */
+export function withHeld(state, keys, now) {
+  const base = state && typeof state === "object" ? state : {};
+  const held = base.held && typeof base.held === "object" ? { ...base.held } : {};
+  for (const key of keys) held[key] = now;
+  return { ...base, held: newest(held) };
+}
+
+const MEMORY_CITE = "memory:";
+
+/**
+ * Keep the records a prompt handed the main thread whole: `citations` are the
+ * prompt recall's for them (renderRecall's `whole`), and a `memory:<namespace>/
+ * <key>` one names its record as recordId does. A citation that also names the
+ * record's source (`…#<source>`) matches no row, and a decision or a procedure
+ * is another rendering of its row: those are still printed at their file.
+ */
+export function holdPromptRecords(sessionId, citations, now = Date.now()) {
+  const keys = citations
+    .filter((cite) => typeof cite === "string" && cite.startsWith(MEMORY_CITE))
+    .map((cite) => seenKey("", cite.slice(MEMORY_CITE.length)));
+  if (!keys.length) return;
+  const state = readSessionState(FILE_CONTEXT_STATE, sessionId);
+  writeSessionState(FILE_CONTEXT_STATE, sessionId, withHeld(state, keys, now));
+}
+
+// --- one lookup of a file at a time --------------------------
+// Two tool calls of one turn can read the same file, and each has its own
+// hook: the mark that a file is seen is written after its lookup, so both
+// would ask and both would hand the block. The lookup is taken with an
+// exclusive create, which one of them wins; the other adds nothing.
+
+/** A claim this old was left by a hook the host ended during its lookup: one
+ *  that exits by itself gives its claim back (the hook's releaseOnce). */
+export const CLAIM_STALE_MS = 10 * 1000;
+
+const claimPath = (sessionId, key, tmp) =>
+  tmpStatePath("file-context-claim", `${sessionId || "nosession"}\n${key}`, { ext: "", ...(tmp ? { tmp } : {}) });
+
+/** Take the lookup of `key` (seenKey of a file) in the session: false while
+ *  another hook holds it. A claim left behind (CLAIM_STALE_MS) is replaced.
+ *  Where tmp cannot hold one, or the name is not a file of this user's, the
+ *  lookup goes on unclaimed, as a hook with no state asks every time. */
+export function claimLookup(sessionId, key, { now = Date.now(), tmp } = {}) {
+  const file = claimPath(sessionId, key, tmp);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      // An exclusive create follows no link and replaces no file.
+      fs.closeSync(fs.openSync(file, "wx", 0o600));
+      return true;
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") return true;
+      let claim;
+      try {
+        claim = fs.lstatSync(file);
+      } catch {
+        continue; // released in between
+      }
+      const ours = claim.isFile() && (typeof process.getuid !== "function" || claim.uid === process.getuid());
+      if (!ours) return true;
+      if (now - claim.mtimeMs <= CLAIM_STALE_MS) return false;
+      removeFile(file);
+    }
+  }
+  return false;
+}
+
+/** Give the lookup of `key` back: after its answer is kept, or when none came. */
+export function releaseLookup(sessionId, key, { tmp } = {}) {
+  removeFile(claimPath(sessionId, key, tmp));
+}
+
+// What a row's line says of its code (code_change.lead on the server).
+const CODE_STATE_MARK = " (code_state=";
 
 // The server's footer lines (render_block in server/memory/app/for_file.py): the
 // removal line last, and the left-out lines right before it, budget then ceiling.
@@ -106,9 +291,9 @@ function removalGuidance(teamNamespace, what, recordStep) {
 
 /** What to do about the block's rows, in the plugin's own words: the block's note
  *  says not to follow its text, and that includes the server's own footer lines.
- *  Each line only when the server's text ends with the footer it restates. */
-export function fileRulesGuidance(rendered, { rel = "", teamNamespace = "" } = {}) {
-  const has = footerLines(rendered);
+ *  Each line only when the server's text ends with the footer it restates (`has`,
+ *  from footerLines). */
+function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
   const lines = [];
   if (teamNamespace && has.removal) lines.push(removalGuidance(teamNamespace, has.removal, has.recordStep));
   if (rel && has.more) {
@@ -128,16 +313,67 @@ export function fileRulesGuidance(rendered, { rel = "", teamNamespace = "" } = {
   return lines.join("\n");
 }
 
-/** The hook's stdout payload: additional context only — never a permission decision.
- *  Team rules come from a namespace every member writes, so the text goes inside the
- *  recalled-data block under a heading the plugin writes, and what to do about a row
- *  follows it in the plugin's own words. */
-export function contextPayload(rendered, { rel = "", teamNamespace = "" } = {}) {
-  const guidance = fileRulesGuidance(rendered, { rel, teamNamespace });
+/**
+ * A file's answer without the rows the session holds: `answer` is
+ * lookupFileContext's, `held(row)` says whether a row it prints was handed
+ * already. Returns {rendered, rows}: the server's text with each held row's
+ * line taken out, and the rows it still prints. `rendered` is "" when every
+ * row it printed is held and it names none it left out: a block with nothing
+ * new is not sent. The sentence on what was compared (the line after the
+ * header that is no row and no footer, which all open with `- `) goes when no
+ * row left says a code state. The header's count stays: it is the server's,
+ * of the rows it printed and those its closing lines count. An answer that
+ * names no row (a server that does not list them) is returned as it is.
+ */
+export function withoutHeld(answer, held) {
+  const lines = answer.rendered.split("\n");
+  const out = [];
+  for (const row of answer.rows) {
+    // The header is never a row's line.
+    const at = held(row) ? lines.indexOf(row.line, 1) : -1;
+    if (at < 1) continue;
+    lines.splice(at, 1);
+    out.push(row);
+  }
+  if (!out.length) return answer;
+  const rows = answer.rows.filter((row) => !out.includes(row));
+  const compared = lines.length > 1 && !lines[1].startsWith("- ");
+  if (compared && !rows.some((row) => row.line.includes(CODE_STATE_MARK))) lines.splice(1, 1);
+  const rendered = lines.join("\n");
+  const has = footerLines(rendered);
+  return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
+}
+
+/** One file's context: the server's text inside the recalled-data block, and
+ *  what to do about a row in the plugin's own words. The server's first line
+ *  names the file and is the block's only heading. Team rules come from a
+ *  namespace every member writes: the server's text ends with the removal
+ *  footer when it holds one, and only then does the note name shared namespaces. */
+function fileBlock(rendered, { rel = "", teamNamespace = "" } = {}) {
+  const has = footerLines(rendered);
+  const guidance = fileRulesGuidance(has, { rel, teamNamespace });
+  const block = recalledDataBlock(rendered, { shared: Boolean(has.removal) });
+  return guidance ? `${block}\n${guidance}` : block;
+}
+
+/** The hook's stdout payload before an edit: additional context only — never
+ *  a permission decision. */
+export function contextPayload(rendered, opts = {}) {
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      additionalContext: `${FILE_RULES_HEADING}\n${recalledDataBlock(rendered)}${guidance ? `\n${guidance}` : ""}`,
+      additionalContext: fileBlock(rendered, opts),
+    },
+  };
+}
+
+/** The hook's stdout payload after a read: one block per file with memory,
+ *  `files` being [{rendered, rel, teamNamespace}], on the tool result. */
+export function readContextPayload(files) {
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      additionalContext: files.map((f) => fileBlock(f.rendered, f)).join("\n"),
     },
   };
 }
@@ -165,21 +401,71 @@ export function teamRulesNamespace(entry, scope) {
   return ns;
 }
 
-/** The `memory.for_file` body: the person's namespace, plus the team one. */
-export function forFileBody(scope, rel, tokenBudget, entry) {
-  const body = { org: scope.org, namespace: scope.namespace, path: rel, tags: scope.tags, token_budget: tokenBudget };
+// The most tags one memory.for_file request takes (server/memory/api/models_for_file.py).
+const FOR_FILE_TAGS_MAX = 16;
+
+/** The ids a row written from this checkout can carry as `repo:<id>`: the scope's
+ *  and each remote's. The scope's id is one remote's, and which one moves with
+ *  the shared cache entry (resolveRemote: the indexed match while one is cached,
+ *  else `upstream`, else `origin`, else the first), so a row carries the id of the moment it was
+ *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository. */
+export function checkoutRepoIds(scope, cwd) {
+  if (!scope.repo) return [];
+  if ((process.env.LOOM_REPO_REMOTE || "").trim()) return [scope.repo.id];
+  const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
+    .split("\n")
+    .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
+    .filter(Boolean);
+  return [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+}
+
+/** True while the checkout's last repository lookup is one the server did not
+ *  answer (the shared cache entry at any age, as resolveRemote reads it). The
+ *  scope's id is then a remote's own, and no request can carry the id of a
+ *  parent only the server names (a `fork_of` match), so an empty answer may be
+ *  missing the rows written under it and is no answer for the session. */
+export function repoLookupUnanswered(root) {
+  return Boolean(root) && readJsonFile(shuntCachePath(root), null)?.unresolved === true;
+}
+
+/** The `memory.for_file` body: the person's namespace, plus the team one. The
+ *  server's tag filter is any-of, so the person's rows are asked for by the
+ *  checkout's `repo:<id>` tags (`repoIds`, from checkoutRepoIds) and not the
+ *  folder's `project:` tag, which would also admit the rows of another
+ *  repository checked out under the same folder name. A checkout with no
+ *  remote, and a folder outside git, has no repository identity and asks by
+ *  the scope's own tags (the folder's). The scope's id goes first: with no
+ *  team namespace in the request, the server reads a row's code links from the
+ *  repository the first `repo:` tag names. */
+export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
+  const tags = repoIds.length ? repoIds.map((id) => `repo:${id}`) : scope.tags;
+  const body = { org: scope.org, namespace: scope.namespace, path: rel, tags, token_budget: tokenBudget };
   const team = teamRulesNamespace(entry, scope);
   if (team) body.extra_namespaces = [team];
   return body;
 }
 
 /**
- * One bounded lookup; the rendered block to inject, or "" (nothing known, or
- * no answer — this hook never errors). `post` is injectable for tests.
+ * One bounded lookup: {rendered, rows}, the block to inject ("" when Loom
+ * knows nothing about the file) and the rows it prints, each {id, line,
+ * binding} (recordId, the row's line in `rendered`, and whether the server
+ * marks it a team row, a decision or a constraint; none from a server that
+ * does not list them). null when the server did not answer — this hook never
+ * errors. `post` is injectable for tests.
  */
-export async function lookupFileContext({ scope, rel, tokenBudget, entry, post, bound = {} }) {
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry), bound);
-  return res && res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
+export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, post, bound = {} }) {
+  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), bound);
+  if (!res) return null;
+  const rendered = res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
+  const printed = rendered && Array.isArray(res.printed) ? res.printed : [];
+  const rows = printed
+    .filter((row) => row && typeof row.line === "string" && row.line && row.memory_key)
+    .map((row) => ({
+      id: recordId(String(row.namespace || ""), String(row.memory_key)),
+      line: row.line,
+      binding: row.binding === true,
+    }));
+  return { rendered, rows };
 }
 
 /** The session primer's one line naming where team file rules live, or "". */

@@ -40,13 +40,12 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_webhooks": ("builder", "test_memory_webhooks.py"),
     "knowledge_sources": ("builder", "test_knowledge_sources.py"),
     "knowledge_source_push": ("builder", "test_repository_column_sets_match_schema.py"),
+    "knowledge_reports": ("builder", "test_repository_column_sets_match_schema.py"),
     "query_history_sources": ("builder", "test_repository_column_sets_match_schema.py"),
+    "memory_copy_rules": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_mirrors": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_source_listings": ("builder", "test_knowledge_mirrors.py"),
-    "knowledge_group_members": (
-        "insert_once",
-        "read-side schema only; no production writer inserts or rewrites membership evidence",
-    ),
+    "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
     "org_model_calls": ("builder", "test_model_calls_switch.py"),
     "extraction_policies": ("builder", "test_extraction_policy.py"),
@@ -75,7 +74,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "assistant_service": (
         "insert_once",
-        "one row (id 0) the boot writes under the assistant.service lease, each step "
+        "retained provisioning metadata (id 0); root-key rotation preserves it by "
         "re-inserting it whole at the next version",
     ),
     "sql_access": ("builder", "test_sql_surface.py"),

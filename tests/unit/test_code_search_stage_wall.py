@@ -92,6 +92,7 @@ def test_stage_of_maps_span_suffixes_to_the_stage_vocabulary() -> None:
     assert (
         spans.stage_of("search.history_leg") == spans.stage_of("search.history_route") == "history"
     )
+    assert spans.stage_of("search.definition_leg") == "definition"
     assert spans.stage_of("search.rerank") == "rerank"
     assert spans.stage_of("search.risk_annotate") == "risk_annotate"
     assert spans.stage_of("search.memo_probe") == "memo_probe"
@@ -249,7 +250,7 @@ def handler_env(monkeypatch: pytest.MonkeyPatch, clock: _Clock):
         return {"commit": "c" * 40}
 
     async def _thresholds(org, ns):
-        return 0.30, 0.22
+        return 0.30, 0.22, 0.62
 
     monkeypatch.setattr(h, "index_as_of", _as_of)
     monkeypatch.setattr(h, "resolve_code_thresholds", _thresholds)

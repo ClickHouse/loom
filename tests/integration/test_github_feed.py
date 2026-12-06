@@ -107,6 +107,8 @@ async def test_feed_record_roundtrip_visibility_and_recent_comments(feed_record,
         repo="widgets/repo",
         token="read-only-fixture",
         allowed_repos={"widgets/repo"},
+        provider_name="github",
+        open_repos=set(),
     )
     now = datetime.now(UTC).replace(microsecond=0)
     item = domain.item_row(
@@ -151,10 +153,12 @@ async def test_feed_record_roundtrip_visibility_and_recent_comments(feed_record,
     assert public["body"].count("comment-") == 64
     row = await store.repository(record, org, "WIDGETS/REPO")
     assert row and feed.unseal(domain.SECRET_PURPOSE, row["token_enc"]) == "read-only-fixture"
-    await feed._put(record, row | {"is_private": 1})
+    await feed._put(record, row | {"is_private": 1}, domain.SECRET_PURPOSE)
     private = await record.query_one("SELECT id, is_private FROM github_issues LIMIT 1")
     assert private["is_private"] == 1 and private["id"] != public["id"]
-    await feed._put(record, row | {"visible_until": now - timedelta(seconds=1)})
+    await feed._put(
+        record, row | {"visible_until": now - timedelta(seconds=1)}, domain.SECRET_PURPOSE
+    )
     assert await record.query_one("SELECT count() AS n FROM github_issues") == {"n": 0}
     with pytest.raises(domain.FeedInputError, match="another deployment or organization"):
         await feed.initialize(record, org, str(uuid.uuid4()))
@@ -224,7 +228,9 @@ async def test_feed_sync_replays_with_scoped_writer_and_readonly_views(feed_reco
     options = dict(
         org=f.org, owner_uuid=f.owner, repo="widgets/repo", allowed_repos={"widgets/repo"}
     )
-    await feed.configure(f.record, **options, token="read-only-fixture")
+    await feed.configure(
+        f.record, **options, token="read-only-fixture", provider_name="github", open_repos=set()
+    )
     assert await feed.sync(f.record, **options) == dict(items=2, comments=1, review_comments=1)
     first = await store.repository(f.record, f.org, "widgets/repo")
     assert first and set(json.loads(first["cursors"])) == set(batches)

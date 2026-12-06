@@ -20,7 +20,7 @@ either:
         "include_contrib": false, "ignore_file": ".loomignore",
         "github_token": "", "org_readable": true,
         "git_extra_branches": "release/*",
-        "git_proxy_identity": "",
+        "git_proxy_identity": "", "forge": "",
         "classification": "standard"}]
 
 Missing per-repo fields fall back to the scalar settings, so a second repo only declares
@@ -37,7 +37,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -87,6 +89,9 @@ class RepoConfig:
     # built-in rules are on; the repo-local ignore file honoured at the
     # indexed commit ('' disables).
     exclude: tuple[str, ...] = ()
+    # Globs indexed but never described or embedded (tests reached through the test
+    # map and the lexical leg rather than the vector leg).
+    embed_exclude: tuple[str, ...] = ()
     include_contrib: bool = False
     # Refuse files whose CONTENT says they are generated (Go's `// Code generated … DO
     # NOT EDIT.` header, the `@generated` marker). Off unless the entry says so: a
@@ -135,6 +140,9 @@ class RepoConfig:
     # what the fetch may reach and with which credential. '' = the deployment's
     # settings.code_git_proxy_identity. Not a secret.
     git_proxy_identity: str = ""
+    # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
+    # read from that host's REST API. '' = the host says (GitHub) or has no PR source.
+    forge: str = ""
 
     @property
     def label(self) -> str:
@@ -152,6 +160,14 @@ class RepoConfig:
             except ValueError:
                 pass
         return "git"
+
+    @property
+    def pr_source(self) -> str:
+        """Where the entry's merged-PR history is read from: `github`, `forgejo`, or ''
+        for a host with no PR source."""
+        if self.forge == "forgejo":
+            return "forgejo"
+        return "github" if self.provider == "github" else ""
 
     @property
     def profile(self) -> str:
@@ -206,22 +222,9 @@ def _scalar_repo(config: Settings) -> RepoConfig:
         git_extra_branches=str(config.code_git_extra_branches),
         git_fetch_pr_heads=bool(config.code_git_fetch_pr_heads),
         exclude=_prefixes(config.code_ingest_exclude),
+        embed_exclude=_prefixes(config.code_embed_exclude),
         ignore_file=str(config.code_ingest_ignore_file),
     )
-
-
-def default_git_dir() -> str:
-    """The scalar entry's bare clone (configured or derived from `code_repo`); '' when
-    no scalar repository is configured or `configured_repos()` does not list it (a
-    namespace added from the page skips it). The fallback of a read whose namespace has
-    no entry."""
-    base = _scalar_repo(settings)
-    listed = (
-        c
-        for c in configured_repos()
-        if c.source == "config" and (c.org, c.namespace) == (base.org, base.namespace)
-    )
-    return next((c.git_dir for c in listed), "")
 
 
 def checkout_for(cfg: RepoConfig, producer: str) -> str:
@@ -233,6 +236,11 @@ def checkout_for(cfg: RepoConfig, producer: str) -> str:
     base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
     if producer == (cfg.scip_producer or "clang"):
         return base
+    return sibling_checkout(base, producer)
+
+
+def sibling_checkout(base: str, producer: str) -> str:
+    """The tree a tier other than the entry's primary one indexes, beside `base`."""
     return f"{base.rstrip('/')}.{producer}"
 
 
@@ -367,7 +375,15 @@ def configured_repos() -> list[RepoConfig]:
     degrades to the scalar single-repo config with a loud log (a typo must not
     silently stop all indexing) — loud once, then a gauge."""
     require_registry_read()
-    return _with_registry(_operator_entries())
+    return _configured_entries()
+
+
+def known_repo_count() -> int:
+    """How many entries this process knows are configured (no store read; a `realpath`
+    and a stat of each entry's clone dir): the operator's, and the self-service
+    registry's once it is read. Zero means no repository job is owed
+    (`sandbox.job_owed`)."""
+    return len(_operator_entries() if registry_unread() else configured_repos())
 
 
 def require_registry_read() -> None:
@@ -415,7 +431,7 @@ def config_entries() -> list[RepoConfig]:
     restricted through an access row reads as its configuration says until then. Never
     for reading, fetching or indexing a repository:
     `tests/unit/test_repo_snapshot_contract.py` pins its callers."""
-    return _with_registry(_operator_entries()) if registry_unread() else configured_repos()
+    return _configured_entries() if registry_unread() else configured_repos()
 
 
 def config_entry(org: str, namespace: str) -> RepoConfig | None:
@@ -493,11 +509,80 @@ def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig
     return [base]
 
 
+class _Held:
+    """What a `derived_once` block holds for its task: the operator's entries once they
+    are derived, and the configured entries with the registry snapshot they were made
+    from. `ended` once the block is over, which a task started inside it may outlive:
+    nothing of an ended holder is read (`_block`)."""
+
+    operator: list[RepoConfig] | None = None
+    configured: tuple[tuple[Any, ...], list[RepoConfig]] | None = None
+    ended = False
+
+
+_held: ContextVar[_Held | None] = ContextVar("code_repos_held", default=None)
+
+
+def _block() -> _Held | None:
+    """The holder of the `derived_once` block this task is in; None outside one and
+    once it has ended."""
+    held = _held.get()
+    return None if held is None or held.ended else held
+
+
+@contextmanager
+def derived_once() -> Iterator[None]:
+    """Within the block, this task derives the operator's entries once. Deriving them
+    parses the configuration and takes a `realpath` and a `stat` of every entry's clone
+    directory, and a call that asks about each entry or each memory in turn (its gate,
+    its classification, its trunk) would pay that each time. A registry snapshot that
+    replaces the one the block read is read at the next call, and no task reads what a
+    block held once it has ended."""
+    if _block() is not None:  # inside another block: that one's entries
+        yield
+        return
+    held = _Held()
+    token = _held.set(held)
+    try:
+        yield
+    finally:
+        _held.reset(token)
+        held.ended = True
+
+
 def _operator_entries() -> list[RepoConfig]:
-    errors: dict[str, str] = {}
-    result = _configured_from_env(settings, errors)
-    _publish_config_errors(errors)
-    return result
+    """The operator's entries, without the registry's. Inside a `derived_once` block,
+    a copy of the list the block holds."""
+    held = _block()
+    if held is None or held.operator is None:
+        errors: dict[str, str] = {}
+        result = _configured_from_env(settings, errors)
+        _publish_config_errors(errors)
+        if held is None:
+            return result
+        held.operator = result
+    return list(held.operator)
+
+
+def _configured_entries() -> list[RepoConfig]:
+    """The operator's entries, then the registry's (`_with_registry`), with no check
+    that the registry is read: `configured_repos` and `config_entries` are its callers.
+    A `derived_once` block keeps the list for as long as the registry snapshot is the
+    one it was made from: `set_registry_repos` replaces the snapshot's objects, never
+    changes them."""
+    held = _block()
+    if held is None:
+        return _with_registry(_operator_entries())
+    registry = (
+        settings.code_self_service_enabled,
+        _registry_loaded,
+        _registry_repos,
+        _page_namespaces,
+    )
+    kept = held.configured
+    if kept is None or any(a is not b for a, b in zip(kept[0], registry, strict=True)):
+        kept = held.configured = (registry, _with_registry(_operator_entries()))
+    return list(kept[1])
 
 
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
@@ -520,6 +605,9 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     base = _scalar_repo(config)
     repos: list[RepoConfig] = []
     seen: set[str] = set()
+    # A fork and its upstream derive the same clone dir; in one clone each fetch would
+    # move the other's branch refs.
+    clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
             errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
@@ -563,6 +651,8 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         proxy_identity = _entry_git_proxy_identity(e, ns, errors)
         if proxy_identity is None:
             continue
+        if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
+            continue
         repos.append(
             RepoConfig(
                 org=org,
@@ -574,7 +664,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 # An entry that names no prefixes indexes its whole tree (the denylist
                 # governs); the scalar's prefixes belong to the scalar entry alone
                 path_prefixes=_prefixes(str(e.get("path_prefixes") or "")) or WHOLE_TREE,
-                github_token=str(e.get("github_token") or base.github_token),
+                # The deployment's GitHub token never goes to another forge's host
+                github_token=str(
+                    e.get("github_token")
+                    or ("" if _entry_forge(e) == "forgejo" else base.github_token)
+                ),
                 org_readable=org_readable,
                 classification=classification,
                 public=(bool(e["public"]) if "public" in e else base.public)
@@ -597,6 +691,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                     else base.git_fetch_pr_heads
                 ),
                 exclude=_globs(e.get("exclude")) or base.exclude,
+                embed_exclude=_globs(e.get("embed_exclude")) or base.embed_exclude,
                 include_contrib=bool(e.get("include_contrib", False)),
                 exclude_generated=bool(e.get("exclude_generated", False)),
                 include_contrib_paths=_globs(e.get("include_contrib_paths")),
@@ -605,11 +700,52 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 ),
                 ignore_file=(str(e["ignore_file"]) if "ignore_file" in e else base.ignore_file),
                 git_proxy_identity=proxy_identity,
+                forge=_entry_forge(e),
             )
         )
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos
+
+
+def _clone_keys(git_dir: str) -> list[str | tuple[int, int]]:
+    """The keys one clone dir is held under: its canonical path, and its
+    `(st_dev, st_ino)` once it exists, so two spellings of one directory (a case alias
+    on a case-insensitive volume, a symlink, a bind mount) share a key. A directory
+    that cannot be read keeps the path key alone."""
+    keys: list[str | tuple[int, int]] = [os.path.realpath(git_dir)]
+    try:
+        st = os.stat(git_dir)
+    except OSError:
+        return keys
+    keys.append((st.st_dev, st.st_ino))
+    return keys
+
+
+def _clone_taken(
+    holders: dict[str | tuple[int, int], tuple[str, str]],
+    git_dir: str,
+    git_remote: str,
+    ns: str,
+    errors: dict[str, str],
+) -> bool:
+    """Whether an earlier entry holds `git_dir` with another `git_remote` (both after
+    `_entry_clone_fields` applies the defaults); records the entry's config error when
+    one does. The first entry claims a clone; branches share it by spelling the remote
+    the same way. Only this check treats two spellings of a directory as one (the same
+    canonical path, or the same directory by identity once it exists); the mirror
+    sweep, its lock files and `trunk_entry` compare `git_dir` as written."""
+    keys = _clone_keys(git_dir)
+    held_remote, held_ns = next((holders[k] for k in keys if k in holders), (git_remote, ns))
+    if held_remote == git_remote:
+        for k in keys:
+            holders.setdefault(k, (held_remote, held_ns))
+        return False
+    errors[f"git_dir:{ns}"] = (
+        f"code repo {ns} skipped: its clone {git_dir} is held by {held_ns} with another "
+        "git_remote; use one spelling of the remote, or set a separate git_dir"
+    )
+    return True
 
 
 def _entry_clone_fields(
@@ -637,6 +773,11 @@ def _entry_clone_fields(
         root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
+
+
+def _entry_forge(e: dict[str, Any]) -> str:
+    """An entry's `forge` ('' for GitHub), lowercased."""
+    return str(e.get("forge") or "").strip().lower()
 
 
 def _entry_git_proxy_identity(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | None:
@@ -708,15 +849,20 @@ def _trunk_rank(branch: str) -> tuple[int, Any]:
     return (2, branch)
 
 
-def docs_namespaces(entries: list[RepoConfig] | None = None) -> dict[tuple[str, str], str]:
-    """(org, repo) → the one namespace the repository's documents live in — its trunk
-    branch's (the first in the page's branch order), so every branch of the repository
-    reads the same docs and they carry the repository's own access rules."""
-    best: dict[tuple[str, str], RepoConfig] = {}
-    for c in configured_repos() if entries is None else entries:
-        key = (c.org, c.repo)
-        rank = (_trunk_rank(str(c.git_branch or "")), c.namespace)
-        cur = best.get(key)
-        if cur is None or rank < (_trunk_rank(str(cur.git_branch or "")), cur.namespace):
-            best[key] = c
-    return {k: c.namespace for k, c in best.items()}
+def repo_members(
+    org: str, repo: str, entries: Iterable[RepoConfig] | None = None
+) -> list[RepoConfig]:
+    """Every configured entry of `org` whose `repo` is `repo` as written, in the
+    Repositories page's branch order: the trunk first, then the release branches newest
+    first, then the rest by name. The first is the repository's trunk, whose namespace
+    holds its documents, so every branch reads the same docs under the repository's own
+    access rules. An entry that fetches the repository from another remote (a fork) is
+    one of them. `entries` is one snapshot to read, default the configured entries."""
+    return sorted(
+        (
+            c
+            for c in (configured_repos() if entries is None else entries)
+            if c.org == org and c.repo == repo
+        ),
+        key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
+    )

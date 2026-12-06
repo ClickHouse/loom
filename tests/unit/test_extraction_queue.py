@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -33,7 +35,10 @@ from server.memory.app import extraction_queue as q
 from server.memory.app import extraction_queue as queue
 from server.memory.app import pending_disclosure
 from server.memory.workers import extraction_queue as worker
+from server.observability import cost_accumulator, degradations
+from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 
 class StubCH:
@@ -445,6 +450,69 @@ async def test_worker_replays_claimed_rows_and_marks_state(
     assert snap["last_outcome"]["failed"] == 1
 
 
+@pytest.mark.deleted_value_check
+async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The capture's transcript passes intake and one of its two extracted facts states a
+    value its writer deleted. The write fence refuses a batch that holds it, on every
+    attempt; the replay skips that fact, writes the other and ends done."""
+    import server.memory.app.pipeline as pipe
+    from server.memory.api.models_bulk import MemoryBulkSetOutput, _BulkSetResult
+    from server.memory.app import bulk_set as bulk_set_mod
+    from server.memory.app.extract import handler
+    from server.memory.store import refusals
+    from tests.unit.test_extraction_refused_facts import DeletedValues
+    from tests.unit.test_set_from_messages_fail_closed import _stub_projections
+
+    deleted = "User lives in Lisbon."
+    policy = DeletedValues(deleted)
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            if "memory_refusals" in sql:
+                return await policy.query_all(sql, params)
+            return await super().query_all(sql, params)
+
+    ch = _CH()
+    steps = [{"step_id": "loom.llm_extract"}, {"step_id": "loom.bulk_write"}]
+    payload, _, _ = q.payload_for(_input(pipeline_steps=steps), scope=WHOLE_NAMESPACE)
+    ch.query_all_returns = [[_stored_row(payload=payload, attempts=2)]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(handler, "get_client", lambda: ch)
+
+    async def _extracted(state: Any, config: Any) -> Any:
+        state.extracted_facts = [
+            {"key": "user_city", "value": deleted},
+            {"key": "user_move", "value": "User moved last week."},
+        ]
+        return state
+
+    wrote: list[str] = []
+
+    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+        scope = bulk_input.model_dump(exclude={"entries"})
+        await refusals.check_clickhouse(
+            ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]
+        )
+        keys = [e.memory_key for e in bulk_input.entries]
+        wrote.extend(keys)
+        return MemoryBulkSetOutput(
+            written=[_BulkSetResult(memory_key=key, version=1) for key in keys]
+        )
+
+    monkeypatch.setitem(pipe._REGISTRY, "loom.llm_extract", _extracted)
+    monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", _fenced_write)
+    _stub_projections(monkeypatch)
+
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
+
+    assert res.failures == [] and res.written_memories == 1
+    assert wrote == ["user_move"]
+    done = ch.inserts[-1][1][0]
+    assert (done["status"], done["attempts"], done["written"]) == (q.STATUS_DONE, 2, 1)
+
+
 # ---------------------------------------------------------------- disclosure
 
 
@@ -479,12 +547,24 @@ async def test_pending_disclosure_caches_per_scope_and_fails_quiet(
             raise RuntimeError("no table")
 
     pending_disclosure.reset_cache()
+    unread = ["memory: pending_count_unread (RuntimeError)"]
+    degradations.begin()
     assert (
         await pending_disclosure.pending_extraction(
             org="o", namespace="n", agent="*", user_id=None, ch=_Broken()
         )
         == 0
     )
+    assert degradations.current() == unread
+    # The remembered failure answers the next search, which names it too.
+    degradations.begin()
+    assert (
+        await pending_disclosure.pending_extraction(
+            org="o", namespace="n", agent="*", user_id=None, ch=ch
+        )
+        == 0
+    )
+    assert degradations.current() == unread
 
 
 # ---------------------------------------------------------------- status op
@@ -749,9 +829,225 @@ def test_the_supervisor_pass_reads_its_config_from_settings(
     monkeypatch.setattr(settings, "extraction_queue_lease_seconds", 120)
     monkeypatch.setattr(settings, "extraction_queue_max_attempts", 2)
     monkeypatch.setattr(settings, "extraction_queue_namespace_concurrency", 1)
+    monkeypatch.setattr(settings, "extraction_queue_prompt_cache_ttl", "5m")
     assert worker._config_from_settings() == worker.ExtractionQueueConfig(
-        max_batches_per_pass=5, lease_seconds=120, max_attempts=2, namespace_concurrency=1
+        max_batches_per_pass=5,
+        lease_seconds=120,
+        max_attempts=2,
+        namespace_concurrency=1,
+        prompt_cache_ttl="5m",
     )
+
+
+# ---------------------------------------------------------------- spend
+
+
+def _ledger(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The ledger events a pass emits, in order."""
+    emitted: list[Any] = []
+    monkeypatch.setattr(
+        "server.observability.events.get_emitter", lambda: SimpleNamespace(emit=emitted.append)
+    )
+    return emitted
+
+
+def _session_row(org: str, namespace: str, session: str) -> dict[str, Any]:
+    """One claimed request of `session`, whose stored payload names the row's scope."""
+    row = _stored_row(
+        queue_id=f"q-{session}",
+        org=org,
+        namespace=namespace,
+        agent=f"agent-{session}",
+        user_id=f"user-{session}",
+        session_id=session,
+    )
+    payload = json.loads(row["payload"])
+    payload.update(org=org, namespace=namespace, session_id=session)
+    row["payload"] = json.dumps(payload)
+    return row
+
+
+def _spending(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[dict[str, Any]],
+    tokens: dict[str, tuple[int, int]],
+    *,
+    then: BaseException | None = None,
+) -> None:
+    """A queue holding `rows`, claimed. Each replay makes one model call that reports
+    `tokens[session]` as a provider client does, then raises `then` when given."""
+    ch = StubCH()
+    ch.query_all_returns = [rows]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def _fake_handler(inp: Any, **_kw: Any) -> Any:
+        cost_accumulator.report_llm("fake-echo-1", *tokens[inp.session_id])
+        await asyncio.sleep(0.01)  # every other namespace reports before this replay ends
+        if then is not None:
+            raise then
+        return SimpleNamespace(written=[1])
+
+    from server.memory.app.extract import handler as extract_handler_mod
+
+    monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _fake_handler)
+
+
+@pytest.mark.asyncio
+async def test_each_replayed_request_bills_its_own_tenant_and_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two namespaces replay at once. Each request's spend lands on its own ledger row,
+    and the pass, which the supervisor bills to no tenant, keeps none of it."""
+    emitted = _ledger(monkeypatch)
+    rows = [_session_row("org-a", "one", "s1"), _session_row("org-b", "two", "s2")]
+    _spending(monkeypatch, rows, {"s1": (1000, 100), "s2": (7000, 700)})
+
+    with cost_accumulator.isolated_op() as of_the_pass:
+        res = await worker.run_pass(worker.ExtractionQueueConfig(namespace_concurrency=2))
+
+    assert res.done_count == 2 and len(emitted) == 2
+    assert {(e.operation, e.kind) for e in emitted} == {("worker.extraction_queue", "worker")}
+    billed = {
+        (e.org, e.namespace, e.agent, e.user_id, e.session_id): (
+            e.input_tokens,
+            e.output_tokens,
+            e.llm_calls,
+        )
+        for e in emitted
+    }
+    assert billed == {
+        ("org-a", "one", "agent-s1", "user-s1", "s1"): (1000, 100, 1),
+        ("org-b", "two", "agent-s2", "user-s2", "s2"): (7000, 700, 1),
+    }
+    assert (of_the_pass.llm_calls, of_the_pass.llm_input_tokens) == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError("extractor down"), asyncio.CancelledError()])
+async def test_a_replay_that_ends_early_after_a_model_call_still_bills_its_session(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    emitted = _ledger(monkeypatch)
+    _spending(monkeypatch, [_session_row("org-a", "one", "s1")], {"s1": (300, 30)}, then=error)
+
+    run = worker.run_pass(worker.ExtractionQueueConfig(max_attempts=8))
+    if isinstance(error, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    else:
+        assert (await run).failures == ["q-s1: pending"]
+
+    (event,) = emitted
+    identity = (event.org, event.namespace, event.agent, event.user_id, event.session_id)
+    assert identity == ("org-a", "one", "agent-s1", "user-s1", "s1")
+    assert (event.input_tokens, event.output_tokens, event.llm_calls) == (300, 30, 1)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The row as the ledger table stores it, read by the statement the daily caps and
+    `cost.budget_status` share."""
+    emitted = _ledger(monkeypatch)
+    monkeypatch.setitem(cost_accumulator.PRICE_PER_1K_TOKENS, "fake-echo-1", (0.001, 0.005))
+    _spending(monkeypatch, [_session_row("org-a", "one", "s1")], {"s1": (1000, 100)})
+    await worker.run_pass(worker.ExtractionQueueConfig())
+
+    ch = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"), ddl("namespaces"))
+    (row,) = (event.to_row() for event in emitted)
+    del row["args"]  # empty, the column's default: the local insert cannot type an empty map
+    await ch.insert("loom.agent_events", [row])
+
+    async def spent(user_id: str) -> tuple[float, float]:
+        read = await budget_snapshot("org-a", "one", user_id=user_id, read_uncapped=True, ch=ch)
+        return read.spent, read.user_spent
+
+    assert await spent("user-s1") == (0.0015, 0.0015)
+    assert await spent("someone-else") == (0.0015, 0.0)
+
+
+@pytest.mark.asyncio
+async def test_a_replay_that_made_no_model_call_writes_no_ledger_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted = _ledger(monkeypatch)
+    _replaying(monkeypatch, ModelCallRefused("refused", hold_s=600.0, gateway_status=429))
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    assert (res.skipped, emitted) == (1, [])
+
+
+# ---------------------------------------------------------------- prompt cache lifetime
+
+
+class _Messages:
+    """Stands in for the shared HTTP client: records each Messages API request body."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def post(self, url: str, *, json: dict[str, Any], **_kw: Any) -> httpx.Response:
+        self.sent.append(json)
+        reply = {
+            "content": [{"type": "text", "text": "{}"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", url))
+
+
+async def _replayed_and_inline_cache_controls(
+    monkeypatch: pytest.MonkeyPatch, cfg: worker.ExtractionQueueConfig
+) -> list[dict[str, str]]:
+    """The cache breakpoint of a model call one replay of a pass under `cfg` makes, then
+    of the same call made outside the worker."""
+    from server.llm import anthropic as anthropic_mod
+    from server.llm import traits
+    from server.memory.app.extract import handler as extract_handler_mod
+
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    http = _Messages()
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: http)
+    _ledger(monkeypatch)
+    ch = StubCH()
+    ch.query_all_returns = [[_session_row("org-a", "one", "s1")]]
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    client = anthropic_mod.AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    async def _extracts(inp: Any, **_kw: Any) -> Any:
+        await client.complete("extraction instructions", "one session")
+        return SimpleNamespace(written=[1])
+
+    monkeypatch.setattr(extract_handler_mod, "handle_memory_set_from_messages", _extracts)
+    assert (await worker.run_pass(cfg)).done_count == 1
+    await client.complete("extraction instructions", "an inline call")
+    return [body["system"][0]["cache_control"] for body in http.sent]
+
+
+@pytest.mark.asyncio
+async def test_a_replays_model_call_asks_for_the_one_hour_cache_and_a_call_outside_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay that starts more than five minutes after the last one with the same prompt
+    prefix would write it again on the provider's five-minute default; every other caller
+    keeps that default."""
+    cfg = worker.ExtractionQueueConfig()
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"type": "ephemeral"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pass_configured_for_five_minutes_sends_no_lifetime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = worker.ExtractionQueueConfig(prompt_cache_ttl="5m")
+    assert await _replayed_and_inline_cache_controls(monkeypatch, cfg) == [
+        {"type": "ephemeral"},
+        {"type": "ephemeral"},
+    ]
 
 
 # ---------------------------------------------------------------- held, backoff, TTL
@@ -1287,3 +1583,354 @@ def test_the_lease_is_raised_above_the_pass_deadline_whatever_it_is_set_to(
     monkeypatch.setattr(settings, "extraction_queue_interval_seconds", 60)
     monkeypatch.setattr(settings, "extraction_queue_lease_seconds", 120)
     assert worker._config_from_settings().lease_seconds == 300
+
+
+# ------------------------------------------------ rows written after the run closed
+
+RUN = "cc-s1"
+CLOSED_AT = datetime(2026, 9, 12, 9, 0)
+REPLAYED_AT = datetime(2026, 9, 12, 9, 5)
+OWN_USER = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+
+
+def _memory_id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
+
+
+def _run(status: str, **metadata: Any) -> dict[str, Any]:
+    """The ledger row of RUN: `active`, or closed with the metadata its close stored."""
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u1",
+        "session_id": "-",
+        "run_id": RUN,
+        "goal": "a session",
+        "user_request": "",
+        "expected_outcome": "",
+        "environment": "",
+        "model": "",
+        "consumer": "",
+        "status": status,
+        "started_at": CLOSED_AT - timedelta(hours=1),
+        "completed_at": None if status == "active" else CLOSED_AT,
+        "duration_ms": 0,
+        "final_response": "",
+        "confidence": 0.0,
+        "memories_used": [],
+        "memories_written": [],
+        "metadata": json.dumps(metadata),
+    }
+
+
+class _RunWorld:
+    """What a replay and a close read and write for RUN: its ledger row, the live heads
+    under it, the ids each version write named, each key's embeddings re-emit, and the
+    parameters of each retention read."""
+
+    def __init__(self, run: dict[str, Any] | None) -> None:
+        self.run = run
+        self.heads: dict[str, Any] = {}
+        self.revised: list[list[str]] = []
+        self.reemitted: dict[str, list[dict[str, Any]]] = {}
+        self.retention_reads: list[dict[str, Any]] = []
+
+    def write(self, n: int, **cols: Any) -> str:
+        """A head `k<n>` under RUN at confidence 0.8, as a write lands it; its id."""
+        from tests.unit.memory_rows import memory_head
+
+        self.heads[_memory_id(n)] = memory_head(
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="u1",
+            memory_id=_memory_id(n),
+            memory_key=f"k{n}",
+            run_id=RUN,
+            **{"confidence": 0.8, **cols},
+        )
+        return _memory_id(n)
+
+    def confidence(self) -> dict[str, float]:
+        return {h.memory_key: h.confidence for h in self.heads.values()}
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        return self.run if "loom.agent_runs" in sql else None
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        if "AS locked" not in sql:  # every read but the retention's finds nothing
+            return []
+        self.retention_reads.append(dict(params))
+        ids = params.get("ids")
+        return [
+            {
+                "memory_id": mid,
+                "memory_key": h.memory_key,
+                "memory_type": h.memory_type,
+                "pinned": int(h.pinned),
+                "verified_at": h.verified_at,
+                "status": h.status,
+                "locked": 0,
+            }
+            for mid, h in self.heads.items()
+            if ids is None or mid in ids
+        ]
+
+    async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
+        if table == "loom.agent_runs":
+            self.run = dict(rows[0])
+
+    async def execute(self, sql: str, params: Any = None) -> None:
+        return None
+
+    async def write_versions_by_ids(
+        self, org: str, ids: list[str], update: Any, *, namespace: str, ch: Any = None
+    ) -> int:
+        self.revised.append(list(ids))
+        for mid in ids:
+            changed = dict(update(self.heads[mid]))
+            assert isinstance(changed.pop("version"), int)
+            self.heads[mid] = self.heads[mid].model_copy(update=changed)
+        return len(ids)
+
+    async def reemit_embedding_rows_for_key(self, *identity: str, **overrides: Any) -> int:
+        self.reemitted.setdefault(identity[-1], []).append(overrides)
+        return 1
+
+
+@pytest.fixture
+def run_world(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`_RunWorld` under the run ledger and the memory store, with the retention's
+    settings fixed: half the confidence, never below 0.05, a 7-day expiry."""
+    from server.memory import store as memory_repo
+    from server.settings import settings
+    from server.tasks.app import run as run_handlers
+
+    def world_of(run: dict[str, Any] | None) -> _RunWorld:
+        world = _RunWorld(run)
+        monkeypatch.setattr(run_handlers, "get_client", lambda: world)
+        monkeypatch.setattr(run_handlers, "_now", lambda: REPLAYED_AT)
+        monkeypatch.setattr(memory_repo, "write_versions_by_ids", world.write_versions_by_ids)
+        monkeypatch.setattr(
+            memory_repo, "reemit_embedding_rows_for_key", world.reemit_embedding_rows_for_key
+        )
+        return world
+
+    monkeypatch.setattr(settings, "memory_expiry_demote_factor", 0.5)
+    monkeypatch.setattr(settings, "memory_expiry_demote_floor", 0.05)
+    monkeypatch.setattr(settings, "memory_run_complete_expire_days", 7)
+    return world_of
+
+
+async def _replay(monkeypatch: pytest.MonkeyPatch, handler: Any, *, run_id: str = RUN) -> int:
+    """One replay of a request that named `run_id`, queued by a token narrowed to u1,
+    whose handler is `handler()`: it lands its rows and answers its results."""
+    import server.memory.app.extract.handler as mx
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+
+    async def stub(input: Any, *, rule_agent: str) -> MemorySetFromMessagesOutput:
+        assert input.run_id == run_id
+        return MemorySetFromMessagesOutput(written=await handler())
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", stub)
+    payload, _, _ = q.payload_for(_input(run_id=run_id), scope=OWN_USER)
+    return await queue.replay_row(
+        {"org": "o", "namespace": "n", "user_id": "u1", "payload": payload}
+    )
+
+
+def _wrote(world: _RunWorld, n: int, **cols: Any) -> Any:
+    """The handler's result for a row `k<n>` it inserted under RUN."""
+    from server.memory.api.models_bulk import _BulkSetResult
+
+    return _BulkSetResult(memory_key=f"k{n}", version=7, memory_id=world.write(n, **cols))
+
+
+def _restated(n: int) -> Any:
+    """The handler's result for a fact that repeats row `k<n>`: no row inserted."""
+    from server.memory.api.models_bulk import _BulkSetResult
+
+    return _BulkSetResult(memory_key=f"k{n}", version=0)
+
+
+async def test_rows_replayed_after_a_demoting_close_are_demoted_once(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a row extracted after `run.complete(retain="demote")` keeps full
+    confidence on its memory row or on its embeddings row, or when a row the close
+    already demoted, which the extraction restates, is demoted again."""
+    world = run_world(_run("completed", retain="demote"))
+    world.write(1, confidence=0.4)  # written before the close, which demoted it
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2), _restated(1)]
+
+    assert await _replay(monkeypatch, handler) == 2
+    assert world.confidence() == {"k1": 0.4, "k2": 0.4}
+    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+    # The retention read names the run and the one row this replay inserted, inside
+    # the enqueuer's read scope.
+    (read,) = world.retention_reads
+    assert (read["rid"], read["ids"]) == (RUN, [_memory_id(2)])
+    assert "u1" in read.values()
+
+
+async def test_rows_replayed_after_an_expiring_close_take_the_expiry(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a row extracted after `run.complete(retain="expire")` gets no expiry
+    on its memory row or on its embeddings row, or a row the close reached gets a
+    later one."""
+    world = run_world(_run("completed", retain="expire"))
+    closes_expiry = CLOSED_AT + timedelta(days=7)
+    world.write(1, expires_at=closes_expiry, on_expire="demote")
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    assert await _replay(monkeypatch, handler) == 1
+    expiry = REPLAYED_AT + timedelta(days=7)
+    late = world.heads[_memory_id(2)]
+    assert (late.expires_at, late.on_expire, late.confidence) == (expiry, "demote", 0.8)
+    assert late.expire_reason == f"run {RUN} completed (retain=expire)"
+    assert world.heads[_memory_id(1)].expires_at == closes_expiry
+    assert world.reemitted == {"k2": [{"expires_at": expiry}]}
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _run("active", retain="demote"),  # the key is a client's until a close writes it
+        _run("completed", retain="keep"),
+        _run("completed", closed_by="idle", retain="keep"),
+        _run("completed"),  # closed by a build that records no mode
+        None,
+    ],
+    ids=["active", "kept", "idle close", "no mode recorded", "no such run"],
+)
+async def test_a_replay_for_an_active_or_kept_run_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any, run: dict[str, Any] | None
+) -> None:
+    """Fails when a replay revises its rows under a run that nobody closed with `demote`
+    or `expire`: a run still active gets its mode from its own close."""
+    world = run_world(run)
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    assert await _replay(monkeypatch, handler) == 1
+    assert world.confidence() == {"k2": 0.8}  # the handler's row landed, as written
+    assert (world.revised, world.reemitted, world.retention_reads) == ([], {}, [])
+
+
+async def test_a_replay_that_names_no_run_reads_none(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when a request with no run id costs a ledger read, or takes the mode of a
+    run stored under the sentinel."""
+    world = run_world(_run("completed", retain="demote"))
+    ledger_reads: list[str] = []
+    point_read = world.query_one
+
+    async def counted(sql: str, params: Any = None) -> Any:
+        ledger_reads.append(sql)
+        return await point_read(sql, params)
+
+    monkeypatch.setattr(world, "query_one", counted)
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    assert await _replay(monkeypatch, handler, run_id="-") == 1
+    assert world.confidence() == {"k2": 0.8}
+    assert (ledger_reads, world.revised) == ([], [])
+
+
+async def test_a_replay_keeps_a_pinned_late_row(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when the late retention revises a row the close would have retained: a
+    pinned or verified row, an observation or a reflection."""
+    world = run_world(_run("completed", retain="demote"))
+
+    async def handler() -> list[Any]:
+        return [
+            _wrote(world, 2, pinned=True),
+            _wrote(world, 3, verified_at=CLOSED_AT),
+            _wrote(world, 4, memory_type="episodic"),
+            _wrote(world, 5, memory_type="reflection"),
+            _wrote(world, 6),
+        ]
+
+    assert await _replay(monkeypatch, handler) == 5
+    assert world.confidence() == {"k2": 0.8, "k3": 0.8, "k4": 0.8, "k5": 0.8, "k6": 0.4}
+    assert world.revised == [[_memory_id(6)]]
+    assert world.reemitted == {"k6": [{"confidence": 0.4}]}
+
+
+async def test_a_replay_whose_run_closes_mid_handler_demotes_once(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any
+) -> None:
+    """Fails when the run is read after the handler: a `run.complete(retain="demote")`
+    that lands while the handler runs demotes the row the handler has written, and the
+    replay would then demote it a second time."""
+    from server.memory import store as memory_repo
+    from server.tasks.api.models_run import RunCompleteInput
+    from server.tasks.app import run as run_handlers
+
+    async def no_event(**_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(memory_repo, "record_usage_event", no_event)
+    world = run_world(_run("active"))
+
+    async def handler() -> list[Any]:
+        written = [_wrote(world, 2)]
+        closed = await run_handlers.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id=RUN,
+                status="completed",
+                outcome="none",
+                retain="demote",
+            )
+        )
+        assert (closed.retain, closed.demoted) == ("demote", 1)
+        return written
+
+    assert await _replay(monkeypatch, handler) == 1
+    assert world.run is not None
+    assert (world.run["status"], json.loads(world.run["metadata"])) == (
+        "completed",
+        {"retain": "demote"},
+    )
+    assert world.confidence() == {"k2": 0.4}
+    assert world.revised == [[_memory_id(2)]]  # the close's write, and no second one
+    assert world.reemitted == {"k2": [{"confidence": 0.4}]}
+
+
+async def test_a_late_retention_that_fails_keeps_the_replays_count(
+    monkeypatch: pytest.MonkeyPatch, run_world: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an error of the late retention fails the replay: its rows are
+    written, and a retry would restate them and reach none."""
+    from server.memory import store as memory_repo
+
+    world = run_world(_run("completed", retain="demote"))
+
+    async def refused(*_: Any, **__: Any) -> int:
+        raise RuntimeError("the insert was refused")
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", refused)
+
+    async def handler() -> list[Any]:
+        return [_wrote(world, 2)]
+
+    with caplog.at_level("WARNING", logger="server.memory.app.run_retention"):
+        assert await _replay(monkeypatch, handler) == 1
+    assert world.confidence() == {"k2": 0.8}
+    assert [r.getMessage() for r in caplog.records if r.name.endswith("run_retention")] == [
+        f"run retention failed (non-fatal) for run {RUN}: the insert was refused"
+    ]

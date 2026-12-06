@@ -41,7 +41,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                           |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                              |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                             |
-| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                                                | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                           |
+| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                               | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                           |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                            | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                             |
 | Erasure                      | `erasure_requests`, `erasure_reversals`                                                                                                                                                                                                                                                                | `erasure.request`, `erasure_recovery`, `memory.restore`                                                                |
 | Provider caches              | `embedding_cache`, `llm_response_cache`                                                                                                                                                                                                                                                                | The embedder and LLM client wrappers                                                                                   |
@@ -140,8 +140,11 @@ two groups:
   `memory_projection_failures`, the graph Undo markers, the `namespace_write_marks`
   flush, the usage-event flush, the carry-acknowledgement publish and withdraw, every
   waited entity-graph insert (`memory.set`, `memory.bulk_set`; `graph_insert_settings`
-  with `wait=True`), and a follow plan's successor inserts (`entity_triple_memories`,
-  `entity_triple_rows`, `entity_triples`).
+  with `wait=True`), a follow plan's successor inserts (`entity_triple_memories`,
+  `entity_triple_rows`, `entity_triples`), and the `read_receipts` sender, which sends
+  one insert each half second per process and so holds one connection whatever the read
+  rate
+  ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
 answers each once those parts are written. On return the row is as durable and as
@@ -160,9 +163,9 @@ when a buffer fills before the wait ends, at most one per insert when writes are
 The insert also sends `async_insert_max_query_number = 10000`, so at high rates the
 window, not ClickHouse's default of 450 statements, decides the flush.
 
-Two windows: the usage-event flusher and shutdown drain and the write-mark flush wait up
-to `ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
-collect more rows per part. Every other batched or waited async insert waits at most
+Two windows: the usage-event flusher and shutdown drain, the write-mark flush and the
+`read_receipts` sender wait up to `ch_batched_insert_background_wait_max_ms` (200 ms,
+ClickHouse's own default), so they collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
 (`flush_now` waits for a flush in flight), and so does a usage-event flush a request
 makes because the buffer is full. The two windows are two insert shapes, so they fill
@@ -358,6 +361,7 @@ writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 | 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`      |
 | 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                      |
 | 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome` |
+| 190 days   | `read_receipts`                                                                                                                            |
 | 400 days   | `loom_telemetry.sli_minute`                                                                                                                |
 | 5 years    | `erasure_reversals`                                                                                                                        |
 | other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                   |
@@ -473,6 +477,7 @@ read it; the erasure saga deletes from it. A new `memory` column goes into
 | `memory_exposure_breadth_hourly_refresh`                                                                                                   | `REFRESH EVERY 1 MINUTE APPEND` | `memory_exposures` → `memory_exposure_breadth_hourly` |
 | `subject_last_seen_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `subject_last_seen`                  |
 | `loom_telemetry.sli_minute_refresh`                                                                                                        | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `loom_telemetry.sli_minute`          |
+| `code_term_df_refresh`                                                                                                                     | `REFRESH AFTER 1 HOUR`          | `code_term_freq`, `code_doc_stats` → `code_term_df`   |
 
 **Insert-time or refreshable.** An insert-time view writes one part per source insert. That
 suits a low-rate source or a target read back in the same request (`memory_versions`). A
@@ -481,6 +486,18 @@ keep their mark in a sentinel row (`org = ''`, `namespace = ''`, `term = ''`) ca
 `max(version)` and read only rows at least ten seconds old. They lag a write by about a
 minute, and `memory.search` merges the newer source rows (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`,
 on), so BM25 scores are exact.
+
+**The code term snapshot.** `code_term_df_refresh` replaces `code_term_df` whole, so it is
+the one refresh whose cost follows the size of the index, not the rows written since
+the last pass. The snapshot holds one row with `org = ''` and `namespace = ''` whose `term`
+is a hash of the active parts (name and row count) of `code_term_freq` and
+`code_doc_stats` at the refresh that computed it, read from part metadata. Every insert,
+merge, mutation and delete gives a part a name not used before, so a refresh that finds
+the same hash writes the stored rows back and merges no `uniqExact` state; any other
+refresh rebuilds the table. On an index of 620,000 chunks a rebuild reads 719 MiB of
+states and the unchanged pass reads the snapshot's 62 MiB. The hour counts from the end
+of a refresh: a document frequency is at most one hour and one refresh old, and a refresh
+that outlasts the hour is followed by an hour without one.
 
 **The events stream.** `loom.events` carries budget violations only:
 `server/observability/events_stream.py` queues them and writes one committed insert per
@@ -665,6 +682,16 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
   content.
 
+- **`skill.delete`** removes the text an administrator asked to remove with one
+  `ALTER TABLE loom.skills DELETE`, scoped to one org, namespace and name, for the rows
+  below the `delete` row it wrote first (`server/identity/store/skills.py`). The statement
+  runs with `mutations_sync = 0` and is not waited on: reads stop answering the text at
+  the `delete` row, not at the mutation. A repeat of the call issues it again only when
+  rows are left and `system.mutations` holds no unfinished mutation of the same command.
+  The mutation rewrites each part that holds a removed row, so its cost follows the
+  table's size, and the op's rate class bounds how many a namespace queues
+  ([what a delete costs](skills.md#a-delete)).
+
 - **Counter folds** on `loom.memory` (the usage fold's `evidence_count` /
   `recall_count`) use batched lightweight `UPDATE`: one statement per chunk of
   targets, with per-row values as parallel arrays through `transform()`
@@ -675,8 +702,11 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   its boundary second because `bumped_at` has second resolution. A cursor ordered by
   `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages through
   ties. Fixed-width digests fit supported identity sizes within the cursor limit.
-  `worker_status` stores the cursor when a pass stops at its time budget. A completed scan stores an epoch cursor to
-  reset the scan: an empty cursor tells the supervisor to keep its previous value.
+  `worker_status` stores the cursor when a pass stops at its time budget, and a complete
+  pass that pending mutations did not skip stores its watermark as
+  `(watermark + 1 s, "", "", "")`. An epoch cursor resets the scan only when the totals
+  table is empty, and an empty cursor tells the supervisor to keep its previous value. A
+  cold start resumes from the earlier of the earliest discrepancy and the saved watermark.
 
   A full-version insert can carry counters read before a fold and replace its result.
   Every pass therefore compares the absolute totals and last-recall time with the live
@@ -689,14 +719,28 @@ with `purge=true`, stale vector caches, runner state, and the supersession rows
   remain authoritative; the counters on `memory` are a derived projection.
 
 - **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
-  chunk, summary and evidence tables) a purge uses lightweight `DELETE FROM`, which writes
-  only the row mask: rows vanish from every read at once and bytes leave at the next merge.
+  chunk, summary and evidence tables, and read receipts) a purge uses lightweight
+  `DELETE FROM`, which writes only the row mask: rows vanish from every read at once and
+  bytes leave at the next merge.
   Narrow tables keep `ALTER TABLE … DELETE`. The
   saga polls each mutation by an embedded tag, and a residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
   `chunks.delete_versions`), so its text and author do not outlive the erasure.
+- **Crawl approval resealing** conditionally updates only the matching old
+  `approval_enc` for an exact org, namespace and source id, under the source lease. It
+  rewrites raw versions and checks for old-ciphertext residue before the previous root
+  is retired.
+- **Crawl restore invalidation** clears `active`, `approval_enc` and `crawl_generation`
+  on every raw crawl version of an org after an offline restore, then checks for
+  residue, so no restored version reactivates delegated source authority.
+- **Source registry publishers** bound every INSERT under the source lease by its
+  claim's receiver deadline. An unanswered send retains its Keeper key until expiry; the
+  receiver's latest possible completion precedes that expiry. Nested claims retain the
+  earliest deadline and every unanswered send, so a later holder cannot rewrite raw
+  history while an older send may still append to it. An insufficient claim window
+  refuses before publishing.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
   classified there.
@@ -848,6 +892,31 @@ errors get the one reconnect-retry. A statement that gets no pool slot within
 `LOOM_CH_POOL_WAIT_MS` fails with 503 `OVERLOADED` (`LOOM_CH_POOL_MAXSIZE` slots per
 process).
 
+Best-effort work a request adds beside its own reads, such as the code ops' `lead`
+block, runs in a lane of its own (`best_effort()`). Its statements hold at most their
+kind's share of the pool and never wait for a pool slot: a statement past the share, or
+one that finds no slot free at once, raises `BusyError` before it is sent and the work
+reads as not done. Every claim caps the slots its caller's statements hold at once
+(`width`). For the `lead` block the share is an eighth of `LOOM_CH_POOL_MAXSIZE`, at
+least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one
+call's width half of it, at least one: at the default pool size
+(64) 8 slots and 4, so two calls fit; below 16 slots one call takes the whole share. A
+statement past its caller's width waits for one of that caller's slots. What is left of
+the lane's deadline caps each statement's bound (the class default or a
+`statement_timeout()`; an unbounded class gets what is left), on the server and in the
+client. A task that outlives the block, such as a load other requests join or a
+deferred write, runs outside the lane and its deadline (`shared_context()`). So do the
+fills awaited inline of three caches that would keep a refused read as every request's
+answer: the schema guard's ledger read and the code index's override-edge and
+constructor-edge probes (`shared_work()`). The tracker-link snapshot and the tracker
+source registry refresh outside the lane too: a refused refresh keeps nothing, but it
+would log a warning each time and leave its call on the previous snapshot. A cache that
+keeps only reads that answered, such as the code index's coverage positive control,
+fills inside the lane. The history policy gate a `lead` leg passes runs before the leg
+enters the lane, and the tracker binding gate its history leg's op runs reads outside it
+(`shared_work()`), so their statements hold ordinary pool slots and are never refused as
+best-effort work.
+
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
 background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` and never
@@ -882,7 +951,11 @@ serializes every insert into a table), so a read on one replica can still miss a
 another replica acknowledged a moment ago. Guarantees built on it include the sign-in
 attempt recounts, the single signing-key retire, `task.create`'s idempotency key (a
 retry finds the task the first call stored), the single `code.coverage.ready` event, the
-document bucket's walk and user erasure, a knowledge delete's read after a restore and,
+document bucket's walk and user erasure, a skill save's compare-and-set and
+per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a skill
+fetch (an archive or a newer publish another replica acknowledged decides what
+`skill.get` serves; [skill packages](skills.md#reading-team-skills)), a knowledge
+delete's read after a restore and,
 under the Postgres authority, three more: the read that drops a knowledge head
 ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
 ([storage authority](storage-authority.md#knowledge-documents)) and the originals
@@ -891,7 +964,8 @@ sweep's ClickHouse read after its read of the unpublished commits
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads` or `loom.documents` has more than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents` or `loom.skills` has more
+than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

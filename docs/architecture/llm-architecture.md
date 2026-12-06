@@ -1,45 +1,81 @@
 # LLM and embedding architecture
 
-Loom has two pluggable providers: an embedder (`server/embedding/`) that turns text into
-vectors, and an LLM client (`server/llm/`) that completes prompts. Each is chosen once
-per process from settings. Each falls back to a deterministic fake when its key is
-missing, so a keyless install boots and answers. Operator setup is in
-[deployment](../operations/deployment.md); every setting is in the
+Loom uses pluggable embedders and model clients configured through server settings.
+The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
+client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
+configured workload-token credentials still apply. Native Bedrock uses deployment AWS
+credentials and Vertex AI uses Google Application Default Credentials. Both propagate
+credential failures. The native assistant uses a separate
+streaming tool contract and refuses missing provider credentials. Operator setup is in
+[deployment](../operations/deployment.md); settings are in the
 [configuration reference](../reference/configuration.md).
+
+## Native assistant models
+
+`server/llm/agent.py` defines model turns, tool requests and results, usage and terminal
+validation. The native [assistant runtime](assistant.md) owns the bounded loop and
+initial context. It never treats the one-shot synthesis protocol as an agent.
+OpenAI-compatible and Anthropic streams use the guarded shared HTTP pool. The Bedrock
+route signs Converse requests and decodes bounded event-stream frames through the
+same pool, using the existing AWS dependency. The fake route is explicit, never a
+missing-key fallback. No model fallback or implicit streaming replay is used.
+
+A logical turn has one physical request attempt. Usage is captured once in the turn's
+cleanup path, including failures. Cache reads and writes remain separate from uncached
+input; reasoning remains unknown unless reported. An interrupted stream with missing
+usage retains its cost reservation as an estimate and records that uncertainty in the
+ledger and generation span. A real unpriced route refuses before sending. A configured
+price reference for a model alias is an operator-verified rate, not an invoice.
+
+The model receives only bounded data and read-only schemas for the current context.
+Tool execution returns through Loom's authenticated assistant MCP endpoint under the
+asker's delegated token. Private marking, authorization and cost delivery remain
+server-owned. Model and tool producers are closed before final accounting. EOF without
+the provider's terminal frame, a refusal or malformed usage cannot complete an answer.
+See [assistant setup](../operations/assistant.md) for verification and retained-state
+cutover limits.
 
 ## Goals and non-goals
 
-| Goals                                                                                   | Non-goals                                                                           |
-| --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Every correctness gate on the write path works without an LLM.                          | A general LLM gateway. Loom calls models for its own features only.                 |
-| A keyless install boots and says clearly that it runs on fakes.                         | Provider-agnostic prompts. Prompts are tuned to a model and re-benched on a change. |
-| Swapping the embedder does not silently miscalibrate recall.                            | Mixing vector spaces. Vectors from different models are never compared.             |
-| Every provider call is attributed to the op or worker pass that made it, with its cost. | Runtime prompt management. Prompts are code.                                        |
+| Goals                                                                                       | Non-goals                                                                           |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Authorization and direct memory-write admission work without an LLM.                        | A general LLM gateway. Loom calls models for its own features only.                 |
+| A keyless install boots and says clearly that it runs on fakes.                             | Provider-agnostic prompts. Prompts are tuned to a model and re-benched on a change. |
+| Swapping the embedder does not silently miscalibrate recall.                                | Mixing vector spaces. Vectors from different models are never compared.             |
+| Every provider call is attributed to its op or worker pass, with usage and cost when known. | Runtime prompt management. Prompts are code.                                        |
 
 ## Embedders
 
 ### Selection
 
-`server/embedding/embedder.py` (`provider_for`, `get_embedder`) picks the served embedder
-once per process:
+`server/embedding/embedder.py` (`provider_for`, `get_embedder`) selects and caches the
+served embedder from the active settings. Applying or clearing dashboard provider
+configuration resets that cache. Changing the embedding space requires the
+[rebuild procedure](#changing-the-embedder).
+
+Selection follows this order:
 
 1. A label resolves first. `prefix:<dim>:<model>` and `ctx[<variant>]:<model>` are views
    over the served embedder and cannot be the served model.
-2. `LOOM_EMBEDDING_PROVIDER` (`fake`, `local`, `openai`, `gemini`) when set; any other
-   value raises.
+2. `LOOM_EMBEDDING_PROVIDER` (`fake`, `local`, `openai`, `gemini`, `compatible`,
+   `bedrock`) when set; any other value raises.
 3. Otherwise inferred from `LOOM_EMBEDDING_MODEL`: `fake-ngram*` is fake, `local` or
-   `local:*` is local, `text-embedding-*` is OpenAI, `gemini*` is Gemini. Any other name
-   raises `unknown embedding model`.
+   `local:*` is local, `text-embedding-*` is OpenAI, `gemini*` is Gemini and `bedrock:*`
+   is Bedrock. Any other name raises `unknown embedding model`; a compatible endpoint
+   needs an explicit provider.
 
-| Provider | Module                       | Model names                                                                | Needs                                    | Notes                                                                     |
-| -------- | ---------------------------- | -------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------- |
-| `fake`   | `server/embedding/fake.py`   | `fake-ngram-<dim>`                                                         | nothing                                  | Hashed character trigrams, L2-normalised. Deterministic; the dev default. |
-| `local`  | `server/embedding/local.py`  | `local` (`bge-small`), `local:bge-small`, `local:bge-base`, `local:minilm` | the `local-embedder` extra (`fastembed`) | CPU ONNX; 384, 768 and 384 dimensions. No network.                        |
-| `openai` | `server/embedding/openai.py` | `text-embedding-3-small`, `text-embedding-3-large`                         | `OPENAI_API_KEY`                         | Requests `dimensions=LOOM_EMBEDDING_DIM`.                                 |
-| `gemini` | `server/embedding/gemini.py` | `gemini-embedding-001`                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`     | Requests `outputDimensionality=LOOM_EMBEDDING_DIM` (up to 3072).          |
+| Provider     | Module                           | Model names                                                                | Needs                                                                                           | Notes                                                                                                                    |
+| ------------ | -------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `fake`       | `server/embedding/fake.py`       | `fake-ngram-<dim>`                                                         | nothing                                                                                         | Hashed character trigrams, L2-normalised. Deterministic; the dev default.                                                |
+| `local`      | `server/embedding/local.py`      | `local` (`bge-small`), `local:bge-small`, `local:bge-base`, `local:minilm` | the `local-embedder` extra (`fastembed`)                                                        | CPU ONNX; 384, 768 and 384 dimensions. Inference is local; missing model files download on first use.                    |
+| `openai`     | `server/embedding/openai.py`     | `text-embedding-3-small`, `text-embedding-3-large`                         | `OPENAI_API_KEY`                                                                                | Requests `dimensions=LOOM_EMBEDDING_DIM`.                                                                                |
+| `gemini`     | `server/embedding/gemini.py`     | `gemini-embedding-001`                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`                                                            | Requests `outputDimensionality=LOOM_EMBEDDING_DIM` (up to 3072).                                                         |
+| `compatible` | `server/embedding/compatible.py` | the endpoint's embedding model ID                                          | `LOOM_EMBEDDING_BASE_URL`, `LOOM_EMBEDDING_API_KEY` or configured workload-token authentication | [OpenAI-compatible embeddings](../getting-started/models-and-keys.md#claude-for-the-llm); optional dimensions parameter. |
+| `bedrock`    | `server/embedding/bedrock.py`    | Cohere Embed v4 model or inference-profile ID                              | deployment AWS credentials                                                                      | [Native Bedrock](#native-bedrock); no API-key fallback.                                                                  |
 
-**Width.** The served width is `LOOM_EMBEDDING_DIM` (default 3072). OpenAI and Gemini are
-asked for that width; choose a model that supports it. Local models emit their native width. Boot probes the real
+**Width.** The served width is `LOOM_EMBEDDING_DIM` (default 3072, or 1536 for native
+Bedrock when unset). OpenAI and Gemini are asked for that width; choose a model that
+supports it. Local models emit their native width. Boot probes the real
 width (`probe_embedding_dim`); a mismatch shows as `embedding_dim_mismatch` on
 `/v1/health`.
 
@@ -51,6 +87,12 @@ Local ONNX inference uses `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` texts per batch
 (default 16). This bounds the number of texts whose inference activations occupy
 memory together; every input still receives a vector in input order. Larger batches
 use more memory. The batch size changes neither the model nor the embedding space.
+
+`loom code backfill --embed` is the one caller that does not batch. Each of its
+processes embeds one text per inference, each inference on one thread, as many side by
+side as its share of the CPUs, and every file in flight feeds them
+([code index operations](../operations/code-index-operations.md#first-index)). A server
+process keeps one session whose inference holds every thread the process has.
 
 ### Protocol and paths
 
@@ -72,7 +114,12 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider.
+  other. A cache failure falls through to the provider. The local embedder reads it too:
+  an inference holds every ONNX thread the process has, so the sections of one
+  `context.pack` and the legs of one search, which embed the same query at the same
+  moment, run one. Its entries are keyed by the model's alias and pinned revision. With
+  `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
+  `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** OpenAI and Gemini take up to 100 inputs per request; `memory.set` embeds
   value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
@@ -106,10 +153,11 @@ other column. In `memory_embeddings` and `conversation_embeddings` the model is 
 sorting key, so old and new rows coexist until `--delete-old`. `entity_vectors`
 (`ReplacingMergeTree(created_at)`) is replaced in place. Flags: `--org`, `--namespace`,
 `--batch-size`, `--dry-run`, `--key-only`, `--resume`, and `--in-database <named
-collection>`, which runs one `INSERT … SELECT` per table through ClickHouse's `aiEmbed`
-(it needs a ClickHouse release that ships it, and is refused while a customer or identity
-header is set or the gateway is required, since those calls name no one and skip the
-gateway's check). See the [CLI reference](../reference/cli.md).
+collection>`, which computes embeddings through ClickHouse's `aiEmbed`. Memory vectors
+are published through embedding admission in bounded pages; other tables use one `INSERT
+… SELECT` each. This mode needs a ClickHouse release that ships `aiEmbed` and is refused
+while a customer or identity header is set or the gateway is required, since those calls
+name no one and skip the gateway's check. See the [CLI reference](../reference/cli.md).
 
 `embedding_worker` covers the rest. It embeds `embedding_dim = 0` stubs newest first; a
 stub labelled with an older model is embedded under the served one and the old stub
@@ -274,6 +322,34 @@ and `aws.bedrock.request.model_id`, including inference-profile IDs as requested
 The wire contracts follow [Converse](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)
 and [Cohere Embed v4](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v4.html).
 
+### Vertex AI
+
+The one-shot client uses Google's [generateContent API](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference)
+for Gemini publisher models. Set `LOOM_LLM_PROVIDER=vertex` with an explicit model,
+project, and location, or use a `vertex:<model>` per-job override. The location
+selects a global, regional, or multi-region Google endpoint. The deployment sets
+these values.
+
+The Google Auth library discovers and refreshes Application Default Credentials
+off the event loop. Workload Identity Federation supplies short-lived credentials
+on GKE. Loom sends the inference request through its shared HTTP client, without
+redirects. A missing credential fails the model call. A deployment that requires
+an inference gateway refuses the native Vertex route before credential lookup.
+
+The client records prompt, cache, and output usage from the provider response,
+including reasoning tokens when reported. The cost table uses standard regional
+text rates for its listed Vertex models. A model outside that table has unknown cost.
+See [Vertex setup](../getting-started/models-and-keys.md#vertex-ai) for deployment and
+rollout.
+
+The [native assistant](../operations/assistant.md) selects its own Vertex model
+with `LOOM_ASSISTANT_PROVIDER=vertex` and uses `streamGenerateContent` with the
+same project, location and credential source. It replays model-generated parts
+with their thought signatures when returning tool results within an answer.
+Stream usage comes from the provider's token counts, including cached input
+and reasoning. The assistant uses the canonical `vertex:<model>` price key
+to reserve budget and account for each turn.
+
 ### Protocol
 
 `LLMClient` has `provider`, `model` and one method:
@@ -320,7 +396,11 @@ effort leaves the format in place and a refused format leaves the effort. A 400 
 inside the sent schema (a keyword the API does not take) rejects that schema, not the
 model's structured output: the call is re-sent without the format, the directive still
 names the schema, and later requests send theirs. It strips code
-fences and marks the system block cacheable.
+fences and marks the system block cacheable, for the provider's default five minutes;
+inside `cache_ttl` (the deferred-extraction worker's replays) the breakpoint asks for
+the lifetime the scope names, one hour unless `LOOM_EXTRACTION_QUEUE_PROMPT_CACHE_TTL`
+is `5m`, and a 400 that names the lifetime drops it for the model like any refused
+field.
 The caller parses (`server/llm/json_text.py`).
 
 **Request shape per model.** `server/llm/traits.py` seeds documented sampling
@@ -332,11 +412,13 @@ models keep the caller's requested temperature. An opaque gateway alias or appli
 inference-profile ARN does not identify its backing model and receives no inferred
 restriction.
 
-Each client builds the rest of its request (the lowest reasoning effort and an
-output cap), and provider responses teach other traits once per model per process:
+The OpenAI-compatible and Anthropic clients build the rest of their requests (the lowest
+reasoning effort and an output cap), and their providers' responses teach them other
+traits once per model per process:
 
 - a 400 naming a field the model does not take (`temperature`, `reasoning_effort` or
-  `reasoning`, an `output_config`, a cap field under its other name) drops that field:
+  `reasoning`, an `output_config`, a cap field under its other name, the prompt-cache
+  lifetime) drops that field:
   the call is re-sent without it, and later calls leave it out. An error `param` that
   names a field the request cannot go without (`input`, `messages`, the Responses
   `max_output_tokens`) drops nothing;
@@ -349,6 +431,13 @@ output cap), and provider responses teach other traits once per model per proces
   `LOOM_LLM_HIDDEN_REASONING_RESERVE_MAX`), added to every caller's cap. A reply that hit
   the cap with no visible text is re-sent once with the ceiling as its reserve.
 
+The Vertex AI client sends an output cap with the same hidden-reasoning reserve, sends
+no reasoning effort and learns no other traits from its responses.
+
+The native Bedrock client sends the caller's cap as `maxTokens` and learns only a
+rejected `temperature` field. It does not add the reasoning reserves or negotiate
+effort and cap limits described above.
+
 An unrecognized model learns traits from its responses. Documented sampling
 restrictions and provider-default sampling avoid an initial temperature request; learned traits supplement
 them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
@@ -358,15 +447,19 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
 - **Retry** (`server/llm/_retry.py`): transport errors and 429, 500, 502, 503, 504, 529;
   `LOOM_LLM_RETRY_ATTEMPTS` (4) attempts, exponential backoff (0.5 s base,
   `LOOM_LLM_RETRY_MAX_WAIT_S` cap, 20 s). The request timeout,
-  `LOOM_LLM_REQUEST_TIMEOUT_S`, is 300 s: it only catches a hung connection, so a slow
-  model or a long output never hits it. Callers that need less wrap the call (HyDE on
-  `memory.search` waits `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
+  `LOOM_LLM_REQUEST_TIMEOUT_S`, defaults to 300 s. OpenAI and Anthropic clients apply
+  HTTP request timeouts; Bedrock and Vertex AI also bound request and retry work with
+  an elapsed deadline. Slow inference or long outputs can hit these limits. Callers
+  that need less wrap the call (HyDE on `memory.search` waits
+  `LOOM_MEMORY_SEARCH_HYDE_TIMEOUT_S`, 6 s).
 - **Fallback model.** `LOOM_LLM_FALLBACK_MODEL` wraps the client in `FallbackLLMClient`
   (`server/llm/fallback.py`). It hands the call to the second model on an outage
   (transport error, retryable status, timeout) or a rejected request (400, 413, 422);
   401, 403 and 404 propagate. Each hand-over is logged and counted (`loom.llm.fallback`),
   and the result names the model that answered. Fallbacks do not chain.
-- **Missing key.** The client is the fake (`_build_llm_client`), logged at WARNING.
+- **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
+  (`_build_llm_client`), logged at WARNING, unless configured workload-token
+  authentication supplies credentials. Native Bedrock credential failures propagate instead.
 - **One identity refused.** With identity headers set, an answer from a gateway host that
   `LOOM_INFERENCE_IDENTITY_REFUSALS_JSON` lists is the gateway refusing the call's identity or
   asking it to wait ([identity headers](#identity-headers)): never retried, never handed to the
@@ -520,7 +613,12 @@ gateway.
   and the shared model client sends it again before it is deferred, including after a redirect.
   Neither answer is retried further or handed to the fallback model, `/v1/health` reads
   nothing from either, and the org's switch is untouched. Both are `customer.HOLDS`, so a job
-  preserves the work without spending an attempt.
+  preserves the work without spending an attempt. A `code.search` whose listwise pick is
+  the refused call does not answer them: it keeps its ranking and sets
+  `retrieval_work.pick_failed`, as after a failed pick call, since the gateway refused
+  the pick's model and no other call of the search. The call that writes the cause
+  sentence after a confident pick is a stage of its own (`code_cause`) on the same
+  model: refused, the search keeps its picks and sets `retrieval_work.cause_failed`.
 - **A job's hold.** After that answer, a job's calls (`customer.for_org`) for the identity to
   the same origin, path and model are held: refused by the request hook (`gateway.sending`) with
   nothing sent, for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` after a refusal and the answer's
@@ -576,16 +674,26 @@ conversation titler).
 
 ## LLM-driven and deterministic parts
 
-Every gate that decides what is stored or who may read it is deterministic:
-authorization, the blacklist, sensitivity detection, conflict and duplicate verdicts,
-ranking and the abstain floor. LLM stages produce or enrich content (facts, answers,
-summaries, titles). Each is optional, bounded, and fails open to the deterministic path.
+Authorization and direct `memory.set` admission do not call an LLM. The blacklist,
+sensitivity checks, conflict and duplicate verdicts, ranking and abstain thresholds
+use deterministic rules over the supplied content and retrieval scores.
 
-**Why.** An LLM-decided gate cannot be reproduced, audited or unit-tested, and it adds
-cost and latency to every write. The deterministic gates run on the fake provider in CI
-through the production code path. The cost: a cosine threshold cannot tell a revision
-from a contradiction, which is why the conflict resolver exists. It judges after the
-write, on the leader, so the write's own verdict stays deterministic.
+Model jobs can change the content that reaches storage. Extraction produces facts; the
+optional durability verifier filters coding-capture facts using model votes before
+persistence. A fact is dropped as non-durable only when every verifier says drop, so a
+failed secondary verifier blocks that drop. Same-claim folds, replacements of an earlier
+fact and restatements of a stored memory come from the primary alone, so a successful
+primary can still apply them. If the primary fails, the batch is kept. The conflict
+resolver can revise stored content after a write. These model judgments do not replace
+authorization or the direct write's admission checks. Answers, summaries and titles also
+use models.
+
+**Why.** A model-decided authorization or admission check cannot be reproduced,
+audited or unit-tested, and it adds cost and latency to every write. The deterministic
+checks run on the fake provider in CI through the production code path. The cost: a
+cosine threshold cannot tell a revision from a contradiction, which is why the conflict
+resolver exists. It judges after the write, on the leader, so the write's own admission
+stays deterministic.
 
 | Feature                                       | LLM?          | Switch (default)                                                                                                                                                                                                                                                                                             |
 | --------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -613,11 +721,13 @@ descriptions (`server/transport/mcp_descriptions.py`) describe intent, not a syn
 
 ### LLM-free reads
 
-`LOOM_READS_LLM_FREE=true` makes every read op (`Operation.read_only`) run with no LLM
-call, so a deployment can promise that reads never reach a model. The HTTP and MCP transports mark the
-request while the handler runs (`server/core/llm_free.py`); the memory search reads the mark through the
-same gate as the fast posture and `context.pack` (`_is_llm_free`), and every other read step that could
-call a model reads `reads_llm_free()`:
+`LOOM_READS_LLM_FREE=true` suppresses the generative read steps listed below.
+Query embeddings and the explicitly selected rerankers described below can still
+call providers, send query or candidate content and incur charges. The HTTP and MCP
+transports mark each read request (`Operation.read_only`) while its handler runs
+(`server/core/llm_free.py`). Memory search reads this mark through `_is_llm_free`,
+the gate the fast posture and `context.pack` use; the other listed guards use
+`reads_llm_free()`:
 
 - `memory.search`, `search.query` (the MCP `loom_search` tool), `context.pack` and every read built on
   them: no HyDE, graph triples, retry judge, LLM count intent or verb synonyms. The
@@ -627,14 +737,16 @@ call a model reads `reads_llm_free()`:
 - Reranking: a reranker is a model call, and an LLM-free read makes only the ones it names. A
   namespace's `rerank_endpoint` and the code and knowledge search defaults
   (`LOOM_CODE_SEARCH_RERANK_DEFAULT`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) do not run; a
-  reranker the request names runs, except `builtin:openai`, which keeps the fused order.
+  reranker the request names runs, except `builtin:openai` and code.search's
+  `builtin:pick`, which keep the fused order; with no pick there is no cause sentence.
 - `tracker.duplicate_check` and `tracker.answer`: no rerank or uncertainty judge; `code.bisect_candidates`:
   no rerank. Each keeps the deterministic answer it already falls back to.
-- `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the request
-  sets `allow_synthesis=false` / `synthesize=false`, even when a deterministic route could answer it;
-  with that flag they return the recalled evidence with no LLM call.
-  A model's answer is the purpose of those calls, so the setting refuses it rather than answering
-  without one. `memory.brief` asks for the evidence alone and returns it with its unknowns, no answer.
+- `memory.ask` and `code.ask` answer 409 `READS_LLM_FREE` naming the setting unless the
+  request sets `allow_synthesis=false` / `synthesize=false`, even when a deterministic
+  route could answer it. These flags disable fresh synthesis. A `code.ask` cache hit can
+  still return a previously synthesized answer. For an uncached retrieval-only
+  `code.ask` response, set both `synthesize=false` and `no_cache=true`. `memory.brief`
+  asks for the evidence alone and returns it with its unknowns, no answer.
 - The sampled retrieval-quality judge queues nothing: both transports record a search's quality inside
   the same mark.
 
@@ -678,11 +790,16 @@ parses its output. Editing a prompt needs a deploy.
 
 ## Cost accounting
 
-Every provider call reports usage to a per-op accumulator
+Provider clients report available usage to a per-op accumulator
 (`server/observability/cost_accumulator.py`). Both transports bind it per request; the
 worker supervisor binds it per pass. Prices come from `PRICE_PER_1K_TOKENS` in the same
-module, with cache-read and cache-write multipliers. An unlisted model bills $0 and logs
-one warning. Gemini embeddings report no usage and bill $0.
+module, with cache-read and cache-write multipliers. An unlisted model contributes a
+zero cost estimate and logs one warning. Missing embedding usage also leaves the
+numeric ledger incomplete. These zeros do not establish zero provider spend.
+
+Generation spans omit unpriced cost and set `loom.llm.cost_unknown`. Embedding spans
+set `loom.embed.cost_unknown` or `loom.embed.usage_unknown` when price or usage is
+unavailable. Treat those gaps as unknown when comparing total deployment cost.
 
 The op's `loom.agent_events` row carries `upstream_cost_usd`, `embedding_tokens`,
 `input_tokens`, `output_tokens`, `llm_calls` and the dominant model (`emit_agent_event`
@@ -694,7 +811,7 @@ in `server/observability/ledger.py`). Cache savings appear per answer
 
 The dev defaults are the fakes. Production sets `LOOM_EMBEDDING_MODEL` and
 `LOOM_LLM_MODEL` explicitly; the commented provider block in `.env.example` uses
-`text-embedding-3-small` at 1536 dimensions and `gpt-6-luna`.
+`text-embedding-3-large` at 3072 dimensions and `gpt-6-luna`.
 
 **Run `make bench-quick` before changing either default** or opting into the Anthropic
 provider. It runs a 30-question sample of the long-memory benchmark (`bench/longmemeval.py`)
@@ -703,16 +820,19 @@ real providers. See [running benchmarks](../benchmarks/running.md).
 
 ## Invariants
 
-- A process serves one embedder and one default LLM client, chosen at startup.
+- A process serves one embedder and one default LLM client at a time. Dashboard
+  configuration can replace the cached clients; changing the embedding space requires a
+  rebuild.
 - Vectors of different `embedding_model` values are never compared.
 - The served embedder falls back to the fake only when its key is missing, and says so on
   `/v1/health`. A secondary embedder never falls back.
 - A search always has a threshold: namespace calibration, else boot calibration, else the
   scalar settings.
-- No gate that decides storage or access calls an LLM.
+- Authorization and direct memory-write admission do not call an LLM; capture
+  verification and later conflict resolution can filter or revise content.
 - A fallback model's answer is never cached.
-- Every provider call's usage lands on the `agent_events` row of the op or pass that made
-  it.
+- Provider usage reported to the accumulator lands on the `agent_events` row of the
+  op or pass that made it; unavailable usage and prices leave accounting gaps.
 
 ## Source entry points
 

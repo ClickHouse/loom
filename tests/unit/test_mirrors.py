@@ -21,6 +21,7 @@ class _Cfg:
         self.git_branch, self.github_token, self.classification = "main", "", "standard"
         self.git_proxy_identity = ""
         self.source, self.git_fetch_pr_heads = source, True
+        self.scip_producer = ""
         self.scip_extra_producers: tuple[str, ...] = ()
         self.scip_checkout_dir = ""
 
@@ -61,6 +62,65 @@ async def test_a_read_on_a_host_still_cloning_names_the_entry(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_read_whose_clone_failed_names_it_and_one_still_cloning_does_not(
+    monkeypatch, tmp_path
+) -> None:
+    from server.observability import degradations
+
+    fail = asyncio.Event()
+
+    async def _failed(cfg: Any) -> str:
+        await fail.wait()
+        return "git clone failed (exit 128)"
+
+    monkeypatch.setattr(bootstrap, "clone_and_pin", _failed)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg) == ("", "no_git_mirror: cloning o/code-r")
+        assert degradations.current() == []
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("clone", cfg.git_dir)][0]
+    with degradations.unit():
+        _, gap = await mirrors.history_dir(cfg)
+        assert gap.startswith("no_git_mirror: o/code-r: clone failed (git clone failed")
+        assert degradations.current() == ["git_mirror: clone_failed (git clone failed (exit 128))"]
+
+
+@pytest.mark.asyncio
+async def test_a_present_mirror_whose_fetch_failed_serves_and_names_it(
+    monkeypatch, tmp_path
+) -> None:
+    """A present mirror that lacks the head serves as it is: while the fetch for it
+    runs that is ordinary lag; once that fetch failed, each read names it."""
+    from server.observability import degradations
+
+    fail = asyncio.Event()
+
+    async def _failed(cfg: Any) -> str:
+        await fail.wait()
+        return "git fetch failed (exit 128)"
+
+    async def lacks(git_dir: str, *args: str) -> str:
+        raise gitrepo.GitError("missing", returncode=1)
+
+    monkeypatch.setattr(bootstrap, "fetch_mirror", _failed)
+    monkeypatch.setattr(bootstrap, "_FOREIGN", {})
+    monkeypatch.setattr(bootstrap, "_HAVE", set())
+    monkeypatch.setattr(gitrepo, "run", lacks)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    os.makedirs(cfg.git_dir)
+    head = "a" * 40
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, head=head) == (cfg.git_dir, "")
+        assert degradations.current() == []
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("fetch", cfg.git_dir)][0]
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, head=head) == (cfg.git_dir, "")
+        assert degradations.current() == ["git_mirror: fetch_failed (git fetch failed (exit 128))"]
+
+
+@pytest.mark.asyncio
 async def test_without_the_sandbox_a_read_clones_a_self_registered_mirror_only_with_the_git_waiver(
     monkeypatch, tmp_path
 ) -> None:
@@ -92,6 +152,68 @@ async def test_no_history_mode_reads_no_mirror(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(settings, "git_history", "none")
     assert await mirrors.history_dir(_Cfg(str(tmp_path))) == ("", mirrors.NO_GIT_HISTORY)
     assert mirrors.start_warmup() is None
+
+
+@pytest.mark.parametrize(
+    "case, clones",
+    [
+        ("remote", True),
+        ("no_remote", False),
+        ("network_refused", False),
+        ("clone_on_read_off", False),
+        ("no_history", False),
+    ],
+)
+def test_a_host_clones_an_entry_for_a_read_only_where_it_may(
+    monkeypatch, tmp_path, case, clones
+) -> None:
+    """`clones_here` says whether a read `history_dir` turns away can be retried: only
+    a host that will clone the entry's mirror for that read."""
+    from server.code.app.index import sandbox
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_history_clone_on_read", case != "clone_on_read_off")
+    monkeypatch.setattr(settings, "git_history", "none" if case == "no_history" else "local")
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    monkeypatch.setattr(sandbox, "_available", False)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "r.git"),
+        git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
+        # an entry added through the API reaches a network remote only in the sandbox
+        source="registry" if case == "network_refused" else "config",
+    )
+    assert mirrors.clones_here(cfg) is clones
+
+
+@pytest.mark.parametrize(
+    "case, fetches",
+    [
+        ("remote", True),
+        ("clone_on_read_off", True),
+        ("no_remote", False),
+        ("network_refused", False),
+    ],
+)
+def test_a_read_fetches_a_missing_commit_into_a_present_mirror_only_where_it_may(
+    monkeypatch, tmp_path, case, fetches
+) -> None:
+    """`bootstrap.fetches_into` says whether `holds` fetches a commit a present mirror
+    lacks, so a read it cannot answer yet can be retried: only from a remote this host
+    may reach, with clone-on-read or without it."""
+    from server.code.app.index import sandbox
+    from tests.unit.code_fixtures import repo_config
+
+    monkeypatch.setattr(settings, "code_history_clone_on_read", case != "clone_on_read_off")
+    monkeypatch.setattr(settings, "code_sandbox_required", False)
+    monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", False)
+    monkeypatch.setattr(sandbox, "_available", False)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "r.git"),
+        git_remote="" if case == "no_remote" else "https://github.com/o/r.git",
+        source="registry" if case == "network_refused" else "config",
+    )
+    assert bootstrap.fetches_into(cfg) is fetches
 
 
 @pytest.mark.asyncio
@@ -320,6 +442,75 @@ async def test_the_sweep_removes_what_no_active_entry_names(monkeypatch, tmp_pat
         "checkout-code-kept",
         "o__kept.git",
         "o__young.git",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_keeps_the_tier_checkouts_of_an_entry_naming_no_producer(
+    monkeypatch, tmp_path
+) -> None:
+    """An entry that names no producer runs the tiers its tree calls for, each in
+    `checkout_for(cfg, tier)`; the sweep names them all, for a registry row and for an
+    entry whose checkout sits under the root, and still removes a gone entry's."""
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    kept = (
+        "checkout-code-kept",
+        "checkout-code-kept.python",
+        "checkout-code-kept.typescript",
+        "checkout-code-cfg",
+        "checkout-code-cfg.python",
+        "checkout-code-cfg.typescript",
+    )
+    for name in (*kept, "checkout-code-gone.python"):
+        _old(root / name)
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return [{"org": "o", "namespace": "code-kept", "repo": "o/kept", "active": True}]
+
+    cfg = _Cfg(str(root / "o__cfg.git"), "code-cfg")
+    cfg.scip_checkout_dir = str(root / "checkout-code-cfg")
+    cfg.scip_extra_producers = ("typescript",)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    removed = {os.path.basename(p) for p in await mirrors.sweep()}
+    assert removed == {"checkout-code-gone.python"}
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == sorted(kept)
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_removes_a_tier_checkout_an_explicit_entry_no_longer_names(
+    monkeypatch, tmp_path
+) -> None:
+    """An entry that names its producer runs that tier and its extras only, so the
+    old checkout of a tier dropped from the extras goes while the named ones stay."""
+    from server.code.store import index as store
+
+    root = tmp_path / "self"
+    monkeypatch.setattr(settings, "code_repos_root", str(root))
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    for name in ("checkout-code-go", "checkout-code-go.python", "checkout-code-go.typescript"):
+        _old(root / name)
+
+    class _Repo:
+        async def registry_rows(self) -> list[dict[str, Any]]:
+            return []
+
+    cfg = _Cfg(str(root / "o__go.git"), "code-go")
+    cfg.scip_producer = "go"
+    cfg.scip_checkout_dir = str(root / "checkout-code-go")
+    cfg.scip_extra_producers = ("python",)
+    monkeypatch.setattr(store, "CodeRepo", _Repo)
+    _repos(monkeypatch, [cfg])
+    removed = {os.path.basename(p) for p in await mirrors.sweep()}
+    assert removed == {"checkout-code-go.typescript"}
+    assert sorted(p.name for p in root.iterdir() if p.is_dir()) == [
+        "checkout-code-go",
+        "checkout-code-go.python",
     ]
 
 
@@ -632,3 +823,111 @@ async def test_fix_blame_says_why_there_is_no_mirror_instead_of_a_git_error(
     monkeypatch.setattr(blame, "repo_siblings", lambda org, ns: (cfg, [cfg]))
     _out, summary = await bisect_fix._fix_blame_stage(_Repo(), "o", "code-r", [], 5)  # type: ignore[arg-type]
     assert summary["skipped"].startswith("no_git_mirror: o/code-r: clone failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org", "ns"), [("other-org", "code-r"), ("o", "code-unlisted")], ids=["other_org", "same_org"]
+)
+async def test_bisect_reads_no_mirror_for_a_namespace_no_entry_indexes(
+    monkeypatch, tmp_path, org, ns
+) -> None:
+    """o/code-r is the scalar entry (`LOOM_CODE_*`), its mirror on this host. A namespace
+    no entry indexes reads none of it: the marks and the fix-blame say why, the merge
+    commits come from the ledger alone, and git never runs. The scalar entry's own
+    namespace still reads its mirror."""
+    from server.code.app import bisect, bisect_fix, blame
+    from server.tracker.domain import bisect as bi
+
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    os.makedirs(cfg.git_dir)
+    _repos(monkeypatch, [cfg])
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "code-r")
+    dirs: list[str] = []
+
+    async def _git(git_dir: str, *_a: Any, **_k: Any) -> Any:
+        dirs.append(git_dir)
+        raise gitrepo.GitError("not run here")
+
+    async def _diff_kind(git_dir: str, *_a: Any, **_k: Any) -> tuple[str, None, bool]:
+        dirs.append(git_dir)
+        return "", None, True
+
+    class _Repo:
+        async def pr_records_by_number(self, *_a: Any, **_k: Any) -> dict[int, Any]:
+            return {1: {"merge_commit_sha": "a" * 40}}
+
+        async def merge_commit_of(self, *_a: Any) -> str:
+            return "m" * 40
+
+        async def merge_commits_of(self, *_a: Any) -> dict[int, str]:
+            return {}
+
+        async def all_state(self, *_a: Any) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr(gitrepo, "run", _git)
+    monkeypatch.setattr(blame, "diff_kind", _diff_kind)
+    no_entry = "no_git_mirror: the namespace has no repository entry"
+    pool = [bi.Candidate(pr_number=1, title="a", author="", merged_at="", minor_version="")]
+    _out, stage = await bisect._mark_stage(_Repo(), org, ns, pool, frames=[], paths=["a.c"])  # type: ignore[arg-type]
+    assert stage.reason == no_entry and stage.status == "skipped"
+    _out, summary = await bisect_fix._fix_blame_stage(_Repo(), org, ns, [], 5)  # type: ignore[arg-type]
+    assert summary["skipped"] == no_entry
+    await bisect._attach_merge_shas(_Repo(), org, ns, pool)  # type: ignore[arg-type]
+    assert pool[0].merge_commit_sha == "" and dirs == []
+    _out, stage = await bisect._mark_stage(_Repo(), "o", "code-r", pool, frames=[], paths=["a.c"])  # type: ignore[arg-type]
+    assert stage.reason == "" and set(dirs) == {cfg.git_dir}
+
+
+def _mirror_with_56_packs(tmp_path):
+    """A mirror whose weekly gc ran a moment ago and that holds 56 packs, one per fetch;
+    (its path, a runner of git commands in a repository)."""
+    import subprocess
+
+    def g(repo, *args: str) -> str:
+        argv = ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args]
+        return subprocess.run(argv, cwd=repo, check=True, capture_output=True, text=True).stdout
+
+    source, git_dir = tmp_path / "source", tmp_path / "r.git"
+    source.mkdir()
+    g(source, "init", "-q")
+    g(source, "commit", "-q", "--allow-empty", "-m", "0")
+    g(tmp_path, "clone", "-q", "--bare", "--no-local", "-c", "gc.auto=0", "source", "r.git")
+    for i in range(55):
+        (source / f"f{i}").write_text(f"{i}\n")
+        g(source, "add", ".")
+        g(source, "commit", "-q", "-m", str(i))
+        g(git_dir, "-c", "fetch.unpackLimit=1", "fetch", "-q", str(source), "+HEAD:refs/heads/x")
+    (git_dir / mirrors._GC_MARK).touch()  # the weekly gc ran a moment ago
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 56
+    return git_dir, g
+
+
+def test_more_packs_than_the_limit_are_merged_before_the_gc_is_due(monkeypatch, tmp_path) -> None:
+    """Every mirror fetch writes a pack; past `code_mirror_gc_pack_limit` they are merged on the next
+    round, not a week later."""
+    git_dir, g = _mirror_with_56_packs(tmp_path)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 0.0)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
+    monkeypatch.setattr(settings, "code_mirror_gc_pack_limit", 50)  # 500 by default
+
+    asyncio.run(mirrors.gc_if_due(str(git_dir)))
+
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) <= 2
+    g(git_dir, "rev-list", "--objects", "--quiet", "refs/heads/x")
+
+
+def test_the_repack_without_room_is_skipped_like_the_gc(monkeypatch, tmp_path) -> None:
+    """The repack writes its pack beside the old ones, so it needs the room the gc needs."""
+    git_dir, _g = _mirror_with_56_packs(tmp_path)
+    monkeypatch.setattr(settings, "code_mirror_gc_margin_gb", 1e9)
+    monkeypatch.setattr(settings, "code_mirror_gc_interval_h", 168.0)
+    monkeypatch.setattr(settings, "code_mirror_gc_pack_limit", 50)
+    mark = (git_dir / mirrors._GC_MARK).stat().st_mtime
+
+    asyncio.run(mirrors.gc_if_due(str(git_dir)))
+
+    assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 56
+    assert (git_dir / mirrors._GC_MARK).stat().st_mtime == mark

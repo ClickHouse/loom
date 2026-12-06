@@ -27,13 +27,14 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from server.core.event_source import event_source
+from server.core.naming import not_reserved_sql
 from server.core.sql_literal import sql_string
 
 # Bumped whenever the allowlist, the profile or the policy shape changes. The
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 6
+ENTITY_VERSION = 7
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -528,7 +529,7 @@ def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str
     """Project signed, masked events without giving the analyst a physical table grant."""
     selected = ", ".join(c.name for c in _EVENT_COLUMNS)
     scope = policy_filter(names, key)
-    public_namespace = "NOT match(namespace, '^acl-[0-9a-f]{24}$')"
+    public_namespace = not_reserved_sql()
     return [
         f"CREATE OR REPLACE VIEW {db}.{view} "
         "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "

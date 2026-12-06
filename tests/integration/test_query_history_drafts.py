@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -13,6 +14,25 @@ import pytest
 import pytest_asyncio
 
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
+
+# The nine keys of one group: the statement returns nothing else, the raw text included.
+_GROUP_KEYS = {
+    "query_hash",
+    "template_hash",
+    "sql",
+    "read_tables",
+    "tables_capped",
+    "read_columns",
+    "columns_capped",
+    "users",
+    "last_at",
+}
+# A grant by column that names every log column the statement filters and groups on,
+# and leaves out the two arrays.
+_COLUMNS_WITHOUT_ARRAYS = (
+    "type, query_kind, is_initial_query, event_date, event_time, event_time_microseconds, "
+    "initial_user, databases, query, normalized_query_hash"
+)
 
 
 @pytest_asyncio.fixture
@@ -69,7 +89,7 @@ def query_log_source(ch_client: Any) -> Any:
                 client.close()
         ch_client.command(f"CREATE USER {reader} IDENTIFIED BY '{password}' SETTINGS readonly = 2")
         ch_client.command(f"GRANT SELECT ON system.query_log TO {reader}")
-        ch_client.command("SYSTEM FLUSH LOGS")
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
         target = ch_target()
         yield {
             "name": "metrics",
@@ -84,6 +104,103 @@ def query_log_source(ch_client: Any) -> Any:
         for user in [reader, *users]:
             ch_client.command(f"DROP USER IF EXISTS {user}")
         ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+
+
+@pytest.fixture
+def log_lists(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """Two allow-listed databases, a third outside the allowlist and three accounts that
+    read all three. The names are short, so a list's count binds before its bytes, and
+    the second database sorts before the first, so a lexical maximum is not the latest run."""
+    from server.core.secrets_at_rest import seal
+    from server.knowledge.store.query_history_remote import PASSWORD_PURPOSE
+    from server.settings import settings
+
+    suffix = uuid.uuid4().hex[:6]
+    first, second, outside = f"qn{suffix}", f"qd{suffix}", f"qx{suffix}"
+    reader, accounts = f"qlog{suffix}", [f"qrun{suffix}{i}" for i in range(3)]
+    password = uuid.uuid4().hex
+    clients: dict[tuple[str, str], Any] = {}
+
+    def run(sql: str, *, database: str = first, by: list[str] = accounts) -> None:
+        for account in by:
+            if (account, database) not in clients:
+                clients[account, database] = ch_client_from_env(
+                    username=account, password=password, database=database
+                )
+            clients[account, database].query(sql)
+
+    monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
+    try:
+        for database in (first, second, outside):
+            ch_client.command(f"CREATE DATABASE {database}")
+        for user in [reader, *accounts]:
+            ch_client.command(
+                f"CREATE USER {user} IDENTIFIED BY '{password}' SETTINGS readonly = 2"
+            )
+        for account in accounts:
+            for database in (first, second, outside):
+                ch_client.command(f"GRANT SELECT ON {database}.* TO {account}")
+        ch_client.command(f"GRANT SELECT ON system.query_log TO {reader}")
+        target = ch_target()
+        yield SimpleNamespace(
+            first=first,
+            second=second,
+            outside=outside,
+            accounts=accounts,
+            run=run,
+            source={
+                "source_id": str(uuid.uuid4()),
+                "host": target["host"],
+                "port": target["port"],
+                "secure": target.get("secure", False),
+                "user": reader,
+                "password_enc": seal(PASSWORD_PURPOSE, password),
+                "cluster": "",
+                "databases": [first, second],
+            },
+        )
+    finally:
+        for client in clients.values():
+            client.close()
+        for user in [reader, *accounts]:
+            ch_client.command(f"DROP USER IF EXISTS {user}")
+        for database in (first, second, outside):
+            ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+
+
+async def _groups(ch_client: Any, lists: Any) -> list[dict[str, Any]]:
+    """The source's groups, read as the worker reads them: under the connection's bounds."""
+    from server.knowledge.store.query_history_remote import read_groups
+
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    groups = await read_groups(lists.source)
+    assert all(set(group) == _GROUP_KEYS for group in groups)
+    return groups
+
+
+def _one(groups: list[dict[str, Any]], text: str) -> dict[str, Any]:
+    """The one group whose normalized SQL holds `text`."""
+    found = [group for group in groups if text in group["sql"]]
+    assert len(found) == 1, (text, [group["sql"] for group in groups])
+    return found[0]
+
+
+def _kept(ch_client: Any, group: dict[str, Any], databases: list[str]) -> tuple[list[str], ...]:
+    """The arrays of the log row a group keeps: its latest run, read with the admin client."""
+    row = ch_client.query(
+        "SELECT tables, columns FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND is_initial_query = 1 "
+        "AND hasAny(databases, {databases:Array(String)}) "
+        "AND normalized_query_hash = {query_hash:UInt64} "
+        "AND normalizedQueryHashKeepNames(query) = {template_hash:UInt64} "
+        "ORDER BY event_time_microseconds DESC LIMIT 1",
+        parameters={
+            "databases": databases,
+            "query_hash": group["query_hash"],
+            "template_hash": group["template_hash"],
+        },
+    ).first_row
+    return list(row[0]), list(row[1])
 
 
 @pytest.mark.asyncio
@@ -111,7 +228,14 @@ async def test_query_log_to_private_draft_to_governed_definition(
     org, namespace = unique_org("query-history"), "metrics"
     monkeypatch.setattr(settings, "knowledge_query_history_enabled", True)
     monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
-    monkeypatch.setattr(llm_client, "get_llm_client", FakeLLMClient)
+    seen: list[str] = []
+
+    class Counting(FakeLLMClient):
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            seen.append(user)
+            return await super().complete(system, user, **kw)
+
+    monkeypatch.setattr(llm_client, "get_llm_client", Counting)
     from server.core.errors import ValidationError
 
     reader = query_log_source["user"]
@@ -123,21 +247,45 @@ async def test_query_log_to_private_draft_to_governed_definition(
         assert await sources.find(org, namespace, "metrics") is None
     finally:
         ch_client.command(f"REVOKE INSERT ON {database}.* FROM {reader}")
+    # A grant by column that leaves out the arrays cannot register.
+    ch_client.command(f"REVOKE SELECT ON system.query_log FROM {reader}")
+    ch_client.command(f"GRANT SELECT({_COLUMNS_WITHOUT_ARRAYS}) ON system.query_log TO {reader}")
+    try:
+        with pytest.raises(ValidationError) as refused:
+            await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **query_log_source))
+        assert refused.value.message == (
+            "query history requires SELECT on system.query_log, its tables and columns included"
+        )
+        assert await sources.find(org, namespace, "metrics") is None
+    finally:
+        ch_client.command(f"GRANT SELECT ON system.query_log TO {reader}")
     added = await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **query_log_source))
     assert added.kind == "clickhouse_queries" and "password" not in added.model_dump()
     source = await sources.find(org, namespace, "metrics")
     assert source is not None and source["password_enc"] != query_log_source["password"]
     groups = await read_groups(source)
-    assert len(groups) == 1 and groups[0]["users"] == 3
+    assert len(groups) == 1 and groups[0]["users"] == 3 and set(groups[0]) == _GROUP_KEYS
     sql = groups[0]["sql"]
     assert "private-literal" not in sql and "private-comment" not in sql and "?" in sql
     assert query_log_source["databases"][0] in sql
     assert await _source(source, time.monotonic() + 60) == 1
     assert await _source(source, time.monotonic() + 60) == 0
+    assert [json.loads(user) for user in seen] == [{"sql": sql}]
     pending = await learnings.list_by_status(org, namespace, "pending", limit=10)
     assert len(pending) == 1 and pending[0]["source_kind"] == "query_history"
     proposal = json.loads(pending[0]["proposed_value"])
-    assert proposal["rests_on"]["sql"] == sql
+    tables, columns = _kept(ch_client, groups[0], [database])
+    assert tables == [f"{database}.sales"] and f"{database}.sales.amount" in columns
+    assert list(proposal["rests_on"].items()) == [
+        ("sql", sql),
+        ("lists_from", "query_log"),
+        ("tables_capped", False),
+        ("columns_capped", False),
+        ("tables", tables),
+        ("columns", columns),
+    ]
+    assert proposal["rests_on"]["tables_capped"] is False
+    assert proposal["rests_on"]["columns_capped"] is False
     admin = mint_test_token(org=org, namespaces=[namespace], roles=["admin"], subject="reviewer")
     viewer = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"], subject="reader")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as http:
@@ -229,3 +377,113 @@ async def test_query_log_to_private_draft_to_governed_definition(
     )
     assert removed.removed
     assert await _source(source, time.monotonic() + 60) == 0
+
+
+@pytest.mark.asyncio
+async def test_lists_are_the_latest_runs(ch_client: Any, log_lists: Any) -> None:
+    for database in (log_lists.first, log_lists.second):
+        ch_client.command(f"CREATE TABLE {database}.sales (amount UInt64) ENGINE = Memory")
+    log_lists.run("SELECT sum(amount) FROM sales", by=log_lists.accounts[:2])
+    log_lists.run(
+        "SELECT sum(amount) FROM sales", database=log_lists.second, by=log_lists.accounts[2:]
+    )
+    group = _one(await _groups(ch_client, log_lists), "FROM sales")
+    # The account count is the group's; the lists are the third account's run.
+    assert group["users"] == 3
+    assert list(group["read_tables"]) == [f"{log_lists.second}.sales"]
+    assert list(group["read_columns"]) == [f"{log_lists.second}.sales.amount"]
+    assert not group["tables_capped"] and not group["columns_capped"]
+
+
+@pytest.mark.asyncio
+async def test_view_star_and_join_list_what_the_source_read(ch_client: Any, log_lists: Any) -> None:
+    db = log_lists.first
+    ch_client.command(f"CREATE TABLE {db}.t (x UInt64, y UInt64, z UInt64) ENGINE = Memory")
+    ch_client.command(f"CREATE TABLE {db}.u (x UInt64, w String) ENGINE = Memory")
+    ch_client.command(f"CREATE VIEW {db}.v AS SELECT x, y FROM {db}.t WHERE z > 0")
+    log_lists.run(f"SELECT sum(y) FROM {db}.v")
+    log_lists.run(f"SELECT * FROM {db}.u")
+    log_lists.run(f"SELECT sum(t.y) FROM {db}.t AS t INNER JOIN {db}.u AS u ON t.x = u.x")
+    groups = await _groups(ch_client, log_lists)
+    view = _one(groups, f"FROM {db}.v")
+    assert {f"{db}.v", f"{db}.t"} <= set(view["read_tables"])
+    star = _one(groups, f"* FROM {db}.u")
+    assert {f"{db}.u.x", f"{db}.u.w"} <= set(star["read_columns"])
+    join = _one(groups, "INNER JOIN")
+    assert {f"{db}.t", f"{db}.u"} <= set(join["read_tables"])
+
+
+@pytest.mark.asyncio
+async def test_lists_over_their_limits_are_cut_and_marked_capped(
+    ch_client: Any, log_lists: Any
+) -> None:
+    db = log_lists.first
+
+    def table(name: str, columns: list[str]) -> None:
+        typed = ", ".join(f"{column} UInt8" for column in columns)
+        ch_client.command(f"CREATE TABLE {db}.{name} ({typed}) ENGINE = Memory")
+
+    table("over", [f"c{i:03d}" for i in range(201)])
+    table("full", [f"c{i:03d}" for i in range(200)])
+    # 40 names of 196 bytes pass 6,000 bytes at the 31st; 14 of 191 pass 2,000 at the 11th.
+    table("wide", [f"{'w' * 180}{i:02d}" for i in range(40)])
+    long_tables = [f"{'t' * 180}{i:02d}" for i in range(14)]
+    for name in long_tables:
+        table(name, ["x"])
+    log_lists.run(f"SELECT * FROM {db}.over")
+    log_lists.run(f"SELECT * FROM {db}.full")
+    log_lists.run(f"SELECT * FROM {db}.wide")
+    log_lists.run(" UNION ALL ".join(f"SELECT x FROM {db}.{name}" for name in long_tables))
+    groups = await _groups(ch_client, log_lists)
+    cut: dict[str, tuple[int, int]] = {}
+    for case, text in (
+        ("over", f"FROM {db}.over"),
+        ("full", f"FROM {db}.full"),
+        ("wide", f"FROM {db}.wide"),
+        ("union", "UNION ALL"),
+    ):
+        group = _one(groups, text)
+        logged = _kept(ch_client, group, [db])
+        for listed, log, flag, names, size in (
+            (list(group["read_tables"]), logged[0], group["tables_capped"], 100, 2000),
+            (list(group["read_columns"]), logged[1], group["columns_capped"], 200, 6000),
+        ):
+            # A prefix of the log's array, in its order, of whole names.
+            assert listed == log[: len(listed)], case
+            assert len(listed) <= names and sum(len(n.encode()) for n in listed) <= size, case
+            # Flagged exactly when cut, and cut only where the next name passes a limit.
+            assert bool(flag) == (len(listed) < len(log)), case
+            if flag:
+                with_next = listed + [log[len(listed)]]
+                assert len(with_next) > names or sum(len(n.encode()) for n in with_next) > size
+        cut[case] = (len(group["read_tables"]), len(group["read_columns"]))
+        if case == "full":
+            assert not group["columns_capped"] and list(group["read_columns"]) == logged[1]
+        else:
+            assert group["columns_capped"] == (case != "union")
+        assert group["tables_capped"] == (case == "union")
+    assert cut == {"over": (1, 200), "full": (1, 200), "wide": (1, 30), "union": (10, 14)}
+
+
+@pytest.mark.asyncio
+async def test_a_view_reading_a_database_outside_the_allowlist_yields_no_group(
+    ch_client: Any, log_lists: Any
+) -> None:
+    db, outside = log_lists.first, log_lists.outside
+    ch_client.command(f"CREATE TABLE {db}.t (x UInt64) ENGINE = Memory")
+    ch_client.command(f"CREATE TABLE {outside}.s (x UInt64, secret String) ENGINE = Memory")
+    ch_client.command(
+        f"CREATE VIEW {db}.leak AS SELECT t.x AS x FROM {db}.t AS t "
+        f"INNER JOIN {outside}.s AS s ON t.x = s.x WHERE s.secret != ''"
+    )
+    log_lists.run(f"SELECT sum(x) FROM {db}.leak")
+    # A group the same accounts ran inside the allowlist: the read works, so the
+    # view's absence is the filter's.
+    log_lists.run(f"SELECT sum(x) FROM {db}.t")
+    groups = await _groups(ch_client, log_lists)
+    assert _one(groups, f"FROM {db}.t")["users"] == 3
+    assert not [group["sql"] for group in groups if "leak" in group["sql"]]
+    allowed = {log_lists.first, log_lists.second}
+    for group in groups:
+        for name in [*group["read_tables"], *group["read_columns"]]:
+            assert name.split(".")[0] in allowed, name

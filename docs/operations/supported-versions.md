@@ -47,7 +47,11 @@ The Claude Code and Codex plugins carry their own version, and name the oldest s
 hooks support (`MIN_SERVER_VERSION` in `lib/server-version.mjs`). A session against an older
 server starts with one `loom:` line saying so, and the plugin goes on working where it can
 ([Claude Code](../features/integrations/claude-code.md)). The Claude Code plugin needs Claude Code
-2.1.139 or newer, the first that runs a hook's `args` with no shell.
+2.1.139 or newer, the first that runs a hook's `args` with no shell. Claude Code reads a
+repository's `AGENTS.md` from 2.1.277 (2.1.281 on every model provider), under the default of
+its **Project instructions** setting: an older client, or one whose setting reads `CLAUDE.md`
+alone, needs a `CLAUDE.md` that imports the `AGENTS.md` holding Loom's block
+([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
 
 ## Removing something
 

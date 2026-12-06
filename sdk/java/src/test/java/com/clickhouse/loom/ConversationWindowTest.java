@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +74,19 @@ class ConversationWindowTest {
     assertEquals(8, log.length());
     assertEquals(0, meta.get(ConversationWindow.WINDOW_START).asLong());
     assertEquals(List.of("t:" + log + ":0", "t:" + log + ":1"), appendedIds());
+  }
+
+  @Test
+  void aReadSkipsMalformedLogPositions() {
+    window.replace("t", List.of(U1));
+    String prefix = "t:" + loom.threadMetadata("t").get(ConversationWindow.LOG).asText() + ":";
+    LoomClient client = loom.client();
+    for (String suffix : List.of("", "+1", "-1", "1a", "1000000000000000000")) {
+      client.conversationAppend("t", "user", "ignore", Map.of("msg_id", prefix + suffix));
+    }
+    client.conversationAppend("t", U2.role(), U2.content(), Map.of("msg_id", prefix + "000000000000000042"));
+
+    assertEquals(List.of(U1, U2), window.read("t"));
   }
 
   @Test

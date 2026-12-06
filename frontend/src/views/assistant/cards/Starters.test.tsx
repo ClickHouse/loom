@@ -24,6 +24,7 @@ import { AssistantChat } from "../Chat";
 import { resetChat, useChat, type Turn } from "../chatStore";
 import { DockBody } from "../Dock";
 import { supportLabel } from "../Sources";
+import { starterQuestion } from "./starterCatalog";
 import { Starters } from "./Starters";
 import { CARD_SNAPSHOT_MAX, storedCard } from "./types";
 import { forgetCards, isFresh } from "./cardStore";
@@ -224,6 +225,7 @@ afterEach(() => {
 
 const AUDIT_STARTER = "How is this namespace being used?";
 const TUNE_STARTER = "What could be improved here?";
+const WORKLIST_STARTER = "What waits for a decision here?";
 
 /** The panel's conversation with the starters above it, and the assistant's live region. */
 function Panel({ cannotAnswer = null, phone = false }: { cannotAnswer?: string | null; phone?: boolean }) {
@@ -374,7 +376,7 @@ describe("a starter that asks the assistant", () => {
     await waitFor(() => expect(useChat.getState().answering).toBe(false));
     refusals.push(
       new Response(
-        JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "starting" } }),
+        JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "failing" } }),
         { status: 503, headers: { "Content-Type": "application/json" } },
       ),
     );
@@ -410,13 +412,13 @@ describe("a starter that asks the assistant", () => {
     vi.mocked(fetch).mockImplementationOnce(
       async () =>
         new Response(
-          JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "starting" } }),
+          JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "failing" } }),
           { status: 503, headers: { "Content-Type": "application/json" } },
         ),
     );
     await userEvent.click(screen.getByRole("button", { name: /^Ask again, answer/ }));
     await waitFor(() => expect(auditNamespace).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "starting" }));
+    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "failing" }));
     await act(async () => land({ ...AUDIT, criticals: 9 }));
     const card = useChat.getState().turns[0].card;
     expect((card?.data as NamespaceAuditResult | undefined)?.criticals).toBe(1);
@@ -446,7 +448,7 @@ describe("a starter that asks the assistant", () => {
           refuse = () =>
             r(
               new Response(
-                JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "starting" } }),
+                JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "failing" } }),
                 { status: 503, headers: { "Content-Type": "application/json" } },
               ),
             );
@@ -455,7 +457,7 @@ describe("a starter that asks the assistant", () => {
     await userEvent.click(screen.getByRole("button", { name: /^Ask again, answer/ }));
     await waitFor(() => expect(isFresh(turnId)).toBe(true));
     await act(async () => refuse());
-    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "starting" }));
+    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "failing" }));
     const card = useChat.getState().turns[0].card;
     expect((card?.data as NamespaceAuditResult | undefined)?.criticals).toBe(9);
     expect(card?.again).toBeUndefined();
@@ -480,13 +482,13 @@ describe("a starter that asks the assistant", () => {
     vi.mocked(fetch).mockImplementationOnce(
       async () =>
         new Response(
-          JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "starting" } }),
+          JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "failing" } }),
           { status: 503, headers: { "Content-Type": "application/json" } },
         ),
     );
     await userEvent.click(screen.getByRole("button", { name: /^Ask again, answer/ }));
     await waitFor(() => expect(auditNamespace).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "starting" }));
+    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "failing" }));
     const card = useChat.getState().turns[0].card;
     expect(card?.error).toBe(error);
     expect(card?.failed).toBe(true);
@@ -509,13 +511,13 @@ describe("a starter that asks the assistant", () => {
     vi.mocked(fetch).mockImplementationOnce(
       async () =>
         new Response(
-          JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "starting" } }),
+          JSON.stringify({ detail: { code: "ASSISTANT_UNAVAILABLE", message: "not yet", reason: "failing" } }),
           { status: 503, headers: { "Content-Type": "application/json" } },
         ),
     );
     await userEvent.click(screen.getByRole("button", { name: /^Ask again, answer/ }));
     await waitFor(() => expect(auditNamespace).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "starting" }));
+    await waitFor(() => expect(useChat.getState().hint).toEqual({ kind: "failing" }));
     expect(useChat.getState().turns[0].card?.busy).toBeFalsy();
     // Read again reads it, and the card shows the read.
     await userEvent.click(screen.getByRole("button", { name: "Read again" }));
@@ -565,7 +567,7 @@ describe("More questions", () => {
     expect(more).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(more);
     // A disclosure: the rest show in place, and the focus stays on it.
-    expect(labels()).toHaveLength(7);
+    expect(labels()).toHaveLength(8);
     expect(more).toHaveAttribute("aria-expanded", "true");
     expect(more).toHaveFocus();
     await userEvent.click(more);
@@ -584,7 +586,31 @@ describe("More questions", () => {
     const list = await screen.findByRole("list", { name: "Starters" });
     expect(within(list).getAllByRole("button")).toHaveLength(3);
     await userEvent.click(screen.getByRole("button", { name: "More questions" }));
-    expect(within(list).getAllByRole("button")).toHaveLength(7);
+    expect(within(list).getAllByRole("button")).toHaveLength(8);
+  });
+
+  it("the worklist leads on the Review queue and is last elsewhere", async () => {
+    const labels = () =>
+      within(screen.getByRole("list", { name: "Starters" }))
+        .getAllByRole("button")
+        .map((b) => b.textContent);
+    useStore.setState({ view: "admin:review_queue" });
+    render(<Panel />);
+    await screen.findByRole("list", { name: "Starters" });
+    expect(labels()[0]).toBe(WORKLIST_STARTER);
+    // The other starters keep their order behind it.
+    expect(labels()[1]).toBe("What does this namespace hold, and who appears in it?");
+    cleanup();
+
+    useStore.setState({ view: "memories" });
+    render(<Panel />);
+    await screen.findByRole("list", { name: "Starters" });
+    expect(labels()).not.toContain(WORKLIST_STARTER);
+    await userEvent.click(screen.getByRole("button", { name: "More questions" }));
+    expect(labels().at(-1)).toBe(WORKLIST_STARTER);
+    expect(labels().filter((l) => l === WORKLIST_STARTER)).toHaveLength(1);
+    // Asked of the model, it is its label: the read takes no argument to name.
+    expect(starterQuestion("namespace.worklist", {})).toBe(WORKLIST_STARTER);
   });
 });
 

@@ -7,6 +7,9 @@ export type ConnectionKind = (typeof CONNECTION_KINDS)[number];
 export interface ConnectionEntry {
   kind: ConnectionKind;
   connected: boolean;
+  connect_available?: boolean;
+  /** An active connection is stored, usable or not; an older server omits it. */
+  stored?: boolean;
   account_email: string | null;
   scopes: string[];
   connect_url: string;

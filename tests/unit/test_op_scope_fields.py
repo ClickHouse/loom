@@ -39,6 +39,9 @@ _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
+    ("collection.budget_set", "budget_alert_inbox"): (
+        "server.tasks.app.budget_notifications.inbox_owned_by"
+    ),
     ("namespace.register", "budget_alert_inbox"): (
         "server.tasks.app.budget_notifications.inbox_owned_by"
     ),
@@ -73,6 +76,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("memory.copy_to", "from_namespace"): _COPY,
     ("memory.copy_to", "to_namespace"): _COPY,
     ("memory.copy_to", "from_org"): _COPY,
+    # read the source to save a rule that copies from it
+    ("memory.copy_rule.set", "from_namespace"): "server.memory.app.copy_rules.handle_copy_rule_set",
     ("procedure.fork", "from_namespace"): (
         "server.memory.app.procedure_evolve._assert_can_read_namespace"
     ),

@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_mod
-from server.core import rmt_carry
+from server.core import ch_errors, rmt_carry
 from server.core.ch import CHClient
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -49,8 +49,9 @@ async def test_a_batch_delivered_after_an_alter_keeps_the_new_columns_value() ->
             "SETTINGS mutations_sync = 2"
         )
         await c.execute(f"INSERT INTO {table} VALUES ('a', 'newer', 5, 'preserve-me')")
-        with pytest.raises(Exception, match=ch_mod.FENCE_MESSAGE):
+        with pytest.raises(Exception) as refused:
             await deliver(held["ctx"])
+        assert ch_errors.is_throw_if_refusal(refused.value, ch_mod.FENCE_MESSAGE)
         rows = await c.query_all(f"SELECT v, new_state FROM {table} FINAL")
         assert rows == [{"v": "newer", "new_state": "preserve-me"}]
     finally:
@@ -88,8 +89,9 @@ async def test_a_batch_delivered_after_its_start_deadline_is_refused(
         await c.insert(table, [{"k": "a", "v": "late", "version": 9}])
         c.client.data_insert = deliver
         await asyncio.sleep(2.0)  # past its deadline
-        with pytest.raises(Exception, match=ch_mod.DEADLINE_MESSAGE):
+        with pytest.raises(Exception) as refused:
             await deliver(held["ctx"])
+        assert ch_errors.is_throw_if_refusal(refused.value, ch_mod.DEADLINE_MESSAGE)
         assert await c.query_all(f"SELECT k FROM {table}") == []
     finally:
         rmt_carry._TABLES.pop(table, None)

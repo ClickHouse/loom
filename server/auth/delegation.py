@@ -23,8 +23,9 @@ from server.auth import authz
 from server.auth import jwt as jwt_mod
 from server.auth.authz import grant_role
 from server.auth.fail_closed import note_unreadable, unreadable
-from server.auth.jwt import AuthInfo, TokenError
+from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
+from server.core.logging_config import log_value
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import GRANT_ROLES, Role, grant_rank
 from server.settings import settings
@@ -358,8 +359,10 @@ def _primary(token: AuthInfo) -> bool:
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
     the subject's grant alone (`authz.check_authorized`), so a scoped child
-    takes that grant there. A restricted namespace needs the role from the
-    token too (`_check_restricted`), so the token role stays a cap there."""
+    takes that grant there; a platform admin's own authority over every
+    standard namespace (`authz._platform_covers`) is never delegated either. A
+    restricted namespace needs the role from the token too (`_check_restricted`),
+    so the token role stays a cap there."""
     return not token.has_ns_roles() and not token.creator
 
 
@@ -369,7 +372,9 @@ def _lower(a: Role | None, b: Role | None) -> Role | None:
     return min(a, b)
 
 
-def ceiling_role(token: AuthInfo, org: str, namespace: str, *, write: bool = False) -> Role | None:
+def ceiling_role(
+    token: AuthorizationClaims, org: str, namespace: str, *, write: bool = False
+) -> Role | None:
     """The most `token` itself allows on `namespace`, at most admin. A scoped
     token's `ns_roles` entry; a delegated flat token's role where its claim
     covers the namespace (`write`: its write claim); a primary flat token's
@@ -450,7 +455,9 @@ async def _creator_account(org: str, creator: str) -> _Account:
             params={"org": org, "subs": lowered(subjects)},
         )
     except Exception as e:  # noqa: BLE001 — an unreadable account counts as disabled (closed)
-        log.warning("account lookup failed for %s/%s: %s", org, creator, e)
+        log.warning(
+            "account lookup failed for %s/%s: %s", log_value(org), log_value(creator), log_value(e)
+        )
         note_unreadable()
         return _Account(active=False, best_grant=None)
     account = _account_from_row(row or {})

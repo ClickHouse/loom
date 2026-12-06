@@ -36,7 +36,7 @@ separately so retrieval can return the passage rather than the whole document.
 
 **Code link** — a memory's link to a definition or file it names, followed through
 renames and edits. Its state is `fresh`, `moved`, `changed`, `unresolved` or `missing`.
-A code name not yet on trunk waits up to `memory_code_links_pending_days` (14 days).
+Names that have yet to reach trunk stay pending for the worker to retry.
 See [memories linked to code](concepts/memory.md#memories-linked-to-code).
 
 **Code namespace** — a namespace of kind `code` holding one indexed git repository:
@@ -195,6 +195,16 @@ the rows agents write (`memory.promote` / `memory.demote`, table `loom.shared`).
 
 **Source class** — the server-stamped provenance of a row: `asserted`, `extracted`,
 `observed`, `derived`, `imported` or `external`. A request may only downgrade it.
+
+**Steward** — the account or group a namespace admin names to answer for a shared memory
+or a document (`stewardship.assign`). The namespace's fallback steward answers for every
+item whose own steward cannot act. See
+[stewardship](features/memory/history-and-provenance.md#stewardship).
+
+**Stewardship state** — whether the review of a memory or a document is current
+(`missing`, `never_reviewed`, `out_of_date`, `correction_requested`, `needs_evidence`,
+`overdue`, `due`, `current`), derived on every read and never stored. It changes nothing
+about how the memory or the document is served or ranked.
 
 **Tier** — which extractor produced a code-index fact (parser or compiler); answers say
 which tier backs them.

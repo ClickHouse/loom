@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
 from server.core.naming import present
+from server.observability import degradations, genai
 from server.transport._common import ledger_identity
 from server.transport.lean_results import mcp_op_result
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
@@ -54,8 +55,16 @@ def _record_success_telemetry(call: _AdmittedCall, result: Any, elapsed_ms: int)
         # documented click-through (namespace + abstain) finds them.
         _otel.set_loom_attributes(
             **_span_identity(
-                op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns
-            )
+                op,
+                input_obj,
+                auth,
+                request_id,
+                mcp_session_id,
+                call.arguments,
+                org=rl_org,
+                namespace=rl_ns,
+            ),
+            capture_level=genai.current_capture_level(),
         )
         with llm_free.serving(op):  # an LLM-free read queues no judge
             _metrics.record_search_quality(
@@ -95,9 +104,11 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     from server.transport.mcp_tools import search_answer
 
     answer = search_answer(result.model_dump(), call.arguments, call.rl_ns, call.mcp_session_id)
-    answer["structuredContent"] = request_work.flag_response(
-        _coerce_bigints(answer["structuredContent"])
-    )
+    structured = degradations.on_response(_coerce_bigints(answer["structuredContent"]))
+    answer["structuredContent"] = request_work.flag_response(structured)
+    if notes := structured.get("degraded"):
+        # The text summary a client reads first says so too.
+        answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
     if request_work.mirror_marked():
         answer["content"] = [
             {"type": "text", "text": json.dumps({"mirrored": True})},
@@ -121,7 +132,8 @@ async def _success_response(
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, rl_ns, rl_org = call.auth, call.request_id, call.rl_ns, call.rl_org
     result_dict = result.model_dump(mode="json") if hasattr(result, "model_dump") else result
-    result_dict = _coerce_bigints(result_dict)
+    # `degraded` rides the stored replay and the `explain` shape as HTTP's body carries it.
+    result_dict = degradations.on_response(_coerce_bigints(result_dict))
     if isinstance(result_dict, dict):
         result_dict = request_work.flag_response(result_dict)
 
@@ -197,24 +209,24 @@ def _handler_failed(
     result carrying its structured body, recorded under its own code. A 5xx the
     server named (a LoomServerError such as OVERLOADED or BACKEND_TIMEOUT, or an
     HTTPException whose detail has a code) stays a JSON-RPC error that carries
-    HTTP's body and is recorded under its code; any other exception is one that
-    says only "internal error" and is logged with its traceback."""
-    from server.core.errors import handler_failure_detail
+    HTTP's body and is recorded under its code. An unexpected exception is
+    logged with its traceback and returns guidance tied to the request id."""
+    from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
     from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
 
     refused = refusal_body(e)
     failure = server_failure(e) if refused is None else None
     if failure is not None:
-        failure = handler_failure_detail(failure, failure["status"], op.idempotent)
+        status = failure["status"]
+        failure = handler_failure_detail(classified(failure, status), status, op.idempotent)
     if refused is not None:
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))
     elif failure is not None:  # the raiser logged its cause; no traceback for a named 5xx
         log.warning("mcp.unavailable %s request_id=%s: %s", op.name, request_id, failure["code"])
     else:
-        # Full traceback at ERROR — the JSON-RPC error carries only the
-        # request id, so this line is the only place the cause is visible.
+        # The exception can include SQL or credentials. Keep it in the server log.
         log.exception("mcp.internal_error %s request_id=%s: %s", op.name, request_id, e)
     error_code = str((refused or failure or {}).get("code") or "INTERNAL_ERROR")
     _emit_mcp_event(
@@ -243,8 +255,16 @@ def _handler_failed(
         # Scope the FAILING span too, so MCP errors filter by tenant.
         _otel.set_loom_attributes(
             **_span_identity(
-                op, input_obj, auth, request_id, mcp_session_id, org=rl_org, namespace=rl_ns or ""
-            )
+                op,
+                input_obj,
+                auth,
+                request_id,
+                mcp_session_id,
+                arguments,
+                org=rl_org,
+                namespace=rl_ns or "",
+            ),
+            capture_level=genai.current_capture_level(),
         )
     except Exception:  # noqa: BLE001 — telemetry must never mask the handler's error
         pass
@@ -266,22 +286,25 @@ def _handler_failed(
                 },
             )
         )
-    if failure is not None:  # HTTP's 503/504 body, as the error's message and data
-        return flag_response(
-            _err(
-                req_id,
-                TOOL_EXEC_FAILED,
-                f"tool execution failed: {refusal_text(failure)}; request_id={request_id}",
-                data=flag_response({**failure, "tool": name, "request_id": request_id}),
-            )
-        )
-    # The exception's text (ClickHouse / SQL) stays in the log line above.
+    if failure is None:
+        guidance = "Share this request ID with your Loom administrator."
+        failure = {"code": "INTERNAL_ERROR"}
+        if not op.read_only:
+            guidance = f"Check the saved state before retrying. {guidance}"
+            failure["outcome_unknown"] = True
+        failure["next"] = guidance
+        message = f"Loom hit an internal error while running {op.name}. {guidance}"
+    else:
+        message = f"{op.name} failed. {refusal_text(failure)}"
+        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+            wait = failure.get("retry_after_s")
+            message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(
         _err(
             req_id,
             TOOL_EXEC_FAILED,
-            f"tool execution failed: internal error; request_id={request_id}",
-            data=flag_response({"code": "INTERNAL_ERROR", "tool": name, "request_id": request_id}),
+            f"{message} (request_id={request_id})",
+            data=flag_response({**failure, "op": op.name, "tool": name, "request_id": request_id}),
         )
     )
 
@@ -352,7 +375,8 @@ def _span_identity(
     input_obj: Any,
     auth: Any,
     request_id: Any,
-    mcp_session_id: str = "",
+    mcp_session_id: str,
+    arguments: dict[str, Any],
     *,
     org: str = "",
     namespace: str = "",
@@ -362,13 +386,19 @@ def _span_identity(
     `org` / `namespace` are the tenant the gate authorized (the input's, else
     a code.* / tracker.* op's plane default), as HTTP's span and capture
     consent read them; the input's own fields only when none is given.
-    Mirrors transport/http.py, including its fallback to `auth.subject` when the
-    payload user_id is empty or the SENTINEL "-" — that fallback exists so
-    federated tokens still tag traces with the real user; without it every MCP
-    request from a federated-JWT agent would carry no `enduser.id`, and
-    per-user trace filtering would cover HTTP traffic only.
+    `agent`, `user_id` and `session_id` are the validated input's. A field the
+    input lacks (`knowledge.get`'s has none of the three) is the one the call's
+    op ledger row names (`ledger_identity`): what `arguments` name, and for the
+    bound token (`current_auth()`, one object with `auth` in a call) pinned to a
+    user that user, whatever they name.
+    An empty or "-" user falls back to `auth.subject`, as in transport/http.py —
+    that fallback exists so federated tokens still tag traces with the real user;
+    without it every MCP request from a federated-JWT agent would carry no
+    `enduser.id`, and per-user trace filtering would cover HTTP traffic only.
     """
-    uid = str(getattr(input_obj, "user_id", "") or "")
+    # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
+    filed = ledger_identity(arguments)
+    uid = str(getattr(input_obj, "user_id", filed["user_id"]) or "")
     if (not uid or uid == "-") and auth is not None:
         uid = str(getattr(auth, "subject", "") or "")
     # The conversation session the caller sent. "-" is the unset sentinel and must
@@ -378,7 +408,7 @@ def _span_identity(
     # is what an operator means by "this conversation". `Mcp-Session-Id` is the
     # transport connection, which is still far better than nothing: it groups one
     # client's tool calls together.
-    sid = str(getattr(input_obj, "session_id", "") or "")
+    sid = str(getattr(input_obj, "session_id", filed["session_id"]) or "")
     if sid == "-":
         sid = ""
     if not sid:
@@ -387,7 +417,7 @@ def _span_identity(
         "op_name": getattr(op, "name", "") or "",
         "org": str(org or getattr(input_obj, "org", "") or "-"),
         "namespace": str(namespace or getattr(input_obj, "namespace", "") or "-"),
-        "agent": str(getattr(input_obj, "agent", "") or "-"),
+        "agent": str(getattr(input_obj, "agent", filed["agent"]) or "-"),
         "user_id": uid or None,
         "request_id": str(request_id or ""),
         "session_id": sid or None,

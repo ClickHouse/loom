@@ -10,6 +10,8 @@
 // person keeps on a sticky; `context.pack` puts it first in the primer that
 // SessionStart injects, and Claude Code fires SessionStart again after a
 // compaction, so the note survives the context drop it was written before.
+// A new or cleared conversation on another branch than the note names is not
+// handed it (lib/session-start.mjs).
 //
 // It is state, not knowledge: durable facts still go through memory.set,
 // and this block is never embedded or ranked: working memory is not
@@ -103,10 +105,11 @@ export const BOOKMARK_FRAME =
 export function buildSessionState({ goal, files, git, lastText, cwd, writtenAt, reason }) {
   const lines = [];
   const when = writtenAt || new Date().toISOString();
-  // The note is a bookmark of where the previous session
-  // stopped, and the next session's primer loads it first. Without the frame
-  // a model may answer a fact question from the previous turn's reply in
-  // this note, without a search, after the fact was edited.
+  // The note is a bookmark of where the previous session stopped, and the
+  // next session's primer loads it first unless that session opens on another
+  // branch. Without the frame a model may answer a fact question from the
+  // previous turn's reply in this note, without a search, after the fact was
+  // edited.
   lines.push(`# Session state — written by the ${reason || "Stop"} hook at ${when}`);
   lines.push(BOOKMARK_FRAME);
   const token = resolveToken();
@@ -135,10 +138,25 @@ export function buildSessionState({ goal, files, git, lastText, cwd, writtenAt, 
   return out;
 }
 
+/** The branch a note's tree line names; "" when the note has no such line or
+ *  the line names no branch a checkout can be compared with: git's words for a
+ *  state without one hold a space, the writer's placeholder a bracket, and a
+ *  name the server escaped holds an `&`, as does a branch with an `&` of its
+ *  own. The tree line is the last line that starts like one and ends as the
+ *  writer ends it: the goal above it keeps its line breaks, so a prompt that
+ *  quotes a note puts such lines before it. */
+export function noteBranch(note) {
+  const tree = String(note || "")
+    .split("\n")
+    .findLast((line) => line.startsWith("branch: "));
+  const m = /^branch: ([^\s&()]+) — (?:clean tree|\d+ uncommitted changes?)$/.exec(tree || "");
+  return m ? m[1] : "";
+}
+
 /** Body for working_memory.set. Agent scope (session_id/run_id default to
  *  "-") so the SAME block is what context.pack loads at the next
- *  SessionStart — after a compaction, a resume, or a brand-new session on
- *  the same project. */
+ *  SessionStart — after a compaction, a resume, or a new session on the
+ *  same project, unless its checkout is on another branch than the note names. */
 export function setBody(scope, project, content) {
   return {
     org: scope.org,

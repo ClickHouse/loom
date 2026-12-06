@@ -148,7 +148,9 @@ def test_worker_checks_cell_before_services_and_drains_before_leaving(
     monkeypatch.setattr(worker_main.child, "exit_past_deadline", lambda *_a: None)
     monkeypatch.setattr(worker_main.child, "beat", AsyncMock())
     monkeypatch.setattr(leader, "_CURRENT", leader.current())
-    monkeypatch.setattr(ch, "get_client", lambda: type("Client", (), {"connect": AsyncMock()})())
+    # The worker writes its first cell heartbeat through `insert` before its services.
+    client = type("Client", (), {"connect": AsyncMock(), "insert": AsyncMock()})
+    monkeypatch.setattr(ch, "get_client", lambda: client())
     monkeypatch.setattr(boot, "open_storage_authority", AsyncMock())
     monkeypatch.setattr(boot, "close_storage_authority", AsyncMock())
     monkeypatch.setattr(boot, "leave_deployment", leave)
@@ -207,7 +209,9 @@ async def test_worker_enrolls_before_acceptance_and_checks_policy_before_busines
     monkeypatch.setattr(worker_main.child, "exit_past_deadline", lambda *_a: None)
     monkeypatch.setattr(worker_main.child, "beat", AsyncMock())
     monkeypatch.setattr(leader, "_CURRENT", leader.current())
-    monkeypatch.setattr(ch, "get_client", lambda: type("Client", (), {"connect": AsyncMock()})())
+    # The worker writes its first cell heartbeat through `insert` before its services.
+    client = type("Client", (), {"connect": AsyncMock(), "insert": AsyncMock()})
+    monkeypatch.setattr(ch, "get_client", lambda: client())
     monkeypatch.setattr(boot, "open_storage_authority", AsyncMock())
     monkeypatch.setattr(boot, "close_storage_authority", AsyncMock())
     monkeypatch.setattr(boot, "leave_deployment", leave)

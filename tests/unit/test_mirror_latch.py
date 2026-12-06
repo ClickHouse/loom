@@ -39,7 +39,7 @@ async def test_refusal_logs_only_stage_exception_type_and_numeric_code(
 
     records = [record for record in caplog.records if record.name == store.__name__]
     assert len(records) == 1
-    assert records[0].args[:3] == (stage, "RuntimeError", 999)
+    assert records[0].args[1:4] == (stage, "RuntimeError", 999)
     _timing_fields(records[0])
     assert records[0].exc_info is None and records[0].stack_info is None
     assert "private-body" not in caplog.text and "example.invalid" not in caplog.text
@@ -54,14 +54,15 @@ async def test_nonce_mismatch_logs_its_stage_and_keeps_the_refusal_and_cleanup(c
 
     records = [record for record in caplog.records if record.name == store.__name__]
     assert len(records) == 1
-    assert records[0].args[:3] == ("enabled.nonce_confirm", "LatchUnavailable", None)
+    assert records[0].args[1:4] == ("enabled.nonce_confirm", "LatchUnavailable", None)
     _timing_fields(records[0])
     assert not world.leases and world.counts["release"] == 1
 
 
 def _timing_fields(record):
-    assert len(record.args) == 7
-    elapsed, current, expired, completed = record.args[3:]
+    assert len(record.args) == 8
+    assert record.args[0] == (store.request_id_var.get() or "unavailable")
+    elapsed, current, expired, completed = record.args[4:]
     assert type(elapsed) is int and elapsed >= 0
     assert type(current) is int and 0 <= current <= elapsed
     assert type(expired) is bool
@@ -97,7 +98,7 @@ async def test_nonce_cleanup_failure_names_the_exact_statement(failure, caplog, 
 
     records = [record for record in caplog.records if record.name == store.__name__]
     assert len(records) == 1
-    assert records[0].args[:3] == (f"enabled.nonce_{failure}", "TimeoutError", None)
+    assert records[0].args[1:4] == (f"enabled.nonce_{failure}", "TimeoutError", None)
     elapsed, current, expired, completed = _timing_fields(records[0])
     assert (elapsed, current, expired) == (375, 375, False)
     assert completed["enabled.nonce_confirm"] == 0
@@ -147,7 +148,7 @@ async def test_timeout_warning_records_phase_elapsed_and_actual_outer_expiry(
 
     records = [record for record in caplog.records if record.name == store.__name__]
     assert len(records) == 1
-    assert records[0].args[:3] == ("enabled.latch", "TimeoutError", None)
+    assert records[0].args[1:4] == ("enabled.latch", "TimeoutError", None)
     assert _timing_fields(records[0]) == (
         1500,
         375,
@@ -183,7 +184,7 @@ async def test_positive_latch_close_timeout_has_its_own_phase(caplog, monkeypatc
 
     records = [record for record in caplog.records if record.name == store.__name__]
     assert len(records) == 1
-    assert records[0].args[:3] == ("enabled.close", "TimeoutError", None)
+    assert records[0].args[1:4] == ("enabled.close", "TimeoutError", None)
     assert _timing_fields(records[0]) == (
         2250,
         1500,

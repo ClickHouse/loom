@@ -16,6 +16,8 @@ from pydantic import (
 )
 
 from server.code.api.models_common import _CodeIdentity, _git_sha, _trim_namespaces
+from server.code.domain import pr_reviews
+from server.code.domain.index.symbol_history import PR_WINDOW
 
 # What may bound a frameless bisect scan
 _WIDENERS = frozenset({"patterns", "component", "fix_candidate"})
@@ -88,7 +90,8 @@ class CodeBisectCandidatesInput(_CodeIdentity):
     # Optional lower bound of the merge-time window (ISO-8601); must be earlier than `before`.
     after: str = Field(default="", max_length=40)
     # A commit (hex) whose commit time on the code mirror becomes `before` when `before`
-    # is unset; a sha the mirror lacks is refused with `BAD_SHA`.
+    # is unset; a namespace with no repository entry, or a sha the mirror lacks or holds
+    # past the namespace's indexed head, is refused with `BAD_SHA`.
     bad_sha: str = Field(default="", max_length=64)
     # The newest release that the caller or an upstream test observed as clean; Loom
     # does not test it, and the value wins over the issue's `clean_on`. "" = from the
@@ -478,7 +481,9 @@ class CodeBlameRangeInput(_CodeIdentity):
     to_version: str = Field(default="", max_length=32)
     # Window start as a commit sha; give a version or a sha, not both.
     from_sha: str = Field(default="", max_length=40)
-    # Window end as a commit sha; give a version or a sha, not both.
+    # Window end as a commit sha; give a version or a sha, not both. An end outside the
+    # indexed head of this namespace, and of every namespace of the repository the
+    # caller may read, does not resolve.
     to_sha: str = Field(default="", max_length=40)
     # At most this many candidates (1–25).
     limit: int = Field(default=10, ge=1, le=25)
@@ -573,15 +578,15 @@ class CodeSymbolHistoryInput(_CodeIdentity):
     linked issues, reverts, inline review comments inside its span), and — through the
     tracker namespace bound to this code namespace — which of those diffs name the
     function, their test presence, CI result and first release, the issues traced back
-    to them, and the open issues that name it today. `name` is a qualified symbol or a
-    `path:line`; `symbol_id` wins when given."""
+    to them, and the open issues that name it today. `name` is a qualified symbol, a
+    `path:symbol` or a `path:line`; `symbol_id` wins when given."""
 
-    # A qualified symbol name or `path:line`.
+    # A qualified symbol name, `path:symbol` or `path:line`.
     name: str = Field(default="", max_length=300)
     # An index symbol id; wins over `name`.
     symbol_id: str = Field(default="", max_length=200)
-    # At most this many PR rows (1–60).
-    limit: int = Field(default=15, ge=1, le=60)
+    # At most this many PR rows, newest first (1–120, the PRs the op reads).
+    limit: int = Field(default=15, ge=1, le=PR_WINDOW)
     # "name or symbol_id is required" is the handler's check, raised after
     # the namespace gate
 
@@ -600,8 +605,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     ambiguous: bool = False
     # With `ambiguous`: up to 20 qualified names to pick from.
     candidates: list[str] = Field(default_factory=list)
-    # newest first: {pr_number, title, author, merged_at, is_revert, is_fix,
-    #  touches_symbol true|named|false|unknown, linked_issues[{number,title,state}],
+    # newest first: {pr_number, title, author, merged_at, merge_sha (when recorded),
+    #  is_revert, is_fix, touches_symbol true|named|false|unknown,
+    #  linked_issues[{number,title,state}],
     #  comments_on_symbol, qa{has_test, ci_result, first_release, caused[], names[]}}
     prs: list[dict[str, Any]] = Field(default_factory=list)
     # inline review comments inside the symbol's span, newest first (≤5)
@@ -611,6 +617,9 @@ class CodeSymbolHistoryOutput(BaseModel):
     # {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[],
     #  open_issues_naming, last_touched, oldest_in_window, authors[], note}
     summary: dict[str, Any] = Field(default_factory=dict)
+    # Up to 3 PRs behind named_fix_prs, reverts and caused_issues, strongest first, each
+    # with its title, merge date, kinds and a code.test_gate query for the tests it changed.
+    regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or
     # its read failed.
     tracker_namespace: str = ""
@@ -628,9 +637,12 @@ class CodeFirstBuildInput(_CodeIdentity):
     sha are exact; otherwise the bases of the runs after the merge are checked on the
     mirror (`git merge-base --is-ancestor`, ≤ 10) for the earliest descendant."""
 
-    # A commit sha, 7–40 hex characters; an abbreviated one is expanded on the mirror.
+    # A commit sha, 7–40 hex characters; an abbreviated one is expanded on the mirror. A
+    # commit outside the indexed head of this namespace, and of every namespace of the
+    # repository the caller may read, answers as a sha the mirror lacks.
     sha: str = Field(default="", max_length=40, pattern=r"^[0-9a-fA-F]{0,40}$")
-    # A merged PR; the ledger supplies its merge commit and time. 0 = use `sha`.
+    # A merged PR; the ledger supplies its merge commit and time. 0 = use `sha`. A PR
+    # merged after the indexed commit answers as one the ledger does not hold.
     pr_number: int = Field(default=0, ge=0)
     # "sha or pr_number" (and the 7-hex floor) is checked by the handler,
     # not a model validator: the namespace gate answers a refused principal
@@ -699,8 +711,17 @@ class CodeHistoryInput(_CodeIdentity):
     # the same reads code.search's history section uses. Takes precedence over name /
     # symbol_id / path.
     numbers: list[int] = Field(default_factory=list, max_length=3)
-    # At most this many PRs (1–20).
-    limit: int = Field(default=5, ge=1, le=20)
+    # At most this many PRs (1–50).
+    limit: int = Field(default=5, ge=1, le=pr_reviews.MAX_PRS)
+    offset: int = Field(
+        default=0,
+        ge=0,
+        le=10_000,
+        description=(
+            "Skip this many of the newest PRs (path / symbol lookups, at most 10,000); a ledger"
+            " change between pages can shift a row."
+        ),
+    )
     # Each PR row carries up to this many human inline review comments on the queried
     # file(s), newest first, plus `review_count` (the PR's total there); 0 omits both.
     # Path / symbol lookups only.
@@ -710,6 +731,15 @@ class CodeHistoryInput(_CodeIdentity):
         le=10,
         description="review comments per PR row on the queried file (0 = none)",
     )
+
+    @model_validator(mode="after")
+    def _offset_pages_a_path(self) -> CodeHistoryInput:
+        if self.numbers and self.offset:
+            raise ValueError(
+                "offset pages a path or symbol lookup; a numbers lookup answers in one page"
+                " of up to `limit` PRs, so raise limit instead"
+            )
+        return self
 
 
 class CodeHistoryOutput(BaseModel):

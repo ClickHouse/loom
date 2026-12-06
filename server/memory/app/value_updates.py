@@ -36,10 +36,13 @@ from datetime import datetime
 from typing import Any
 
 from server.identity.domain.read_scope import scope_and
+from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     VALUE_UPDATE,
     RetirementTracker,
+    kept_entries,
     record_or_owe,
+    refuse_outranked,
     retired_entry,
 )
 from server.memory.app.conflicts import _writer_scope
@@ -469,8 +472,14 @@ async def link_value_updates(
         from server.memory.domain.lock import refuses_cross_key_retirement
 
         # As the other automatic paths: a locked, pinned or no-longer-live older row, or a
-        # definition, is left as it is (the peer query reads neither the lock nor the pin).
-        tracker = RetirementTracker(refuses_cross_key_retirement)
+        # definition, is left as it is (the peer query reads neither the lock nor the pin),
+        # and so is one whose standing is above the newer row's: that pair goes to review.
+        planned = [
+            {"memory_id": older_id, "superseded_by": ln.newer_id, "superseded_by_key": ln.newer_key}
+            for older_id, ln in by_older.items()
+        ]
+        behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
+        tracker = RetirementTracker(refuses_cross_key_retirement, behind=behind)
         try:
             for older_id, ln in by_older.items():
                 inv = _as_dt(newer_at.get(ln.newer_id))
@@ -502,6 +511,12 @@ async def link_value_updates(
             retired.append(
                 retired_entry(r, superseded_by=ln.newer_id, superseded_by_key=ln.newer_key)
             )
+        await refuse_outranked(
+            org=org,
+            namespace=namespace,
+            kept=kept_entries(tracker.outranked, planned),
+            path=VALUE_UPDATE,
+        )
     await record_or_owe(
         org=org, namespace=namespace, retired=retired, reason=VALUE_UPDATE, agent=agent
     )

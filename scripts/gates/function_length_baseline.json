@@ -31,7 +31,6 @@
   "server/memory/app/extract/sweep.py": 1,
   "server/memory/app/extract/typed.py": 1,
   "server/memory/app/pipeline.py": 1,
-  "server/memory/app/procedure_evolve.py": 1,
   "server/memory/app/projections.py": 1,
   "server/memory/app/retrieval/chunks.py": 1,
   "server/memory/app/retrieval/derived.py": 1,

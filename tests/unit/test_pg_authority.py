@@ -25,7 +25,7 @@ from server.core.errors import BackendTimeoutError, BackendUnavailableError, Ove
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
-from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
+from server.erasure.store.steps_pg import PG_CENSUS, PG_NAMESPACE_ONLY, PG_NO_MEMORY_CONTENT
 from server.memory.app import pg_admission
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
@@ -618,7 +618,8 @@ def test_an_erasure_of_a_scope_postgres_cannot_store_finds_nothing_there(
         assert await steps_pg.delete_pg_memory_by_namespace("o", [bad]) == 0
         assert await steps_pg.delete_pg_idempotency(bad) == 0
         zero = dict.fromkeys(steps_pg.PG_CENSUS, 0)
-        assert await steps_pg.pg_residue("o", "user_id", bad) == zero
+        user_zero = dict.fromkeys(steps_pg.pg_census("user_id"), 0)
+        assert await steps_pg.pg_residue("o", "user_id", bad) == user_zero
         assert await steps_pg.pg_residue("o", "namespace", [bad]) == zero
         assert await steps_pg.pg_residue(bad, "namespace", "n") == zero
 
@@ -1586,7 +1587,9 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         "pg_memory.delete",
         "pg_knowledge.delete",
     ]
-    assert set(PG_CENSUS) <= set(census_tables("user_id"))
+    assert set(PG_CENSUS) <= set(census_tables("namespace"))
+    # Source worker rows name a sign-in owner, never an end user: namespace scope only.
+    assert set(PG_CENSUS) - set(census_tables("user_id")) == PG_NAMESPACE_ONLY
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         assert all(not name.startswith("pg_") for name, _ in authority_steps(steps))
@@ -2530,7 +2533,6 @@ async def test_a_high_update_is_fenced_only_when_its_commit_may_have_landed(
             searchable=True,
             high=True,
             record=_never,
-            exact=False,
             op="memory.update",
         )
     assert bool(fences) is fenced
@@ -2571,7 +2573,6 @@ async def test_a_commit_that_may_have_landed_keeps_its_error_when_its_fence_fail
             searchable=True,
             high=True,
             record=_never,
-            exact=False,
             op="memory.update",
         )
     # it may never have committed: the drop says the outcome is unknown
@@ -2615,7 +2616,6 @@ async def test_a_high_update_cancelled_while_publishing_is_recorded_and_fenced(
             searchable=True,
             high=True,
             record=_record,
-            exact=False,
             op="memory.update",
         )
     )
@@ -2671,7 +2671,6 @@ async def test_a_committed_revision_is_recorded_once_and_its_fence_never_its_ans
         searchable=True,
         high=high,
         record=_record,
-        exact=False,
         op="memory.update_by_id",
     )
     assert answer is pending and recorded == ["recorded"]
@@ -2690,7 +2689,7 @@ async def test_an_update_over_a_moved_head_or_policy_answers_contended(
 
     monkeypatch.setattr(pg_publish, "commit", _commit)
     with pytest.raises(pg_memory.AdmissionContendedError):
-        await update._commit_revision(SimpleNamespace(), _row("k"), [], None, exact=False)
+        await update._commit_revision(SimpleNamespace(), _row("k"), [], None)
 
 
 async def test_a_revision_is_published_with_its_document_and_a_pending_one_returned(
@@ -5065,7 +5064,7 @@ async def test_an_update_whose_retirement_fails(
     row |= {"user_id": "-", "session_id": "-"}
     existing = SimpleNamespace(memory_type="semantic", sensitivity="")
     args = (existing, row, [], None, None)
-    kw = {"searchable": False, "high": False, "record": _ok, "exact": False, "op": "memory.update"}
+    kw = {"searchable": False, "high": False, "record": _ok, "op": "memory.update"}
     if authority == "postgres":
         pending = await update._land_revision(*args, **kw)
         assert isinstance(pending, pg_lease.PublicationPending)
@@ -5709,7 +5708,7 @@ def test_a_fallback_that_is_no_providers_stays_out_of_health() -> None:
 
     provider_health.reset()
     degradations.begin()
-    degradations.note("memory.search", "anchor_first_unchecked", "down", health=False)
+    degradations.partial("memory.search", "anchor_first_unchecked", "down")
     assert degradations.current() == ["memory.search: anchor_first_unchecked (down)"]
     assert "memory.search" not in provider_health.status()["providers"]
 
@@ -6507,7 +6506,7 @@ def test_the_worker_and_the_cli_wire_the_commits_writer(monkeypatch: pytest.Monk
     """Each root calls `wire()` before it runs: a commit in a process that never did is
     refused (`WriterNotWired`)."""
     from server import worker_main
-    from server.cli import app
+    from server.cli import app, dispatch
     from server.memory.app import provenance
     from server.memory.store import pg_publish
     from server.workers import child
@@ -6523,7 +6522,7 @@ def test_the_worker_and_the_cli_wire_the_commits_writer(monkeypatch: pytest.Monk
     worker_main.main(["--lease-fd", "3", "--alive-fd", "4"])
     assert pg_publish._writer is provenance.writer_actor
 
-    monkeypatch.setattr(app, "_dispatch", lambda args: 0)
+    monkeypatch.setattr(dispatch, "_dispatch", lambda args: 0)
     monkeypatch.setattr(app, "_load_dotenv_like_the_container", lambda: None)
     monkeypatch.setattr(pg_publish, "_writer", None)
     assert app.main(["period-digest", "--org", "o", "--namespace", "n"]) == 0
@@ -7432,3 +7431,13 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
 
     assert await peers("bob") == []
     assert await peers("-") == ["hers"]
+
+
+def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:
+    """An erasure waits out its publishers twice (`pg.wait_out`): with the server's
+    default settings both fit in the client timeout of the ops that wait."""
+    from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
+    from server.settings import settings
+
+    lease = max(settings.pg_request_lease_seconds, settings.pg_delivery_lease_seconds)
+    assert 2 * (lease + pg.insert_bound_s()) < PUBLISHER_WAIT_TIMEOUT_S

@@ -123,7 +123,8 @@ turn as `conversation.get` does, above. None of them shows:
 - any row of a mirror (a namespace named `acl-` and 24 hex digits), whatever the grant:
   each of its documents is shown only to a reader its store's permission list admits
   ([document sources](../architecture/document-sources.md#the-mirror)), which a view
-  cannot check;
+  cannot check; and any row of a namespace named `crs-` and 24 hex digits, which is
+  reserved for code stores;
 - tables outside the five views: tokens, grants, secrets, the audit log, documents,
   embeddings and request arguments;
 - the `system` tables that show other users' statements, such as `system.query_log`,
@@ -182,6 +183,23 @@ the migration) and admits only the rows whose `(org, namespace)` the table
 `loom.sql_access` grants to `currentUser()`, the user that sent the statement. A user with
 no granted row reads nothing, and so does every other ClickHouse user, Loom's own
 included.
+
+A grant's scope is namespaces, never views: `loom sql-access grant` gives a user all five
+views (`sql_v1_memories`, `sql_v1_memory_history`, `sql_v1_conversations`,
+`sql_v1_agent_events` and `sql_v1_usage_daily`) over every namespace in its scope. A grant
+on a team member's personal namespace therefore serves the memories, memory versions and
+conversation turns stored there, with that namespace's request ledger, except
+[what the views never show](#what-the-views-never-show). A count of sessions across the
+members of
+[a team that shares a namespace](../features/namespaces-and-sharing.md#a-namespace-a-team-shares)
+needs no such grant: [`run.list`](operations/run.md#runlist) (role `viewer`) lists the runs
+of the namespace it addresses, each with its `session_id`, and its first page answers
+`total`, the number of runs its filters match. A run is stored in the namespace its
+`run.begin` addressed, and
+[an MCP session's own run](../features/runs.md#mcp-sessions) in the caller's default
+namespace, whichever namespace its calls name: the runs stored in the shared namespace are
+listed there, under any member's token, and those stored in a member's personal namespace
+are listed there, under that member's own token.
 
 ```bash
 loom sql-access grant --user acme_bi --org acme --namespaces support,research

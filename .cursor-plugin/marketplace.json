@@ -8,7 +8,7 @@
     {
       "name": "clickhouse-loom",
       "source": "./",
-      "description": "Shared long-term memory, document search and a code index for Cursor from a self-hosted Loom server, over MCP, with the loom and loom-code skills."
+      "description": "Shared long-term memory, document search and a code index for Cursor from a self-hosted Loom server, over MCP, with the loom, loom-memory, loom-code and loom-status skills."
     }
   ]
 }

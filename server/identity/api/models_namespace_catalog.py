@@ -284,6 +284,9 @@ class _NamespaceValidateFinding(FindingContract):
     samples: list[dict[str, Any]] = Field(default_factory=list)
     # One sentence: what the check means and what to do about a hit.
     detail: str
+    # `count` by the check's own classes, for a check that names them in its `detail`
+    # (`code_rename_edits`: `edits`, or the reason no edit is offered); empty otherwise.
+    totals: dict[str, int] = Field(default_factory=dict)
 
 
 class NamespaceValidateOutput(BaseModel):
@@ -344,7 +347,9 @@ class NamespaceAuditSummary(BaseModel):
     # Searchable-type embedding rows the worker gave up on with an error of their own (a
     # row still being retried, or whose model call was held or unbilled, is index_backlog).
     unembedded_rows: int = 0
-    # Ledger counts over `window_seconds`.
+    # Ledger counts over `window_seconds`. `gets` leaves out the reads of a repository's test
+    # cost row (key `repo:<id>/test-cost/pytest`), which a coding-agent plugin's prompt hook
+    # sends in a session whatever its agent does.
     gets: int = 0
     searches: int = 0
     sets: int = 0

@@ -5,10 +5,15 @@
 // requests are bounded by the LOOM_HOOK_TIMEOUT_MS the spawner set, and a
 // hard exit backs that bound.
 //
+// Every job is a memory-plane hook's (the conversation, a brief, the session
+// hand-off), so an install whose mode leaves memory out delivers none: a job
+// file left by a session of another mode is removed unsent.
+//
 // Usage: node loom-flush.mjs <job-file.json>
 
 import { runFlushJob } from "../lib/flush-job.mjs";
 import {
+  planeEnabled,
   postBounded,
   requestTimeoutMs,
   resolveServerUrl,
@@ -17,6 +22,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { recordingFromAppends, writeRecording } from "../lib/recording.mjs";
+import { useHooksServer } from "../lib/plugin-options.mjs";
 import { readPrivateFile, removeFile, writeCursor } from "../lib/tmp-state.mjs";
 
 // The cursor and the job file sit in a shared tmp dir: read and write them
@@ -35,6 +41,8 @@ const cursor = {
 async function main() {
   const jobPath = process.argv[2];
   if (!jobPath) return;
+  // A replay from the agent's shell goes to the hooks' server.
+  useHooksServer();
   // Every request is bounded by requestTimeoutMs; the posts run in parallel,
   // then the appends: two bounds, plus slack.
   scheduleExit(0, 2 * requestTimeoutMs() + 5000);
@@ -45,7 +53,7 @@ async function main() {
     /* unreadable or garbage: nothing to deliver */
   }
   const token = resolveToken();
-  if (job && typeof job === "object") {
+  if (planeEnabled("memory") && job && typeof job === "object") {
     const serverUrl = resolveServerUrl();
     await runFlushJob(job, {
       // Without a token every post fails, so an optimistic cursor rolls back.

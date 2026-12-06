@@ -16,6 +16,7 @@ from typing import Any
 
 from server.core.ch_errors import error_code
 from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
 
 logger = logging.getLogger("loom.runtime_overrides")
@@ -90,7 +91,9 @@ async def _write(
     except LoomServerError:
         raise  # already typed: unreachable or timed out
     except Exception as e:  # a refusal is the caller's 409, anything else a 503
-        logger.warning("runtime override %s %s not stored: %s", kind, key, e)
+        logger.warning(
+            "runtime override %s %s not stored: %s", log_value(kind), log_value(key), log_value(e)
+        )
         if error_code(e) in _REFUSED_CODES:
             raise OverrideNotStoredError(
                 "the override was not stored: ClickHouse refused the write to "

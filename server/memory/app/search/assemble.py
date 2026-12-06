@@ -22,6 +22,7 @@ from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.app.served_duplicates import hide_pool_duplicates
 from server.memory.app.served_superseded import annotate_pool_superseded
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row
+from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
@@ -164,7 +165,8 @@ async def _assemble_final_hits(
     try:
         for ns, sh in await summary_task:
             ctx.all_hits.append(_summary_hit_to_wire(ns, sh))
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — the pool answers without the session summaries
+        degradations.partial("memory.search", "session_summaries_dropped", e)
         log.warning("session-summary leg failed (non-fatal): %s", e)
     # Fold the PRE-BUILT entity summaries in as additive dense rows (source="entity_summary";
     # calibrated into the pool band by the assembler, never displacing a fact). Default OFF →
@@ -173,13 +175,15 @@ async def _assemble_final_hits(
         try:
             for ns, eh in await entity_summary_task:
                 ctx.all_hits.append(_summary_hit_to_wire(ns, eh))
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the pool answers without the entity summaries
+            degradations.partial("memory.search", "entity_summaries_dropped", e)
             log.warning("entity-summary leg failed (non-fatal): %s", e)
     if observation_task is not None:
         try:
             for ns, oh in await observation_task:
                 ctx.all_hits.append(_summary_hit_to_wire(ns, oh))
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — the pool answers without the observations
+            degradations.partial("memory.search", "observations_dropped", e)
             log.warning("observation leg failed (non-fatal): %s", e)
     # Digest-anchored expansion: the sessions behind the top-m digests contribute their own
     # top-k facts as candidates. The assembly so far is charged to `assemble` first, so the
@@ -219,6 +223,7 @@ async def _assemble_final_hits(
         per_session_cap=per_session_cap,
         summary_cap=summary_cap,
         bound_component_lifts=ctx.input.search_mode != "rrf",  # bounded lifts; not under rrf
+        summary_chars=_summary_chars(input, int(_asm_settings.memory_search_excerpt_chars)),
     )
     # Fact rows first: verbatim chunks hold at most the request's share of the block; surplus
     # chunks give their slots to the best stored fact rows the window did not reach. 0 = off.
@@ -258,6 +263,16 @@ async def _assemble_final_hits(
 
     ctx.candidates_total, ctx.page_tail = _split_tail(ctx.all_hits, final_hits)
     record_page(ctx)
+
+
+def _summary_chars(input: Any, limit: int) -> int:
+    """The length the block charges a summary served by its head: `limit`, the excerpt
+    `_apply_bodies` clips it to under `short_summaries` with `bodies` full or excerpt;
+    else 0, its stored length."""
+    bodies = getattr(input, "bodies", "full") or "full"
+    return (
+        limit if getattr(input, "short_summaries", False) and bodies in ("full", "excerpt") else 0
+    )
 
 
 def _diversify_session_cap(input: Any, query_shape: str) -> int:

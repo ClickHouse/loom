@@ -4,10 +4,15 @@ import { load } from "js-yaml";
 
 import { withContentMetadata } from "./content-metadata.mjs";
 import {
+  escapeMdxPlaceholders,
+  englishRoute,
+  landingWithSearch,
   normalizeTranslatedTitle,
   prepareLocalizedLandingDemo,
-  rewritePublishedDocLinks,
+  prepareTranslatedMarkup,
+  procedureMdx,
   rewriteSourceLinks,
+  staleTranslationNotice,
 } from "./prepare-content.mjs";
 
 test("defers the localized landing demo and uses the published media file", () => {
@@ -62,11 +67,19 @@ test("keeps editorial descriptions and adds a fallback beside an editorial searc
   const body = "A user can inspect the source and history of a memory through its dashboard.";
   for (const description of ["description: Editorial summary", "seo: {description: Editorial summary}"]) {
     const source = `---\n${description}\n---\n\n${body}`;
-    assert.equal(withContentMetadata(source), source);
+    assert.equal(withContentMetadata(source, { description: "Site summary" }), source);
   }
   const source = `---\nseo:\n  title: A specific title\n---\n\n${body}`;
   const yaml = withContentMetadata(source).split(/^---\n/m)[1];
   assert.deepEqual(load(yaml), { seo: { title: "A specific title" }, description: body });
+});
+
+test("uses a supplied site summary without changing the page body", () => {
+  const source = "# Instructions\n\nRead the full release instructions before proceeding.\n";
+  const description = "Give the agent its release instructions.";
+  const [, yaml, body] = withContentMetadata(source, { description }).split(/^---\n/m);
+  assert.deepEqual(load(yaml), { description });
+  assert.equal(body, `\n${source}`);
 });
 
 test("keeps a complete lead sentence when the rest of a paragraph does not fit", () => {
@@ -150,6 +163,74 @@ test("sets the search title and description on a translated docs homepage", () =
   );
 });
 
+test("escapes uppercase placeholders without rewriting HTML", () => {
+  const source = "<details>\n<summary>Schedule</summary>\nOn <YYYY-MM-DD>.\n</details>\n`<token>`\n";
+  const expected = "<details>\n<summary>Schedule</summary>\nOn &lt;YYYY-MM-DD&gt;.\n</details>\n`<token>`\n";
+
+  assert.equal(escapeMdxPlaceholders(source), expected);
+});
+
+test("renders numbered source sections as Steps only in prepared content", () => {
+  const source =
+    "# Quickstart\n\nIntro.\n\n## 1. Boot the stack\n\nRun it.\n\n## 2. Open the dashboard\n\nOpen it.\n\n## Optional\n\nMore.\n";
+  const expected =
+    '# Quickstart\n\nIntro.\n\n<Steps>\n\n<a id="1-boot-the-stack"></a>\n<Step title={"Boot the stack"}>\n\nRun it.\n\n</Step>\n\n<a id="2-open-the-dashboard"></a>\n<Step title={"Open the dashboard"}>\n\nOpen it.\n\n</Step>\n\n</Steps>\n\n## Optional\n\nMore.\n';
+
+  assert.equal(procedureMdx(source), expected);
+});
+
+test("preserves source heading anchors when rendering steps", () => {
+  const source = "## 1. Boot the stack\n\nRun it.\n";
+  const expected =
+    '<Steps>\n\n<a id="1-boot-the-stack"></a>\n<Step title={"Boot the stack"}>\n\nRun it.\n</Step>\n\n</Steps>\n\n';
+
+  assert.equal(procedureMdx(source), expected);
+});
+
+test("does not render fenced examples as steps", () => {
+  const source = "# Examples\n\n```markdown\n## 1. Example heading\n```\n";
+
+  assert.equal(procedureMdx(source), source);
+});
+
+test("serializes quoted step titles as JSX expressions", () => {
+  const source = '## 1. Select "Automatic"\n\nChoose it.\n';
+  const expected =
+    '<Steps>\n\n<a id="1-select-automatic"></a>\n<Step title={"Select \\"Automatic\\""}>\n\nChoose it.\n</Step>\n\n</Steps>\n\n';
+
+  assert.equal(procedureMdx(source), expected);
+});
+
+test("marks a stale translation after its stamped source comment", () => {
+  const source = "# Quickstart\n";
+  const translation =
+    "<!-- i18n: source=docs/getting-started/quickstart.md blob=0000000000000000000000000000000000000000 model=test -->\n" +
+    "# Inicio rápido\n";
+
+  assert.equal(
+    staleTranslationNotice(translation, source, "/docs/getting-started/quickstart/"),
+    "<!-- i18n: source=docs/getting-started/quickstart.md blob=0000000000000000000000000000000000000000 model=test -->\n\n" +
+      "> **Translation notice:** The English source has changed. Read the [English page](/docs/getting-started/quickstart/).\n\n# Inicio rápido\n",
+  );
+});
+
+test("marks a translation whose English source was removed without linking to it", () => {
+  const translation =
+    "<!-- i18n: source=docs/getting-started/quickstart.md blob=0000000000000000000000000000000000000000 model=test -->\n" +
+    "# Inicio rápido\n";
+
+  assert.equal(
+    staleTranslationNotice(translation, null, ""),
+    "<!-- i18n: source=docs/getting-started/quickstart.md blob=0000000000000000000000000000000000000000 model=test -->\n\n" +
+      "> **Translation notice:** The English source is no longer published.\n\n# Inicio rápido\n",
+  );
+});
+
+test("links stale translated index pages to their directory routes", () => {
+  assert.equal(englishRoute("ja/index.md"), "/docs/");
+  assert.equal(englishRoute("ja/guides/index.md"), "/docs/guides/");
+});
+
 test("keeps translated repository links outside the docs site", () => {
   const source = "[README](../../README.md)\n";
   const expected = "[README](https://github.com/ClickHouse/loom/blob/main/README.md)\n";
@@ -172,7 +253,7 @@ test("routes translated GitHub docs fallbacks to the published English pages", (
     `<${docs}/getting-started/quickstart#configuration>\n\n` +
     "[Japanese setup](../getting-started/index.md#setup)\n";
   const sources = new Set(["index.md", "getting-started/index.md", "getting-started/quickstart.md"]);
-  assert.equal(rewritePublishedDocLinks(original, sources), expected);
+  assert.equal(prepareTranslatedMarkup(original, sources), expected);
 });
 
 test("preserves repository source links, images and examples", () => {
@@ -187,5 +268,29 @@ test("preserves repository source links, images and examples", () => {
     `\`[Doc](${github}docs/index.md)\``,
     `~~~md\n[Doc](${github}docs/index.md)\n~~~`,
   ].join("\n\n");
-  assert.equal(rewritePublishedDocLinks(original, new Set(["index.md"])), original);
+  assert.equal(prepareTranslatedMarkup(original, new Set(["index.md"])), original);
+});
+
+test("keeps a translated multiline code span on one line for link validation", () => {
+  const source = 'Some HTML syntax `<p\nalign="center"\nclass="intro">` and `# <img src="logo.svg">`.\n\nParagraph.';
+  const expected = 'Some HTML syntax `<p align="center" class="intro">` and `# <img src="logo.svg">`.\n\nParagraph.';
+  assert.equal(prepareTranslatedMarkup(source, new Set()), expected);
+});
+
+test("rewrites retired repository llms links to the generated site files", () => {
+  const source =
+    "[index](https://github.com/ClickHouse/loom/blob/main/llms.txt) [full](https://clickhouse.github.io/loom/llms-full.txt)\n";
+  const expected = "[index](/docs/llms.txt) [full](/docs/llms-full.txt)\n";
+
+  assert.equal(rewriteSourceLinks(source, "ja/index.md"), expected);
+});
+
+test("places the landing search after the lead paragraph", () => {
+  const page = "---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n## Start here\n";
+  assert.equal(
+    landingWithSearch(page),
+    '---\ntitle: Docs\n---\n\n<!-- note -->\n\n# Docs\n\nSet up Loom.\n\n<Visibility for="web">\n  <DocsLandingSearch />\n</Visibility>\n\n## Start here\n',
+  );
+  assert.throws(() => landingWithSearch("Intro.\n\n# Docs\n\n- Set up Loom.\n"), /no paragraph under its title/);
+  assert.throws(() => landingWithSearch("Set up Loom.\n\n## Start here\n"), /no paragraph under its title/);
 });

@@ -11,6 +11,9 @@ here, once:
   the request's, else the op's plane default (code.* / tracker.*), else the
   verified token's own org. A namespace is never authorized without an org:
   that is a refusal (IDENTITY_INCOMPLETE), not a flat-role pass.
+- `with_branch_name`: a code op's `namespace` spelled `<repository>@<branch>` becomes
+  the namespace of that branch, before validation, so the gate below authorizes the
+  namespace it names exactly as it does any other.
 - `with_single_user_identity`: on a single-user server, a call with no token
   gets the install's org, and on the everyday memory and search ops
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
@@ -56,7 +59,7 @@ from server.code.app.common import (
 )
 from server.core import fail_open
 from server.core.errors import IdentityIncompleteError
-from server.core.naming import MIRROR_REFUSED, is_mirror_name, present
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -152,10 +155,15 @@ def _plane_default(op: Operation, org: str | None) -> str:
         return ""
 
 
+def org_for_op(op_name: str, org: Any, auth: AuthInfo | None) -> str | None:
+    """The org a call to the op named `op_name` acts in: the request's, else the op's
+    plane default (code.* / tracker.*), else the verified token's own single org."""
+    return present(org) or present(plane_org_for(op_name)) or _token_org(auth)
+
+
 def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
-    """The org a call acts in: the request's, else the op's plane default
-    (code.* / tracker.*), else the verified token's own single org."""
-    return present(org) or present(plane_org_for(op.name)) or _token_org(auth)
+    """`org_for_op` of `op`."""
+    return org_for_op(op.name, org, auth)
 
 
 def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
@@ -178,6 +186,50 @@ def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None
         if namespace and namespace != args["namespace"]:
             update["namespace"] = namespace
     return {**args, **update} if update else args
+
+
+async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
+    """(allowed, unverified): whether the gate admits `auth` to read (org, namespace)
+    — the claim, a grant (or an inheriting service account's creator's), the
+    org-readable code rule and the restricted two-factor check, decided by
+    `check_authorized` alone — and, for a refusal, whether it was made
+    because a read it needed failed (server.auth.fail_closed): still
+    refused, but the server's failure."""
+    from server.auth.authz import check_authorized
+    from server.operations.base import Role
+
+    try:
+        await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except PermissionError as e:
+        return False, bool(getattr(e, "unverified", False))
+    except IdentityIncompleteError:
+        return False, False
+    return True, False
+
+
+async def with_branch_name(
+    op: Operation, args: dict[str, Any], auth: AuthInfo | None
+) -> dict[str, Any]:
+    """The arguments with a code op's `namespace` spelled `<repository or
+    namespace>@<branch>` replaced by the namespace that indexes that branch
+    (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
+    the gate authorizes the namespace it names, as it authorizes any other. A name
+    that is not that form, or names no repository, is left for the gate to refuse.
+    Raises UnknownBranchError for a branch the caller cannot read, and the gate's
+    PermissionError, marked `unverified`, when a read check could not run. A copy."""
+    name = args.get("namespace")
+    if not (isinstance(name, str) and "@" in name and op.name.startswith("code.")):
+        return args
+    org = resolve_org(op, args.get("org"), auth)
+    if org is None:
+        return args
+    from server.transport import namespace_resolve as nr
+
+    async def readable(ns: str) -> tuple[bool, bool]:
+        return (True, False) if auth is None else await may_read(auth, org, ns)
+
+    resolved = await nr.resolve_branch(org, name.strip(), readable)
+    return {**args, "namespace": resolved} if resolved else args
 
 
 # Ops whose namespace a no-token single-user call may leave out, mapped to the agent
@@ -302,11 +354,12 @@ async def authorize(
     # anywhere else it names nothing, and is never a namespace of its own.
     if target.named_namespace == PERSONAL_ALIAS:
         raise PermissionError(f"{PERSONAL_ALIAS!r} names an end user's personal collection")
-    # Before the auth-off return: no call names a mirror, whatever the deployment's auth.
+    # Before the auth-off return: no call names a mirror or a code store, whatever the
+    # deployment's auth.
     # The namespace the request names, or the plane default it would register
     # (`authz_target`); other namespace fields are refused where they are read.
-    if target.register_namespace and is_mirror_name(target.register_namespace):
-        raise PermissionError(MIRROR_REFUSED)
+    if target.register_namespace and is_reserved_name(target.register_namespace):
+        raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
     from server.auth.authz import check_acted_for

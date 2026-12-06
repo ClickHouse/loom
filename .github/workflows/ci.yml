@@ -27,7 +27,7 @@ permissions:
 env:
   PYTHON_VERSION: "3.12"
   NODE_VERSION: "22"
-  RUST_CODEGEN_VERSION: "1.84.1"
+  RUST_CODEGEN_VERSION: "1.85.1"
   # The Python jobs install the exact versions in uv.lock with this uv.
   UV_VERSION: "0.12.19"
 
@@ -81,7 +81,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -92,7 +92,7 @@ jobs:
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: ruff
-        run: ruff check server extractor sdk/python tests scripts .claude
+        run: ruff check server extractor sdk/python tests scripts .claude examples/software_factory
       - name: Install Rust formatter for generated contracts
         run: |
           rustup toolchain install "$RUST_CODEGEN_VERSION" --profile minimal --component rustfmt
@@ -101,6 +101,13 @@ jobs:
         run: |
           python scripts/codegen/sdk_rust_gen.py --check
           python scripts/codegen/sdk_rust_gen.py --fixtures --check
+      - name: Install Go formatter for generated contracts
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: generated Go contracts are current
+        run: python scripts/codegen/sdk_go_gen.py --check
       - name: ruff format
         run: ruff format --check .
       # The Python SDK's op table, TypedDicts and per-op client are generated
@@ -116,6 +123,14 @@ jobs:
       # bytes and the executable bit.
       - name: codex plugin copies are current (bytes and executable bit)
         run: python scripts/codegen/agent_plugin_sync.py --check
+      # The standalone skill bundles are the plugin's memory, code and status
+      # skills made portable; a change to one of those skills must regenerate them.
+      - name: standalone skill bundles are current
+        run: python scripts/codegen/standalone_skills.py --check
+      # The skills the MCP transport serves are generated from the Claude Code
+      # plugin's; a change to one of those must regenerate them.
+      - name: served skills are current
+        run: python scripts/codegen/served_skills.py --check
       # docs/reference/ (configuration and the generated tables) and
       # server/operations/reach_manifest.py are generated too; the unit suite
       # checks them, this step fails faster.
@@ -176,7 +191,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -267,7 +282,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -306,6 +321,13 @@ jobs:
       # The published benchmark harnesses' scoring and dataset readers.
       - name: pytest bench harnesses
         run: pytest bench -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+      - name: Offline software factory contracts
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv venv --python "${PYTHON_PATH}" .factory-venv
+          uv pip install --python .factory-venv/bin/python --require-hashes -r examples/software_factory/harbor/requirements.txt
+          PYTHONPATH="$PWD/sdk/python:$PWD" .factory-venv/bin/python -m unittest discover -s examples/software_factory/tests -t . -v
       # The generic ingest script's dry run goes through this checkout's CLI.
       - name: generic integration sample
         run: PYTHON=python bash integrations/generic/test.sh
@@ -331,7 +353,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -361,7 +383,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@df405e9ed5d032b8248f6cfa8cf87e856685e490
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -381,7 +403,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -425,7 +447,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -537,8 +559,8 @@ jobs:
           # Every optional object on, so each template renders at least once.
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
-          assistant=(--set assistant.enabled=true --set assistant.existingSecret=ci)
-          # TLS on Loom's port, which the assistant (in "all") cannot reach: its own render.
+          assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
+          # TLS on Loom's port; native tools stay in process.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}")
           all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${assistant[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
@@ -575,8 +597,6 @@ jobs:
           refused "needs analyticsExport.bucket" "${on[@]}" --set analyticsExport.bucket=
           refused "needs analyticsExport.nameKeySecret.name" "${on[@]}" --set analyticsExport.nameKeySecret.name=
           refused "expectedBucketOwner must be a quoted string" "${on[@]}" --set analyticsExport.expectedBucketOwner=123456789012
-          refused "assistant.existingSecret is required" --set assistant.enabled=true
-          refused "assistant.enabled calls Loom's port over plain HTTP" "${assistant[@]}" --set tls.secretName=ci
           refused 'set ingress.annotations."alb.ingress.kubernetes.io/backend-protocol" to HTTPS' -f "$chart/values-eks.yaml" --set tls.secretName=ci
           # The release Secret (named after the release here) and envFrom Secrets reach every pod.
           shared="is a Secret every web and workers pod loads"
@@ -607,7 +627,7 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
-      # What LibreChat and its MongoDB can be reached by and reach, read off the render.
+      # Native assistant enablement adds no workload, store or network access.
       - name: assistant isolation
         run: python3 scripts/gates/helm_assistant_isolation.py
       # The Postgres authority's DSN, password, CA mount and egress, and its refusals.
@@ -707,7 +727,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@df405e9ed5d032b8248f6cfa8cf87e856685e490
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: Dashboard
           working-directory: frontend
@@ -818,7 +838,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -827,6 +847,9 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: tests/integration/test_assigned_source_turn.py
+          # runs its turn against this job's server.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
@@ -1013,10 +1036,17 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
+          tests/integration/test_ops_incidents.py
+          tests/integration/test_knowledge_suites.py
+          tests/integration/test_knowledge_suite_drafts.py
+          tests/integration/test_suite_results.py
+          tests/integration/test_proposal_checks_state.py
+          tests/integration/test_proposal_checks_requirement.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1087,7 +1117,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1127,10 +1157,17 @@ jobs:
           tail -100 server.log
           exit 1
       - name: pytest (Postgres authority, memory, knowledge, isolation and the SQL surface)
+        id: storage_pytest
         if: ${{ matrix.profile == 'storage' }}
+        env:
+          NATIVE_BOT_BOOTSTRAP_RECEIPT: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
+          NATIVE_PREPARED_BOT_PROOF: ${{ runner.temp }}/native-prepared-bot-proof.json
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
+          tests/integration/test_mcp_worker_pg_fence.py
+          tests/integration/test_mcp_worker_pg_erasure.py
+          tests/integration/test_mcp_worker_pg_member_page.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_knowledge_pg_heads.py
@@ -1144,10 +1181,14 @@ jobs:
           tests/integration/test_knowledge_sharing.py
           tests/integration/test_knowledge_restore.py
           tests/integration/test_restored_memory_ids.py
+          tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_memory_get.py
           tests/integration/test_served_reads.py
+          tests/integration/test_read_receipts.py
+          tests/integration/test_stewardship.py
+          tests/integration/test_proposal_checks_requirement.py
           tests/integration/test_memory_by_id.py
           tests/integration/test_memory_bulk.py
           tests/integration/test_memory_pin.py
@@ -1170,13 +1211,20 @@ jobs:
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py
+          tests/integration/test_cell_each_native.py
           tests/integration/test_router_directory_pg.py
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_prepare.py
+          tests/integration/test_cell_prepared_bot_native.py
+          tests/integration/test_cell_bot_bootstrap_native.py
+          tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
           tests/integration/test_cell_place.py
+          tests/integration/test_cell_restore.py
+          tests/integration/test_cell_restore_directory.py
+          tests/integration/test_cell_restore_reconcile.py
           tests/integration/test_cell_update_directory.py
           tests/integration/test_cell_update_addresses.py
           tests/integration/test_cell_update_run_pg.py
@@ -1199,7 +1247,6 @@ jobs:
           tests/integration/test_mirror_ask_http.py
           tests/integration/test_marked_admin_events_native.py
           tests/integration/test_marked_analytics_export_native.py
-          tests/integration/test_marked_assistant_ledger_native.py
           tests/integration/test_marked_cost_summary_native.py
           tests/integration/test_marked_derived_activity_native.py
           tests/integration/test_marked_event_readers_native.py
@@ -1207,6 +1254,20 @@ jobs:
           tests/integration/test_marked_rollup_migration_native.py
           tests/integration/test_marked_durable_folds_native.py
           tests/integration/test_marked_sql_surface_native.py
+      - name: Upload native bot bootstrap receipt
+        if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bot-bootstrap-postgres-${{ matrix.postgres }}
+          path: ${{ runner.temp }}/native-bot-bootstrap-receipt.json
+          if-no-files-found: error
+      - name: Upload prepared bot proof
+        if: ${{ !cancelled() && steps.storage_pytest.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-prepared-bot-proof-postgres-${{ matrix.postgres }}
+          path: ${{ runner.temp }}/native-prepared-bot-proof.json
+          if-no-files-found: error
       - name: pytest online-index durability on a private physical standby
         if: ${{ matrix.profile == 'storage' }}
         timeout-minutes: 8
@@ -1236,6 +1297,46 @@ jobs:
           bash dev/ci_start_postgres.sh
           docker update --memory 1g --memory-swap 1g loom-scale-index-drill-pg loom-scale-index-drill-pg-standby
           pytest -q tests/integration/test_pg_online_index_durability.py
+      - name: pytest restore durability on a private physical standby
+        if: ${{ matrix.profile == 'storage' }}
+        timeout-minutes: 8
+        env:
+          LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
+          LOOM_PG_CONTAINER: loom-scale-restore-drill-pg
+          LOOM_PG_HOST_PORT: "0"
+          LOOM_CELL_RESTORE_DRILL: "1"
+        run: |
+          set -euo pipefail
+          for name in loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby; do
+            if docker container inspect "$name" >/dev/null 2>&1; then
+              echo "drill container already exists: $name" >&2
+              exit 1
+            fi
+          done
+          if docker network inspect loom-scale-restore-drill-pg-net >/dev/null 2>&1; then
+            echo "drill network already exists" >&2
+            exit 1
+          fi
+          cleanup() {
+            docker rm -f -v loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby || true
+            docker network rm loom-scale-restore-drill-pg-net || true
+          }
+          trap cleanup EXIT
+          bash dev/ci_start_postgres.sh
+          # Docker reserves the host port; use only this primary's loopback mapping.
+          mapping=$(docker port "$LOOM_PG_CONTAINER" 5432/tcp)
+          if [[ ! "$mapping" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]; then
+            echo "invalid restore drill loopback mapping" >&2
+            exit 1
+          fi
+          port=${BASH_REMATCH[1]}
+          if (( port > 65535 )); then
+            echo "invalid restore drill loopback mapping" >&2
+            exit 1
+          fi
+          export LOOM_CELL_RESTORE_DRILL_DSN="postgres://loom:loomdev@127.0.0.1:$port/loom"
+          docker update --memory 1g --memory-swap 1g loom-scale-restore-drill-pg loom-scale-restore-drill-pg-standby
+          pytest -q tests/integration/test_cell_restore_durability.py
       - name: pytest placement durability on a private physical standby
         if: ${{ matrix.profile == 'storage' }}
         timeout-minutes: 8
@@ -1358,7 +1459,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1385,7 +1486,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rust: ["1.84.1", stable]
+        rust: ["1.85.1", stable]
         mode: [async, blocking]
     defaults:
       run:
@@ -1439,7 +1540,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@df405e9ed5d032b8248f6cfa8cf87e856685e490
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -1472,7 +1573,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1504,7 +1605,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@df405e9ed5d032b8248f6cfa8cf87e856685e490
+        uses: ClickHouse/loom/.github/actions/patch-coverage@63aa00bd388a5636573edaa5b10f34224785e018
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript
@@ -1554,7 +1655,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Adapter tests and mypy --strict
@@ -1590,7 +1691,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Build wheel + sdist
@@ -1626,7 +1727,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: ${{ env.UV_VERSION }}
       - name: Build the SDK and extension distributions

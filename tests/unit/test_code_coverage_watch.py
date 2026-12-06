@@ -135,6 +135,9 @@ def fake(history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch) -> Fak
         async def all_state(self, org, ns):
             return f.state
 
+        async def get_state(self, org, ns, key):
+            return str((f.state.get(key) or {}).get("value") or "")
+
         async def all_state_many(self, pairs):
             return {p: f.state for p in pairs}
 
@@ -293,6 +296,36 @@ async def test_watching_a_covered_commit_emits_at_once_and_a_rewatch_does_not(
     again = await h.handle_code_coverage_watch(_watch(a))
     assert again.ready and not again.emitted and len(fake.events) == 1
     assert (await code_coverage_notify.run_pass()).pending == 0
+
+
+@pytest.mark.asyncio
+async def test_a_commit_the_index_has_not_reached_is_watched_by_its_full_sha(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """The mirror runs ahead of the index. Until the index reaches a commit the answer
+    is the one for a commit the mirror lacks: an abbreviation does not resolve, the
+    coverage names no tier, and a compiler tier already past the commit says nothing."""
+    _, (a, _b, c) = history
+    fake.set_heads(fast=a, clang=c)
+    with pytest.raises(ValidationError, match="not in the mirror yet"):
+        await h.handle_code_coverage_watch(_watch(c[:10]))
+    args = {"org": ORG, "namespace": NS, "commit": c[:10], "inbox": INBOX}
+    with pytest.raises(ValidationError, match="not in the mirror yet"):
+        await h.handle_code_coverage_unwatch(ops.CodeCoverageUnwatchInput(**args))
+    out = await h.handle_code_coverage_watch(_watch(c))
+    assert out.commit == c and not out.ready and not out.emitted
+    coverage = out.commit_coverage
+    assert coverage is not None and not coverage.in_mirror and coverage.fast is None
+    assert [t.covered for t in coverage.tiers] == [None]
+    assert coverage.waiting_on == ["commit not in the index's mirror yet"]
+    unknown = await svc.coverage_for(
+        SimpleNamespace(git_dir=fake.git_dir, scip_producer="clang"), "f" * 40, fake.state
+    )
+    assert coverage.model_dump() == {**unknown, "commit": c}
+
+    fake.set_heads(fast=c, clang=c)
+    got = await code_coverage_notify.run_pass()
+    assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
 
 
 @pytest.mark.asyncio

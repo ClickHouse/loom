@@ -31,7 +31,7 @@ import { errorRequestId } from "../lib/format";
  * itself — a toast raised from inside the inspector stays audible.
  *
  * Click UI's anatomy and place (card, stroke, radius, shadow, 332 px, title and
- * description type, state icons, bottom right) on Loom's own element. Click UI 0.13's
+ * description type, state icons, bottom right) on Loom's own element. Click UI 0.16's
  * Toast has no keyed replacement, no request-id line, and a close button named after its
  * icon ("cross"); its viewport also sits inside a modal's aria-hidden.
  *

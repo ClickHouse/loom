@@ -78,6 +78,12 @@ flowchart LR
   principals holds on the collection or on one of its ancestors, at most eight up. A child
   only adds to what its parents give. To make a child narrower, detach it: it then keeps
   its own grants only.
+- **Imported copies.** A grant on a collection, or on one it sits in, opens every copy
+  its `collection_wide` sources imported, whatever the provider permits
+  ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)). A
+  connected source stops, and its copies are retired, when its owner no longer holds
+  `writer` on the collection in their own name
+  ([connected accounts](document-sources.md#connected-accounts)).
 - **Personal collections.** Each end user has one, `col-me-<hash of org and user>`; a
   request names it `namespace: "@me"`, which only the server maps. Its name says whose it
   is: it admits that user (as admin) and no one else (an org admin's export of that user
@@ -111,6 +117,23 @@ A save that is not indexed answers `indexed: false` with a `reason` (listed on t
 feature page). A client draws a conversation's saved state with one
 `conversation.saved_status` call, and a user erasure takes the user's conversation rows,
 saved ones included.
+
+## Collection spend policy
+
+[`collection.budget_set`](../reference/operations/collection.md#collectionbudget_set)
+lets a collection's admin change its rolling 24-hour USD cap, its separate named-user
+cap and its budget warning inbox. An omitted field keeps its stored value; a zero cap
+inherits the server default, and an empty inbox disables warnings. A warning inbox must
+belong to the same collection. Personal, missing and retired collections cannot be
+configured through this operation.
+
+The audited operation holds the directory-row claim from read through write and carries
+every unrelated directory column forward. It changes no collection membership, tree,
+visibility or login state. `namespace.register` refuses collection names. Budget status
+and admission guards read the same directory columns for collections as for other
+namespaces; the operation changes no spend events or enforcement thresholds. Both
+adjacent builds read the same stored fields, so the operation requires no schema change.
+The Library's collection menu provides the same budget controls.
 
 ## Identity
 

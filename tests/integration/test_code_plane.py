@@ -209,6 +209,7 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     ch_client, monkeypatch
 ) -> None:
     from server.code.api.models_grep import CodeGrepInput
+    from server.code.app import lead
     from server.code.app.grep import handle_code_grep
     from server.code.app.index.repo_registry import read_registry
     from server.code.store.index import CodeRepo
@@ -220,6 +221,8 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert await read_registry(get_client())
     org, ns = unique_org("grep-bodies"), "source"
     monkeypatch.setattr(settings, "code_intel_enabled", True)
+    # the block's content, not its wall (tests/unit/test_code_lead.py holds the wall)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
     await _ingest(CodeRepo(), org, ns)
     plain = await handle_code_grep(
         CodeGrepInput(org=org, namespace=ns, pattern="squashImpl", include_body=False)
@@ -230,6 +233,12 @@ async def test_grep_returns_distinct_retained_enclosing_bodies_by_default(
     assert not rich.definitions_partial
     assert len(rich.definitions) == len({row["symbol_id"] for row in rich.definitions}) == 2
     assert all("squashImpl" in row["body"] and not row["body_elided"] for row in rich.definitions)
+    # the definition the pattern names leads, with its callers, coverage and history
+    assert not plain.lead
+    (impl,) = rich.lead
+    assert impl["symbol"] == "DB::Squasher::squashImpl"
+    assert any(row["caller"] == "DB::Squasher::flush" for row in impl["callers"]["top"])
+    assert all("unread" not in impl[leg] for leg in lead.LEGS)
     nearby = await handle_code_grep(
         CodeGrepInput(
             org=org, namespace=ns, pattern="squashImpl", context_lines=1, include_body=False
@@ -414,6 +423,7 @@ async def test_scip_ingest_op_roundtrip(code_env, monkeypatch) -> None:
 async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     from server.code.api.models_search import CodeSearchInput
     from server.code.api.models_symbol import CodeCallersInput, CodeSymbolInput
+    from server.code.app import lead
     from server.code.app.search.handler import handle_code_search
     from server.code.app.symbol import handle_code_callers, handle_code_symbol
     from server.code.domain.units import _card_of, estimate_unit_tokens
@@ -464,8 +474,16 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
         include_history=False,
         include_lessons=False,
     )
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
     plain_response = await handle_code_symbol(query)
     plain = plain_response.definitions[0].examples
+    # the definition leads with its caller, its coverage and its history
+    (entry,) = plain_response.lead
+    assert entry["symbol"] == "DB::Squasher::squashImpl"
+    assert entry["callers"]["count"] >= 1
+    assert any(row["caller"] == "DB::Squasher::flush" for row in entry["callers"]["top"])
+    assert "verdict" in entry["tested"] and "prs" in entry["changed_by"]
+    assert list(plain_response.model_dump())[0] == "lead"
     examples = await handle_code_symbol(query.model_copy(update={"example_context_lines": 2}))
     sites = examples.definitions[0].examples
     assert plain and [{k: v for k, v in site.items() if k != "context"} for site in sites] == plain
@@ -485,6 +503,57 @@ async def test_read_ops_and_abstain(code_env, monkeypatch) -> None:
     )
     assert limited.definitions[0].body == plain_definition.body
     assert limited.definitions[0].examples == plain
+
+
+async def test_search_reads_a_traceback_from_the_report_sent_with_its_query(code_env) -> None:
+    """A caller that searches with the opening of a bug report sends the whole text as
+    `report`: the function of a frame pasted there is served directly after the first
+    unit, and the query alone, one line with no frame, serves none."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app.search.handler import handle_code_search
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    for i in range(5):
+        source = (
+            f"void retry_transport_{i}() {{\n"
+            + "// retry operation after transient transport failure in connection pool\n" * 70
+            + "}\n"
+        ).encode()
+        await _ingest(repo, org, ns, source=source, path=f"src/retry{i}.cpp")
+    ledger = b"def settle(account):\n    return account.balance / account.count\n"
+    await _ingest(repo, org, ns, source=ledger, path="pkg/ledger.py")
+
+    query = "retry transient transport connection"
+    request = CodeSearchInput(
+        org=org,
+        namespace=ns,
+        query=query,
+        top_k=5,
+        token_budget=0,
+        legs="lexical",
+        fresh=True,
+        include_lessons=False,
+        deadline_ms=0,
+        rerank="none",
+        embedding_model=FakeNGramEmbedder(dim=settings.embedding_dim).model_name,
+    )
+    plain = await handle_code_search(request)
+    assert not plain.abstain and "frame_definitions" not in plain.retrieval_work
+    assert "pkg/ledger.py" not in [u.path for u in plain.results]
+
+    report = (
+        f"{query}\n\nTraceback (most recent call last):\n"
+        '  File "/srv/app/pkg/ledger.py", line 2, in settle\n'
+        "    return account.balance / account.count\n"
+        "ZeroDivisionError: division by zero\n"
+    )
+    framed = await handle_code_search(request.model_copy(update={"report": report}))
+    assert framed.retrieval_work["frame_definitions"] == 1
+    first, second = framed.results[:2]
+    assert first.path.startswith("src/retry")
+    assert second.path == "pkg/ledger.py" and second.symbol.endswith("settle")
 
 
 async def test_symbol_reads_test_examples_with_the_definition(code_env, monkeypatch) -> None:
@@ -608,6 +677,58 @@ async def test_edit_context_batches_definitions_and_their_tests(code_env, monkey
         await handle_code_edit_context(query.model_copy(update={"name": names[0]}))
 
 
+async def test_edit_context_batch_places_a_method_two_classes_define(code_env, monkeypatch) -> None:
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    reader = (
+        b"class Reader:\n    def load(self):\n        return 'reader'\n\n\n"
+        b"def open_reader():\n    return Reader()\n"
+    )
+    cache = b"class Cache:\n    def load(self):\n        return 'cache'\n"
+    await _ingest(repo, org, ns, source=reader, path="pkg/io/reader.py")
+    await _ingest(repo, org, ns, source=cache, path="lib/cache.py")
+    query = CodeEditContextInput(
+        org=org, namespace=ns, names=["load", "open_reader"], include_lessons=False
+    )
+
+    placed = await handle_code_edit_context(query)
+    assert [unit.symbol for unit in placed.definitions] == [
+        "pkg.io.reader::Reader::load",
+        "pkg.io.reader::open_reader",
+    ]
+    assert placed.definitions[0].body.strip() == "def load(self):\n        return 'reader'"
+    load = placed.edit_targets[0]
+    assert (load.status, load.definition_indices, load.picked_by) == ("resolved", [0], "same_file")
+    assert load.candidates == [
+        {"path": "lib/cache.py", "qualified_name": "lib.cache::Cache::load", "start_line": 2}
+    ]
+    assert "picked_by" not in placed.edit_targets[1].model_dump()
+
+    (other,) = load.candidates
+    asked = await handle_code_edit_context(
+        query.model_copy(update={"names": [f"{other['path']}:{other['start_line']}"]})
+    )
+    assert asked.definitions[0].body.strip() == "def load(self):\n        return 'cache'"
+
+    for unplaced in (
+        query.model_copy(update={"names": ["load"]}),
+        query.model_copy(update={"names": [], "name": "load"}),
+    ):
+        every = await handle_code_edit_context(unplaced)
+        assert {unit.symbol for unit in every.definitions} == {
+            "pkg.io.reader::Reader::load",
+            "lib.cache::Cache::load",
+        }
+        assert not every.candidates
+        assert all(not target.candidates for target in every.edit_targets)
+
+
 async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     code_env, monkeypatch
 ) -> None:
@@ -640,6 +761,20 @@ async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     assert source.body.strip() == 'def label(self):\n        return "one"'
     assert [(site.path, site.line) for site in source.sites] == [(caller_path, 4), (caller_path, 7)]
 
+    single = request.model_copy(update={"name": names[0], "names": []})
+    single_result = await handle_code_edit_context(single)
+    one_name = await handle_code_edit_context(request.model_copy(update={"names": names[:1]}))
+    assert single_result.read_sources == one_name.read_sources
+    assert single_result.read_sources == [source.model_copy(update={"sites": source.sites[:1]})]
+    assert "edit_targets" not in single_result.model_dump()
+
+    for lookup, full in ((request, result), (single, single_result)):
+        focused = await handle_code_edit_context(
+            lookup.model_copy(update={"include_related_source": False})
+        )
+        assert focused.definitions == full.definitions
+        assert "read_sources" not in focused.model_dump()
+
     explicit = await handle_code_edit_context(
         request.model_copy(update={"names": [*names, f"{member_path}:Options.label"]})
     )
@@ -652,6 +787,7 @@ async def test_edit_context_batch_returns_shared_member_source_at_its_revision(
     stale = await handle_code_edit_context(request)
     assert len(stale.definitions) == 2
     assert "read_sources" not in stale.model_dump()
+    assert "read_sources" not in (await handle_code_edit_context(single)).model_dump()
 
 
 @pytest.mark.parametrize(
@@ -915,6 +1051,252 @@ async def test_edit_context_reads_tests_through_a_verified_caller(code_env, monk
         )
         assert batch.definitions[1].body == caller_context["text"]
         assert "context" not in batch.definitions[0].examples[0]["via"]
+
+
+async def test_gate_names_the_test_file_named_after_the_edited_module(
+    code_env, monkeypatch
+) -> None:
+    """`tests/test_sample.py` calls nothing of `src/sample.py` and `tests/test_views.py`
+    calls its function: the file named after the module is still the first row, read from
+    the file table, and the call chain's file follows."""
+    from server.code.api.models_testing import CodeTestGateInput
+    from server.code.app.symbol.gate import handle_code_test_gate
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    await _ingest(repo, org, ns, source=b"def value():\n    return 7\n", path="src/sample.py")
+    await _ingest(
+        repo, org, ns, source=b"def test_nothing():\n    assert True\n", path="tests/test_sample.py"
+    )
+    views = b"from src.sample import value\n\ndef test_page():\n    assert value() == 7\n"
+    await _ingest(repo, org, ns, source=views, path="tests/test_views.py")
+
+    out = await handle_code_test_gate(
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"])
+    )
+    assert [(t["test_path"], t["why"], t.get("named_for", "")) for t in out.tests] == [
+        ("tests/test_sample.py", "stem_partner", "src/sample.py"),
+        ("tests/test_views.py", "static_call", ""),
+    ]
+    assert out.tests[0]["evidence"] == "named after src/sample.py"
+    assert (out.tests_total, out.tests_unnamed, out.unlinked) == (2, 0, [])
+
+
+_AT_FILES = {
+    "src/sample.py": b"def value():\n    return 7\n",
+    "tests/test_views.py": b"from src.sample import value\n\ndef test_page():\n"
+    b"    assert value() == 7\n",
+}
+# The regression test a later fix added: the head holds it, the older commit does not.
+_AT_LATER = {
+    "tests/test_later.py": b"from src.sample import value\n\ndef test_regression():\n"
+    b"    assert value() == 7\n"
+}
+
+
+def _two_commit_mirror(monkeypatch, tmp_path, first=_AT_FILES) -> tuple[str, str]:
+    """(old, head): a repository whose head adds `_AT_LATER` to `first`, served as the
+    namespace's mirror."""
+    import subprocess
+
+    from server.code.app import at_commit
+    from server.code.app.index import mirrors
+    from tests.unit.code_fixtures import repo_config
+
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wt = tmp_path / "w"
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(wt), *args], check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    wt.mkdir()
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    commits = []
+    for batch in (first, _AT_LATER):
+        for path, source in batch.items():
+            (wt / path).parent.mkdir(parents=True, exist_ok=True)
+            (wt / path).write_bytes(source)
+        git("add", ".")
+        git("commit", "-q", "-m", "x")
+        commits.append(git("rev-parse", "HEAD"))
+
+    entry = repo_config(git_dir=str(wt / ".git"), git_remote="https://github.com/o/r.git")
+
+    async def served(cfg, *, op="", head=""):
+        assert head == commits[1], head  # the indexed head: what a mirror lacking it fetches
+        return cfg.git_dir, ""
+
+    monkeypatch.setattr(mirrors, "history_dir", served)
+    monkeypatch.setattr(at_commit, "repo_for_namespace", lambda org, ns: entry)
+    return commits[0], commits[1]
+
+
+async def test_gate_at_an_older_commit_leaves_out_a_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """The index holds the head's rows, where a later fix's test calls the edited function
+    too. At the older commit the mirror does not hold that test's file, so the gate leaves
+    it out and says the links are the head's. A test map row a coverage run wrote, for a
+    file both commits hold, counts at the head and not at the older commit."""
+    from server.code.api.models_testing import CodeTestGateInput
+    from server.code.app.symbol.gate import handle_code_test_gate
+    from server.code.store.index.rows import build_row
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    measured = "tests/test_measured.py"  # in both commits; only the coverage row links it
+    first = {**_AT_FILES, measured: b"def test_nothing():\n    pass\n"}
+    old, head = _two_commit_mirror(monkeypatch, tmp_path, first)
+    for path, source in {**_AT_FILES, **_AT_LATER}.items():
+        await _ingest(repo, org, ns, source=source, sha=head, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    row = build_row(
+        "code_test_map",
+        org=org,
+        namespace=ns,
+        src_path="src/sample.py",
+        method="coverage",
+        test_path=measured,
+        confidence=0.9,
+        evidence="{}",
+    )
+    await repo.insert_rows("code_test_map", [row])
+
+    now = await handle_code_test_gate(
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"])
+    )
+    assert [(t["test_path"], t["why"]) for t in now.tests] == [
+        ("tests/test_later.py", "static_call"),
+        ("tests/test_views.py", "static_call"),
+        (measured, "test_map"),
+    ]
+    out = await handle_code_test_gate(
+        CodeTestGateInput(org=org, namespace=ns, files=["src/sample.py"], at_commit=old)
+    )
+    # the mirror holds `measured` at the commit: the read itself leaves the row out
+    assert [(t["test_path"], t["why"]) for t in out.tests] == [
+        ("tests/test_views.py", "static_call")
+    ]
+    assert "changed_since_at" not in out.tests[0]
+    assert out.at_commit == {"sha": old, "head": head, "dropped": 1}
+    assert "head_links" in out.causes and out.epistemic == "lower_bound"
+
+
+async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """Both test files carry the asked facet in the head's rows; at the older commit the
+    later one is left out and `total` counts the one the commit held."""
+    from server.code.api.models_testing import CodeTestsForInput
+    from server.code.app.coverage import handle_code_tests_for
+    from server.code.store.index import build_row
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    rows = [
+        build_row(
+            "code_test_facets",
+            org=org,
+            namespace=ns,
+            facet_kind="setting",
+            name="dialect",
+            path=path,
+            ordinal=1,
+            line=3,
+            indexed_commit=head,
+        )
+        for path in ("tests/test_later.py", "tests/test_views.py")
+    ]
+    await repo.insert_rows("code_test_facets", rows)
+    await repo.set_state(org, ns, "git_head", head)
+    asked = [{"kind": "setting", "name": "dialect"}]
+
+    now = await handle_code_tests_for(CodeTestsForInput(org=org, namespace=ns, facets=asked))
+    assert [t["path"] for t in now.tests] == ["tests/test_later.py", "tests/test_views.py"]
+    out = await handle_code_tests_for(
+        CodeTestsForInput(org=org, namespace=ns, facets=asked, at_commit=old)
+    )
+    assert [t["path"] for t in out.tests] == ["tests/test_views.py"]
+    assert "changed_since_at" not in out.tests[0]
+    assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
+
+
+async def test_the_lead_at_an_older_commit_leaves_out_a_caller_and_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """The head's rows hold a later fix's test, which calls the definition too, and the
+    fix's PR. Read as of the older commit, the lead's callers, tests and PRs leave them out
+    and count them; a PR is the commit's by ancestry, whatever its merge time."""
+    from datetime import datetime
+
+    from server.code.api.models_symbol import CodeSymbolInput
+    from server.code.app import lead
+    from server.code.app.symbol import handle_code_symbol
+    from server.code.store.index.rows import pr_history_row
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    for path, source in {**_AT_FILES, **_AT_LATER}.items():
+        await _ingest(repo, org, ns, source=source, sha=head, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    merged = datetime(2026, 11, 1, 12)
+    prs = [
+        pr_history_row(
+            org=org,
+            namespace=ns,
+            pr_number=number,
+            title=f"Change value ({number})",
+            body_excerpt="",
+            author="t",
+            files=["src/sample.py"],
+            merged_at=merged,
+            opened_at=merged,
+            merge_commit_sha=sha,
+        )
+        for number, sha in ((1, old), (2, head))
+    ]
+    await repo.insert_rows("code_pr_history", prs)
+    query = CodeSymbolInput(
+        org=org, namespace=ns, name="value", include_history=False, include_lessons=False
+    )
+
+    (now,) = (await handle_code_symbol(query)).lead
+    assert "tests/test_later.py" in {row["path"] for row in now["callers"]["top"]}
+    assert "at_commit" not in now and "dropped" not in now["callers"]
+    (then,) = (await handle_code_symbol(query.model_copy(update={"at_commit": old}))).lead
+    assert then["at_commit"] == {"sha": old, "head": head}
+    assert {row["path"] for row in then["callers"]["top"]} == {"tests/test_views.py"}
+    assert then["callers"]["count"] == now["callers"]["count"] - 1
+    assert then["callers"]["dropped"] == 1
+    # the test the commit held still names the definition: its verdict stands
+    assert then["tested"] == {
+        "verdict": "covered_by",
+        "tests": now["tested"]["tests"] - 1,
+        "strongest_tier": "exact_scoped",
+        "top": [{"test_path": "tests/test_views.py", "tier": "exact_scoped"}],
+        "dropped": 1,
+    }
+    assert now["changed_by"]["prs"] == 2
+    assert (then["changed_by"]["prs"], then["changed_by"]["dropped"]) == (1, 1)
+    assert [row["pr_number"] for row in then["changed_by"]["top"]] == [1]
 
 
 @pytest.mark.parametrize(
@@ -1498,3 +1880,252 @@ async def test_file_qualified_symbol_keeps_overloads_and_declines_other_files(co
     assert any(name.endswith("Other::insert") for name in names)
     limited = await repo.symbols_by_name(org, ns, "insert", path="src/S.cpp", limit=1)
     assert len(limited) == 1 and limited[0]["path"] == "src/S.cpp"
+
+
+# A merged PR that makes a SQL function refuse a row policy: an include, a class-body
+# comment moved onto the function it describes, a new member its constructor initializes
+# and two changed functions, beside its unchanged `create` and registration. Below the
+# include, its base's line numbers land on other code at the merge commit: the removed
+# comment's on `create`, the constructor's on a blank line, the member's in `executeImpl`.
+_SETTING_FN = """#include <Access/Common/AccessType.h>
+#include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+
+
+namespace DB
+{
+
+namespace
+{
+
+class FunctionGetMergeTreeSetting final : public IFunction, WithContext
+{
+public:
+    static constexpr auto name = "getMergeTreeSetting";
+
+    static FunctionPtr create(ContextPtr context_)
+    {
+        return std::make_shared<FunctionGetMergeTreeSetting>(context_);
+    }
+    explicit FunctionGetMergeTreeSetting(ContextPtr context_) : WithContext(context_), access_check(context_) {}
+
+    [[nodiscard]] String getName() const override { return name; }
+
+    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It cannot apply row policies, so it is
+    /// rejected if one applies.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings", Strings{"name", "value"});
+        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "merge_tree_settings");
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
+    {
+        auto value = getValue(arguments);
+        return result_type->createColumnConst(rows, convertFieldToType(value, *result_type));
+    }
+
+private:
+    FunctionAccessCheck access_check;
+
+    [[nodiscard]] Field getValue(const ColumnsWithTypeAndName & arguments) const
+    {
+        std::string_view setting_name{arguments[0].column->getDataAt(0)};
+        return getContext()->getMergeTreeSettings().get(setting_name);
+    }
+};
+
+}
+
+REGISTER_FUNCTION(GetMergeTreeSetting)
+{
+    FunctionDocumentation::Description description = R"(
+Returns the current value of a MergeTree setting.
+)";
+    factory.registerFunction<FunctionGetMergeTreeSetting>({description});
+}
+
+}
+"""
+# (merge commit, base) for each change the PR makes
+_SETTING_FN_CHANGES = (
+    ("#include <Functions/FunctionAccessCheck.h>\n", ""),
+    (
+        "\n    static FunctionPtr create",
+        "\n    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`."
+        "\n    /// It requires the grant that query needs.\n    static FunctionPtr create",
+    ),
+    (", access_check(context_) {}", " {}"),
+    (
+        "    /// The function is `SELECT value FROM system.merge_tree_settings WHERE name = ...`,"
+        " so it requires the\n    /// grant that query needs, down to the columns it reads. It cannot"
+        " apply row policies, so it is\n    /// rejected if one applies.\n",
+        "",
+    ),
+    ("        access_check.check(", "        getContext()->checkAccess("),
+    (
+        "        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE,"
+        ' "merge_tree_settings");\n',
+        "",
+    ),
+    ("    FunctionAccessCheck access_check;\n\n", ""),
+)
+# the include, the two comment moves and the member: lines in no function the PR changes;
+# the include and the member keep the brief open
+_SETTING_FN_OUTSIDE = tuple(_SETTING_FN_CHANGES[i] for i in (0, 1, 3, -1))
+_ROW_POLICY_TEST = """#!/usr/bin/env bash
+# Tags: no-parallel
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$CUR_DIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT -q "CREATE ROW POLICY OR REPLACE p05961 ON system.merge_tree_settings USING 0 TO u05961"
+$CLICKHOUSE_CLIENT --user u05961 -q "SELECT getMergeTreeSetting('index_granularity')" 2>&1 | grep -o ACCESS_DENIED
+"""
+# a test that names the repository's control symbol
+_CONTROL_TEST = """#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$CUR_DIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT -q "SELECT currentDatabase()"
+"""
+
+
+def _unified_diff(path: str, before: str, after: str) -> str:
+    import difflib
+
+    old = f"a/{path}" if before else "/dev/null"
+    lines = difflib.unified_diff(before.splitlines(True), after.splitlines(True), old, f"b/{path}")
+    return f"diff --git a/{path} b/{path}\n" + "".join(lines)
+
+
+@pytest.mark.parametrize("changes_outside", [True, False])
+@pytest.mark.parametrize("tested", [True, False])
+async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_verdict(
+    code_env, monkeypatch, tmp_path, tested, changes_outside
+) -> None:
+    """The brief lists the functions the PR changed at the merge commit, not the ones
+    its base's line numbers land on there, and places a line the reversed diff adds on
+    the functions of the merge's parent in the mirror. The include and the member the PR
+    adds are lines in no function that change the program, so with them the brief cannot
+    settle. On a base that already holds them, its verdict is the claims':
+    `covered_no_gaps` with the PR's test, which names the function's SQL name, and
+    `gaps` without it."""
+    import subprocess
+
+    from server.code.api.models_review import CodeReviewBriefInput
+    from server.code.app import coverage, memory_links
+    from server.code.app.index import mirrors
+    from server.code.app.index import review_brief as rb
+    from server.code.app.index.review_brief_build import brief_row, build_brief
+    from server.code.app.review_brief import call_code_op, handle_code_review_brief
+    from server.code.domain.index import repos
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    # the repository's control: a symbol its test trees name, read through the same grep
+    monkeypatch.setattr(settings, "code_coverage_control_symbol", "DB::currentDatabase")
+    coverage.reset_control_cache()
+    # the namespace is its own trunk, which holds no decision
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda o, n: n)
+    src = "src/Functions/getMergeTreeSetting.cpp"
+    test = "tests/queries/0_stateless/05961_system_table_functions_row_policy.sh"
+    control = "tests/queries/0_stateless/00001_current_database.sh"
+    merge = "c" * 40
+    base = _SETTING_FN
+    for head_text, base_text in _SETTING_FN_CHANGES:
+        if not changes_outside and (head_text, base_text) in _SETTING_FN_OUTSIDE:
+            continue
+        assert base.count(head_text) == 1, head_text
+        base = base.replace(head_text, base_text)
+    files = {src: _SETTING_FN, control: _CONTROL_TEST}
+    diff = _unified_diff(src, base, _SETTING_FN)
+    # the namespace's mirror: the merge's parent holds the base, the merge the PR's file
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t"}
+    env |= {"GIT_COMMITTER_EMAIL": "t@t", "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, env=env, check=True, capture_output=True, text=True
+        ).stdout
+
+    git("init", "-q", "-b", "master")
+    (tmp_path / src).parent.mkdir(parents=True)
+    for text in (base, _SETTING_FN):
+        (tmp_path / src).write_text(text)
+        git("add", src)
+        git("commit", "-qm", "c")
+    parent = git("rev-parse", "HEAD~1").strip()
+    cfg = repos.RepoConfig(
+        org=org,
+        namespace=ns,
+        repo="o/r",
+        git_dir=str(tmp_path / ".git"),
+        git_remote="",
+        git_branch="master",
+        path_prefixes=(),
+        github_token="",
+    )
+    configured = repos.repo_for_namespace
+
+    async def history_dir(c, **kw):
+        return c.git_dir, ""
+
+    monkeypatch.setattr(
+        repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (org, ns) else configured(o, n)
+    )
+    monkeypatch.setattr(mirrors, "history_dir", history_dir)
+    if tested:
+        files[test] = _ROW_POLICY_TEST
+        diff += _unified_diff(test, "", _ROW_POLICY_TEST)
+    for path, text in files.items():
+        await _ingest(repo, org, ns, source=text.encode(), sha=merge, path=path)
+    facts = rb.parse_diff(diff)
+    inp = rb.BriefInputs(
+        org=org,
+        ns=ns,
+        pr_number=135745,
+        merge_sha=merge,
+        title="Reject getMergeTreeSetting under a row policy",
+        changed_paths=list(facts.paths),
+        diff=diff,
+        parent_sha=parent,
+        indexed_commit=merge,
+    )
+    payload = await build_brief(inp, call=call_code_op, repo=repo)
+    await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
+
+    out = await handle_code_review_brief(
+        CodeReviewBriefInput(org=org, namespace=ns, pr_number=135745, merge_sha=merge)
+    )
+    assert out.source == "precomputed"
+    sym = out.sections["symbols"]
+    changed = {
+        "DB::FunctionGetMergeTreeSetting::FunctionGetMergeTreeSetting",
+        "DB::FunctionGetMergeTreeSetting::checkAccessOnBuild",
+    }
+    assert {r["qualified_name"] for r in sym["rows"]} == changed, sym
+    # a file only the parser reads is noted, not unread
+    unmapped = ["unmapped_changes"] if changes_outside else []
+    assert sym["causes"] == ["treesitter_only_files", *unmapped] and "collapsed" not in sym
+    claims = {r["subject"]: r for r in out.sections["tests"]["rows"] if r["kind"] == "symbol"}
+    assert set(claims) == changed, out.sections["tests"]
+    if tested:
+        verdict = (
+            ("unsettled", ["symbols:unmapped_changes"])
+            if changes_outside
+            else ("covered_no_gaps", [])
+        )
+        assert (out.verdict, out.verdict_causes) == verdict, out.sections
+        assert all(r["verdict"] == "covered_by" and r["tests_at_tier"] for r in claims.values())
+    else:
+        assert (out.verdict, out.verdict_causes) == ("gaps", ["uncovered_symbol"]), out.sections
+        assert all(r["verdict"] == "uncovered" for r in claims.values())

@@ -39,18 +39,17 @@
         "adoption_telemetry_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Self-hosted adoption reports. Set false to stop all adoption reporting."
+          "description": "Self-hosted adoption reports, including public aggregate activity for contact domains. Set false to stop adoption reporting."
         },
-        "adoption_telemetry_interval_seconds": {
-          "default": 3600,
-          "minimum": 60,
-          "type": "integer",
-          "description": "Seconds between adoption checks and retries. A report covers 12 hours."
-        },
-        "adoption_telemetry_share_domains": {
-          "default": true,
-          "type": "boolean",
-          "description": "Share namespace contact domains and counts in adoption reports. Set false to omit them."
+        "adoption_telemetry_postgres_hosting": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "cloud",
+            "oss"
+          ],
+          "type": "string",
+          "description": "Postgres hosting label in adoption reports. auto detects known managed endpoints. Set cloud or oss to classify a custom endpoint."
         },
         "allow_insecure": {
           "default": false,
@@ -67,7 +66,7 @@
           "maximum": 10,
           "minimum": 0,
           "type": "number",
-          "description": "USD charged for an answer cut before LibreChat reported its usage (a disconnect, a timeout) or on a model with no price; 0 charges nothing."
+          "description": "USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls."
         },
         "assistant_answer_ttl_s": {
           "default": 600,
@@ -81,7 +80,7 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what extraction and the conflict resolver need."
+          "description": "The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need."
         },
         "assistant_concurrent_answers": {
           "default": 2,
@@ -90,37 +89,83 @@
           "type": "integer",
           "description": "Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it."
         },
-        "assistant_librechat_url": {
-          "default": "",
-          "type": "string",
-          "description": "LibreChat's internal address (http://librechat:3080), reachable only from Loom. \"\" = no assistant: no service setup at boot, and the panel's chat is off; its starters still read."
+        "assistant_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Serve the assistant with its explicitly configured provider; false refuses chat."
+        },
+        "assistant_max_context_bytes": {
+          "default": 100000,
+          "maximum": 1000000,
+          "minimum": 4096,
+          "type": "integer",
+          "description": "UTF-8 bytes of the complete context, tools and messages included."
+        },
+        "assistant_max_output_chars": {
+          "default": 20000,
+          "maximum": 100000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Characters of provisional answer text allowed across all model turns."
+        },
+        "assistant_max_output_tokens": {
+          "default": 2048,
+          "maximum": 16384,
+          "minimum": 64,
+          "type": "integer",
+          "description": "Output tokens requested from one model turn."
+        },
+        "assistant_max_steps": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Model turns, including the final answer; tool calls share a separate total bound."
+        },
+        "assistant_max_tokens": {
+          "default": 100000,
+          "maximum": 1000000,
+          "minimum": 1024,
+          "type": "integer",
+          "description": "Total reported input and output tokens allowed across all turns."
+        },
+        "assistant_max_tool_calls": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Total host-context and model-selected tool calls allowed in one answer."
+        },
+        "assistant_max_tool_result_chars": {
+          "default": 20000,
+          "maximum": 100000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "Characters allowed in one tool result; oversize results refuse."
         },
         "assistant_model": {
           "default": "",
           "type": "string",
-          "description": "The assistant agent's model, which Loom writes into the agent definition at boot. \"\" = the definition's own (integrations/librechat/agent.yaml), not llm_model."
+          "description": "The assistant's model, required for real providers. The fake route defaults to fake-echo-1."
+        },
+        "assistant_price_model": {
+          "default": "",
+          "type": "string",
+          "description": "Price-table model used for assistant route aliases (for example a Bedrock inference profile). Empty uses assistant_model. The operator verifies its rate."
         },
         "assistant_provider": {
           "default": "",
           "enum": [
             "",
             "anthropic",
-            "local"
+            "openai",
+            "bedrock",
+            "vertex",
+            "local",
+            "fake"
           ],
           "type": "string",
-          "description": "The LibreChat endpoint the agent runs on: \"\" = the definition's (anthropic), \"local\" = LibreChat's local endpoint (a model server the operator runs; needs assistant_model)."
-        },
-        "assistant_service_email": {
-          "default": "loom-assistant@loom.invalid",
-          "type": "string",
-          "description": "Email of the LibreChat service user that owns the agent, read once, when the first boot writes loom.assistant_service; LibreChat sends it no mail."
-        },
-        "assistant_setup_retry_s": {
-          "default": 60.0,
-          "maximum": 3600,
-          "minimum": 60,
-          "type": "number",
-          "description": "Seconds before a failed assistant setup is tried again; each next failure doubles the wait, up to 16 times as long (docs/architecture/assistant.md#deployment)."
+          "description": "Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission."
         },
         "audit_checkpoint_grace_seconds": {
           "default": 600,
@@ -252,7 +297,7 @@
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Bulk-path conflict checks run at once (at least 1)."
+          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks, and a coding capture's reads of the stored memories nearest its facts."
         },
         "bulk_conflict_check_max_entries": {
           "default": 200,
@@ -263,6 +308,44 @@
           "default": 60.0,
           "type": "number",
           "description": "Seconds between each replica's re-read of the shared calibration (loom.embedder_calibration), so every replica serves the same gates."
+        },
+        "capacity_observation_timeout_s": {
+          "default": 3.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Outer deadline for one capacity read or scope authorization, seconds; expiry is unknown."
+        },
+        "capacity_pg_work_mem_mib": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "MiB of Postgres working memory for capacity statements; at least 1 MiB."
+        },
+        "capacity_read_max_bytes": {
+          "default": 67108864,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte."
+        },
+        "capacity_read_max_execution_s": {
+          "default": 2.0,
+          "maximum": 3600.0,
+          "minimum": 0.001,
+          "type": "number",
+          "description": "Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S."
+        },
+        "capacity_rollup_max_lag_s": {
+          "default": 300.0,
+          "minimum": 180.0,
+          "type": "number",
+          "description": "Maximum SLI watermark age for capacity rates, seconds; older evidence is unknown. At least 180: the rollup's watermark trails by 70 to 130 s plus the refresh's run time."
+        },
+        "capacity_scope_max_rows": {
+          "default": 1000000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
         "cell": {
           "default": "",
@@ -358,7 +441,7 @@
           "exclusiveMinimum": 0,
           "maximum": 5000,
           "type": "integer",
-          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain and the write-mark timer's flush, which no request waits on."
+          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit while a tick is already sending."
         },
         "ch_batched_insert_wait_max_ms": {
           "default": 50,
@@ -576,6 +659,12 @@
           "type": "integer",
           "description": "Retrieval context (tokens) code.ask hands to synthesis when the caller passes no token_budget; 0 means unlimited."
         },
+        "code_backfill_workers": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
+        },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
           "type": "number",
@@ -757,6 +846,16 @@
           "type": "string",
           "description": "Comma-separated GitHub logins of autonomous agents that author pull requests or issues in the indexed repositories, beyond the generic bots (dependabot, github-actions, …). They are never suggested as owners, their names are not tracker entities, and bisect ignores the lines they sign."
         },
+        "code_calibration_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass."
+        },
+        "code_calibration_interval_seconds": {
+          "default": 3600,
+          "type": "integer",
+          "description": "Seconds between code calibration passes."
+        },
         "code_callers_candidate_min_confidence": {
           "default": 0.2,
           "type": "number",
@@ -821,6 +920,11 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a code-table compaction waits for its OPTIMIZE to finish."
+        },
+        "code_compiler_share_mirror_packs": {
+          "default": false,
+          "type": "boolean",
+          "description": "Hard-link each compiler-tier checkout's packs to its mirror's, so a tier costs its working tree, not a second copy. An older build's git jobs could write the shared packs: turn it on only once no older replica serves, and off before a rollback."
         },
         "code_context_description_enabled": {
           "default": true,
@@ -999,6 +1103,11 @@
           "type": "number",
           "description": "Seconds a repository job's connection waits for a free egress tunnel slot."
         },
+        "code_embed_exclude": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of path globs indexed but never described or embedded (the scalar entry's `embed_exclude`; not self-service entries); chunks already written keep their state."
+        },
         "code_embed_max_attempts": {
           "default": 8,
           "type": "integer",
@@ -1053,7 +1162,7 @@
           "default": 0.5,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one enrichment of a code result may take before it is left empty."
+          "description": "Seconds one enrichment of a code result may take before it is left empty. A code.grep that reads lessons holds it back from its `lead` budget (1 s), so a value near that serves such a call no `lead` block."
         },
         "code_entry_lock_wait_s": {
           "default": 14400.0,
@@ -1098,6 +1207,11 @@
           "type": "number",
           "description": "Seconds a repository's known fork upstreams are cached."
         },
+        "code_fork_upstream_lookup_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "code.repos asks GitHub whether a remote the request names on github.com is a fork, to answer with its parent's index. False: it asks about no remote."
+        },
         "code_fork_upstream_miss_ttl_s": {
           "default": 600.0,
           "exclusiveMinimum": 0,
@@ -1137,7 +1251,7 @@
         "code_git_ca_file": {
           "default": "",
           "type": "string",
-          "description": "PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots."
+          "description": "PEM bundle git verifies https remotes with, in place of its default roots (a server under a private authority); under /etc/ssl, which the job sandbox mounts. The Forgejo REST client verifies a Forgejo host against it too. code_git_proxy_ca_file takes its place through the proxy. Empty = default roots."
         },
         "code_git_dir": {
           "default": "",
@@ -1274,9 +1388,9 @@
           "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
         },
         "code_ingest_enabled": {
-          "default": false,
+          "default": true,
           "type": "boolean",
-          "description": "Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files → tree-sitter symbols/edges → context pack → advance watermark."
+          "description": "Per-merge fast tier: git-poll → diff → re-chunk/re-embed changed files → tree-sitter symbols/edges → context pack → advance watermark. It polls every configured repository; False = nothing polls, and `code.refresh` is the only trigger."
         },
         "code_ingest_exclude": {
           "default": "",
@@ -1347,7 +1461,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Buffered rows at which an ingest round writes a table early. A round writes one INSERT per table, flushed when a read could see the rows, at this row count, or at round end."
+          "description": "Buffered rows at which an ingest round writes a table early. A round writes one INSERT per table, flushed when a read could see the rows, at this row count, or at round end. Also the most vectors a backfill round reads at once from the namespace it copies them from; a round with more reads them per file."
         },
         "code_ingest_seconds_per_file": {
           "default": 2.5,
@@ -1397,6 +1511,12 @@
           "type": "string",
           "description": "The code-link `revise` judge: does a memory's claim still hold for its code's new text."
         },
+        "code_map_render_attempts": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
+        },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
           "exclusiveMinimum": 0,
@@ -1436,6 +1556,11 @@
           "type": "number",
           "description": "Free disk, in GB, a mirror's gc must leave beyond the mirror's own size; without it the gc waits another interval."
         },
+        "code_mirror_gc_pack_limit": {
+          "default": 500,
+          "type": "integer",
+          "description": "Packs a mirror or compiler-tier checkout may hold between gcs before a geometric repack merges the small ones, under the same room check. Every mirror fetch writes a pack and a shared checkout's sandboxed job mounts each one it links (a few thousand overflow its argv); each repack makes every shared checkout run a full gc, so it stays far above git's own limit of 50."
+        },
         "code_mirror_gc_timeout_s": {
           "default": 14400.0,
           "exclusiveMinimum": 0,
@@ -1471,7 +1596,7 @@
         "code_org_readable": {
           "default": false,
           "type": "boolean",
-          "description": "True lets every authenticated principal of the org read every configured code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry \"org_readable\" in LOOM_CODE_REPOS_JSON."
+          "description": "True lets every authenticated principal of the org read every configured standard (not restricted) code namespace (right for public or org-internal repos); false leaves reads to the namespace's own visibility and grants. Writes stay grant-driven. Per-entry \"org_readable\" in LOOM_CODE_REPOS_JSON."
         },
         "code_parse_memory_mb": {
           "default": 256,
@@ -1495,7 +1620,13 @@
         "code_pr_backfill_months": {
           "default": 12,
           "type": "integer",
-          "description": "Months of merged PRs `loom code backfill-prs` (and a cold worker) fetch; matches the churn window in code/app/risk.py."
+          "description": "Months of merged-PR history the code_pr_history worker and `loom code backfill-prs` read back to; matches the churn window in code/app/risk.py."
+        },
+        "code_pr_backfill_prs_per_hour": {
+          "default": 800,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Merged PRs an hour the code_pr_history worker walks back through for GitHub entries (two or three requests each); 0 leaves the window to `loom code backfill-prs`."
         },
         "code_pr_check_closed_days": {
           "default": 180,
@@ -1525,7 +1656,7 @@
         "code_pr_history_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Merged-PR history sync (GitHub REST, cursor-resumable)."
+          "description": "Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable)."
         },
         "code_pr_history_interval_seconds": {
           "default": 900,
@@ -1548,7 +1679,7 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds after a PR overlay begins past which it starts no parse; the files it did not reach are counted in `overlay_note` and read by a later request."
+          "description": "Seconds after a PR overlay begins, or code.impact's parse of a diff's new side at `new_side_sha`, past which it starts no parse; the files it did not reach are counted in `overlay_note` (`new_side_failed` on the new side) and read by a later request."
         },
         "code_pr_reviews_enabled": {
           "default": true,
@@ -1563,7 +1694,7 @@
         "code_ready_embed_coverage": {
           "default": 0.95,
           "type": "number",
-          "description": "Share of embeddable chunks that must carry a vector before a repo is `ready`; below it code.search says \"lexical only\". Poisoned rows count against it; fixtures unembedded by design do not."
+          "description": "Share of embeddable chunks that must carry a vector before a repo is `ready`; below it code.search says \"lexical only\". Poisoned rows count against it; rows unembedded by design (reference fixtures, `code_embed_exclude`) do not."
         },
         "code_reconcile_enabled": {
           "default": true,
@@ -1574,6 +1705,13 @@
           "default": 200,
           "type": "integer",
           "description": "Stale paths re-ingested per run."
+        },
+        "code_reconcile_heal_reserve_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -1831,7 +1969,7 @@
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
           "type": "string",
-          "description": "Directory of the per-entry lock files every compiler-tier pass on this host takes (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
+          "description": "Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock."
         },
         "code_scip_max_part_bytes": {
           "default": 8388608,
@@ -1911,7 +2049,7 @@
         "code_search_abstain_confidence_below": {
           "default": 0.35,
           "type": "number",
-          "description": "Calibrated confidence below which a result is flagged `low_calibrated_confidence` (still returned). The deployment sets 0.30."
+          "description": "The abstain score below which a code.search result is flagged `low_calibrated_confidence` (still returned). The score is not `retrieval_confidence`: it blends the top cosine, its margin over the second hit, route agreement and the pool size. The deployment sets 0.30."
         },
         "code_search_bodies_default": {
           "default": "auto",
@@ -2027,6 +2165,18 @@
           "type": "number",
           "description": "Per-file saturation: the 2nd, 3rd... unit from one path is multiplied by decay^excess before the cut; a file's best unit never decays. 0 = off. Skipped under path_prefix, symbol routes and test intent."
         },
+        "code_search_generated_globs": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of rg-style globs (`clients/**`, `**/openapi.json`) naming more generated files for code_search_generated_penalty; a comma inside `{...}` stays in its glob (`clients/{web,mobile}/api.py`); empty = the built-in path shapes only."
+        },
+        "code_search_generated_penalty": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Fusion multiplier for generated files (the path shapes code.symbol ranks last, such as `*.pb.go`, `*_pb2.py` and `generated/`, plus code_search_generated_globs) unless the search is constrained to paths or is a symbol lookup; 1.0 = off."
+        },
         "code_search_history_anchor_max_files": {
           "default": 5,
           "type": "integer",
@@ -2073,10 +2223,11 @@
             "off",
             "default",
             "flat",
-            "structural"
+            "structural",
+            "functions_first"
           ],
           "type": "string",
-          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; off disables it."
+          "description": "Chunk-kind ranking prior when the request names none: structural boosts the kind named by the question; flat/default apply fixed tables; functions_first applies flat's and ranks an issue body functions first; off disables it."
         },
         "code_search_llm_leg_grace_ms": {
           "default": 0,
@@ -2093,14 +2244,14 @@
           "description": "Default `llm_legs`: `auto` runs the configured model-backed legs; `none` skips them."
         },
         "code_search_low_risk_from": {
-          "default": 0.55,
+          "default": 0.7,
           "type": "number",
-          "description": "The calibrated confidence from which a code.search result reads `retrieval_risk` \"low\" (see code_search_medium_risk_from)."
+          "description": "The `retrieval_confidence` from which a code.search result reads `retrieval_risk` \"low\": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`."
         },
         "code_search_medium_risk_from": {
-          "default": 0.4,
+          "default": 0.35,
           "type": "number",
-          "description": "The calibrated confidence from which a code.search result reads `retrieval_risk` \"medium\"; below it the result reads \"high\". Code embeddings score a right hit lower than memory text does: on the conceptual question set every right top 3 scored 0.40–0.63, so the memory plane's 0.55 / 0.75 labelled three in four right answers \"high\"."
+          "description": "The `retrieval_confidence` from which a code.search result reads `retrieval_risk` \"medium\"; below it the result reads \"high\". In the measurement behind the default about half of the prompts sent to another repository's index scored under it."
         },
         "code_search_memo_enabled": {
           "default": true,
@@ -2122,6 +2273,29 @@
           "default": 1500,
           "type": "integer",
           "description": "A `pattern` admitting more files than this is refused with `pattern_too_broad` and the count (1,500 = 5% of a large namespace's files)."
+        },
+        "code_search_pick_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.search's listwise pick (a request's `rerank: \"builtin:pick\"`): for an issue-shaped query it reads one line for each of the first 100 ranked units and names the definitions a fix changes, with how sure it is. After a pick it is sure of, a second call of the model reads the report and the text of the first three picks and states the cause in one sentence. The provider's smallest model is the one the pick was measured on. The coding-agent plugins ask for it on every issue-shaped prompt they search. \"\" = off: such a request keeps the plain ranking."
+        },
+        "code_search_places_query_max_words": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum distinct query words used to select matching lines in search places."
+        },
+        "code_search_places_source_max_lines": {
+          "default": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Maximum lines in the full body of the leading search place. 0 = omit the full body."
+        },
+        "code_search_places_token_budget": {
+          "default": 600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Token target for MCP search places when the request omits token_budget. A lone place or cursor page can exceed it. 0 = unlimited."
         },
         "code_search_pr_leg": {
           "default": "issue",
@@ -2171,7 +2345,12 @@
         "code_search_query_max_tokens": {
           "default": 48,
           "type": "integer",
-          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed). Under the cap nothing changes. 0 = off."
+          "description": "Long-question trim: past this many lexemes the question is treated as an issue body (template headings stripped, the rarest 32 tokens gate, the first 512 cleaned words embed, a test or documentation word asks for tests or docs only among the first 16 lexemes, and the functions_first kind prior ranks functions first). Under the cap nothing changes. 0 = off."
+        },
+        "code_search_report_prose": {
+          "default": false,
+          "type": "boolean",
+          "description": "Search an issue body (a question past code_search_query_max_tokens) by its prose, without the code blocks, indented code and form lines it pastes, when the prose is itself past that cap and asks for tests and documentation as the question does. The definitions the body names are read from all of it either way. false = the body is searched as sent."
         },
         "code_search_rerank_default": {
           "default": "",
@@ -2367,6 +2546,18 @@
           "type": "string",
           "description": "code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {\"pattern\": <regex over the repo-relative test path>, \"run\": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed."
         },
+        "code_test_neighbor_rows": {
+          "default": 200,
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking."
+        },
+        "code_tier_env_passthrough": {
+          "default": "",
+          "type": "string",
+          "description": "CSV of environment variable names the compiler tiers copy from the worker's own environment into the harness and dependency install of an operator entry (LOOM_CODE_REPOS_JSON; a registry token a repository's .npmrc reads, say). A self-registered repository gets none. A name the tier sets itself keeps the tier's value. A forwarded value is masked in the job's output, as printed and URL- or base64-encoded; one of one or two bytes, which base64 text can hold unmasked, withholds that output whole. Name only credentials: a named flag or port masks its characters everywhere in that output. Empty = none."
+        },
         "code_tier_failing_error_lag_commits": {
           "default": 100,
           "minimum": 1,
@@ -2489,6 +2680,24 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "curator_cadence_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due."
+        },
+        "curator_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests."
+        },
+        "curator_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass."
+        },
         "dashboard_redirect_url": {
           "default": "",
           "type": "string",
@@ -2497,7 +2706,7 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: extraction workers skip a namespace whose rolling 24 h cost reached it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,
@@ -2508,7 +2717,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's name (`acl-` and 24 hex digits) are reserved and rejected."
+          "description": "The one namespace auth-off mode serves (SPA identity, dashboard bootstrap, MCP/SDK caller defaults). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,
@@ -2916,6 +3125,15 @@
           "type": "integer",
           "description": "Namespaces replayed concurrently per pass; batches inside one namespace stay serial in session-date order. At least 1: none would hang the pass."
         },
+        "extraction_queue_prompt_cache_ttl": {
+          "default": "1h",
+          "enum": [
+            "1h",
+            "5m"
+          ],
+          "type": "string",
+          "description": "Cache lifetime a replay asks for its system prompt, on the `anthropic` provider only: `1h` (a write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x)."
+        },
         "facts_traverse_hub_share": {
           "default": 0.01,
           "type": "number",
@@ -3137,7 +3355,7 @@
         "jwt_leeway_seconds": {
           "default": 30,
           "type": "integer",
-          "description": "Clock-skew tolerance on iat/exp, seconds; small enough to give replay no useful post-exp window."
+          "description": "Clock-skew tolerance on iat/exp of Loom's tokens and the identity provider's ID tokens, seconds; small enough to give replay no useful post-exp window."
         },
         "jwt_revocation_cache_ttl_seconds": {
           "default": 30.0,
@@ -3223,19 +3441,56 @@
           "default": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "Active connected sources per namespace, separate from the shared/crawl quota."
+          "description": "Active connected and worker sources per namespace, separate from the shared/crawl quota."
         },
         "knowledge_connected_sources_max_per_person": {
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Active connected sources one canonical person may register in one namespace."
+          "description": "Active connected and worker sources one canonical person may register in one namespace."
         },
         "knowledge_connected_stop_timeout_s": {
           "default": 20.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds for local connection stops, including their source retirement writes."
+          "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
+        },
+        "knowledge_crawl_directory_max_pages": {
+          "default": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Directory membership pages across the entire expansion, including nested groups."
+        },
+        "knowledge_crawl_directory_max_response_bytes": {
+          "default": 1048576,
+          "minimum": 1024,
+          "type": "integer",
+          "description": "Bytes read from one delegated Directory or OAuth response; larger responses refuse."
+        },
+        "knowledge_crawl_max_files": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Distinct files across every person's complete listing; a larger union publishes nothing."
+        },
+        "knowledge_crawl_max_groups": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Groups across one complete crawl expansion; the total-person ceiling stays fixed."
+        },
+        "knowledge_crawl_registry_page_size": {
+          "default": 256,
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Crawl sources per root-secret reseal page."
+        },
+        "knowledge_crawl_registry_scan_limit": {
+          "default": 4096,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work."
         },
         "knowledge_gaps_enabled": {
           "default": false,
@@ -3346,7 +3601,7 @@
           "maximum": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Registered Drive items searched per source, from one to four; no pagination."
+          "description": "Registered Drive items or Linear projects searched per source, from one to four."
         },
         "knowledge_live_search_max_sources": {
           "default": 3,
@@ -3529,7 +3784,7 @@
           "exclusiveMinimum": 0,
           "maximum": 25.0,
           "type": "number",
-          "description": "Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false."
+          "description": "Seconds a document source's probe (add, update, check, rotate) or tracker short-id lookup may take in all; past it add, update and rotate answer SOURCE_UNREACHABLE and check answers reachable: false; on a crawl source each of them answers BACKEND_UNAVAILABLE."
         },
         "knowledge_source_push_cleanup_timeout_s": {
           "default": 5.0,
@@ -3570,7 +3825,12 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
+          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
+        },
+        "knowledge_source_self_service_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth is separate: it stays on for each provider whose connect_*_client_id is set."
         },
         "knowledge_source_sync_cap_share": {
           "default": 0.25,
@@ -3583,7 +3843,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass."
+          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass. Also the documents the turns a sync request starts may fetch, write or retire in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,
@@ -3606,7 +3866,7 @@
           "default": 900,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sync passes while there are sources."
+          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long."
         },
         "knowledge_source_sync_max_file_bytes": {
           "default": 67108864,
@@ -3620,11 +3880,73 @@
           "type": "integer",
           "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
         },
+        "knowledge_source_sync_request_gap_seconds": {
+          "default": 120,
+          "minimum": 15,
+          "type": "integer",
+          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed. A change notification's request also waits out a hold (`knowledge_source_sync_interval_seconds`)."
+        },
+        "knowledge_source_worker_copies_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it."
+        },
+        "knowledge_source_worker_copy_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads."
+        },
+        "knowledge_source_worker_copy_max_age_seconds": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it."
+        },
+        "knowledge_source_worker_frame_timeout_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "Seconds one response frame may spend acquiring authority locks and sending. At most 1, the default; the remaining publication deadline can shorten it further."
+        },
+        "knowledge_source_worker_live_timeout_s": {
+          "default": 8.0,
+          "exclusiveMinimum": 0,
+          "maximum": 8.0,
+          "type": "number",
+          "description": "Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it."
+        },
+        "knowledge_source_worker_publication_timeout_s": {
+          "default": 2.0,
+          "exclusiveMinimum": 0,
+          "maximum": 2.0,
+          "type": "number",
+          "description": "Seconds reserved after a live read for accounting and delivery. At most 2, the default: a value can only shorten it."
+        },
+        "knowledge_source_worker_routes_file": {
+          "default": "",
+          "type": "string",
+          "description": "Path to the operator's source worker routes file. Empty disables the worker directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres."
+        },
+        "knowledge_source_worker_team_reads_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Let a writer share a live worker source with the collection, and its members link their own accounts to it and read it; off, every team read is refused at its next check. Turn it on only once every replica runs a build that has it."
+        },
+        "knowledge_source_worker_turn_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker."
+        },
         "knowledge_sources_max_per_namespace": {
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Active document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
+          "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
@@ -3739,7 +4061,7 @@
         "llm_provider": {
           "default": "",
           "type": "string",
-          "description": "\"openai\" | \"anthropic\" | \"bedrock\" | \"local\" (LOOM_LOCAL_LLM_BASE_URL, no key) | \"fake\"; \"\" = infer from LOOM_LLM_MODEL's name (gpt*/o1*/o3*/o4*/chatgpt* → openai, claude* → anthropic, fake* → fake), else from the key present (OPENAI_API_KEY, then ANTHROPIC_API_KEY), else fake. Resolved once at load; an explicit value is never overridden. Bedrock requires llm_model and the SDK credential chain. Run `make bench-quick` before making anthropic a default."
+          "description": "\"openai\" | \"anthropic\" | \"bedrock\" | \"vertex\" | \"local\" | \"fake\"; \"\" = infer from LOOM_LLM_MODEL's name or provider prefix, then from the API keys present, then fake. An explicit value wins. Bedrock and Vertex require a model and deployment credentials. Run `make bench-quick` before making anthropic a default."
         },
         "llm_request_timeout_s": {
           "default": 300.0,
@@ -3750,7 +4072,7 @@
         "llm_rerank_skip_above": {
           "default": 0.62,
           "type": "number",
-          "description": "Skip the rerank when the vector top hit's cosine is ≥ this (strong matches rank reliably; the rerank costs ~500 ms). Fallback when the adaptive gate has no probe."
+          "description": "Skip the rerank when the vector top hit's cosine is ≥ this (strong matches rank reliably; the rerank costs ~500 ms). Fallback when the adaptive gate has no probe. Also the fallback for the cosine at which code.search's `retrieval_confidence` reads 1.0, so raising it lowers that confidence and its risk band where no calibration exists."
         },
         "llm_response_cache_table": {
           "default": "loom.llm_response_cache",
@@ -3773,7 +4095,7 @@
           "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length."
+          "description": "Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says."
         },
         "local_embedding_model_dir": {
           "default": "var/models",
@@ -3809,7 +4131,7 @@
         "max_request_bytes": {
           "default": 33554432,
           "type": "integer",
-          "description": "Request-body cap, bytes, enforced by ASGI middleware before any parser (413 PAYLOAD_TOO_LARGE); uvicorn has no limit of its own. 0 disables."
+          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain."
         },
         "mcp_always_load_tools": {
           "default": "auto",
@@ -3907,12 +4229,17 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
+          "description": "Seconds between passes of the always-on sweep that closes idle runs: an MCP session's, and a run its client opened and never completed."
+        },
+        "mcp_skills_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Serve Loom's memory and code skills over MCP (the `io.modelcontextprotocol/skills` extension) to a client that declares it, each on a connection that lists the tool the skill routes to; never on the Claude Code plugin's connection. Off: the extension is not declared and `skills/list` and `skills/get` are unknown methods."
         },
         "mcp_toolset": {
           "default": "core",
           "type": "string",
-          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). Rosters are the frozensets in server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on \"assistant\"); on every toolset but \"assistant\" this is visibility only and every op stays callable by name over MCP and /v1/*, except that loom_op on \"readonly\" routes read ops only. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\"."
+          "description": "Which tools `tools/list` shows when a connection names no `?toolset=` (a request that names one gets that one instead). Rosters are the frozensets in server/operations/toolsets.py plus loom_search, loom_activate and loom_op (none on \"assistant\", nor where \"coding\" lists the code tools alone); on every toolset but \"assistant\" this is visibility only and every op stays callable by name over MCP and /v1/*, except that loom_op on \"readonly\" routes read ops only. \"core\"      — (default) _MCP_CORE_OPS (+ _MCP_CODE_CORE_OPS when mcp_code_tools is on). \"coding\"    — _MCP_CODING_OPS + _MCP_CODE_CORE_OPS; the plugin selects it per request with `?toolset=coding`. A connection bound to a repository lists the code tools alone when its URL carries `schema_profile=compact`. \"tracker\", \"tasks\" — the tracker plane and the task inbox rosters. \"atomic\"    — CRUD + scratchpad + run ledger (_MCP_ATOMIC_OPS), policy-shaped descriptions. \"readonly\"  — the \"all\" listing without the tools whose readOnlyHint is false; loom_op routes read ops only. \"assistant\" — MCP_ASSISTANT_OPS only, and only those are callable on a connection that resolves to it. Not a server-wide read-only switch: a request naming another toolset gets it, and the token is the boundary. \"all\"       — the stable ops plus the experimental ops the core or atomic roster lists; the other experimental ops stay callable by name, and _MCP_HIDDEN_OPS are never listed, the two upload ops under mcp_code_upload_tools aside. An unknown value is \"core\"."
         },
         "memory_ask_aggregational_window": {
           "default": 40,
@@ -4439,7 +4766,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Memory writes one pass links (at least 1)."
+          "description": "Rows per page of memory writes to link or pending links to recheck (at least 1)."
         },
         "memory_code_links_enabled": {
           "default": true,
@@ -4462,7 +4789,7 @@
           "maximum": 20000,
           "minimum": 1,
           "type": "integer",
-          "description": "Files under the entry's prefixes a lost link's commit range may change for the mirror to be searched (at most 20,000: each is an argument to git); past it, the code index alone decides."
+          "description": "Files under the entry's prefixes a lost link's commit range may change for the mirror to be searched, for its name and, in a range of more than 32 files, for its lines (at most 20,000: each is an argument to git); past it, the code index alone decides."
         },
         "memory_code_links_mirror_naming_files": {
           "default": 200,
@@ -4474,7 +4801,7 @@
           "default": 14,
           "minimum": 1,
           "type": "integer",
-          "description": "Days a code-shaped name that names nothing on trunk yet (unmerged code) is retried before it is dropped."
+          "description": "Days to retry a code-shaped name absent from trunk, measured when each pending scan starts."
         },
         "memory_code_links_revise_per_pass": {
           "default": 20,
@@ -4710,7 +5037,7 @@
         "memory_extract_coding_sweep_min_user_turns": {
           "default": 4,
           "type": "integer",
-          "description": "A coding capture keeps the coverage sweep's density / uncovered auto-gates only with at least this many user turns (on short sessions the sweep's output is mostly junk). 0 = always keep. An explicit namespace / per-call switch wins either way."
+          "description": "A trajectory replay keeps the coverage sweep's density / uncovered auto-gates only with at least this many user turns (on short sessions the sweep's output is mostly junk); a plugin's session capture never takes them. 0 = always keep. An explicit namespace / per-call switch wins either way."
         },
         "memory_extract_compact_prompt_max_chars": {
           "default": 1200,
@@ -4763,6 +5090,11 @@
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
         },
+        "memory_extract_session_captures": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost)."
+        },
         "memory_extract_size_segment_chars": {
           "default": 60000,
           "type": "integer",
@@ -4800,7 +5132,7 @@
         "memory_extract_verify_models": {
           "default": "claude-opus-5-5",
           "type": "string",
-          "description": "The durability check on a coding capture: one batched call per capture per listed model (CSV) judges each fact durable or not and folds same-claim paraphrases and replaced states. A fact is dropped only when every model says drop; folds come from the first. Fails open. \"\" turns it off."
+          "description": "The durability check on a coding capture: one batched call per capture per listed model (CSV) judges each fact durable or not, folds same-claim paraphrases and replaced states, and names the facts a stored memory already states. A fact is dropped as non-durable only when every model says drop; folds and stored restatements come from the first. Fails open. \"\" turns it off."
         },
         "memory_extract_verify_timeout_s": {
           "default": 45.0,
@@ -4899,7 +5231,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are one statement over them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page. A decision whose keys hold more pending proposals than this is refused with a 422."
         },
         "memory_quality_actor_names": {
           "default": "",
@@ -4972,7 +5304,7 @@
             "expire"
           ],
           "type": "string",
-          "description": "What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything an MCP session's implicit run wrote when the transport closes it."
+          "description": "What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything a run wrote when the server closes it: an MCP session's implicit run, and a run closed as idle."
         },
         "memory_scratchpad_max_chars": {
           "default": 2000,
@@ -5042,7 +5374,7 @@
             "all_mine"
           ],
           "type": "string",
-          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces."
+          "description": "Default `namespace_scope` when a request leaves it unset. \"this\" reads the addressed namespace only; \"all_mine\" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it for a request that names its repository: under \"all_mine\" it also serves the rows the caller wrote in their other namespaces."
         },
         "memory_search_digest_descent_k": {
           "default": 5,
@@ -5415,7 +5747,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Most shared definitions a namespace holds; a promotion past it is refused (docs/concepts/identities-and-namespaces.md)."
+          "description": "Most shared definitions a namespace holds; a promotion past it is refused. Also how many definitions memory.definitions.disputes compares, the first by key (docs/concepts/identities-and-namespaces.md)."
         },
         "memory_structured_answer_excerpt_limit": {
           "default": 4096,
@@ -5657,10 +5989,10 @@
         "namespace_autoregister_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = token subject (none on a name already in use), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
+          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = token subject (none on a name already in use or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
         },
         "namespace_autoregister_skip_prefixes": {
-          "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.",
+          "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
           "type": "string",
           "description": "Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into it, the code plane (registers `kind = 'code'` itself), and the operator planes."
         },
@@ -5712,7 +6044,7 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer",
-          "description": "Largest value (bytes) namespace.audit, namespace.validate and memory.inspect read to cite a row's content hash; a larger row is cited with none. 0 = cite no hash."
+          "description": "Largest value (bytes) namespace.audit, namespace.validate, memory.inspect and curator.status read to cite a row's content hash; a larger row gets none. 0 = no hash."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -5842,10 +6174,35 @@
           "type": "boolean",
           "description": "JIT provisioning: a first OIDC sign-in with no account creates a personal namespace in oidc_jit_org instead of being rejected. Off = fail closed. oidc_jit_email_domains (comma-separated) restricts it; empty admits any verified email the IdP authenticates."
         },
+        "oidc_platform_admin_group": {
+          "default": "",
+          "type": "string",
+          "description": "IdP group (exact `groups` entry, verified ID token) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
+        },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
           "type": "string",
           "description": "OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root)."
+        },
+        "ops_incidents_error_share": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "Share (0-1) of one SLO class's requests in the window, other than ops.incidents' own, failing on the server, at which ops.incidents lists a `requests` incident."
+        },
+        "ops_incidents_min_requests": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Requests of one SLO class in the window, other than ops.incidents' own, before ops.incidents judges its share."
+        },
+        "ops_incidents_window_minutes": {
+          "default": 15,
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Minutes of history ops.incidents reads: a provider failure seen within them, and the caller's org's request failures over them."
         },
         "ops_op_mix_min_writes": {
           "default": 500,
@@ -5925,7 +6282,7 @@
         "otel_code_counts_cache_s": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols and code_edges, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export."
+          "description": "Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges and memory_code_links, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export."
         },
         "otel_code_grep_replay_cache_s": {
           "default": 3600,
@@ -5945,7 +6302,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
         },
         "otel_exporter": {
           "default": "",
@@ -6176,7 +6533,7 @@
         "platform_admins": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty = no platform admins."
+          "description": "Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
         },
         "policy_cache_ttl_seconds": {
           "default": 30,
@@ -6301,6 +6658,11 @@
           "type": "integer",
           "description": "Table slots (32 bytes each). Every process of a server must agree; a mismatch falls back to per-process buckets and shows in /v1/health."
         },
+        "read_receipts_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
+        },
         "readiness_check_timeout_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,
@@ -6327,6 +6689,12 @@
           "type": "integer",
           "description": "Seconds between embedder calibration probes."
         },
+        "reflection_distill_active_run_wait_hours": {
+          "default": 24,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Hours the labeller waits on a session whose run is still active, so the label reads how the run ended; a run active longer is judged as it stands, and 0 never waits."
+        },
         "reflection_distill_enabled": {
           "default": false,
           "type": "boolean",
@@ -6351,6 +6719,12 @@
           "default": 40,
           "type": "integer",
           "description": "Sessions one pass sends to the outcome labeller."
+        },
+        "reflection_distill_max_pages_per_pass": {
+          "default": 5,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Pages of `reflection_distill_max_judged_per_pass` unlabelled sessions one pass reads at most; a session waiting on its run is read but takes no judged slot."
         },
         "reflection_distill_min_confidence": {
           "default": 0.7,
@@ -6386,7 +6760,7 @@
         "restricted_serve": {
           "default": true,
           "type": "boolean",
-          "description": "Kill switch for restricted namespaces. True: served to a principal whose token names the namespace AND who holds a live direct grant. False: every read is refused while ingest continues."
+          "description": "Kill switch for restricted namespaces. True requires a token naming the namespace and a live direct grant, except registered-repository viewer reads by an unscoped, undelegated, non-impersonating platform administrator. False refuses every restricted read while ingest continues."
         },
         "retention_agent_events_days": {
           "default": 0,
@@ -6481,6 +6855,12 @@
           "default": "",
           "type": "string",
           "description": "Where the router forwards the shared host until a first cell registers, which copies it into its row; \"\" = 503 there and no first cell registers."
+        },
+        "run_idle_close_seconds": {
+          "default": 14400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
         },
         "runtime_dir": {
           "default": "",
@@ -7367,6 +7747,16 @@
           "type": "number",
           "description": "Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent."
         },
+        "vertex_location": {
+          "default": "",
+          "type": "string",
+          "description": "Vertex AI location: a region, a multi-region (\"eu\", \"us\"), or \"global\". Required with the Vertex provider."
+        },
+        "vertex_project": {
+          "default": "",
+          "type": "string",
+          "description": "Google Cloud project that owns the Vertex AI requests, required with the Vertex provider."
+        },
         "web_workers": {
           "default": 1,
           "minimum": 1,
@@ -7394,7 +7784,7 @@
           "default": 3600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further such pass, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
+          "description": "A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week."
         },
         "workers_child_retirement_timeout_s": {
           "default": 1.0,

@@ -65,6 +65,8 @@ def _doctor_llm_provider_check() -> tuple[str, str, str]:
         if settings.llm_provider_inferred()
         else "set by LOOM_LLM_PROVIDER"
     )
+    if provider == "vertex":
+        how += ", uses Google Application Default Credentials"
     if provider_key_missing(provider):
         key_env = KEY_ENV_BY_PROVIDER.get(provider, "its API key")
         return (
@@ -355,7 +357,9 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
 # walk and user erasure of document originals, and a knowledge delete's read after a
 # restore (under the Postgres authority also the read that drops a head ClickHouse no
 # longer holds, an erasure's read of the document ids it refuses afterwards and the
-# originals sweep's ClickHouse read after its read of the unpublished commits).
+# originals sweep's ClickHouse read after its read of the unpublished commits), a
+# skill save's compare-and-set and per-namespace bounds, and the archive gate of a
+# skill fetch (an archive another replica acknowledged stops the fetch serving).
 _SEQUENTIAL_TABLES = (
     "auth_attempts",
     "signing_keys",
@@ -364,6 +368,7 @@ _SEQUENTIAL_TABLES = (
     "document_blobs",
     "blob_uploads",
     "documents",
+    "skills",
 )
 
 
@@ -374,9 +379,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
     which Loom's async inserts cannot use, so a recount, a retire, a task.create
     retry, a ready-event check, the document bucket's walk or user erasure, a
     knowledge delete's read after a restore, a knowledge head's check, an erasure's
-    evidence read, or the originals sweep's read on one replica can miss another's
-    write.
-    SharedMergeTree and one server are exact."""
+    evidence read, the originals sweep's read, a skill save's compare-and-set and
+    per-namespace bounds, or a skill fetch's archive gate on one replica can miss
+    another's write. SharedMergeTree and one server are exact."""
     sql = (
         "SELECT table, total_replicas FROM system.replicas WHERE database = {db:String} "
         "AND table IN {tables:Array(String)} AND total_replicas > 1 AND table IN ("
@@ -398,8 +403,9 @@ def _doctor_replica_consistency_check(settings: Any) -> tuple[str, str, str]:
         f"{tables}: a sign-in limit, a signing-key retire, a task.create retry, a "
         "coverage ready event, the document bucket's walk or user erasure, a knowledge "
         "delete's read after a restore, a knowledge head's check, an erasure's evidence "
-        "read, or the originals sweep's read on one replica can miss another's write. "
-        "Send every Loom process to one replica.",
+        "read, the originals sweep's read, a skill save's compare-and-set and "
+        "per-namespace bounds, or a skill fetch's archive gate on one replica can miss "
+        "another's write. Send every Loom process to one replica.",
     )
 
 
@@ -543,16 +549,21 @@ def _doctor_problems() -> list[Any]:
     problem is graded as the server grades it; otherwise the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
-        from server.code.app.index.sandbox import layout_refusal, sandbox_available
+        from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
+        from server.code.domain.index.repos import known_repo_count
         from server.observability.problems import HealthState, Problem, collect_problems
         from server.settings import settings
 
         tiers = _doctor_tier_failures()  # first: it adopts the runtime overrides
         status, detail = _doctor_reader_probe(settings)
+        # Probed on every host: the probe's warning, printed above the checks, is where a
+        # refused add sends the operator. A problem only where a repository job is owed.
+        sandboxed = sandbox_available()
         problems = collect_problems(
             settings,
             HealthState(
-                repo_sandbox=sandbox_available(),
+                repo_sandbox=sandboxed if job_owed() else None,
+                code_repos=known_repo_count(),
                 repo_sandbox_refusal=layout_refusal(),
                 ch_reader_ok={"ok": True, "failing": False}.get(status),
                 ch_reader_error=detail if status == "failing" else "",
@@ -759,6 +770,12 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     listed but do not fail); 1 = at least one FAIL.
     """
     checks = _run_doctor_checks(tuple(getattr(_args, "pg_allow_role", None) or ()))
+    if getattr(_args, "capacity", False):
+        from server.cli.doctor_capacity import capacity_checks
+
+        checks += capacity_checks(_args.capacity_org, _args.capacity_namespace)
+    elif getattr(_args, "capacity_org", None) or getattr(_args, "capacity_namespace", None):
+        checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
     # The client's side of the same picture, when asked.
@@ -895,5 +912,16 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         type=float,
         default=60.0,
         help="Seconds --stray-orgs may read for, smallest tables first (default 60).",
+    )
+    p_doc.add_argument(
+        "--capacity",
+        action="store_true",
+        help="Read bounded capacity observations from the configured deployment.",
+    )
+    p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
+    p_doc.add_argument(
+        "--capacity-namespace",
+        default=None,
+        help="The single namespace to observe with --capacity-org.",
     )
     p_doc.add_argument("--token", default=None, help="Override the client's token.")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import cast
 
 from server.settings import settings
 from server.workers.first_pass import OwnedTable, Scope, due_hook
@@ -40,6 +41,11 @@ class WorkerSpec:
     # may wait on a provider retry loop), at most DEADLINE_CAP_SECONDS. A
     # pass past its deadline is cancelled and counted as a failure.
     max_pass_seconds: float | None = None
+    # How many `code_git_fetch_timeout_s` budgets the pass adds on top of
+    # `max_pass_seconds`. That is the one setting of the sum a runtime update
+    # can change (the others are read from the environment at start), so
+    # `deadline_seconds()` reads it when asked, not when the specs are built.
+    git_fetch_budgets: int = 0
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
     # boot stagger — a weekly worker whose output table is empty or older
@@ -61,9 +67,18 @@ class WorkerSpec:
     # there is none, instead of scanning its table at one cadence for both.
     idle_interval_seconds: float | None = None
 
-    def deadline_seconds(self) -> float:
-        if self.max_pass_seconds is not None and self.max_pass_seconds > 0:
-            return float(self.max_pass_seconds)
+    def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
+        """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
+        priced at: the supervisor reads it once at admission and gives the pass the
+        same value; None reads the live setting."""
+        seconds = self.max_pass_seconds
+        if seconds is not None and seconds > 0:
+            fetch_s = (
+                settings.code_git_fetch_timeout_s
+                if git_fetch_timeout_s is None
+                else git_fetch_timeout_s
+            )
+            return float(seconds) + self.git_fetch_budgets * float(fetch_s)
         return default_max_pass_seconds(self.interval_seconds)
 
     def first_pass_hook(self) -> Callable[[], Awaitable[bool]] | None:
@@ -100,8 +115,8 @@ class _Worker:
     module: str
     # The settings flag that switches it on; None → always on.
     enabled: str | None
-    # The settings field holding the cadence.
-    interval: str
+    # Seconds between passes, or the setting that holds them.
+    interval: str | int
     pass_attr: str = "run_pass"
     # A second settings flag the worker needs beyond its own (the ledger
     # it reads, the plane it serves); off → the worker is off.
@@ -113,6 +128,13 @@ class _Worker:
     # Seconds added to `max_pass_setting`: a harness timeout leaves the steps
     # around the harness (fetch, submodules, apply) no time of their own.
     max_pass_headroom: float = 0.0
+    # Git attempts of a checkout move, each of which may run for
+    # `code_git_fetch_timeout_s` (a retry doubles a step); added on top of the headroom.
+    max_pass_fetch_budgets: int = 0
+    # The same count, read from a module attribute of the worker's own module, for a
+    # pass whose git sequence is a list there: the budget is derived from the list it
+    # runs (`compiler_tier.checkout_move_attempts`), never counted by hand.
+    max_pass_fetch_budgets_attr: str | None = None
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
@@ -121,23 +143,31 @@ class _Worker:
     # due_scope.
     owned_tables: bool = False
 
+    def cadence_seconds(self) -> int | float:
+        if isinstance(self.interval, int):
+            return self.interval
+        return cast(int | float, getattr(settings, self.interval))
+
 
 def _spec_for(row: _Worker) -> WorkerSpec:
     """Import an enabled worker and build its spec — the `WorkerSpec(...)`
     each row would otherwise spell out, field for field."""
     mod = importlib.import_module(row.module)
     pass_callable = getattr(mod, row.pass_attr)
-    interval = getattr(settings, row.interval)
     max_pass = None
     if row.max_pass_setting is not None:
         max_pass = float(getattr(settings, row.max_pass_setting)) + row.max_pass_headroom
     if row.max_pass_attr is not None:
         max_pass = float(getattr(mod, row.max_pass_attr))
+    fetch_budgets = row.max_pass_fetch_budgets
+    if row.max_pass_fetch_budgets_attr is not None:
+        fetch_budgets = int(getattr(mod, row.max_pass_fetch_budgets_attr))
     return WorkerSpec(
         row.name,
-        interval,
+        row.cadence_seconds(),
         pass_callable,
         max_pass_seconds=max_pass,
+        git_fetch_budgets=fetch_budgets if row.max_pass_attr is None else 0,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,
@@ -170,13 +200,21 @@ _WORKERS: tuple[_Worker, ...] = (
         "adoption_telemetry",
         "server.insights.workers.adoption_telemetry",
         "adoption_telemetry_enabled",
-        "adoption_telemetry_interval_seconds",
+        300,
+        first_pass_due="first_pass_due",
     ),
     _Worker(
         "recalibration",
         "server.memory.workers.recalibration",
         "recalibration_enabled",
         "recalibration_interval_seconds",
+    ),
+    _Worker(
+        "code_calibration",
+        "server.code.workers.calibration",
+        "code_calibration_enabled",
+        "code_calibration_interval_seconds",
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
         "erasure_recovery",
@@ -254,6 +292,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
     ),
+    # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
+    _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -392,6 +432,11 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_delta_interval_seconds",
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # The checkout move's whole sequence: the fetch, the forced checkout and the
+        # two submodule sync-update pairs, each run once more after a timeout. The
+        # count is that list's (`compiler_tier.checkout_move_attempts`, via the
+        # worker module), so a longer sequence cannot outgrow the budget again.
+        max_pass_fetch_budgets_attr="CHECKOUT_MOVE_ATTEMPTS",
     ),
     _Worker(
         "code_scip_ts_delta",
@@ -400,6 +445,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_ts_delta_interval_seconds",
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     _Worker(
         "code_scip_py_delta",
@@ -408,6 +455,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_py_delta_interval_seconds",
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     _Worker(
         "code_scip_go_delta",
@@ -416,6 +465,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_go_delta_interval_seconds",
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     # The C++ tier's full re-index (seeds and heals scip_commit) and the
     # SQL <-> C++ crossref.
@@ -451,11 +502,24 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
     _Worker(
+        "knowledge_source_requests",
+        "server.knowledge.workers.source_requests",
+        "knowledge_source_sync_enabled",
+        # one keys-only scan of every org's state rows a pass, which reads the whole
+        # state key column; a sync request's turn starts within it
+        60,
+        # a pass runs the sync worker's turns, under the sync pass's bound
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    _Worker(
         "knowledge_source_retire",
         "server.knowledge.workers.source_retirements",
         None,
         "knowledge_source_sync_interval_seconds",
+        # a pass that found no queued entry, with the copy age scan back at its start
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # one page of the assigned sources and their states for a quarter of it, then
+        # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
@@ -574,8 +638,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_backport_gaps_interval_seconds",
         # The report reads the PR ledger: no ledger, no pass.
         also_requires="code_pr_history_enabled",
-        # ≤ 300 composed reads a night, paced one per second, budgeted inside
-        # the pass: the setting is the ceiling, not the plan
+        # Paced and budgeted inside the pass: the setting is the ceiling, not the plan
         max_pass_setting="code_backport_gaps_max_pass_seconds",
     ),
     _Worker(
@@ -611,6 +674,11 @@ def enabled_workers() -> list[WorkerSpec]:
     return [_spec_for(row) for row in _WORKERS if _is_enabled(row)]
 
 
+def enabled_worker_names() -> list[str]:
+    """The names of the enabled rows, in table order, without importing a worker."""
+    return [row.name for row in _WORKERS if _is_enabled(row)]
+
+
 def pass_deadline_seconds(name: str) -> float:
     """The deadline the supervisor enforces on a pass of worker `name`."""
     row = next(row for row in _WORKERS if row.name == name)
@@ -625,7 +693,7 @@ def worker_meta() -> dict[str, dict[str, float | bool | None]]:
     return {
         row.name: {
             "enabled": _is_enabled(row),
-            "interval_seconds": getattr(settings, row.interval),
+            "interval_seconds": row.cadence_seconds(),
             "idle_interval_seconds": getattr(settings, row.idle_interval)
             if row.idle_interval
             else None,

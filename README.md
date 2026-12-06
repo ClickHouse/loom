@@ -139,7 +139,7 @@ Results are specific to the tested workloads.
 
 Both modes support the same Loom features, including configured LLMs and embeddings.
 Single-user is not a reduced-feature edition. You can also
-[switch an existing installation without deleting its data](./docs/getting-started/quickstart.md#2-open-the-dashboard);
+[switch an existing installation without deleting its data](./docs/getting-started/quickstart.md);
 grant new accounts access to the existing namespaces.
 
 To try it with nothing installed, open it in a codespace:
@@ -159,10 +159,11 @@ Run it from your home directory, or another
 [directory only you can write to](./docs/getting-started/quickstart.md#fast-path-released-image-no-clone).
 The installer starts Loom and ClickHouse, applies migrations and prints the dashboard URL:
 **http://localhost:7777/**; on a new install it then checks that a memory saves and reads
-back. On a terminal it also offers to connect the coding agents it finds (Claude Code, Codex,
-VS Code) and, on a new install, opens the dashboard. The image includes the server,
-workers, dashboard and Python, TypeScript and Go compiler indexers, plus the C++ one on
-`amd64`; TypeScript dependencies are prepared automatically. [Quickstart and pinned releases](./docs/getting-started/quickstart.md)
+back. On a terminal it also offers to connect Claude Code, Codex and the VS Code editor
+profile when it finds them and, on a new install, opens the dashboard. The image includes
+the server, workers, dashboard and Python, TypeScript and Go compiler indexers, plus the
+C++ one on `amd64`; TypeScript dependencies are prepared automatically.
+[Quickstart and pinned releases](./docs/getting-started/quickstart.md)
 
 The installation lives in `~/.loom` (`LOOM_INSTALL_DIR` chooses another directory): the
 Compose file and the startup settings in `~/.loom/.env`. Running the install command again
@@ -243,18 +244,20 @@ entry](./docs/features/integrations/cursor.md#mcp-tools), which needs no token:
 
 [![Add Loom to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=loom&config=eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojc3NzcvbWNwP3Rvb2xzZXQ9Y29kaW5nIn0%3D)
 
-For VS Code agent mode on the machine running a personal installation, the buttons below
-add the [local MCP entry](./docs/features/integrations/vscode.md#local-single-user-server),
-which needs no token:
+In VS Code, check for or
+[add Loom in Copilot](./docs/features/integrations/vscode.md#check-for-an-existing-entry)
+from the session's MCP settings. On the machine running a personal installation, the
+buttons below add a local entry to the editor profile, which needs no token:
 
 [![Add Loom to VS Code](https://img.shields.io/badge/VS_Code-Add_Loom-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
 [![Add Loom to VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_Loom-24bfa5?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
 
-For a team server, pass `--config server_url=… --config token=…` to Claude Code, or
-point Codex at it as described in
-[connect a coding agent](./docs/getting-started/connect-a-coding-agent.md). Create
-tokens in **Settings → Tokens**. Cursor and other MCP clients, and
-[the SDK](./docs/getting-started/first-agent.md), are covered there too.
+For a team server, pass
+`--config "server_url=https://<loom>/mcp?toolset=coding&schema_profile=plugin" --config token=…`
+to Claude Code, or point Codex at it as described in [connect a coding
+agent](./docs/getting-started/connect-a-coding-agent.md). Create tokens in **Settings →
+Tokens**. Cursor and other MCP clients, and [the
+SDK](./docs/getting-started/first-agent.md), are covered there too.
 
 ## Why Loom
 
@@ -281,7 +284,7 @@ tokens in **Settings → Tokens**. Cursor and other MCP clients, and
 | Integration                                                                                                                                                                                                                                                                                   | What it connects                                                              |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | [Claude Code](./docs/features/integrations/claude-code.md), [Codex](./docs/features/integrations/codex.md), [Cursor](./docs/features/integrations/cursor.md) and [other MCP clients](./docs/features/integrations/mcp-clients.md) ([all integrations](./docs/features/integrations/index.md)) | Memory and code intelligence in your existing agent workflow.                 |
-| [Python](./docs/reference/python-sdk.md), [TypeScript](./docs/reference/typescript-sdk.md), [Rust](./sdk/rust/README.md), [Go](./sdk/go/README.md), [.NET](./sdk/dotnet/README.md) and [HTTP](./docs/reference/operations.md)                                                                 | Your own agents and applications.                                             |
+| [Python](./docs/reference/python-sdk.md), [TypeScript](./docs/reference/typescript-sdk.md), [Rust](./docs/reference/rust-sdk.md), [Go](./sdk/go/README.md), [.NET](./sdk/dotnet/README.md) and [HTTP](./docs/reference/operations.md)                                                         | Your own agents and applications.                                             |
 | [Langfuse](./docs/features/integrations/langfuse.md)                                                                                                                                                                                                                                          | Request traces, model costs, retrieval scores and prompt-version attribution. |
 | [ClickStack / HyperDX](./docs/features/integrations/clickstack.md)                                                                                                                                                                                                                            | OpenTelemetry traces, logs and metrics in ClickHouse.                         |
 

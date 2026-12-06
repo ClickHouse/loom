@@ -133,7 +133,6 @@ def test_unset_presence_leaves_both_payloads_unchanged() -> None:
         "candidates",
         "tokens_returned",
         "trace_run_id",
-        "uses",
         "uses_truncated",
     }
     grep = _grep_out("n", 3)

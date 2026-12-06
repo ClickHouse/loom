@@ -191,7 +191,11 @@ async def test_uncertain_content_write_keeps_send_claim_and_checkpoint(env, monk
 
 
 @pytest.mark.asyncio
-async def test_another_deployment_refuses_before_provider_read(env, monkeypatch):
+@pytest.mark.parametrize("configured", [True, False])
+async def test_another_deployment_refuses_before_provider_read(env, monkeypatch, configured):
+    if not configured:
+        # Its ownership is refused first, not reported as a repository to configure.
+        monkeypatch.setattr(app.store, "repository", AsyncMock(return_value=None))
     monkeypatch.setattr(
         app.store,
         "owner",
@@ -224,6 +228,8 @@ async def test_old_configure_observation_cannot_overwrite_newer_private_state(en
             repo="widgets/repo",
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
+            provider_name="github",
+            open_repos=set(),
         )
     assert env.row["is_private"] == 1 and not env.writes
 
@@ -274,7 +280,7 @@ async def test_initializer_resumes_an_interrupted_owner_insert(env, monkeypatch)
     monkeypatch.setattr(
         app.store,
         "owner",
-        AsyncMock(side_effect=[None, dict(org="team", owner_uuid=OWNER, schema_version=1)]),
+        AsyncMock(side_effect=[None, dict(org="team", owner_uuid=OWNER, schema_version=2)]),
     )
     await app.initialize(ch, "team", OWNER)
     assert ch.insert.await_count == 1
@@ -328,6 +334,8 @@ async def test_configure_reused_repository_name_hides_previous_identity(env, mon
             repo="widgets/repo",
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
+            provider_name="github",
+            open_repos=set(),
         )
     assert env.row["available"] == 0
     assert env.row["visible_until"] == app.domain.EPOCH
@@ -349,6 +357,8 @@ async def test_name_reuse_hides_current_row_even_if_snapshot_revision_changed(en
             repo="widgets/repo",
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
+            provider_name="github",
+            open_repos=set(),
         )
     assert env.row["available"] == 0 and env.row["token_enc"] == "rotated-secret"
 
@@ -388,6 +398,8 @@ async def test_private_observation_tightens_access_after_revision_change(env, mo
                 repo="widgets/repo",
                 token="read-only-secret",
                 allowed_repos={"widgets/repo"},
+                provider_name="github",
+                open_repos=set(),
             )
         else:
             await sync()
@@ -424,6 +436,8 @@ async def test_configure_preserves_registered_repository_spelling(env, monkeypat
         repo="widgets/REPO",
         token="read-only-secret",
         allowed_repos={registered},
+        provider_name="github",
+        open_repos=set(),
     )
     assert env.row["repository"] == registered
     data = dict(number=1, created_at=NOW.isoformat(), updated_at=NOW.isoformat())
@@ -455,6 +469,8 @@ async def test_configure_refuses_one_page_before_any_provider_request(env, monke
             token="read-only-secret",
             allowed_repos={"widgets/repo"},
             max_pages=1,
+            provider_name="github",
+            open_repos=set(),
         )
     app.provider.metadata.assert_not_awaited()
     assert not env.writes
@@ -504,6 +520,8 @@ async def test_configure_replays_content_only_when_repository_becomes_public(
         repo="widgets/repo",
         token="read-only-secret",
         allowed_repos={"widgets/repo"},
+        provider_name="github",
+        open_repos=set(),
     )
     replay = before_private and not after_private
     assert app.json.loads(env.row["cursors"]) == ({} if replay else cursors)
@@ -525,3 +543,92 @@ async def test_interrupted_public_replay_retains_reset_cursors(env, monkeypatch)
     assert env.row["is_private"] == 0
     assert app.json.loads(env.row["cursors"]) == {}
     assert app.provider.pages.await_args.args[3] is None
+
+
+def _upgrading(monkeypatch, version, *, lands=True):
+    events = []
+    stored = {"version": version}
+
+    def insert(table, rows):
+        events.append(rows[0]["schema_version"])
+        if lands:
+            stored["version"] = rows[0]["schema_version"]
+
+    ch = SimpleNamespace(
+        execute=AsyncMock(side_effect=lambda sql: events.append(sql.split(" (")[0])),
+        insert=AsyncMock(side_effect=insert),
+    )
+    names = ["feed_owner", "feed_repositories", "feed_issues", "feed_prs", "feed_comments"]
+    monkeypatch.setattr(app.store, "objects", AsyncMock(return_value=[{"name": n} for n in names]))
+    monkeypatch.setattr(
+        app.store, "owner_marker", AsyncMock(return_value=app.store.owner_tag("team", OWNER))
+    )
+
+    async def owner(ch):
+        return dict(org="team", owner_uuid=OWNER, schema_version=stored["version"])
+
+    monkeypatch.setattr(app.store, "owner", owner)
+    return ch, events
+
+
+@pytest.mark.asyncio
+async def test_an_upgrade_that_does_not_take_is_refused(env, monkeypatch):
+    # A record server whose clock went back keeps the older owner row.
+    ch, _events = _upgrading(monkeypatch, 1, lands=False)
+    with pytest.raises(FeedInputError, match="upgrade did not take"):
+        await app.initialize(ch, "team", OWNER)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version,upgrades", [(1, True), (2, False)])
+async def test_initializer_upgrades_a_version_one_record_after_creating_its_tables(
+    env, monkeypatch, version, upgrades
+):
+    ch, events = _upgrading(monkeypatch, version)
+    await app.initialize(ch, "team", OWNER)
+    assert "CREATE TABLE IF NOT EXISTS feed_providers" in events
+    assert events.count(2) == int(upgrades)
+    if upgrades:
+        # The version-2 marker follows every table, feed_providers included.
+        assert events[-1] == 2
+    assert env.marks[-1] is False
+
+
+@pytest.mark.asyncio
+async def test_unknown_schema_version_is_refused(env, monkeypatch):
+    monkeypatch.setattr(
+        app.store,
+        "owner",
+        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=3)),
+    )
+    with pytest.raises(FeedInputError, match="another deployment or schema"):
+        await sync()
+    app.provider.metadata.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_github_configure_on_a_version_two_record_writes_its_provider(env, monkeypatch):
+    markers = []
+    monkeypatch.setattr(
+        app.store,
+        "owner",
+        AsyncMock(return_value=dict(org="team", owner_uuid=OWNER, schema_version=2)),
+    )
+    monkeypatch.setattr(app.store, "provider", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        app.store, "put_provider", AsyncMock(side_effect=lambda ch, row: markers.append(row))
+    )
+    monkeypatch.setattr(app, "seal", lambda *args: "sealed-secret")
+    await app.configure(
+        object(),
+        org="team",
+        owner_uuid=OWNER,
+        repo="widgets/repo",
+        token="read-only-secret",
+        allowed_repos={"widgets/repo"},
+        provider_name="github",
+        open_repos=set(),
+    )
+    assert [(row["repository"], row["provider"]) for row in markers] == [("widgets/repo", "github")]
+    assert markers[0]["actor"] == "process:tracker-github-feed"
+    assert await sync() == dict(items=0, comments=0, review_comments=0)

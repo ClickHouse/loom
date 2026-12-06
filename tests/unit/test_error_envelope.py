@@ -28,6 +28,7 @@ from server.core.errors import (
 from server.core.principals import personal_name
 from server.transport import mcp
 from server.transport.mcp_refusals import classify_tool_errors
+from tests.unit._mcp_request import handle_request
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
 
@@ -184,7 +185,7 @@ def test_an_mcp_role_refusal_carries_its_class(
         "method": "tools/call",
         "params": {"name": FLAT_TOOL, "arguments": {"org": "acme", "namespace": "team"}},
     }
-    out = asyncio.run(mcp._handle_request(payload, auth=probe["tokens"]["intruder"]))
+    out = asyncio.run(handle_request(payload, auth=probe["tokens"]["intruder"]))
     assert out is not None
     body = out["result"]["structuredContent"]
     assert out["result"]["isError"] is True
@@ -205,7 +206,7 @@ def test_a_code_index_refusal_gets_no_namespace_step(
         "method": "tools/call",
         "params": {"name": TOOL, "arguments": {"org": "acme", "namespace": "team"}},
     }
-    out = asyncio.run(mcp._handle_request(payload, auth=probe["tokens"]["intruder"]))
+    out = asyncio.run(handle_request(payload, auth=probe["tokens"]["intruder"]))
     assert out is not None
     body = out["result"]["structuredContent"]
     assert (body["reason"], body["retryable"]) == ("NO_REPO_ACCESS", False)
@@ -458,8 +459,16 @@ def test_a_named_5xx_over_mcp_is_retryable_only_for_an_idempotent_op(
         rl_ns=None,
         elapsed_ms=1,
     )
-    data = classify_tool_errors(out)["error"]["data"]
+    rpc = classify_tool_errors(out)["error"]
+    data = rpc["data"]
     assert (data["code"], data["category"], data["retryable"]) == (code, category, retryable)
+    assert data["op"] == "memory.set" and "memory.set" in rpc["message"]
+    assert code in rpc["message"] and "request_id=rid" in rpc["message"]
+    wait = data.get("retry_after_s")
+    hint = " (retry later)" if wait is None else f" (retry after {wait} s)"
+    assert (hint in rpc["message"]) is retryable
+    if code == "BACKEND_UNAVAILABLE":
+        assert data["operation"] == "probe"
 
 
 @pytest.mark.parametrize(
@@ -516,6 +525,22 @@ def test_the_namespace_screen_names_no_step_where_it_would_not_help(
     out = mcp_auth._not_accessible_result("loom_memory_get", auth, ns, **kwargs)
     body = out["structuredContent"]
     assert body["code"] == "NAMESPACE_NOT_ACCESSIBLE" and "next" not in body
+
+
+@pytest.mark.parametrize("assistant", [False, True])
+def test_a_refusal_in_another_org_never_advises_omitting_the_namespace(assistant: bool) -> None:
+    """No default fills an omitted namespace in another org: omitting it would fail
+    validation, so the refusal there names only the grant."""
+    from server.transport import mcp_auth
+
+    auth = SimpleNamespace(subject="viewer@dev", org="dev", creator=None)
+    home = mcp_auth._not_accessible_result("loom_memory_get", auth, "x", assistant=assistant)
+    away = mcp_auth._not_accessible_result(
+        "loom_memory_get", auth, "x", assistant=assistant, away=True
+    )
+    assert "Omit the namespace argument" in home["structuredContent"]["error"]
+    text = away["structuredContent"]["error"]
+    assert "Omit" not in text and "Request a grant from the dashboard" in text
 
 
 def test_an_unverified_plain_namespace_refusal_is_answered_as_any_other() -> None:

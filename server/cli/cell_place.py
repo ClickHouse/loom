@@ -15,7 +15,7 @@ from server.cli import cell as cell_cli
 from server.cli import cell_attach_pg as apg
 from server.cli._ch import run_connected, writes
 from server.cli.cell_control import Owner
-from server.core import cell, pg
+from server.core import cell, cell_identity, pg
 from server.core.cell_ch import Refused
 from server.router.directory import PLACE_MAX_S
 from server.settings import settings
@@ -33,7 +33,7 @@ def _bound_s() -> float:
 
 
 def _args_problem(args: argparse.Namespace) -> str:
-    if not cell.NAME.fullmatch(args.cell or ""):
+    if not cell_identity.is_cell_name(args.cell):
         return "--cell names 1 to 32 of a-z, 0-9, -"
     if args.cell != settings.cell:
         return f"place runs with the cell's own configuration: set LOOM_CELL={args.cell}"
@@ -133,7 +133,7 @@ async def place(args: argparse.Namespace, router: httpx.URL) -> dict[str, str]:
                 "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT DO NOTHING", args.org
             )
             # A no-op insert must also flush a primary-only predecessor to the standby.
-            await conn.execute(pg._DURABLE_MESSAGE)
+            await conn.execute(pg.DURABLE_MESSAGE)
             await tx.commit()
 
         await owner.call(local, total_s=_bound_s())

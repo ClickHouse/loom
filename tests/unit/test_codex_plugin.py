@@ -104,6 +104,19 @@ def test_codex_session_end_runs_only_fire_and_forget_scripts() -> None:
     assert {"loom-capture", "loom-run", "loom-session-memory"} <= end
 
 
+def test_codex_hands_session_memory_off_before_a_compaction_and_at_stop() -> None:
+    """Session memory is handed off in windows, and Codex starts each script as a
+    hook of its own: wired at SessionEnd alone, a session that is never ended
+    has none of its turns extracted."""
+    hooks = _hooks(CODEX / "hooks" / "hooks.json")
+    for event in ("PreCompact", "Stop", "SessionEnd"):
+        scripts = {
+            re.search(r"hooks/([a-z-]+)\.mjs", c).group(1)
+            for _, c in _commands({event: hooks[event]})
+        }
+        assert "loom-session-memory" in scripts, event
+
+
 def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
     """A script the Claude Code plugin runs is either wired for Codex or the
     Codex hooks.json says why it is not (loom-usage)."""
@@ -278,10 +291,12 @@ def test_plugins_carry_nothing_the_plugin_directory_warns_about() -> None:
             assert "allowed-tools:" not in frontmatter, skill
     claude = json.loads((CLAUDE / ".claude-plugin" / "plugin.json").read_text())
     assert "minServerVersion" not in claude
-    # A plugin's own server's tools are mcp__plugin_<plugin>_<server>__<tool>.
+    # A plugin's own server's tools are mcp__plugin_<plugin>_<server>__<tool>. The
+    # launcher holds the matcher of each script it runs after a tool call.
     matchers = [
         g.get("matcher", "") for g in _hooks(CLAUDE / "hooks" / "hooks.json")["PostToolUse"]
     ]
+    matchers += re.findall(r'tools: "([^"]+)"', (CLAUDE / "hooks" / "loom-record.mjs").read_text())
     assert "mcp__plugin_loom_loom__.*" in matchers
     assert not any("mcp__loom__" in m for m in matchers), matchers
 

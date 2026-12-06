@@ -357,33 +357,71 @@ async def test_a_lesson_whose_code_changed_names_the_commit(
     assert "changed_since" not in rows[1]
 
 
+def _moved_link(**over: Any) -> dict[str, Any]:
+    """A link row written against `a::fetch_rows`, now `a::load_rows` in a.py."""
+    from server.memory.store.code_links import LINK_COLS
+
+    was = {"path": "a.py", "name": "a::fetch_rows"}
+    row = {
+        "code_namespace": "code-repo",
+        "path": "a.py",
+        "qualified_name": "a::load_rows",
+        "start_line": 12,
+        "end_line": 40,
+        "state": "moved",
+        "complete": 1,
+        "checked_commit": "a" * 40,
+        "anchored_path": was["path"],
+        "anchored_name": was["name"],
+        "former": [was],
+    }
+    return LINK_COLS | row | over
+
+
+_MOVED = {
+    "code_namespace": "code-repo",
+    "path": "a.py",
+    "symbol": "a::load_rows",
+    "start_line": 12,
+    "end_line": 40,
+    "state": "moved",
+    "was_path": "a.py",
+    "was_symbol": "a::fetch_rows",
+}
+
+
 @pytest.mark.asyncio
-async def test_another_file_of_the_same_name_brings_no_row(
+async def test_a_lesson_whose_code_moved_names_where_it_is_now(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    by_path = {
-        "server/code/handler.py": [
-            _hit("other", files=("server/memory/handler.py",)),
-            _hit("bare", files=("handler.py",)),
-            _hit("tail", files=("code/handler.py",)),
-            _hit("absolute", files=("/home/u/loom/server/code/handler.py",)),
-            _hit("linked", state="moved", files=()),
-            _hit("exact", files=("server/code/handler.py",)),
-        ]
-    }
-    rows = await _lessons(monkeypatch, by_path, ["server/code/handler.py"])
-    assert [r["memory_key"] for r in rows] == ["bare", "tail", "absolute", "linked", "exact"]
-    # a longer relative path is another directory's file, however deep; an absolute one
-    # ending in the path names it
-    mono = {
-        "src/index.ts": [
-            _hit("other-package", files=("packages/web/src/index.ts",)),
-            _hit("one-folder", files=("frontend/src/index.ts",)),
-            _hit("absolute", files=("/home/u/widgets/src/index.ts",)),
-        ]
-    }
-    rows = await _lessons(monkeypatch, mono, ["src/index.ts"])
-    assert [r["memory_key"] for r in rows] == ["absolute"]
+    from server.memory.app.code_link_reads import relocated
+
+    listed = [link.model_dump() for link in relocated([_moved_link()])]
+    moved = dict(_hit("rule/moved", state="moved"), code_moved=listed)
+    fresh = dict(_hit("rule/fresh", state="fresh"), code_moved=[])  # as the listing sends
+    rows = await _lessons(monkeypatch, {"a.py": [moved, fresh]}, ["a.py"])
+    # a link's non-empty fields: the row is served within a token cap
+    assert rows[0]["code_moved"] == [_MOVED]
+    assert "code_moved" not in rows[1]
+
+
+def test_a_lesson_for_a_source_window_names_only_the_moved_code_in_it() -> None:
+    inside = _moved_link()
+    outside = _moved_link(qualified_name="a::other", start_line=200, end_line=220)
+    listed = [
+        {"code_namespace": "code-repo", "path": "a.py", "symbol": q, "was_path": "a.py"}
+        for q in ("a::load_rows", "a::other")
+    ]
+    hit = dict(_hit("rule/moved", state="moved"), code_moved=listed)
+    hit["source_links"] = [inside, outside]
+    spans = path_lessons.SourceSpans({}, {"a.py": {"a" * 40}}, {"a.py": [(10, 20)]})
+    lesson = path_lessons._source_lesson(hit, "a.py", spans)
+    assert lesson is not None and lesson["code_moved"] == [_MOVED]
+    # a pinned row whose links miss the window is served unresolved, naming no place
+    pinned = dict(hit, pinned=True, source_links=[outside])
+    lesson = path_lessons._source_lesson(pinned, "a.py", spans)
+    assert lesson is not None and lesson["code_state"] == "unresolved"
+    assert "code_moved" not in lesson
 
 
 async def _left_out(paths: list[str]) -> int:
@@ -408,12 +446,6 @@ async def test_a_row_another_row_supersedes_is_never_served(
     # left out, and counted
     assert [r["memory_key"] for r in rows] == ["note/z"]
     assert await _left_out(["a.py"]) == 2
-    # a superseder about another file of the same name still marks this file's row stale
-    elsewhere = dict(newer, value=json.dumps("Never X."), value_truncated=False)
-    elsewhere["matched_files"] = ["lib/a.py"]
-    rows = await _lessons(monkeypatch, {"a.py": [elsewhere, older]}, ["a.py"])
-    assert rows == []
-    assert await _left_out(["a.py"]) == 1
     # served, the newer row names the one it replaces
     shown = dict(newer, value=json.dumps("Never X."), value_truncated=False)
     rows = await _lessons(monkeypatch, {"a.py": [older, shown]}, ["a.py"])
@@ -458,21 +490,6 @@ async def test_a_row_left_out_for_one_file_but_served_for_another_is_not_counted
     )
     assert [(r["path"], r["memory_key"]) for r in found.rows] == [("x.py", "note/shared")]
     assert found.left_out == 1  # the big row; the shared one was served
-
-
-@pytest.mark.asyncio
-async def test_a_root_file_takes_only_rows_naming_it_by_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    by_path = {
-        "Makefile": [
-            _hit("frontend", files=("frontend/Makefile",)),
-            _hit("abs", files=("/home/u/frontend/Makefile",)),  # any directory's Makefile
-            _hit("root", files=("Makefile",)),
-        ]
-    }
-    rows = await _lessons(monkeypatch, by_path, ["Makefile"])
-    assert [r["memory_key"] for r in rows] == ["root"]
 
 
 @pytest.mark.asyncio
@@ -584,7 +601,7 @@ async def test_a_namespace_the_caller_cannot_read_is_never_read(
     check), only the role check faked."""
     from server.auth import authz
 
-    async def _in_scope(org: str, ns: str, role: Any, *, hides_answer: bool = True) -> bool:
+    async def _reach(org: str, ns: str, role: Any) -> bool:
         return ns in {"mem-home", "code-repo"}
 
     calls: list[dict[str, Any]] = []
@@ -595,7 +612,7 @@ async def test_a_namespace_the_caller_cannot_read_is_never_read(
         calls.append({"nss": nss, "trunk": trunk})
         return path_lessons.Lessons([])
 
-    monkeypatch.setattr(authz, "row_in_scope", _in_scope)
+    monkeypatch.setattr(authz, "row_reach", _reach)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: object())
     monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", _trunk)
     monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
@@ -755,9 +772,39 @@ async def test_a_call_past_its_deadline_reads_no_lessons(monkeypatch: pytest.Mon
     assert 0 < result_lessons._bound_s(_input(deadline_ms=1000), time.monotonic() - 0.5) < 0.6
     # a deadline under 200 ms reads as 200, as the search reads it
     assert 0.1 < result_lessons._bound_s(_input(deadline_ms=100), time.monotonic() - 0.05) <= 0.2
-    # no deadline: the enrichment bound alone
+    # no deadline, or one with more left than the bound: the enrichment bound alone
+    assert result_lessons._bound_s(_input(deadline_ms=0), time.monotonic()) is None
+    assert result_lessons._bound_s(_input(deadline_ms=60_000), time.monotonic()) is None
     assert (await result_lessons.lessons_for(_input(deadline_ms=0), ["a.py"], late)).rows
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scope_read_cut_by_the_bound_is_noted_and_one_cut_by_the_deadline_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fixed bound cutting the read means the store answered slowly; what is left of
+    the call's deadline cutting it is the budget working."""
+    from server.observability import degradations
+
+    _stub_reads(monkeypatch, ["code-repo"], [])
+
+    async def _slow(org: str, code_ns: str, extra: list[str]) -> list[str]:
+        await asyncio.sleep(5)
+        return ["code-repo"]
+
+    monkeypatch.setattr(code_plane_reads, "lesson_namespaces", _slow)
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
+    degradations.begin()
+    found = await result_lessons.lessons_for(_input(deadline_ms=0), ["a.py"], time.monotonic())
+    assert found.rows == []
+    assert degradations.current() == ["code_index: enrichment_skipped (TimeoutError)"]
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
+    degradations.begin()
+    late = time.monotonic() - 0.9  # a 1 s deadline with about 0.1 s left
+    assert (await result_lessons.lessons_for(_input(deadline_ms=1000), ["a.py"], late)).rows == []
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio
@@ -1044,3 +1091,97 @@ async def test_unlimited_lessons_keep_all_selected_rows(monkeypatch: pytest.Monk
     ]
     found = await _lessons(monkeypatch, {"a.py": rows}, ["a.py"], budget=0)
     assert {row["memory_key"] for row in found} == {str(i) for i in range(8)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_file", ["slow", "failing"])
+@pytest.mark.parametrize("bound", ["fixed", "deadline", "lead budget", "lead, fixed bound"])
+async def test_a_file_whose_lessons_are_missing_is_noted_unless_the_deadline_cut_it(
+    monkeypatch: pytest.MonkeyPatch, other_file: str, bound: str
+) -> None:
+    """A failed file read is noted; a slow one is noted when the fixed bound cut it (the
+    store answered slowly), not when what was left of the call's deadline did, or of the
+    `lead` budget of a code.grep priced by its block, which counts as the call's own."""
+    from server.code.app.lead import LEAD_SHAPE
+    from server.core import request_work
+    from server.observability import degradations
+    from server.observability.budget_shape import note_budget_shape
+
+    async def _nss(org: str, code_ns: str, extra: list[str]) -> list[str]:
+        return ["code-repo"]
+
+    async def _rows(inp: Any) -> tuple[list[dict[str, Any]], bool]:
+        if inp.path == "a.py":
+            return [_hit("notes/known", state="fresh")], False
+        if other_file == "failing":
+            raise RuntimeError("the other file's read failed")
+        await asyncio.sleep(5)
+        raise AssertionError("the unfinished read must be cancelled")
+
+    monkeypatch.setattr(code_plane_reads, "lesson_namespaces", _nss)
+    monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", _trunk)
+    monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
+    monkeypatch.setattr(path_lessons, "listing_rows", _rows)
+    started = time.monotonic()
+    if bound == "fixed":
+        monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
+        inp = _input(deadline_ms=0)
+    elif bound == "deadline":
+        monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
+        inp, started = _input(deadline_ms=1000), started - 0.9  # about 0.1 s left
+    else:
+        # a code.grep priced by its `lead` block, 1000 ms here; the test's context ends both
+        monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+        monkeypatch.setattr(settings, "latency_budget_overrides", "")
+        note_budget_shape(LEAD_SHAPE)
+        bag = request_work.begin()
+        inp = CodeGrepInput(org="acme", namespace="code-repo", pattern="parse")
+        if bound == "lead budget":
+            monkeypatch.setattr(settings, "code_enrich_timeout_s", 5.0)
+            bag.began -= 0.9  # about 0.1 s left of it
+        else:
+            # the whole budget left, more than the fixed bound
+            monkeypatch.setattr(settings, "code_enrich_timeout_s", 0.05)
+    degradations.begin()
+
+    found = await result_lessons.lessons_for(inp, ["a.py", "b.py"], started)
+
+    assert [row["memory_key"] for row in found.rows] == ["notes/known"]
+    fixed = bound in ("fixed", "lead, fixed bound")
+    noted = {
+        "failing": ["code_lessons: file_lessons_dropped (RuntimeError)"],
+        "slow": ["code_lessons: file_lessons_dropped (TimeoutError)"] if fixed else [],
+    }[other_file]
+    assert degradations.current() == noted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_noted", [True, False])
+async def test_a_lesson_path_read_cut_is_noted_only_within_the_fixed_bound(
+    monkeypatch: pytest.MonkeyPatch, cut_noted: bool
+) -> None:
+    """Placing files with a matched lesson first takes a share of the read's bound: a cut
+    within the fixed bound is the store's slowness and noted, one within the call's
+    deadline is not. The files keep their order either way."""
+    from server.observability import degradations
+
+    async def _slow(*a: Any, **kw: Any) -> set[str]:
+        await asyncio.sleep(5)
+        return {"b.py"}
+
+    monkeypatch.setattr(path_lessons, "paths_with_matched_links", _slow)
+    monkeypatch.setattr(settings, "code_result_lessons_paths", 1)
+    degradations.begin()
+    top = await result_lessons._scoped_lesson_paths(
+        "acme",
+        ["code-repo"],
+        "code-repo",
+        ["a.py", "b.py"],
+        {"b.py": {"f"}},
+        None,  # type: ignore[arg-type]
+        0.03,
+        cut_noted,
+    )
+    assert top == ["a.py"]
+    noted = ["code_index: enrichment_skipped (TimeoutError)"] if cut_noted else []
+    assert degradations.current() == noted

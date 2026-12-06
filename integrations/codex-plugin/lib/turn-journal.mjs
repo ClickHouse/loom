@@ -15,7 +15,6 @@
 // it: SessionStart sweeps journals untouched for a day (sweepStaleStateFiles).
 // Pure helpers take rows so they are unit-testable without I/O.
 
-import fs from "node:fs";
 import os from "node:os";
 import { redactHead } from "./loom-client.mjs";
 import { readCursor, readPrivateFile, sessionStatePath, writePrivateFile } from "./tmp-state.mjs";

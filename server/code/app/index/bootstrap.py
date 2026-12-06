@@ -277,7 +277,10 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         # The clone runs as a repository job: the empty target its one writable path.
         done = await run_job(
             ["git", "clone", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
-            + ["--bare", "--quiet", *upload_pack_args(cfg.git_remote), cfg.git_remote, tmp],
+            # `--no-local`: a clone from a local path copies its loose objects as they
+            # are, and a checkout shares only the mirror's packs.
+            + ["--bare", "--quiet", "--no-local", *upload_pack_args(cfg.git_remote)]
+            + [cfg.git_remote, tmp],
             env=auth_env(cfg.github_token, cfg.git_remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
@@ -437,9 +440,10 @@ def _current_job(key: tuple[str, str]) -> asyncio.Task[str] | None:
     return task
 
 
-def job_state(git_dir: str) -> tuple[str, str]:
-    """('cloning' | 'failed' | '', reason) of this process's clone of `git_dir`."""
-    task, _ = _MIRROR_JOBS.get(("clone", git_dir), (None, 0.0))
+def job_state(git_dir: str, name: str = "clone") -> tuple[str, str]:
+    """('cloning' | 'failed' | '', reason) of this process's `name` job (the clone, or a
+    fetch) of `git_dir`; 'cloning' is a job still running."""
+    task, _ = _MIRROR_JOBS.get((name, git_dir), (None, 0.0))
     if task is not None and not task.done():
         return "cloning", ""
     reason = _job_failure(task)
@@ -500,6 +504,13 @@ async def mirror_ready(
     return await holds(cfg, want, fetchable=fetchable)
 
 
+def fetches_into(cfg: Any) -> bool:
+    """Whether `holds` fetches into `cfg`'s present mirror a commit it lacks: the entry
+    names a remote this host may reach. A read turned away for such a commit can be
+    retried."""
+    return bool(cfg.git_remote) and not network_refusal(cfg)
+
+
 async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
     """Whether the mirror of `cfg`, present on this host, holds `want` (any commit when
     empty); one that lacks it fetches the branch in the background (see `mirror_ready`)."""
@@ -520,7 +531,7 @@ async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
             return False  # nothing to fetch from, or a fetch is under way
         if len(_FOREIGN) > 1024:
             _FOREIGN.clear()
-        if network_refusal(cfg) or (fetchable is not None and not await fetchable()):
+        if not fetches_into(cfg) or (fetchable is not None and not await fetchable()):
             _FOREIGN[key] = (now + settings.code_bootstrap_mirror_retry_s, 0)
             return False
         if tries and not until:
@@ -612,6 +623,7 @@ async def index_slice(
                     commit_sha=head,
                     embedding_model=model_name,
                     embedder=embedder,
+                    embed_reuse_from=cfg.embed_reuse_from,
                     max_chunk_chars=settings.code_chunk_max_chars,
                     denylist=denylist,
                     parsed=reads.parsed.get(path),

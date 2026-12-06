@@ -155,8 +155,12 @@ class _Cfg:
 
 
 class _Repo:
-    def __init__(self, stored: dict[int, str]) -> None:
+    def __init__(self, stored: dict[int, str], head: str = "") -> None:
         self.stored = stored
+        self.head = head
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, str]]:
+        return {"git_head": {"value": self.head}} if self.head else {}
 
     async def merge_commits_of(self, org: str, ns: str, numbers: list[int]) -> dict[int, str]:
         return {n: s for n, s in self.stored.items() if n in numbers}
@@ -185,3 +189,19 @@ async def test_bisect_candidates_carry_merge_shas(mirror, git_calls, monkeypatch
     }
     assert len(git_calls) == 1
     assert git_calls[0][-2:] == ("refs/heads/master", "--")
+
+
+@pytest.mark.asyncio
+async def test_bisect_candidates_get_no_merge_sha_from_past_the_indexed_head(
+    mirror, git_calls, monkeypatch
+) -> None:
+    """The namespace indexes the merge of #10; the mirror's branch has since landed #12.
+    The search runs from the indexed head, so the later landing is not found."""
+    monkeypatch.setattr(hb.cb, "repo_siblings", lambda org, ns: (_Cfg(mirror["git_dir"]), []))
+    ranked = [_cand(10), _cand(12)]
+    await hb._attach_merge_shas(_Repo({}, head=mirror["merge"]), "o", "n", ranked)
+    assert [(c.merge_commit_sha, c.merge_sha_source) for c in ranked] == [
+        (mirror["merge"], "mirror"),
+        ("", ""),
+    ]
+    assert git_calls[0][-2:] == (mirror["merge"], "--")

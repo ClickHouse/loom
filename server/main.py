@@ -34,9 +34,11 @@ from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
 from server.insights.app.provider_barrier import participant_lifespan
+from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.memory.app import embedder_calibration
 from server.observability import get_emitter
 from server.operations.capabilities import operation_rows
+from server.operations.registry import retains_no_payload
 from server.settings import settings
 from server.transport import http as http_transport
 from server.transport import mcp as mcp_transport
@@ -302,11 +304,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     # Provisioned and probed in the background: the lease can wait for minutes.
     track(_analysis.start_probe_loop())
-    from server.assistant.app import service as _assistant
-
-    assistant_loop = _assistant.start_setup_loop()
-    if assistant_loop is not None:
-        track(assistant_loop)
     track(boot.start_tracker_sources_refresher(ch))
     from server.code.app.index import repo_registry as _repo_registry
 
@@ -318,7 +315,6 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         retirement.get_gate().track(mirror_loop)
     boot.publish_frontend_assets(ch)
     boot.mark_process_start(ch)
-    await boot.probe_sandbox()
     # The tracker registry, the runtime overrides and this build's bundle
     # load before the first request (bounded; readiness stays false until the
     # first two do).
@@ -360,7 +356,10 @@ async def _with_repo_umask(target: FastAPI) -> AsyncIterator[None]:
     The previous umask comes back once the lifespan ends, after the inline workers stop
     or a failed start."""
     with repo_umask():
-        async with lifespan(target):
+        async with (
+            source_worker_runtime(settings.knowledge_source_worker_routes_file),
+            lifespan(target),
+        ):
             yield
 
 
@@ -386,9 +385,9 @@ from server.observability import otel as _otel  # noqa: E402
 
 _otel.init_otel(app)
 
-# Request-body cap — the one bounded input at the front door (413 before any
-# parser runs; LOOM_MAX_REQUEST_BYTES, 0 disables). Added first, so it is the
-# innermost middleware: the 413 still passes out through the header middleware.
+# Request-body caps reject oversized input before parsing. LOOM_MAX_REQUEST_BYTES
+# is the global cap; 0 disables only that cap. Fixed cell administration caps remain.
+# This middleware is innermost so 413 responses pass through header middleware.
 from server.transport.body_limit import BodyLimitMiddleware as _BodyLimit  # noqa: E402
 
 # An upload's route bounds its own body (LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES).
@@ -487,6 +486,9 @@ async def _response_headers(request: Request, call_next: Any) -> Response:
         from server.storage.frontend_assets import cache_control_for
 
         response.headers["Cache-Control"] = cache_control_for(path)
+    private_op = path.startswith("/v1/") and retains_no_payload(path.removeprefix("/v1/"))
+    if private_op or path == "/mcp" or path.startswith("/mcp/"):
+        response.headers["Cache-Control"] = "no-store"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
@@ -575,10 +577,14 @@ _scim_routes.attach(app)
 
 from server.insights.app.admin_routes import admin_router as _admin_router  # noqa: E402
 from server.insights.app.admin_routes import org_admin_router as _org_admin_router  # noqa: E402
+from server.insights.app.cell_admin_routes import (  # noqa: E402
+    cell_admin_router as _cell_admin_router,
+)
 from server.insights.app.provider_routes import provider_router as _provider_router  # noqa: E402
 
 app.include_router(_admin_router)
 app.include_router(_org_admin_router)
+app.include_router(_cell_admin_router)
 app.include_router(_provider_router)
 
 from server.identity.app.admin_account_routes import router as _account_admin_router  # noqa: E402

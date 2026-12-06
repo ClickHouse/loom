@@ -14,6 +14,7 @@ from typing import Any
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
+from server.core.vectors.code_tables import code_vector_table
 
 logger = logging.getLogger(__name__)
 
@@ -43,9 +44,9 @@ _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "
 
 def parse_shared_coverage(
     row: StateEntry | None, fingerprint: str
-) -> tuple[dict[str, Any], dict[str, int] | None] | None:
-    """The published coverage when the row's
-    fingerprint is the caller's; None otherwise (missing, stale, unparsable)."""
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """The published coverage and gap counts when the row's fingerprint is the
+    caller's; None otherwise (missing, stale, unparsable, or without its gap counts)."""
     if not row or str(row.get("detail") or "") != fingerprint:
         return None
     try:
@@ -55,8 +56,17 @@ def parse_shared_coverage(
     if not isinstance(parsed, dict) or not isinstance(parsed.get("cov"), dict):
         return None
     gaps = parsed.get("gaps")
-    counts = {str(k): int(v) for k, v in gaps.items()} if isinstance(gaps, dict) else None
-    return parsed["cov"], counts
+    if not isinstance(gaps, dict):
+        return None
+    return parsed["cov"], {str(k): int(v) for k, v in gaps.items()}
+
+
+def _coverage_embedded(raw: str | None) -> int | None:
+    """The embedded chunks a published coverage row counts, None without a readable one."""
+    try:
+        return sum(int(c.get("embedded") or 0) for c in json.loads(raw or "")["cov"]["chunks"])
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
 
 
 def _json_time(o: Any) -> str:
@@ -82,8 +92,8 @@ class StatusMixin(CodeRepoBase):
     """Coverage, row counts and index health."""
 
     async def refresh_coverage(
-        self, org: str, ns: str, *, fingerprint: str | None = None
-    ) -> tuple[dict[str, Any], dict[str, int] | None]:
+        self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
+    ) -> tuple[dict[str, Any], dict[str, int] | None, Exception | None]:
         """Compute `coverage` and `coverage_gaps` once
         and publish them as the shared `coverage` state row (value = JSON,
         detail = counts fingerprint), the way `refresh_table_counts` publishes
@@ -91,15 +101,20 @@ class StatusMixin(CodeRepoBase):
         counts; a reader with no matching row calls it too, so the first cold
         open pays once for every process and colour. A cold computation reads
         about 1.2 GB and takes 4 s on a large repository; the row is a point
-        read."""
+        read. A failed gap read publishes nothing, so every process computes
+        again rather than serving no gaps until the counts move: the gap counts
+        answer None, with the failure third. `must_land`: a failed gap read or
+        write raises, for a caller that writes the counts only once this row has
+        landed."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         cov = await self.coverage(org, ns)
-        gaps: dict[str, int] | None
         try:
             gaps = await self.coverage_gaps(org, ns)
-        except Exception:  # noqa: BLE001 — the gap queries are additive
-            gaps = None
+        except Exception as e:  # the gap queries are additive; nothing is published
+            if must_land:
+                raise
+            return cov, None, e
         try:
             await self.set_state(
                 org,
@@ -108,9 +123,10 @@ class StatusMixin(CodeRepoBase):
                 json.dumps({"cov": cov, "gaps": gaps}, default=_json_time),
                 detail=fingerprint,
             )
-        except Exception:  # noqa: BLE001 — the answer stands without the row
-            pass
-        return cov, gaps
+        except Exception:  # the answer stands without the row, unless it must land
+            if must_land:
+                raise
+        return cov, gaps, None
 
     async def coverage_gaps(self, org: str, ns: str) -> dict[str, int]:
         """Counts of what the index does not know (see CodeCoverageGaps).
@@ -275,6 +291,24 @@ class StatusMixin(CodeRepoBase):
         )
         return rows, int((total or {}).get("n") or 0)
 
+    async def published_chunks_behind(self, org: str, ns: str) -> bool:
+        """Whether the chunk figures readers serve trail the chunk table, as they do
+        when an embed backfill's last page landed in a process that died before it
+        republished, or when vectors landed between the coverage write and the
+        counts write. Each published row is compared when it exists, so a coverage
+        row published before its counts write failed still counts. False with no
+        row, or rows that match the table, such as the zeros a read writes for a
+        namespace with no chunks. Two point reads and one chunk aggregate."""
+        published = await self._shared_counts(org, ns)
+        embeddable, embedded = await self.chunk_embed_coverage(org, ns)
+        if published is not None and (
+            published.get("code_chunks_embeddable", 0),
+            published.get("code_chunks_embedded", 0),
+        ) != (embeddable, embedded):
+            return True
+        coverage = _coverage_embedded(await self.get_state_or_none(org, ns, "coverage"))
+        return coverage not in (None, embedded)
+
     async def recent_indexed_commits(
         self, org: str, ns: str, *, limit: int
     ) -> list[dict[str, Any]]:
@@ -377,12 +411,13 @@ class StatusMixin(CodeRepoBase):
         return {str(k): int(v) for k, v in parsed.items()}
 
     async def refresh_table_counts(
-        self, org: str, ns: str, *, fingerprint: str | None = None
+        self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
     ) -> dict[str, int]:
         """Run the seven FINAL scans once and publish the answer as the shared
         `table_counts` row (value = JSON counts, detail = fingerprint) so
         every other process reads a point. Called by the ingest pass after
-        it advanced a watermark, and by a reader that found no row."""
+        it advanced a watermark, and by a reader that found no row.
+        `must_land` as in `refresh_coverage`."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         out: dict[str, int] = {}
@@ -412,7 +447,9 @@ class StatusMixin(CodeRepoBase):
         out["code_chunks_embeddable"] = chunks["embeddable"]
         try:
             await self.set_state(org, ns, "table_counts", json.dumps(out), detail=fingerprint)
-        except Exception:  # noqa: BLE001 — the local answer is still good
+        except Exception:  # the local answer is still good, unless it must land
+            if must_land:
+                raise
             logger.debug("code table_counts: shared row not written for %s/%s", org, ns)
         if len(_COUNTS_CACHE) > 256:
             _COUNTS_CACHE.clear()
@@ -446,3 +483,18 @@ class StatusMixin(CodeRepoBase):
         surfaces read the same numbers through `table_counts`."""
         row = await self._chunk_embed_row(org, ns)
         return row["embeddable"], row["embedded"]
+
+    async def has_embedded_chunk(self, org: str, ns: str, model: str) -> bool:
+        """Whether one live chunk carries a vector under `model`, read in the table that
+        label's rows live in (`code_vector_table`)."""
+        row = await self._ch.query_one(
+            f"""
+            SELECT 1 AS one FROM {code_vector_table(model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}}
+              AND embedding_dim > 0 AND tombstoned_at IS NULL
+            LIMIT 1
+            """,
+            {"org": org, "ns": ns, "model": model},
+        )
+        return row is not None

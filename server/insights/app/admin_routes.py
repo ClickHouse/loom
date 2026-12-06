@@ -18,7 +18,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
-from server.core.naming import MIRROR_REFUSED, is_mirror_name
+from server.core.logging_config import log_value
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -208,17 +209,17 @@ async def admin_workers_status() -> WorkersStatusOutput:
 # ============================================================
 
 
-def _refuse_mirror(namespace: str | None) -> None:
+def _refuse_reserved(namespace: str | None) -> None:
     """These reads run outside the gate (with auth off, for anyone), so they refuse a
-    mirror's name themselves; their statements leave mirrors out besides."""
-    if namespace and is_mirror_name(namespace):
-        raise AuthInsufficientError(MIRROR_REFUSED)
+    mirror's or a code store's name themselves; their statements leave both out besides."""
+    if namespace and is_reserved_name(namespace):
+        raise AuthInsufficientError(RESERVED_REFUSED)
 
 
 @admin_router.post("/v1/admin/audit.summary")
 async def admin_audit_summary(input: AuditSummaryInput) -> AuditSummaryOutput:
     """Aggregate audit_log by event_type in a window."""
-    _refuse_mirror(input.namespace)
+    _refuse_reserved(input.namespace)
     rows = await admin_repo.audit_summary(
         input.since_seconds,
         org=input.org,
@@ -247,7 +248,7 @@ async def admin_events_tail(
     input: EventsTailInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> EventsTailOutput:
     """Recent rows from `loom.agent_events` for live debugging."""
-    _refuse_mirror(input.namespace)
+    _refuse_reserved(input.namespace)
     filters: dict[str, str | bool] = {}
     for key in ("org", "namespace", "agent", "operation"):
         val = getattr(input, key)
@@ -778,7 +779,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:
-        log.exception("prompt eval: Langfuse read failed for %s", tag)
+        log.exception("prompt eval: Langfuse read failed for %s", log_value(tag))
         raise HTTPException(
             status_code=502,
             detail={
@@ -864,6 +865,7 @@ async def admin_token_mint(
     from server.auth.delegation import DEFAULT_TTL_DAYS, NEVER, Delegated, delegable_role, delegate
     from server.auth.grant_claims import service_account_change
     from server.auth.jwt import new_jti
+    from server.code.domain.index.repos import derived_once
     from server.core.datetimes import naive_utc_now_seconds
     from server.identity.app import me_service_accounts as tokens
     from server.identity.app import token_grants
@@ -900,67 +902,74 @@ async def admin_token_mint(
     asked = asked_saves_to(input.saves_to, everything="*" in requested)
 
     jti = new_jti()
-    async with service_account_change(input.org, name):
-        await tokens.refuse_taken_name(input.org, name, creator)
+    # each namespace is asked whether it is restricted and whether it is a repository,
+    # and the one named before `*` for its kind
+    with derived_once():
+        async with service_account_change(input.org, name):
+            await tokens.refuse_taken_name(input.org, name, creator)
+            if info is not None:
+                delegated = await delegate(
+                    info,
+                    org=input.org,
+                    requested=requested,
+                    scoped=bool(input.ns_roles),
+                    ttl_seconds=input.ttl_seconds,
+                    is_service_account=True,
+                )
+                # Capped at the caller's own grant there; read before anything is saved.
+                roles_on = await token_grants.restricted_roles(
+                    input.org, creator, delegated, requested
+                )
+            else:
+                # Auth off: nothing to delegate from.
+                ttl = DEFAULT_TTL_DAYS * 86400 if input.ttl_seconds is None else input.ttl_seconds
+                delegated = Delegated(
+                    org=input.org,
+                    namespaces=list(input.namespaces),
+                    roles=[] if input.ns_roles else list(input.roles),
+                    ns_roles=dict(input.ns_roles) if input.ns_roles else None,
+                    write_namespaces=None,
+                    read_scope="",
+                    read_user_id="",
+                    ttl_seconds=None if ttl == NEVER else ttl,
+                    parents=[],
+                    parent_subjects=[],
+                    parent_iats=[],
+                    creator="",
+                    is_service_account=True,
+                )
+                # Every namespace of the token; the grant below keeps only the restricted ones.
+                flat_role = (delegated.roles or ["viewer"])[0]
+                roles_on = delegated.ns_roles or dict.fromkeys(delegated.namespaces, flat_role)
+            delegated = await saves_to_target(
+                input.org, delegated, asked, before_star=star_home(input.namespaces)
+            )
+            # Before the token is saved: a refusal (an unread code registry) strands nothing.
+            is_code = await token_grants.code_namespace_predicate(input.org, list(roles_on))
+            sa_subject = tokens.new_token_subject(input.org, name, creator)
+            minted = delegated.mint(sa_subject, jti=jti, consumer=input.consumer or None)
+            await tokens.save_token(
+                name, sa_subject, delegated, created_by=creator, now=naive_utc_now_seconds()
+            )
+        # A restricted namespace is read only by a subject with a direct grant there.
+        granted = await token_grants.grant_restricted_to_token(
+            input.org, sa_subject, creator, roles_on, is_code_namespace=is_code
+        )
+        await note_restricted_grants(
+            info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
+        )
         if info is not None:
-            delegated = await delegate(
-                info,
-                org=input.org,
-                requested=requested,
-                scoped=bool(input.ns_roles),
-                ttl_seconds=input.ttl_seconds,
-                is_service_account=True,
-            )
-            # Capped at the caller's own grant there; read before anything is saved.
-            roles_on = await token_grants.restricted_roles(input.org, creator, delegated, requested)
-        else:
-            # Auth off: nothing to delegate from.
-            ttl = DEFAULT_TTL_DAYS * 86400 if input.ttl_seconds is None else input.ttl_seconds
-            delegated = Delegated(
-                org=input.org,
-                namespaces=list(input.namespaces),
-                roles=[] if input.ns_roles else list(input.roles),
-                ns_roles=dict(input.ns_roles) if input.ns_roles else None,
-                write_namespaces=None,
-                read_scope="",
-                read_user_id="",
-                ttl_seconds=None if ttl == NEVER else ttl,
-                parents=[],
-                parent_subjects=[],
-                parent_iats=[],
-                creator="",
-                is_service_account=True,
-            )
-            # Every namespace of the token; the grant below keeps only the restricted ones.
-            flat_role = (delegated.roles or ["viewer"])[0]
-            roles_on = delegated.ns_roles or dict.fromkeys(delegated.namespaces, flat_role)
-        delegated = await saves_to_target(
-            input.org, delegated, asked, before_star=star_home(input.namespaces)
-        )
-        # Before the token is saved: a refusal (an unread code registry) strands nothing.
-        is_code = await token_grants.code_namespace_predicate(input.org, list(roles_on))
-        sa_subject = tokens.new_token_subject(input.org, name, creator)
-        minted = delegated.mint(sa_subject, jti=jti, consumer=input.consumer or None)
-        await tokens.save_token(
-            name, sa_subject, delegated, created_by=creator, now=naive_utc_now_seconds()
-        )
-    # A restricted namespace is read only by a subject with a direct grant there.
-    granted = await token_grants.grant_restricted_to_token(
-        input.org, sa_subject, creator, roles_on, is_code_namespace=is_code
-    )
-    await note_restricted_grants(
-        info, op="admin.token.mint", org=input.org, namespaces=granted, granted_to=sa_subject
-    )
-    if info is not None:
-        await _audit_mint(info, input, delegated, sa_subject, jti)
+            await _audit_mint(info, input, delegated, sa_subject, jti)
+        # The token's recorded target: a list token's saves_to, else its writable memory
+        # home before `*` (`caller_home.minted_home`), else "" (it only reads, or follows
+        # its owner's pick).
+        home = minted_home(delegated.as_auth(sa_subject))
+        if home and not (
+            is_memory_home(await kind_map(input.org), home) and delegated.writes(home)
+        ):
+            home = ""
     # Retired: the token's subject is its own, and it is always a service account.
     ignored = sorted({"subject", "is_service_account"} & set(body))
-    # The token's recorded target: a list token's saves_to, else its writable memory home
-    # before `*` (`caller_home.minted_home`), else "" (it only reads, or follows its
-    # owner's pick).
-    home = minted_home(delegated.as_auth(sa_subject))
-    if home and not (is_memory_home(await kind_map(input.org), home) and delegated.writes(home)):
-        home = ""
     saves_to = delegated.saves_to or home
     return TokenMintOutput.model_validate(
         {

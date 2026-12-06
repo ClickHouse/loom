@@ -11,12 +11,19 @@ to) each tier's watermark? One `git merge-base --is-ancestor` per tier on the
 local mirror answers it. The answer for a (commit, watermark) pair never
 changes, so it is memoized. A commit the mirror does not hold (not fetched
 yet, or wrong repository) is `None` and never "covered".
+
+A commit the fast tier has not reached answers as one the mirror does not hold: the
+namespace says nothing about a commit outside its indexed head, here as in every
+other read (`history_bound.contains`, which asks `covered`). `ready` turns true when
+the index reaches the commit, which is all a poller waits for.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+
+from server.observability import degradations
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
@@ -46,7 +53,8 @@ async def _commits_since(git_dir: str, commit: str, watermark: str) -> int:
         return _COUNT_MEMO[key]
     try:
         count = int(await gitrepo.commit_count_between(git_dir, commit, watermark))
-    except Exception:  # noqa: BLE001 — unknown sha: -1, never a guess
+    except Exception as e:  # noqa: BLE001 — unknown sha: -1, never a guess
+        degradations.partial("git_mirror", "commits_since_unread", e)
         return -1
     if len(_COUNT_MEMO) >= _MEMO_MAX:
         _COUNT_MEMO.clear()
@@ -66,7 +74,8 @@ async def _paths_since(git_dir: str, commit: str, head: str) -> list[str] | None
         return _PATHS_MEMO[key]
     try:
         paths = await gitrepo.diff_name_only(git_dir, commit, head, limit=100_000)
-    except Exception:  # noqa: BLE001 — an unknown sha or a failed diff: None, never a guess
+    except Exception as e:  # noqa: BLE001 — an unknown sha or a failed diff: None, never a guess
+        degradations.partial("git_mirror", "paths_since_unread", e)
         return None
     if len(_PATHS_MEMO) >= _PATHS_MEMO_MAX:
         _PATHS_MEMO.clear()
@@ -78,7 +87,7 @@ def valid_commit(commit: str) -> bool:
     return bool(SHA_RE.match((commit or "").strip()))
 
 
-async def _covered(git_dir: str, commit: str, watermark: str) -> bool | None:
+async def covered(git_dir: str, commit: str, watermark: str) -> bool | None:
     """Whether `commit` is reachable from `watermark`; None when either is
     unknown to the mirror or the watermark is unset."""
     from server.code.app.index import gitrepo
@@ -94,7 +103,8 @@ async def _covered(git_dir: str, commit: str, watermark: str) -> bool | None:
         return _MEMO[key]
     try:
         got = await gitrepo.is_ancestor(git_dir, commit, watermark)
-    except Exception:  # noqa: BLE001 — a timeout or a missing mirror is "unknown"
+    except Exception as e:  # noqa: BLE001 — a timeout or a missing mirror is "unknown"
+        degradations.partial("git_mirror", "ancestry_unread", e)
         return None
     if got is not None:
         if len(_MEMO) >= _MEMO_MAX:
@@ -136,7 +146,13 @@ async def commit_coverage(
     if not valid_commit(commit):
         out["waiting_on"] = ["invalid commit"]
         return out
-    fast = await _covered(git_dir, commit, git_head)
+    fast = await covered(git_dir, commit, git_head)
+    # Not known to be inside the indexed head (outside it, or the mirror did not answer):
+    # every tier answers as for a commit the mirror lacks, a compiler tier that runs
+    # ahead of the fast tier included.
+    outside = bool(git_head) and fast is not True
+    if outside:
+        fast = None
     out["fast"] = fast
     if fast:
         # The drift a reviewer of this commit has to know, up to the fast tier's head.
@@ -156,7 +172,7 @@ async def commit_coverage(
     known = fast is not None
     for t in tiers:
         wm = str(t.get("commit") or "")
-        cov = await _covered(git_dir, commit, wm) if wm else None
+        cov = await covered(git_dir, commit, wm) if wm and not outside else None
         known = known or cov is not None
         out["tiers"].append(
             {

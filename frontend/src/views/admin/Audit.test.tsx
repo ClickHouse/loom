@@ -129,6 +129,28 @@ describe("Audit rows", () => {
     expect(screen.getByText('Restored "user_city" after it was retired')).toBeTruthy();
   });
 
+  it("says when Loom kept memories a lower-standing source would have replaced", async () => {
+    const refused = (count: number) =>
+      `{"reason":"lower_standing_successor","path":"value_update","count":${count},"kept":[]}`;
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        row("process:loom", refused(1), "memory.auto_supersede_refused"),
+        row("process:loom", refused(2), "memory.auto_supersede_refused"),
+      ],
+    });
+    render(<Audit />);
+    expect(
+      await screen.findByText(
+        "Loom kept 1 memory that a lower-standing source would have replaced, and flagged it for review",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Loom kept 2 memories that a lower-standing source would have replaced, and flagged them for review",
+      ),
+    ).toBeTruthy();
+  });
+
   it("does not count a retirement the re-read could not confirm as done", async () => {
     const unsure = '{"memory_id":"m2","unconfirmed":"true"}';
     vi.mocked(api.listAuditLog).mockResolvedValueOnce({

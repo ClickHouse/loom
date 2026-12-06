@@ -59,6 +59,18 @@ Canceling a coroutine or exhausting the shutdown budget leaves its row nonretire
 A failed startup likewise cannot certify unfinished producers. Model-transition
 `drained` is reversible and does not certify permanent retirement.
 
+A process cannot certify its own retirement on a host that gives no process identity
+(no readable `/proc`), or under ClickHouse storage authority before the deployment has
+recorded that authority (a boot with `LOOM_BOOT_MIGRATE` on records it). The process can
+supply neither itself, so it stops retrying once its writes have settled: a `loom` command
+logs one warning and exits with the status of its work, a server's shutdown logs the
+reason, and the row stays nonretired, so a transition waits for it. No command can retire
+a row written without a process identity, because nothing proves its process stopped, and
+Loom has no other recovery for that row. A deployment that will run a transition runs its
+servers and native commands only on hosts with a readable `/proc`. A command that returned,
+and whose writes or retirement then do not settle within
+`LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its participant.
+
 The ninth `host_proof` field, `cell-retirement-v1`, identifies this lifecycle.
 Only the guarded shutdown or verified-death writer publishes certified retirement.
 The generic heartbeat writer cannot retire or reopen a retired identity; a
@@ -84,6 +96,27 @@ Rebuild clients use raw provider requests with explicit credentials, bypassing
 both process and shared serving caches. Sibling requests finish cancellation
 before a failed batch releases ownership. Activation clears process-cache vectors
 and the old probed width before rebuilding serving calibration.
+
+### Where a stopped participant can be retired
+
+`loom participant retire` verifies a stopped process only from the participant's
+recorded verification context: the same host name, kernel boot and PID namespace.
+It does not compare container identities, so the context lasts as long as the
+recorded PID namespace and kernel boot do.
+
+| The recorded context                                                                                                                      | Where the command can verify the process                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| The PID namespace still exists: the container still runs, or a pod sandbox with `shareProcessNamespace` survived an app-container restart | from a process in that namespace, for example `docker compose exec loom loom participant retire --participant <id>` |
+| A process on a host, outside any container, before the host reboots                                                                       | on that host                                                                                                        |
+| The PID namespace is gone: the container was removed or recreated, or the pod was deleted or moved                                        | nowhere                                                                                                             |
+| The host rebooted                                                                                                                         | nowhere: the kernel boot differs                                                                                    |
+
+Once the recorded context is lost, the command refuses, because it cannot tell a
+dead process from a paused one, and the participant's row still blocks provider
+reconfiguration. The command takes no flag that skips this verification. The
+[quiescent lifecycle recovery](./cells.md#participant-lifecycle-baseline) does not
+clear such a row: its audited cleanup covers only unknown legacy participant
+identities, not a current lifecycle participant whose context was lost.
 
 ## Rebuild staging
 

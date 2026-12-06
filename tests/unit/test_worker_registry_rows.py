@@ -41,9 +41,13 @@ def test_a_rows_switches_are_boolean_settings(row: registry._Worker) -> None:
 
 
 @pytest.mark.parametrize("row", _ROWS, ids=[w.name for w in _ROWS])
-def test_a_rows_cadences_are_numeric_settings(row: registry._Worker) -> None:
+def test_a_rows_cadences_use_numbers_or_numeric_settings(row: registry._Worker) -> None:
+    if isinstance(row.interval, int):
+        assert row.interval > 0
+        assert registry._spec_for(row).interval_seconds == row.interval
+        assert registry.worker_meta()[row.name]["interval_seconds"] == row.interval
     names = [row.idle_interval, row.max_pass_setting, row.interval]
-    for name in (n for n in names if n is not None):
+    for name in (n for n in names if isinstance(n, str)):
         assert name in _FIELDS and _FIELDS[name].annotation in (int, float), name
 
 
@@ -64,8 +68,9 @@ def test_a_workers_spec_takes_its_cadence_from_its_setting(
     from server.settings import settings
 
     (row,) = [w for w in _ROWS if w.name == name]
-    assert row.interval == _CADENCE_SETTINGS[name]
-    monkeypatch.setattr(settings, row.interval, 7)
+    interval = _CADENCE_SETTINGS[name]
+    assert row.interval == interval
+    monkeypatch.setattr(settings, interval, 7)
     assert registry._spec_for(row).interval_seconds == 7
 
 
@@ -134,6 +139,39 @@ def test_a_workers_spec_takes_its_pass_deadline_from_its_setting(
     assert row.max_pass_setting == _DEADLINE_SETTINGS[name]
     monkeypatch.setattr(settings, row.max_pass_setting, 42.0)
     assert registry._spec_for(row).max_pass_seconds == 42.0
+
+
+# The clang tier's budget is `None` here because it is not a number in the row: it
+# is the checkout move's attempt count, derived from the step list the move runs
+# (`compiler_tier.checkout_move_attempts`). The other three run the fetch and the
+# forced checkout, no retry, so their two commands are two attempts.
+@pytest.mark.parametrize(
+    ("name", "harness_setting", "attempts"),
+    [
+        ("code_scip_delta", "code_scip_delta_timeout_seconds", None),
+        ("code_scip_ts_delta", "code_scip_ts_delta_timeout_seconds", 2),
+        ("code_scip_py_delta", "code_scip_py_delta_timeout_seconds", 2),
+        ("code_scip_go_delta", "code_scip_go_delta_timeout_seconds", 2),
+    ],
+)
+def test_a_compiler_tiers_pass_deadline_covers_its_checkout_move(
+    name: str, harness_setting: str, attempts: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checkout steps run under `code_git_fetch_timeout_s`; the pass outlives
+    the harness timeout by the headroom plus every attempt's budget, so a slow first
+    fetch is not cut by the supervisor before the harness runs. Every attempt of the
+    move is budgeted: a row that counts commands rather than attempts (six for a
+    twelve-attempt move) leaves the last commands outside the deadline."""
+    from server.code.app.index import compiler_tier
+    from server.settings import settings
+
+    if attempts is None:
+        attempts = compiler_tier.checkout_move_attempts()
+    monkeypatch.setattr(settings, harness_setting, 3500.0)
+    monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 3600.0)
+    spec = registry._spec_for(_row(name))
+    assert spec.git_fetch_budgets == attempts
+    assert spec.deadline_seconds() == 3500.0 + registry._TIER_HEADROOM_S + attempts * 3600.0
 
 
 def test_the_extraction_queue_keeps_four_intervals_while_its_deadline_is_unset(

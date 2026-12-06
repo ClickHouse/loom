@@ -11,13 +11,18 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
+from tests import end_user_issuer
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
 
@@ -111,6 +116,74 @@ def test_list_and_inspect_read_the_registry(control_plane_url: str, tenant: Any)
     assert missing.json()["detail"]["code"] == "SOURCE_NOT_FOUND"
 
 
+def test_a_listed_source_states_who_reads_its_copies(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    [entry] = listed.json()["sources"]
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": NAME}
+    )
+    assert seen.status_code == 200, seen.text
+    # A shared-credential source of folders: every reader of the namespace reads every
+    # copy, and a later pass brings in what the folders then hold.
+    assert entry["access_rule"] == {
+        "reader_policy": "collection_wide",
+        "reason": "",
+        "stores_copy": True,
+        "later_matches": True,
+        "limits": [],
+    }
+    assert seen.json()["access_rule"] == entry["access_rule"]
+
+
+def test_a_shared_source_answers_no_evidence_state(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": NAME}
+    )
+    assert seen.status_code == 200, seen.text
+    answer = seen.json()
+    assert answer["credential_mode"] == "shared"
+    # The field is on the wire, and a shared-credential source has no owner to answer a
+    # listing state to.
+    assert answer["permission_evidence"] == ""
+
+
+def _as_user(url: str, org: str, user: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {end_user_issuer.mint(org, user)}"}
+    return httpx.post(f"{url}/v1/{op}", json={"org": org, **body}, headers=headers, timeout=30.0)
+
+
+def test_a_non_member_gets_the_refusal_a_missing_collection_gives(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    if not end_user_issuer.configured():
+        pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
+    org, tag = unique_org("ksrc"), uuid.uuid4().hex[:6]
+    private, missing = f"col-private-{tag}", f"col-missing-{tag}"
+    created = _as_user(
+        control_plane_url, org, "alice", "collection.create", {"namespace": private, "parent": ""}
+    )
+    assert created.status_code == 200, created.text
+    acl_change_adopted()
+    seed_source(ch_client, org, private)
+    own = _as_user(control_plane_url, org, "alice", "knowledge.source.list", {"namespace": private})
+    assert own.status_code == 200 and [s["name"] for s in own.json()["sources"]] == [NAME]
+    for op, named in (("knowledge.source.list", {}), ("knowledge.source.inspect", {"name": NAME})):
+        closed = _as_user(control_plane_url, org, "bob", op, {"namespace": private, **named})
+        absent = _as_user(control_plane_url, org, "bob", op, {"namespace": missing, **named})
+        # One answer for a place the caller cannot read and one that does not exist: no
+        # rule, no source, and nothing that tells the two apart.
+        assert closed.status_code == absent.status_code != 200, (op, closed.text, absent.text)
+        assert closed.json()["detail"]["code"] == absent.json()["detail"]["code"], op
+        assert "access_rule" not in closed.text and "sources" not in closed.json()
+
+
 def test_sync_now_and_remove_write_state_and_registry_rows(
     control_plane_url: str, tenant: Any, ch_client: Any
 ) -> None:
@@ -121,8 +194,12 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         {"org": org, "namespace": ns, "name": name, "full": True},
     )
     assert asked.status_code == 200, asked.text
-    # The server under test runs no workers: the request waits.
-    assert asked.json() == {"name": name, "enabled": False}
+    # The server under test runs no workers: the request waits. The source was never
+    # synced, so its turn may start at once.
+    answer = asked.json()
+    starts = datetime.fromisoformat(answer.pop("starts_after"))
+    assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
+    assert answer == {"name": name, "enabled": False}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -132,7 +209,10 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         key=f"knowledge_source:{name}",
     )
     detail = json.loads(state["detail"])
-    assert state["state_value"] == "" and detail["full"] is True and detail["requested_at"]
+    assert state["state_value"] == "" and detail["full"] is True
+    # To the microsecond, the fraction always written: no two requests share a stamp.
+    stamp = detail["requested_at"]
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
@@ -141,6 +221,10 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "requested_at": detail["requested_at"],
         "last_synced_at": "",
         "status": "",
+        "reason": "",
+        "verified_at": "",
+        "copies_expired_at": "",
+        "next_due_at": "",
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
@@ -205,6 +289,45 @@ def test_a_source_on_a_plain_namespace_serves_check_and_sync_now(
     assert _post(control_plane_url, "knowledge.source.inspect", named).status_code == 200
     removed = _post(control_plane_url, "knowledge.source.remove", {**named, "confirm": NAME})
     assert removed.status_code == 200, removed.text
+
+
+@pytest.fixture(scope="module")
+def self_service_off_url() -> Iterator[str]:
+    """A server of its own with self-service document sources off. The setting comes from its
+    environment, so no deployment-wide override reaches the shared server's other tests. Auth
+    is off by name: the child inherits pytest's environment, and these requests carry no token."""
+    env = {"LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-self-service-off", env) as url:
+        yield url
+
+
+def test_the_list_says_self_service_is_on_by_default(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["self_service"] is True
+
+
+def test_self_service_off_refuses_add_and_rotate_and_keeps_the_reads(
+    self_service_off_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    named = {"org": org, "namespace": ns, "name": NAME}
+    add = {**named, "name": "other", "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    for op, body in (
+        ("knowledge.source.add", add),
+        ("knowledge.source.rotate", {**named, "credential": "{}"}),
+    ):
+        out = _post(self_service_off_url, op, body)
+        assert out.status_code == 422, (op, out.text)
+        assert out.json()["detail"]["code"] == "SELF_SERVICE_OFF", (op, out.text)
+    listed = _post(self_service_off_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["self_service"] is False
+    assert [s["name"] for s in listed.json()["sources"]] == [NAME]
+    assert _post(self_service_off_url, "knowledge.source.inspect", named).status_code == 200
 
 
 def test_add_takes_a_namespace_that_is_not_a_repository(control_plane_url: str) -> None:

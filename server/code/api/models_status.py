@@ -17,6 +17,7 @@ class CodeIndexStatusInput(_CodeIdentity):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
     # watermark have reached it. A reviewer polls this before analysing a merged PR.
+    # Until the fast tier reaches the commit it answers as one the mirror does not hold.
     commit: str = Field(
         "",
         description="Optional merge commit SHA: report whether every index tier covers it "
@@ -47,7 +48,9 @@ class CodeCommitTierCoverage(BaseModel):
     label: str = ""
     watermark_key: str = ""
     watermark: str = ""
-    covered: bool | None = None  # None: the mirror does not hold the commit or watermark
+    # None: the mirror does not hold the commit or the watermark, or the fast tier has
+    # not reached the commit.
+    covered: bool | None = None
     # First-parent commits this tier's watermark is past the asked commit (-1 until it covers it).
     commits_since: int = -1
 
@@ -55,7 +58,8 @@ class CodeCommitTierCoverage(BaseModel):
 class CodeCommitCoverage(BaseModel):
     """Whether every index tier has reached one commit. `ready` is true only when the
     fast tier and every compiler tier with a watermark have reached it; `waiting_on`
-    names the ones that have not."""
+    names the ones that have not. A commit the fast tier has not reached answers as a
+    commit the mirror does not hold (`in_mirror` false, every `covered` null)."""
 
     commit: str = ""
     in_mirror: bool = False
@@ -174,11 +178,11 @@ class CodeIndexStatusOutput(BaseModel):
     # unreadable. 0 everywhere == converged.
     clone_head: str = ""
     # When the ingest pass last fetched this entry's mirror (the `clone_head`
-    # row's updated_at, ISO-8601 UTC; '' unknown) and whether that is older
-    # than `code_fetch_stale_after_seconds`. The lags below are counted
-    # against the local mirror and read 0 for as long as it stalls.
+    # row's updated_at, ISO-8601 UTC; '' with no fetch on record). The lags below
+    # are counted against the local mirror and read 0 for as long as it stalls.
     clone_fetched_at: str = ""
-    # True when `clone_fetched_at` is older than `code_fetch_stale_after_seconds`.
+    # True when the last fetch, or with none on record the `git_head` write, is
+    # older than `code_fetch_stale_after_seconds`.
     fetch_overdue: bool = False
     # First-parent commits between `git_head` and `clone_head`; -1 when either is unknown.
     fast_tier_lag: int = -1
@@ -232,8 +236,8 @@ class CodeIndexStatusOutput(BaseModel):
     unit_risk_rows: int = 0
     # The newest risk-table stamp (ISO-8601 UTC); '' when no row is written.
     unit_risk_at: str = ""
-    # Live chunks, those carrying a vector, and their ratio (0..1; reference fixtures
-    # unembedded by design are outside the denominator). Below
+    # Live chunks, those carrying a vector, and their ratio (0..1; rows unembedded by design,
+    # reference fixtures and `embed_exclude` paths, are outside the denominator). Below
     # LOOM_CODE_READY_EMBED_COVERAGE the search is lexical-only and code.search says so.
     chunks_total: int = 0
     # Live chunks that carry an embedding vector.
