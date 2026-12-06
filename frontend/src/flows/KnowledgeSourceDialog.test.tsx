@@ -17,7 +17,13 @@ import {
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import { sourceAddBody, type AccessRule, type SourceForm } from "../lib/knowledgeSources";
+import { listTimeTitle } from "../lib/format";
+import {
+  sourceAddBody,
+  type AccessRule,
+  type KnowledgeSourceSyncNowResult,
+  type SourceForm,
+} from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import {
   AddSourceDialog,
@@ -133,7 +139,8 @@ describe("AddSourceDialog", () => {
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "design-docs" } });
     expect(add).toBeEnabled();
     fireEvent.click(add);
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs"));
+    // The stored source's answer says everyone who can see the place reads the copies.
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[2]).toBe(false);
     expectKeyNowhere();
     expect(unlabeledControls(document.body)).toEqual([]);
@@ -252,7 +259,7 @@ describe("AddSourceDialog", () => {
       await screen.findByText("Nobody can read the copies while sign-in is off on this deployment."),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs"));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, false));
   });
 
   it.each<[string, { access_rule?: AccessRule | null }]>([
@@ -619,7 +626,42 @@ describe("SyncNowDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
     expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(NS, "design-docs", true);
-    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toContain("sync is off");
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toContain("Sync is off");
+  });
+
+  // Times as the server answers them: ISO, to the second, in UTC. One passed, one a day ahead.
+  const PAST = "2026-01-01T00:02:00+00:00";
+  const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
+  const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
+  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
+    ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
+    ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],
+    ["empty", { starts_after: "" }, false, NEXT_PASS],
+    // A server that does not answer the time yet: read as an empty one.
+    ["a server without the time", {}, false, NEXT_PASS],
+    // Nothing starts with sync off, whatever time the server answered.
+    [
+      "sync disabled",
+      { enabled: false, starts_after: PAST },
+      false,
+      "Requested. Sync is off on this deployment: nothing runs until it is on.",
+    ],
+    // A worker subject starts an assigned source's turn, not the sync worker.
+    ["an assigned source", { starts_after: "" }, true, "Requested. Its worker starts it at its next check."],
+  ])("the confirmation states the start: %s", async (_case, answer, assigned, words) => {
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: true, ...answer });
+    render(
+      <SyncNowDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        assigned={assigned}
+        onRequested={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
   });
 });
 

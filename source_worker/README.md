@@ -10,6 +10,20 @@ tool mappings use the same size, request, schema and deadline bounds.
 The worker package contains no Loom server, database client or indexing code.
 Loom integration, refresh and publication are separate from this package.
 
+## Two ways to run the package
+
+- **The companion** (`loom-source-worker`): a process that holds upstream
+  credentials and serves live reads, access checks and enrollment to the Loom
+  service. The rest of this page describes it.
+- **Beside an account host** (`loom_source_worker.host.run_once`): a call the
+  host's job makes. It syncs the document sources assigned to the host identity
+  into Loom through two functions of the host's tool channel, `call_tool` and
+  `list_tools`. It holds no credential, opens no listener and reads none of the
+  configuration below. The
+  [guide](../docs/guides/document-worker-beside-a-host.md) has the setup, and
+  the [boundary page](../docs/architecture/mcp-source-worker-boundary.md#the-host-backend)
+  the contract of the two functions.
+
 ## Running the companion
 
 Run `loom-source-worker`, or build the image from the repository root with
