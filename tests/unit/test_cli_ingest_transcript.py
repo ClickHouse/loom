@@ -450,7 +450,7 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
                         "use éghp_12345678901234567890123456é, éBearer supersecret, "
                         "Bearer\u00a0nbspsecret, Authorization: Basic\u00a0dXNlcjpwYXNz, "
                         'token=\u00a0assignsecret, password="abc\\"tail_secret", '
-                        "and secret='xyz\\'tail_single'"
+                        "secret='xyz\\'tail_single', and passwd=abc\\tail_backslash"
                     ),
                 },
             }
@@ -467,6 +467,7 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
     assert "assignsecret" not in sent
     assert "tail_secret" not in sent
     assert "tail_single" not in sent
+    assert "tail_backslash" not in sent
 
 
 def test_claude_jsonl_follows_active_branch_and_dedups_replayed_uuids(tmp_path: Path) -> None:
@@ -660,3 +661,37 @@ def test_claude_jsonl_does_not_truncate_turns_appended_after_leaf_uuid(tmp_path:
     sess = parse_claude_jsonl(src)
     assert sess is not None
     assert [t.content for t in sess.turns] == ["first", "second", "reply"]
+
+
+def test_claude_jsonl_falls_back_to_logical_parent_when_physical_parent_missing(
+    tmp_path: Path,
+) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "missing-phys-parent.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-mp",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "recovered"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a2",
+                "parentUuid": "missing-uuid",
+                "logicalParentUuid": "u1",
+                "sessionId": "s-mp",
+                "timestamp": "2026-12-01T10:02:00Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "after"}]},
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["recovered", "after"]

@@ -20,7 +20,7 @@ _TOKEN_SHAPES_RE = re.compile(
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"""(?a:\b)((?a:[\w.-]){0,64}?(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key"""
     r"""|access[_-]?key|private[_-]?key)(?a:\b)["']?\s*[=:]\s*)"""
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\,;}]+)""",
+    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',;}]+)""",
     re.IGNORECASE,
 )
 _JWT_RE = re.compile(r"(?a:\b)eyJ(?a:[\w-]){0,512}\.(?a:[\w-]){1,8192}\.(?a:[\w-]){0,1024}")
@@ -187,8 +187,14 @@ def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]
         seen.add(cur)
         rec = by_uuid[cur]
         chain.append(rec)
-        parent = rec.get("parentUuid") or rec.get("logicalParentUuid")
-        cur = parent.strip() if isinstance(parent, str) and parent.strip() else None
+        phys = rec.get("parentUuid")
+        phys_id = phys.strip() if isinstance(phys, str) and phys.strip() else None
+        if phys_id and phys_id in by_uuid:
+            cur = phys_id
+        else:
+            log_p = rec.get("logicalParentUuid")
+            log_id = log_p.strip() if isinstance(log_p, str) and log_p.strip() else None
+            cur = log_id if log_id and log_id in by_uuid else None
     chain.reverse()
     return chain
 
