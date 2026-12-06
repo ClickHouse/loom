@@ -4649,7 +4649,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The worker subject's own namespace",
+               "help": "The namespace the copies live in: the agent's own for an agent's subject, a shared one for any other",
                "metavar": null
               },
               {
@@ -4724,7 +4724,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The agent's subject, sa:<trust>:<agent>",
+               "help": "The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, or a service account's",
                "metavar": null
               },
               {
@@ -6504,7 +6504,7 @@
             },
             {
              "dest": "assign",
-             "help": "Assign a source to a worker subject, or change that assignment; the namespace is that subject's own, and every reader of it reads the copies (knowledge.source.worker_assign, experimental).",
+             "help": "Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
              "metavar": "assign"
             },
             {

@@ -660,15 +660,25 @@ export function RetireSourceDialog({
   name,
   enabled,
   access,
+  assigned = false,
   onRetired,
-}: DialogProps & { name: string; enabled: boolean; access: KnowledgeSource["access"]; onRetired: () => void }) {
+}: DialogProps & {
+  name: string;
+  enabled: boolean;
+  access: KnowledgeSource["access"];
+  /** A source assigned to a worker subject: its copies always go with it. */
+  assigned?: boolean;
+  onRetired: () => void;
+}) {
   const [typed, setTyped] = useState("");
   const [deleteDocuments, setDeleteDocuments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const retireDocuments = access === "mirrored" || deleteDocuments;
-  const description =
-    access === "mirrored"
+  const always = access === "mirrored" || assigned;
+  const retireDocuments = always || deleteDocuments;
+  const description = assigned
+    ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
+    : access === "mirrored"
       ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
       : access === "namespace"
         ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
@@ -678,7 +688,7 @@ export function RetireSourceDialog({
     setError(null);
     try {
       const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
-      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access), "ok");
+      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, assigned), "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -709,7 +719,7 @@ export function RetireSourceDialog({
         </>
       }
     >
-      {access !== "mirrored" && (
+      {!always && (
         <Checkbox
           label={
             access === "namespace" ? "Also retire the documents it wrote" : "Request retirement of imported documents"
