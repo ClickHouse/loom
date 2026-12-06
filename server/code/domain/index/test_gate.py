@@ -329,9 +329,9 @@ def run_first(
     `others_left_out` its other test files under none, every one that does not say
     `must_run`, which `code.test_gate` lists or counts; `note` says both, and says plainly
     when no test is tied to the change, or how many tied files are left out with none
-    listed. `tests_total`, `must_run_total` and `tests_unnamed`
-    are the gate's counts of the rows `tests` was cut from: a row past `tests` and a lead
-    the gate cut are counted, and the cut leads are a lower bound."""
+    listed. `tests_total`, `must_run_total` and `tests_unnamed` are the gate's counts of the
+    rows `tests` was cut from: a row past `tests` and a lead the gate cut are counted, and
+    the cut leads are a lower bound."""
     listed = [g for g in _test_groups(tests) if g[0].get("must_run")][:RUN_FIRST]
     shown = [r for rows in listed for r in rows]
     tied = sum(1 for r in shown if r.get("must_run"))
@@ -385,9 +385,9 @@ def static_test_files(
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """(per test file a call chain reaches the change from: its surest test node, whether
     that node uses the change itself (`must`: `direct`, at one hop, and no teardown) and
-    whether it uses it, itself or through a helper, and is no teardown (`helped`,
-    `use_nodes`), the touched symbol ids its tests link to and how many of its definitions
-    the walk reaches; the touched symbol ids any test links to)."""
+    whether it uses it only through a helper and is no teardown (`helped`, `use_nodes`),
+    the touched symbol ids its tests link to and how many of its definitions the walk
+    reaches; the touched symbol ids any test links to)."""
     files: dict[str, dict[str, Any]] = {}
     linked: set[str] = set()
     uses = use_nodes(impacted)
@@ -396,7 +396,7 @@ def static_test_files(
         return s in uses and bool(v.get("direct")) and not v.get("teardown")
 
     def helped(s: str, v: dict[str, Any]) -> bool:
-        return s in uses and not v.get("teardown")
+        return s in uses and not v.get("direct") and not v.get("teardown")
 
     # A test that uses the change itself first, then one that uses it (`use_nodes`) and is
     # no teardown, then the nearest hop; within that the walk's own order stands (the surest

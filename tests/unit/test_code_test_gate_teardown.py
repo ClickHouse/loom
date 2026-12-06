@@ -312,3 +312,26 @@ async def test_a_teardowns_override_of_the_change_places_no_line(intel) -> None:
     assert repo.parser_reads == []
     [row] = out.tests
     assert row["evidence"].startswith("Ov::y ")
+
+
+def test_a_teardown_that_uses_the_change_through_a_helper_ranks_with_the_helper_users() -> None:
+    """A teardown the parser tier did not confirm, which reaches the change through a
+    helper, ranks among the leads that use the change through one, ahead of a chain of
+    two calls through source code."""
+    inp = tg.GateInputs(
+        changed_paths=["lib/cache.py"],
+        touched=[_touched("s1", "lib/cache.py", "Cache::close")],
+        impacted={
+            "h": _node("_cleanup", "tests/test_cache.py", 1, ["s1"]),
+            "d": _node("CacheTest::tearDown", "tests/test_cache.py", 2, ["s1"], callees=["h"]),
+            "x": _node("lib.pool::drain", "lib/pool.py", 1, ["s1"]),
+            "c": _node("test_drain", "tests/test_pool.py", 2, ["s1"], callees=["x"]),
+        },
+        test_map=[],
+    )
+    g = tg.build_gate(inp)
+    assert [(r["test_path"], r["must_run"]) for r in g.tests] == [
+        ("tests/test_cache.py", False),
+        ("tests/test_pool.py", False),
+    ]
+    assert g.tests[0]["evidence"] == "CacheTest::tearDown reaches the change in 2 hop(s)"
