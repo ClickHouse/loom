@@ -18,7 +18,7 @@ from server.code.domain.index.verdicts import is_graphed_path
 # outside every method (an attribute, a decorator), and a line of its body is not the
 # method's below it.
 DEFINITION_KINDS = ("function", "method", "fixture", "class")
-# Where a line `unmapped_lines` names sits: an old line the diff removes or replaces, the
+# Where a line `place_lines` leaves unmapped sits: an old line the diff removes or replaces, the
 # old line a run of added lines with no text in the diff follows, or a new line it adds
 Side = Literal["removed", "inserted", "added"]
 # A diff's new side, per path: the extents of its functions there, `(start_line,
@@ -27,6 +27,12 @@ Side = Literal["removed", "inserted", "added"]
 # for a function no row pairs with, whose lines are placed on none. A path it does not
 # name has a new side nobody read.
 NewSide = dict[str, list[tuple[int, int, str]]]
+
+
+# A changed line `_place_member` must not place: in a function that pairs with no row, on a
+# side nobody read, added by a hunk sent without its lines, or in a run whose enclosing
+# definition is not known (`_FileSpans.around`).
+_HELD: dict[str, Any] = {"kind": "held"}
 
 
 _ASCII_SPACE = " \t\f\v\r"
@@ -530,6 +536,28 @@ class _FileSpans:
             return self.ends[ins.after]
         return self.holders.get(ins.after)
 
+    def around(self, blocks: list[Block]) -> dict[int, dict[str, Any] | None]:
+        """By the first new line of each run (`Block.new`), the innermost definition that
+        holds the run's old lines and the old line on each side of it (`after` and the line
+        below the last it removes): a run there is inside that definition on both sides of
+        the diff. None when no definition holds both lines, `_HELD` when their innermost rows
+        differ and neither holds both (an outer one may).
+        The two lines' innermost rows are found by bisection, once for the file."""
+        bounds = {b.new: (b.after, b.after + len(b.removed) + 1) for b in blocks}
+        inner = _innermost(self.rows, sorted({n for pair in bounds.values() for n in pair}))
+        out: dict[int, dict[str, Any] | None] = {}
+        for key, (top, below) in bounds.items():
+            up, down = inner.get(top), inner.get(below)
+            if up is None or down is None:
+                out[key] = None
+            elif _span(up)[1] >= below:
+                out[key] = up
+            elif _span(down)[0] <= top:
+                out[key] = down
+            else:
+                out[key] = _HELD
+        return out
+
     def holds(self, hunk: Hunk) -> bool:
         """Whether a changed line of the hunk sits in a definition."""
         for a, b in hunk.removed:
@@ -555,7 +583,7 @@ class _FileSpans:
         self, hunks: list[Hunk], placed: _Placed | None = None
     ) -> tuple[list[dict[str, Any]], int]:
         """(the rows the hunks edit, the changed lines the old side places in none, which
-        code.test_gate counts; `unmapped_lines` places each side's lines). The edited
+        code.test_gate counts; `place_lines` places each side's lines). The edited
         definition is the innermost one whose span holds a changed line. The removed
         ranges are merged before the walk, so its cost follows the file's extent and not
         what the hunk headers claim. With the file's new side read (`placed`), a line a
@@ -617,7 +645,7 @@ def _touched_rows_for_diff(
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """(the touched definition rows in seed order, the ids the walk seeds, the changed
     lines the old side places in no definition, counted in the files `symbol_rows` has a
-    row of: code.test_gate's count, where `unmapped_lines` places each side's; in a file
+    row of: code.test_gate's count, where `place_lines` places each side's; in a file
     `new_side` holds, only the removed lines and the runs of hunks sent without their
     lines, which code.impact drops). A file with hunks touches the definitions its
     changed lines sit in, a line it adds on the diff's `new_side` where that was read
@@ -670,12 +698,51 @@ def _touched_rows_for_diff(
     return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
 
 
-def unmapped_lines(
+def touched_by_diff(
     definitions: list[dict[str, Any]],
     changes: dict[str, list[Hunk]],
     *,
     new_side: NewSide | None = None,
-) -> dict[str, list[tuple[int, int, Side]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """(the definitions a diff touches, which seed code.impact's walk and are the subjects
+    of its claims; the ones code.test_gate reads, every class a changed line of a body
+    sits in included; whether a changed line is placed on no definition). A function is
+    touched by a line it holds (`_touched_rows_for_diff`), a class or a function by a
+    C++ member line or prototype placed on it (`place_lines`); a class that holds only
+    lines that stay changes in no definition is the test gate's alone."""
+    rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
+    placement = place_lines(definitions, changes, new_side=new_side)
+    held = {(str(r["path"]), str(r["symbol_id"])) for r in rows}
+    rows += [
+        {**r, "via": "hunk", "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
+        for r in placement.rows
+        if (str(r["path"]), str(r["symbol_id"])) not in held
+    ]
+    placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
+    seeds = [
+        r
+        for r in rows
+        if str(r.get("kind")) != "class" or (str(r["path"]), str(r["symbol_id"])) in placed
+    ]
+    return seeds, rows, bool(placement.unmapped)
+
+
+class Placement(NamedTuple):
+    """Where `place_lines` puts a diff's changed lines outside every function."""
+
+    # Per source file, the changed lines placed on no definition, as `(first, last, side)`.
+    unmapped: dict[str, list[tuple[int, int, Side]]]
+    # The definition rows a C++ line outside every function is placed on: the class whose
+    # body holds a member line, and the function a prototype declares.
+    rows: list[dict[str, Any]]
+
+
+def place_lines(
+    definitions: list[dict[str, Any]],
+    changes: dict[str, list[Hunk]],
+    *,
+    new_side: NewSide | None = None,
+) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
     function, each placed on its own side: a line the diff removes or replaces against
     the definitions the index holds (`definitions`, the old side), a line it adds against
@@ -690,17 +757,24 @@ def unmapped_lines(
     the hunk's header credits it to a definition the index holds no body extent for: no
     line number says the definition holds it. A hunk sent without its lines that replaces
     lines adds the lines of its header's new range, which nothing places. A line the diff
-    carries no text of is never inert. Any of these makes code.impact's
-    `unmapped_changes`, and its touched functions a floor; code.test_gate counts its own
-    from `_touched_rows_for_diff`, where a line of a class body touches the class. A test
-    file's lines are not counted: its functions are leaves of the graph. Lines outside
-    every definition are walked as ranges, the definitions that hold the rest are found
-    once per file and the lines the diff adds by bisection, so the cost follows the
-    file's extent and the diff's lines, not what the hunk headers claim."""
+    carries no text of is never inert.
+
+    A line outside every function is placed on a definition instead where the language
+    says which (`_place_member`): a member line of a class body on the class, and a C++
+    prototype on the function it declares as well. Those rows are `rows`.
+
+    Any line left makes code.impact's `unmapped_changes`, and its touched functions a
+    floor; code.test_gate counts its own from `_touched_rows_for_diff`, where a line of a
+    class body touches the class. A test file's lines are not counted: its functions are
+    leaves of the graph. Lines outside every definition are walked as ranges, the
+    definitions that hold the rest are found once per file and the lines the diff adds by
+    bisection, so the cost follows the file's extent and the diff's lines, not what the
+    hunk headers claim."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         by_path.setdefault(str(r["path"]), []).append(r)
     out: dict[str, list[tuple[int, int, Side]]] = {}
+    placed: dict[str, dict[str, Any]] = {}
     for p, hunks in changes.items():
         if not hunks or not is_graphed_path(p) or is_test_path(p):
             continue
@@ -713,11 +787,12 @@ def unmapped_lines(
             else None
         )
         text = _removed_lines(hunks)
+        added = dict(_added_lines(hunks))
         keys = sorted(text)
-        cont, unseen = _run_context(hunks, removed=True)
-        inert_old = inert_lines(text, p, continued=cont, unseen=unseen)
-        cont, unseen = _run_context(hunks, removed=False)
-        inert_new = inert_lines(dict(_added_lines(hunks)), p, continued=cont, unseen=unseen)
+        cont_old, unseen_old = _run_context(hunks, removed=True)
+        inert_old = inert_lines(text, p, continued=cont_old, unseen=unseen_old)
+        cont_new, unseen_new = _run_context(hunks, removed=False)
+        inert_new = inert_lines(added, p, continued=cont_new, unseen=unseen_new)
         missed: list[tuple[int, int, Side]] = []
         by_lines: list[Hunk] = []
         for hunk in hunks:
@@ -729,19 +804,134 @@ def unmapped_lines(
             missed += _added(hunk, seeds, inert_new)
         removed = cr.merge_ranges(r for h in by_lines for r in h.removed)
         inside = _clip(removed, spans.covered)
-        missed += _changed(_outside(removed, inside), keys, inert_old)
+        # A changed line outside every function, with the class that holds it or None at
+        # file scope: `_place_member` may place it
+        loose: list[tuple[tuple[int, int, Side], dict[str, Any] | None]] = [
+            (m, None) for m in _changed(_outside(removed, inside), keys, inert_old)
+        ]
         lines = [n for a, b in inside for n in range(a, b + 1)]
         owners = spans.owners(lines)
-        missed += [
-            (n, n, "removed")
+        loose += [
+            ((n, n, "removed"), owners[n])
             for n in lines
             if str(owners[n].get("kind")) == "class" and n not in inert_old
         ]
+        # A line no function holds on the new side sits where its run sits on the old side
+        # (`around`); a line of a function that pairs with no row stays a change, and so
+        # does one of a side nobody read
+        around = spans.around([b for h in by_lines for b in h.blocks if b.added])
+        run_of = {b.new + k: b.new for h in by_lines for b in h.blocks for k in range(len(b.added))}
         for hunk in by_lines:
-            missed += _added(hunk, seeds, inert_new)
+            loose += [
+                (m, around[run_of[m[0]]])
+                if seeds is not None and hunk.blocks and m[0] not in seeds
+                else (m, _HELD)
+                for m in _added(hunk, seeds, inert_new)
+            ]
+        context = {
+            "removed": (text, cont_old, unseen_old),
+            "added": (added, cont_new, unseen_new),
+        }
+        for m, holder in loose:
+            lines_of, cont, unseen = context.get(m[2], ({}, frozenset(), frozenset()))
+            rows = (
+                _place_member(m[0], holder, p, by_path, lines_of, cont, unseen)
+                if holder is not _HELD and m[0] == m[1]
+                else []
+            )
+            if rows:
+                placed.update((str(r["symbol_id"]), r) for r in rows)
+            else:
+                missed.append(m)
         if missed:
             out[p] = missed
-    return out
+    return Placement(out, list(placed.values()))
+
+
+def _place_member(
+    n: int,
+    holder: dict[str, Any] | None,
+    path: str,
+    by_path: dict[str, list[dict[str, Any]]],
+    lines: dict[int, str],
+    continued: frozenset[int],
+    unseen: frozenset[int],
+) -> list[dict[str, Any]]:
+    """The definition rows changed line `n` of one side (`lines`) outside every function
+    is placed on, none when it stays a change in no definition. A line a macro or a
+    statement continues (`_CONTINUES`: the line above it on its side, or the context line
+    above its run, `continued`), or that starts a run the hunk shows no line above
+    (`unseen`), is never placed: it may be a macro's body or another line's end.
+
+    In C++ a member line of a class body (`cpp_members.member_line`) is placed on the
+    class (`holder`), and a prototype there also on the function it declares
+    (`cpp_members.declared_name`): the definitions of the diff's files named for the
+    class and the prototype. A prototype at file scope (`holder` None) is placed on the
+    function of its name in the diff's files that sits in the same file or one of the
+    same stem (`widget.h` and `widget.cpp`), or that is a registration function
+    (`is_registration_caller`, often declared beside the call that runs it): only when
+    they name one definition. In Python a class body is one scope its indentation
+    keeps, and a line of it outside every method (an attribute, a docstring) is placed
+    on the class, but a `class`, `def` or decorator line (`_PY_HEAD`), which opens a
+    scope of its own; a module line is placed on nothing, as a shell line is: a shell script
+    has no class and no prototype."""
+    from server.code.app.symbol.cpp_members import declared_name, member_line
+    from server.code.domain.extract.registration import is_registration_caller
+
+    lang = lang_for_path(path)
+    t = lines.get(n)
+    if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
+        return []
+    if lines.get(n - 1, "").rstrip().endswith(_CONTINUES):
+        return []
+    is_class = holder is not None and str(holder.get("kind")) == "class"
+    if lang == "python":
+        # a `class` or `def` head opens a scope of its own, and a decorator heads one
+        head = _PY_HEAD.match(t)
+        return [holder] if holder is not None and is_class and head is None else []
+    if holder is not None and is_class:
+        if not member_line(t):
+            return []
+        name = declared_name(t, in_class=True)
+        owner = _bare(str(holder["qualified_name"]))
+        return [holder, *_named(by_path, lambda q: q[-2:] == [owner, name])] if name else [holder]
+    name = declared_name(t, in_class=False) if holder is None else ""
+    if not name:
+        return []
+    stem = _stem(path)
+    return _named(
+        by_path,
+        lambda q: q[-1] == name,
+        lambda p: p == path or _stem(p) == stem or is_registration_caller(name),
+    )
+
+
+# A Python line that opens a scope: a class or function head, or a decorator.
+_PY_HEAD = re.compile(r"\s*(?:class\s|def\s|async\s+def\s|@)")
+
+
+def _named(
+    by_path: dict[str, list[dict[str, Any]]],
+    name_ok: Any,
+    path_ok: Any = None,
+) -> list[dict[str, Any]]:
+    """The function rows whose qualified name (`::` parts, parameters dropped) `name_ok`
+    accepts, in files `path_ok` accepts, when they share one qualified name (overloads
+    are one subject of a claim), else none."""
+    rows = [
+        r
+        for p, rs in by_path.items()
+        if path_ok is None or path_ok(p)
+        for r in rs
+        if str(r.get("kind")) != "class"
+        and name_ok(str(r["qualified_name"]).split("(", 1)[0].strip().split("::"))
+    ]
+    return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
+
+
+def _stem(path: str) -> str:
+    """A file's name without its extension: `src/ui/widget.h` is `widget`."""
+    return path.rsplit("/", 1)[-1].split(".", 1)[0]
 
 
 def _run_context(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], frozenset[int]]:

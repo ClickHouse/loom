@@ -476,7 +476,7 @@ def _unmapped(diff: str, inp: BriefInputs, kinds: dict[str, str]) -> bool:
     is not blank (`diff.is_blank`) of a source file the call graph is not built for, any
     change to one the diff carries no text of, and a line that is not blank of a source
     file an open PR deletes, which impact's parse of its diff leaves out. Impact maps
-    every other source line (`diff.unmapped_lines`)."""
+    every other source line (`diff.place_lines`)."""
     from server.code.domain.index.verdicts import is_graphed_path
 
     # ponytail: a blank line inside a multi-line string or a heredoc in no function reads

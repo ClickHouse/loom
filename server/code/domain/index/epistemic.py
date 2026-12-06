@@ -58,9 +58,10 @@ CAUSE_TRUNCATED = "truncated"
 # code.test_gate and code.impact's diff shape. A changed source line sits in no
 # definition the index holds (module-level code, text added above a definition, a file
 # with no definition or one the index does not hold), so no definition answers for it.
-# Each op counts its own: code.impact places a line the diff adds on the diff's new side
-# and counts a line of a class body outside its methods too (`symbol.diff.unmapped_lines`),
-# where code.test_gate's line touches the class.
+# Each op counts its own: code.impact places a line the diff adds on the diff's new side,
+# and a C++ member line of a class body or a prototype on the class and the function it
+# declares, and counts any other line of a class body outside its methods too
+# (`symbol.diff.place_lines`), where code.test_gate's line touches the class.
 CAUSE_UNMAPPED = "unmapped_changes"
 # code.impact's diff shape. The new side of a changed source file was asked for (an open
 # PR's overlay, `new_side_sha`) and not read: the lines the diff adds there are placed on

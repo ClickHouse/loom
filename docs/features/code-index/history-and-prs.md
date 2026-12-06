@@ -376,13 +376,49 @@ line there is exempt, so the comment below it is what keeps such a change visibl
 brace, a namespace line, an access specifier and an `#include` are code: each can move
 unchanged code into another scope or change which overload it calls. A comment in
 another language is a change, since the compiler reads some (a Go build constraint, a
-cgo preamble, a TypeScript reference). A prototype or a call in a class body can change
-what the class holds. A registration above a changed signature, or a member below a
-function's closing line, is in no function at the side that holds it. The rule reads the
-changed lines and the line above each run alone, so a blank line inside a multi-line
-string or a heredoc, a comment-like line inside a C++ raw string or a macro argument, or
-a declarator line whose macro is not spelled in capitals or with `_` (`* buf unused`,
-`* NonNull ptr`), reads as blank or as a comment.
+cgo preamble, a TypeScript reference). A registration above a changed signature is in
+no function at the side that holds it. The rule reads the changed lines and the line
+above each run alone, so a blank line inside a multi-line string or a heredoc, a
+comment-like line inside a C++ raw string or a macro argument, or a declarator line
+whose macro is not spelled in capitals or with `_` (`* buf unused`, `* NonNull ptr`),
+reads as blank or as a comment.
+
+A changed line outside every function is placed on a definition, and adds no
+`unmapped_changes`, where the language says which definition it belongs to. That
+definition is then a touched symbol: it seeds the radius, and the tests section claims
+its coverage, so the brief settles only when that claim says `covered_by`, and an
+uncovered one answers `gaps`.
+
+- A line of a class body is placed on the class, on the side that holds it: a line the
+  diff removes on the index's class, a line it adds that no function of the new side
+  holds on the class that holds the run's lines and the line on each side of it in the
+  index. In C++ that is a member line: a member, a static constant, a method prototype,
+  a macro call. A brace, a class head, an access specifier, a `using` or `friend`
+  declaration, a namespace or preprocessor line, a line holding `/*` or `*/` and a
+  statement (`return x;`, a line of a method the parser did not read) stay changes: they
+  shape a scope or belong to a function nobody parsed. In Python every line of a class
+  body outside its methods (an attribute, a docstring) is placed, but a `class`, `def`
+  or decorator line, which opens a scope of its own.
+- A C++ prototype is placed also on the function it declares, when the diff's files hold
+  one definition of that name: in a class body the function named for the class and the
+  prototype, at file scope the function of its name in the same file or a file of the
+  same stem (`widget.h` and `widget.cpp`), or a registration function by the index's
+  registration rule (`registerWidgets`), which is often declared beside the call that
+  runs it. Two definitions of the name under different qualified names leave it a
+  change. A registration statement inside a registration function's body is that
+  function's line already.
+- The rules read the changed line, the line above it and the index's rows. A line of a
+  method the parser did not read as one (a head spelled with a macro it cannot expand)
+  sits in the class body by the rows, so a declaration in its body reads as a member
+  line and is placed on the class that holds the method.
+- No line is placed that a macro or a statement continues (the line above it ends with
+  `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
+  or that sits in a function the new side pairs with no row, or on a side nobody read.
+
+A constant or a static at file scope stays a change: the index links a C++ or Python
+variable to none of its readers, so no claim could decide it. So do an `#include`, a
+`using` line, a namespace line and a brace. Shell scripts have no class and no
+prototype, and the other languages' lines in no function stay changes as before.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

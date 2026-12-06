@@ -646,7 +646,9 @@ line the diff adds that the unmapped-line rule does not exempt (a blank line or 
 `//`, prose or doxygen comment line, with the limits in [history and
 PRs](history-and-prs.md)) sits in no function, and so does each line of a hunk sent with
 its header alone that replaces lines: `causes` holds `unmapped_changes` and `epistemic`
-is `lower_bound`.
+is `lower_bound`. A member line of a C++ or Python class body and a C++ prototype are
+placed on the class and the function they declare instead, which join `touched_symbols`
+and seed the radius ([history and PRs](history-and-prs.md) lists the rules).
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
 name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At

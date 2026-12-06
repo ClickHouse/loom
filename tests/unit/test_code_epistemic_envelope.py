@@ -361,7 +361,7 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
     """A changed line outside every function, or in a class body, is `unmapped_changes` and
     the answer a floor; a change inside the touched function on both of the diff's sides
     names none. With no new side to read, a line the diff adds is in no function."""
-    from server.code.app.symbol.diff import _parse_unified_diff_full, unmapped_lines
+    from server.code.app.symbol.diff import _parse_unified_diff_full, place_lines
 
     async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
         return {p: [(10, 20, "DB::A::insert", "")] for p in paths}, False
@@ -381,7 +381,7 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
     seed = _Repo().seed
     cls = {**_sym("DB::A", "cA", "src/A.cpp"), "kind": "class", "start_line": 1, "end_line": 60}
     _, _, changes = _parse_unified_diff_full(inside.replace("-12,1 +12,1", "-40,1 +40,1"))
-    assert unmapped_lines([cls, seed], changes)
+    assert place_lines([cls, seed], changes).unmapped
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:
@@ -392,7 +392,7 @@ def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function
     from server.code.app.symbol.diff import (
         _parse_unified_diff_full,
         _touched_rows_for_diff,
-        unmapped_lines,
+        place_lines,
     )
 
     f = {**_sym("DB::f", "sf", "src/R.cpp"), "kind": "function", "start_line": 10, "end_line": 10}
@@ -402,8 +402,8 @@ def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function
     touched, _, _ = _touched_rows_for_diff([f], changes)
     assert [(t["qualified_name"], t["via"]) for t in touched] == [("DB::f", "header")]
     side = {"src/R.cpp": [(10, 30, "sf")]}
-    assert unmapped_lines([f], changes, new_side=side) == {"src/R.cpp": [(20, 20, "removed")]}
-    assert unmapped_lines([f], changes, new_side={}) == {
+    assert place_lines([f], changes, new_side=side).unmapped == {"src/R.cpp": [(20, 20, "removed")]}
+    assert place_lines([f], changes, new_side={}).unmapped == {
         "src/R.cpp": [(20, 20, "removed"), (20, 20, "added")]
     }
 

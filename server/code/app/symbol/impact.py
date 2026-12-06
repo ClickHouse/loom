@@ -33,9 +33,8 @@ from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
     NewSide,
     _parse_unified_diff_full,
-    _touched_rows_for_diff,
     paired_extents,
-    unmapped_lines,
+    touched_by_diff,
 )
 from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
@@ -192,23 +191,21 @@ async def _diff_seeds(
     new_side, unread, failed = await _new_side(
         repo, org, ns, changes, definitions, overlay, new_side_sha
     )
-    # Classes are read so that a line of a class body is not taken for the method below it;
-    # the radius is seeded by functions only.
-    touched_rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
+    touched_rows, gate_touched, unmapped = touched_by_diff(definitions, changes, new_side=new_side)
     added_rows = _overlay_added_rows(overlay)
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
         causes.append(CAUSE_NEW_SIDE_FAILED)
-    # a changed line in no function: the touched functions are then a floor
-    if unmapped_lines(definitions, changes, new_side=new_side):
+    # a changed line in no function and on no definition its text names: the touched
+    # functions are then a floor
+    if unmapped:
         causes.append(CAUSE_UNMAPPED)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (
-        [r for r in touched_rows if not is_test_path(str(r["path"]))],
+        [r for r in gate_touched if not is_test_path(str(r["path"]))],
         [r for r in definitions if not is_test_path(str(r["path"]))],
     )
-    touched_rows = [r for r in touched_rows if str(r.get("kind")) != "class"]
     seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:

@@ -18,7 +18,7 @@ from server.code.app.symbol.diff import (
     _parse_unified_diff_full,
     _touched_rows_for_diff,
     inert_lines,
-    unmapped_lines,
+    place_lines,
 )
 from server.code.store.index.symbol_rank import _prefer_scip
 
@@ -120,7 +120,7 @@ async def _placed(
     )
     assert (unread, failed) == ([], False)
     touched, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
-    missed = unmapped_lines(definitions, changes, new_side=new_side)
+    missed = place_lines(definitions, changes, new_side=new_side).unmapped
     return missed.get(path, []), [t[key] for t in touched]
 
 
@@ -289,7 +289,7 @@ async def test_a_new_side_not_read_places_no_line(
     monkeypatch.setattr(gitrepo, "show_file", raises)
     failed = ({}, ["src/m.py"], True)
     assert await impact._new_side(repo, ORG, NS, changes, rows, None, parent) == failed
-    missed = unmapped_lines(rows, changes, new_side={})
+    missed = place_lines(rows, changes, new_side={}).unmapped
     assert missed["src/m.py"] == [(6, 6, "added"), (9, 9, "added")]
 
 
@@ -299,7 +299,7 @@ async def test_with_a_new_side_read_the_count_holds_no_run_of_a_hunk_with_lines(
     """code.test_gate's count of changed lines in no definition reads the old side: a
     constant an open PR inserts between two module-level functions counts 1. With the new
     side read, the count holds only the removed lines in no definition and the runs of
-    hunks sent without their lines, so it is 0, and nothing reads it: `unmapped_lines`
+    hunks sent without their lines, so it is 0, and nothing reads it: `place_lines`
     places the constant in no function, its blank lines aside."""
     base = "def f():\n    return 1\n\n\ndef g():\n    return 2\n"
     head = "def f():\n    return 1\n\n\nX = 1\n\n\ndef g():\n    return 2\n"
@@ -311,7 +311,7 @@ async def test_with_a_new_side_read_the_count_holds_no_run_of_a_hunk_with_lines(
     assert (unread, failed) == ([], False)
     assert _touched_rows_for_diff(rows, changes) == ([], [], 1)
     assert _touched_rows_for_diff(rows, changes, new_side=side) == ([], [], 0)
-    assert unmapped_lines(rows, changes, new_side=side)["src/m.py"] == [(5, 5, "added")]
+    assert place_lines(rows, changes, new_side=side).unmapped["src/m.py"] == [(5, 5, "added")]
 
 
 async def test_a_parse_past_its_window_is_a_failed_read(
@@ -493,7 +493,9 @@ def test_a_replacing_hunk_sent_without_its_lines_adds_its_new_range() -> None:
     _, _, changes = _parse_unified_diff_full(diff)
     rows = _rows("src/a.cpp", CPP_LONG)
     for new_side in (None, {"src/a.cpp": [(1, 5, "s-f@1")]}):
-        assert unmapped_lines(rows, changes, new_side=new_side) == {"src/a.cpp": [(3, 6, "added")]}
+        assert place_lines(rows, changes, new_side=new_side).unmapped == {
+            "src/a.cpp": [(3, 6, "added")]
+        }
 
 
 def test_placing_a_run_of_alternating_lines_costs_time_linear_in_it() -> None:
@@ -505,7 +507,10 @@ def test_placing_a_run_of_alternating_lines_costs_time_linear_in_it() -> None:
         body = "".join(" x\n+y\n" for _ in range(n // 2))
         diff = f"--- a/src/a.cpp\n+++ b/src/a.cpp\n@@ -1,{n // 2} +1,{n} @@\n{body}"
         _, _, changes = _parse_unified_diff_full(diff)
-        assert len(unmapped_lines([], changes, new_side={"src/a.cpp": []})["src/a.cpp"]) == n // 2
+        assert (
+            len(place_lines([], changes, new_side={"src/a.cpp": []}).unmapped["src/a.cpp"])
+            == n // 2
+        )
 
     grows_linearly(run, 7_500, 30_000)
 
@@ -649,22 +654,22 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     )
     for path, hunk, line in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/{path}\n+++ b/{path}\n{hunk}")
-        assert unmapped_lines([], changes)[path] == [line]
+        assert place_lines([], changes).unmapped[path] == [line]
     # a changed `\\` line directly above a changed comment or blank line, on either side
     for sign, head, side in (("+", "-1 +1,3", "added"), ("-", "-1,3 +1", "removed")):
         for end, below in (("\\", "// note"), ("\\", ""), ("\\ ", "// note")):
             hunk = f"@@ {head} @@\n int a;\n{sign}#define LIST(M) {end}\n{sign}{below}\n"
             _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{hunk}")
             want = [(2, 2, side), (3, 3, side)]
-            assert unmapped_lines([], changes)["src/l.cpp"] == want, (sign, end, below)
+            assert place_lines([], changes).unmapped["src/l.cpp"] == want, (sign, end, below)
     # with no `\\` above, a comment is no change
     shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
     _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")
-    assert unmapped_lines([], changes) == {}
+    assert place_lines([], changes).unmapped == {}
     # at the top of the file no line is above the run
     for top in ("@@ -0,0 +1,2 @@\n+\n+// note\n", "@@ -1 +0,0 @@\n-// note\n"):
         _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{top}")
-        assert unmapped_lines([], changes) == {}, top
+        assert place_lines([], changes).unmapped == {}, top
 
 
 def test_a_line_comment_removed_from_a_class_body_is_no_change_and_a_block_one_is() -> None:
@@ -677,7 +682,7 @@ def test_a_line_comment_removed_from_a_class_body_is_no_change_and_a_block_one_i
         source = f"class S\n{{\n    {comment}\n    int a;\n}};\n"
         hunk = f"@@ -2,2 +2 @@\n {{\n-    {comment}\n"
         _, _, changes = _parse_unified_diff_full(f"--- a/src/s.h\n+++ b/src/s.h\n{hunk}")
-        assert unmapped_lines(_rows("src/s.h", source), changes) == want, comment
+        assert place_lines(_rows("src/s.h", source), changes).unmapped == want, comment
 
 
 def test_a_blank_shell_line_on_the_first_line_is_a_change() -> None:
@@ -688,7 +693,7 @@ def test_a_blank_shell_line_on_the_first_line_is_a_change() -> None:
         ("@@ -1 +0,0 @@\n-\n", (1, 1, "removed")),
     ):
         _, _, changes = _parse_unified_diff_full(f"--- a/src/run.sh\n+++ b/src/run.sh\n{hunk}")
-        assert unmapped_lines([], changes) == {"src/run.sh": [line]}, hunk
+        assert place_lines([], changes).unmapped == {"src/run.sh": [line]}, hunk
 
 
 def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
@@ -708,7 +713,7 @@ def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
     )
     for hunk, want in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/src/m.py\n+++ b/src/m.py\n{hunk}")
-        assert unmapped_lines([], changes).get("src/m.py") == want
+        assert place_lines([], changes).unmapped.get("src/m.py") == want
 
 
 def test_a_line_holding_a_comment_delimiter_is_a_change() -> None:
@@ -729,4 +734,198 @@ def test_a_line_holding_a_comment_delimiter_is_a_change() -> None:
     )
     for hunk, want in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/src/w.cpp\n+++ b/src/w.cpp\n{hunk}")
-        assert unmapped_lines([], changes).get("src/w.cpp") == want, hunk
+        assert place_lines([], changes).unmapped.get("src/w.cpp") == want, hunk
+
+
+WIDGET_H = (
+    "#pragma once\n\nnamespace ui\n{\n\nclass Widget\n{\npublic:\n    int width() const;\n"
+    "    void resize(int w);\n\nprivate:\n    int w = 0;\n};\n\nint area(const Widget & x);\n\n}\n"
+)
+WIDGET_CPP = (
+    '#include "widget.h"\n\nnamespace ui\n{\n\nint Widget::width() const\n{\n    return w;\n}\n\n'
+    "void Widget::resize(int value)\n{\n    w = value;\n}\n\n"
+    "int area(const Widget & x)\n{\n    return x.width();\n}\n\n}\n"
+)
+# a registration function, declared in a header of its own name and defined in the file
+# of what it registers
+REGISTER_H = "#pragma once\n\nnamespace ui\n{\nvoid registerWidgets();\n}\n"
+REGISTER_CPP = "namespace ui\n{\nvoid registerWidgets()\n{\n    add<Widget>();\n}\n}\n"
+
+
+def _widget_rows() -> list[dict[str, Any]]:
+    return [
+        *_rows("src/ui/widget.h", WIDGET_H),
+        *_rows("src/ui/widget.cpp", WIDGET_CPP),
+        *_rows("src/ui/register.h", REGISTER_H),
+        *_rows("src/ui/widgets.cpp", REGISTER_CPP),
+    ]
+
+
+def _place_header(
+    tmp: Path, path: str, before: str, after: str, rows: list[dict[str, Any]] | None = None
+) -> tuple[list[tuple[int, int, str]] | None, list[str]]:
+    """(the lines git's diff of `path` from `before` to `after` leaves unmapped, the
+    qualified names of the rows its other lines are placed on), the index holding the
+    widget files (`rows`) and the new side parsed from `after`."""
+    from server.code.app.symbol.diff import paired_extents
+
+    *_, diff = _commits(tmp, path, before, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+    rows = _widget_rows() if rows is None else rows
+    head = _rows(path, after)
+    functions = [
+        (r["start_line"], r["end_line"], r["qualified_name"], "")
+        for r in head
+        if r["kind"] != "class"
+    ]
+    here = [r for r in rows if r["path"] == path]
+    side = {path: paired_extents(functions, [r for r in here if r["kind"] != "class"], here)}
+    placement = place_lines(rows, changes, new_side=side)
+    return placement.unmapped.get(path), sorted(r["qualified_name"] for r in placement.rows)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "placed"),
+    [
+        # a member, a changed default, a prototype the index holds no definition of
+        ("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n", ["ui::Widget"]),
+        ("    int w = 0;\n", "    int w = 1;\n", ["ui::Widget"]),
+        ("    int w = 0;\n", "    int w = 0;\n    bool empty() const;\n", ["ui::Widget"]),
+        # a prototype of a function the index holds, and one spread over two lines
+        (
+            "    void resize(int w);\n",
+            "    void resize(int w, int h);\n",
+            ["ui::Widget", "ui::Widget::resize"],
+        ),
+        (
+            "    void resize(int w);\n",
+            "    void resize(\n        int w);\n",
+            ["ui::Widget", "ui::Widget::resize"],
+        ),
+        # a prototype at file scope, of the function the file of the same stem defines
+        (
+            "int area(const Widget & x);\n",
+            "int area(const Widget & x, int scale = 1);\n",
+            ["ui::area"],
+        ),
+    ],
+)
+def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
+    tmp_path: Path, old: str, new: str, placed: list[str]
+) -> None:
+    """A C++ line of a class body outside every method is placed on the class, and a
+    prototype also on the function it declares when the diff's files hold it; a
+    prototype at file scope on the function of its name in the same file or one of the
+    same stem. Each side of the diff is placed: the old line on the index's class, the
+    new line where its run sits there. No line is left unmapped."""
+    path = "src/ui/widget.h"
+    assert old in WIDGET_H
+    assert _place_header(tmp_path, path, WIDGET_H, WIDGET_H.replace(old, new)) == (None, placed)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # lines that shape a scope: an access specifier, a `using` and a `friend`
+        # declaration, a nested class's head, braces, a preprocessor line
+        ("    int w = 0;\n", "    int w = 0;\nprotected:\n"),
+        ("    int w = 0;\n", "    int w = 0;\n    using Base::resize;\n"),
+        ("    int w = 0;\n", "    int w = 0;\n    friend class Painter;\n"),
+        ("    int w = 0;\n", "    int w = 0;\n    struct Size\n    {\n    };\n"),
+        ("    int w = 0;\n", "    int w = 0;\n#if WITH_HEIGHT\n    int h = 0;\n#endif\n"),
+        # a statement of a method the parser did not read, a comment delimiter, a member
+        # a macro continues
+        ("    int w = 0;\n", "    int w = 0;\n    return w;\n"),
+        ("    int w = 0;\n", "    int w = 0; /* px */\n"),
+        ("    int w = 0;\n", "    int w = 0;\n#define FIELD(x) \\\n    int x;\n"),
+        # at file scope: a constant, which the index links to no reader, an include, and
+        # a prototype of a function no file of the diff of its stem defines
+        ("int area(const Widget & x);\n", "int area(const Widget & x);\nconst int limit = 4;\n"),
+        ("#pragma once\n", "#pragma once\n#include <vector>\n"),
+        ("int area(const Widget & x);\n", "int area(const Widget & x);\nint perimeter(int w);\n"),
+    ],
+)
+def test_a_line_that_shapes_a_scope_or_names_no_definition_stays_unmapped(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    """A changed line outside every function that shapes a scope, or whose text names
+    no definition the diff's files hold, stays a change in no definition, so the brief
+    cannot settle on it."""
+    path = "src/ui/widget.h"
+    unmapped, _ = _place_header(tmp_path, path, WIDGET_H, WIDGET_H.replace(old, new))
+    assert unmapped
+
+
+def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path) -> None:
+    """A prototype at file scope whose name two definitions of the diff's files share
+    under different qualified names (in two files of its stem) is ambiguous and stays
+    unmapped; a registration
+    function's is placed on it in whichever file defines it."""
+    other = _rows("src/ui/impl/widget.cpp", "namespace ui::impl\n{\nint area(int x)\n{\n}\n}\n")
+    path = "src/ui/widget.h"
+    changed = WIDGET_H.replace("x);\n", "x, int scale);\n")
+    unmapped, placed = _place_header(tmp_path, path, WIDGET_H, changed, [*_widget_rows(), *other])
+    assert (unmapped, placed) == ([(16, 16, "removed"), (16, 16, "added")], [])
+    path = "src/ui/register.h"
+    changed = REGISTER_H.replace("();", "(int flags);")
+    (tmp_path / "r").mkdir()
+    assert _place_header(tmp_path / "r", path, REGISTER_H, changed) == (
+        None,
+        ["ui::registerWidgets"],
+    )
+
+
+def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None:
+    """A Python class body is one scope its indentation keeps: an attribute or docstring
+    line outside every method is placed on the class, a module line on nothing, and a
+    `def` head whose function pairs with no row stays a change."""
+    path = "src/app/conf.py"
+    before = 'class Conf:\n    """Run settings."""\n    retries = 3\n\n    def run(self):\n        return 1\n'
+    for old, new, want in (
+        ("retries = 3", "retries = 5", (None, ["src.app.conf::Conf"])),
+        ("Run settings.", "Settings of a run.", (None, ["src.app.conf::Conf"])),
+        (
+            "    retries = 3\n",
+            "    retries = 3\n    def stop(self): pass\n",
+            ([(4, 4, "added")], []),
+        ),
+        # line 2 is blank, where an encoding cookie is read
+        ("class Conf:", "LIMIT = 2\n\n\nclass Conf:", ([(1, 1, "added"), (2, 2, "added")], [])),
+    ):
+        (tmp_path / str(len(old) + len(new))).mkdir()
+        after = before.replace(old, new)
+        rows = _rows(path, before)
+        got = _place_header(tmp_path / str(len(old) + len(new)), path, before, after, rows)
+        assert got == want, new
+
+
+def test_a_line_in_an_unpaired_function_stays_unmapped(tmp_path: Path) -> None:
+    """A line the diff adds inside a function its new side pairs with no row is not
+    placed on the class around it."""
+    # `resize` is renamed at the head: its body pairs with no row
+    path = "src/ui/widget.h"
+    inline = WIDGET_H.replace("    void resize(int w);\n", "    void resize(int w) { w_ = w; }\n")
+    renamed = inline.replace("resize(int w) { w_ = w; }", "grow(int w) { w_ += w; }")
+    (tmp_path / "i").mkdir()
+    unmapped, placed = _place_header(tmp_path / "i", path, inline, renamed, _rows(path, inline))
+    assert (unmapped, placed) == ([(10, 10, "added")], [])
+
+
+def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path) -> None:
+    """`touched_by_diff`: a member line puts the class among the seeds and the subjects;
+    an access specifier, which stays unmapped, leaves it the test gate's alone."""
+    from server.code.app.symbol.diff import touched_by_diff
+
+    path = "src/ui/widget.h"
+    for sub, (case, change) in enumerate(
+        (("member", "    int h = 0;\n"), ("access", "protected:\n"))
+    ):
+        (tmp_path / case).mkdir()
+        after = WIDGET_H.replace("    int w = 0;\n", f"    int w = 0;\n{change}")
+        *_, diff = _commits(tmp_path / case, path, WIDGET_H, after)
+        _, _, changes = _parse_unified_diff_full(diff)
+        rows = _rows(path, WIDGET_H)
+        seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
+        names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
+        want = ((["ui::Widget"], ["ui::Widget"], False), ([], ["ui::Widget"], True))[sub]
+        assert (*names, unmapped) == want, case
