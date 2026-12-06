@@ -132,8 +132,9 @@ class _Queue:
             body = {**identity, "memory_key": step["key"], "value": step["set"]}
             assert self.call("memory.set", body, who)["status"] == "active", step
         elif "require" in step:
-            suite = {"suite": step["require"], "memory_keys": [key], "cases": [_CASE]}
-            body = {**self.scope, **suite, "expected_revision": 0, "required": True}
+            covers = {"memory_keys": [key], "memory_key_prefixes": [], "cases": [_CASE]}
+            suite = {"suite": step["require"], "expected_revision": 0, **covers}
+            body = {**self.scope, **suite, "required": True}
             assert self.call("knowledge.suites.publish", body, who)["required"], step
         else:
             high = step.get("sensitivity") == "high"
