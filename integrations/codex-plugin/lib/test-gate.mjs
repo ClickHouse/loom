@@ -1491,16 +1491,16 @@ const counted = (line, kinds) =>
  * The pytest run of `command` when it is the command's one pytest run,
  * started in this checkout (`ranHere`), and names one test file and nothing
  * else to run: `{ path, dir, whole, seconds, cases, failed, skipped, values,
- * first }`, else null. `path` is the file as the command spells it and `dir`
- * the folder of the one `cd` before the run, "" for none. `whole` is false for
- * a run filtered with `-k`. `first` is false where a command that is no set-up
- * stands before the run (`startsNoRun`): it may have printed a line the output
- * shows. A comment line above the run is read as such a command
- * (`onlySetsUp`). `seconds` is what pytest's last line in the visible
- * `output` shows (`LAST_LINE`), read without its colours. `cases` is the
- * cases that line counts, all but the deselected: the result file's `tests`,
- * but for a case whose teardown raised an error, which the line counts twice
- * and the file once.
+ * afterSetUpOnly }`, else null. `path` is the file as the command spells it
+ * and `dir` the folder of the one `cd` before the run, "" for none. `whole` is
+ * false for a run filtered with `-k`. `afterSetUpOnly` is false where a
+ * command that is no set-up stands before the run (`startsNoRun`): it may
+ * have printed a line the output shows. A comment line above the run is read
+ * as such a command (`onlySetsUp`). `seconds` is what pytest's last line in
+ * the visible `output` shows (`LAST_LINE`), read without its colours. `cases`
+ * is the cases that line counts, all but the deselected: the result file's
+ * `tests`, but for a case whose teardown raised an error, which the line
+ * counts twice and the file once.
  * `failed` is the failures and errors among them and `skipped` the skipped
  * ones, apart from the expected failures. All four are null where the output
  * holds no such line: the run did not finish inside the call. A run with no
@@ -1530,10 +1530,10 @@ const counted = (line, kinds) =>
  * (`OWN_REPORT`), or one after a move the reader cannot follow (a second
  * `cd`, `pushd`, a `cd` with no folder, one in a subshell that closed, one
  * to a folder that is not written plainly, `PLAIN_FOLDER`, or one that does
- * not start the command where `first` is false). The word after a flag that
- * may take a value is that value and no path (`BARE`); a short flag written
- * with its value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag
- * may take none (`--no-header`), and
+ * not start the command where `afterSetUpOnly` is false). The word after a
+ * flag that may take a value is that value and no path (`BARE`); a short flag
+ * written with its value (`-rf`, `-kparse`, `-n4`) takes none after it. A
+ * long flag may take none (`--no-header`), and
  * the word after it is then a second path: a run with such a word that names
  * a Python file is none, and the others are `values`. The caller drops a run
  * where one of them names a folder (`--no-header tests`, and `--cov src`
@@ -1549,8 +1549,8 @@ export function fileRun(command, output = "") {
   if (runs.length !== 1) return null;
   const head = text.slice(0, runs[0].index);
   const tail = text.slice(runs[0].index);
-  const first = onlySetsUp(head);
-  if (!ranHere(head) || !(first || startsNoRun(head, tail))) return null;
+  const afterSetUpOnly = onlySetsUp(head);
+  if (!ranHere(head) || !(afterSetUpOnly || startsNoRun(head, tail))) return null;
   // Only what reads the run's output may follow it. A redirect to a file is
   // the run's own, and is left out of that reading.
   if (!onlyRuns(tail.replace(/\d?>>?\s*[^\s;&|()]+/g, " "), 1)) return null;
@@ -1566,7 +1566,7 @@ export function fileRun(command, output = "") {
     cd.every(
       (m) =>
         PLAIN_FOLDER.test(m[1]) &&
-        (first
+        (afterSetUpOnly
           ? !closesParen(head.slice(m.index + m[0].length))
           : !m[0].startsWith("(") && !head.slice(0, m.index).trim()),
     );
@@ -1603,7 +1603,7 @@ export function fileRun(command, output = "") {
     failed: summary ? counted(summary, "failed|errors?") : null,
     skipped: summary ? counted(summary, "skipped") : null,
     values,
-    first,
+    afterSetUpOnly,
   };
 }
 

@@ -132,7 +132,7 @@ test("a command's one pytest run of one test file is whole or filtered with -k",
     failed: null,
     skipped: null,
     values: [],
-    first: true,
+    afterSetUpOnly: true,
   };
   for (const command of [
     `pytest ${FILE}`,
@@ -220,7 +220,7 @@ test("a run that follows commands which name no test runner is a file run", () =
     failed: null,
     skipped: null,
     values: [],
-    first: false,
+    afterSetUpOnly: false,
   };
   // An edit by an inline script, as a session writes one before it checks the edit.
   const edit = [
@@ -262,7 +262,7 @@ test("a run that follows commands which name no test runner is a file run", () =
   // A `cd` that starts the command is the shell's own, whatever stands between it and the run, and
   // so is one among set-up alone.
   assert.deepEqual(fileRun(`cd pkg && ${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -5`), { ...whole, dir: "pkg" });
-  assert.deepEqual(fileRun(`export A=1; cd pkg && pytest ${FILE}`), { ...whole, dir: "pkg", first: true });
+  assert.deepEqual(fileRun(`export A=1; cd pkg && pytest ${FILE}`), { ...whole, dir: "pkg", afterSetUpOnly: true });
   // The text between that `cd` and the run is not read for a parenthesis: an edit holds its own.
   assert.deepEqual(fileRun(`cd pkg && sed -i 's/)$/, None)/' src/parser.py; pytest ${FILE}`), { ...whole, dir: "pkg" });
   // The last line of the output is the run's where the run ended in the call,

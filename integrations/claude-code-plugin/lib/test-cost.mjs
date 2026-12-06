@@ -179,8 +179,8 @@ function settle(state, report) {
  * failures and the seconds the report holds: a run the option did not reach
  * writes no report, and the one read after it is an earlier run's. The
  * seconds alone do not tell two short runs apart. Nor does the summary where
- * a command before the run printed it (`run.first` is false): one that reads
- * the output an earlier run saved (`tail -5 out.txt; pytest <file>`) shows
+ * a command before the run printed it (`run.afterSetUpOnly` is false): one
+ * that reads the output an earlier run saved (`tail -5 out.txt; pytest <file>`) shows
  * that run's last line, and where its own run outlives the call, the report
  * read is that run's too. That report was written before the command's own
  * run began, and a run that ended in the call writes its report as the call
@@ -220,7 +220,7 @@ export function noteCommand(sessionId, { command, output, report, cwd }) {
       run &&
       !open &&
       cost &&
-      (run.first || Date.now() - report.mtimeMs <= OWN_REPORT_MS) &&
+      (run.afterSetUpOnly || Date.now() - report.mtimeMs <= OWN_REPORT_MS) &&
       run.cases === cost.tests &&
       run.failed === cost.failed &&
       Math.abs(run.seconds - cost.time) <= Math.max(1, run.seconds / 20);
