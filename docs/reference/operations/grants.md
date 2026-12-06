@@ -96,7 +96,7 @@ Give a person a role on a namespace by login handle or email.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `to` | `str` | required | The person to give `role`: a login handle an account or live grant holds, or an email, granted at once when verified for an account or under single sign-on only, else answered with an invitation link, emailed when the server sends mail. |
+| `to` | `str` | required | The person to give `role`: a handle an account or live grant holds, or an email verified for one, is granted at once; any other email gets an invitation link, or a grant under single sign-on only; with auth off, anyone is granted as typed. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`. |
 
 | Output field | Type | Meaning |

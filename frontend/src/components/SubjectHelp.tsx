@@ -1,12 +1,14 @@
+import { isAuthDisabled } from "../api";
+
 /** What a spelling in an add field reaches: a person through `grants.invite`, the others
  * through `grants.create`; a collection also takes a group, an agent and everyone. */
 export function SubjectHelp({ id, collection = false }: { id: string; collection?: boolean }) {
   return (
     <p id={id} className="text-xs text-text-muted">
-      A login handle is the name a person signs in with, shown in their account menu under Signed in as. An email is
-      granted at once only when it is verified for an account; any other email gets an invitation link, emailed too when
-      this server sends mail, and whoever opens it signed in joins. Where sign-in is single sign-on only, the email is
-      granted instead. A service account is <code className="code-inline text-xs">sa:&lt;name&gt;</code>
+      {isAuthDisabled()
+        ? "Sign-in is off on this server, so a login handle or an email is granted as typed."
+        : "A login handle is the name a person signs in with, shown in their account menu under Signed in as. An email is granted at once only when it is verified for an account; any other email gets an invitation link, emailed too when this server sends mail, and whoever opens it signed in joins. Where sign-in is single sign-on only, the email is granted instead."}{" "}
+      A service account is <code className="code-inline text-xs">sa:&lt;name&gt;</code>
       {collection ? (
         <>
           , a group <code className="code-inline text-xs">group:&lt;id&gt;</code>, an agent{" "}
