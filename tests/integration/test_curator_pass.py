@@ -750,7 +750,7 @@ async def test_a_repeated_question_with_a_shared_document_is_draftable(
     setup = {entry["code"]: entry for entry in served["setup"]}
     assert setup["shared_documents"] == {
         "code": "shared_documents",
-        "title": "The namespace holds a document every member can read",
+        "title": "The namespace holds a document written for no one user",
         "needed_for": "drafts",
         "met": True,
         "changed_by": "namespace_admin",

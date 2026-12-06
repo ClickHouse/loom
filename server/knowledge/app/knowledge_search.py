@@ -207,7 +207,7 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
 async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> list[ChunkHit]:
     """The passages of the namespace's shared documents that answer `query`, of the
     `top_k` that rank first: the vector, BM25 and exact-key legs fused, each reading
-    only chunks of documents held for no one user, and each hit one its source's head
+    only chunks of documents written for no one user, and each hit one its source's head
     serves. A passage answers by the rule that keeps a search from being recorded as a
     miss (`_missed`): it is as close as `_close`, or an exact-key match. A read made
     for the namespace and not for a caller: it records no miss and no receipt."""

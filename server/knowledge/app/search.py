@@ -52,9 +52,9 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
-    # Only chunks of documents held for no one user (`user_id` '-'): what every member
-    # of the namespace can read. Set in process, by a read made for the namespace and
-    # not for a caller; no operation carries it.
+    # Only chunks of documents written for no one user (`user_id` is '-'). Set in
+    # process, by a read made for the namespace and not for a caller; no operation
+    # carries it.
     shared_only: bool = False
 
 

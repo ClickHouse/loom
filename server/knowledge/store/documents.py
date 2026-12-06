@@ -185,8 +185,8 @@ async def current_document_tally(
 
 
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace holds a current document held for no one user (`user_id`
-    '-'), which every member of the namespace can read."""
+    """Whether the namespace holds a current document written for no one user
+    (`user_id` is '-')."""
     ch = ch or _default_client()
     row = await ch.query_one(
         "SELECT 1 AS found FROM loom.documents FINAL "

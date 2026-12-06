@@ -518,7 +518,7 @@ _SETUP_WORDS = [
     },
     {
         "code": "shared_documents",
-        "title": "The namespace holds a document every member can read",
+        "title": "The namespace holds a document written for no one user",
         "needed_for": "drafts",
         "changed_by": "namespace_admin",
     },

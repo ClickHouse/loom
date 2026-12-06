@@ -5,11 +5,11 @@ on the namespace and a classification the deployment's workers may read. The mod
 of an `assist` pass needs a model provider, the org's model calls, an unspent share of
 the namespace's daily cost cap and a guide. A repeated question of such a pass is
 counted as `draftable` only where knowledge gaps are on, the namespace keeps query text,
-holds a document every member can read and mirrors no document source. The worker's tick
-and pass, the model step, the question walk and `curator.status` read each through the
-function here, so the `setup` list of the answer says what the worker reads. Each takes
-the namespace it is asked about, and one that reads the deployment alone ignores it. A
-prerequisite that cannot be read is not met (docs/architecture/curator.md).
+holds a document written for no one user and mirrors no document source. The worker's
+tick and pass, the model step, the question walk and `curator.status` read each through
+the function here, so the `setup` list of the answer says what the worker reads. Each
+takes the namespace it is asked about, and one that reads the deployment alone ignores
+it. A prerequisite that cannot be read is not met (docs/architecture/curator.md).
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ async def capture_on(org: str, namespace: str) -> bool:
 
 
 async def shared_documents(org: str, namespace: str) -> bool:
-    """The namespace holds a current document held for no one user."""
+    """The namespace holds a current document written for no one user."""
     return await document_reads.has_shared_document(org, namespace)
 
 

@@ -1345,7 +1345,7 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """What the curator's question walk reads beside the gap draft's statements: the
     latest gap build, whether the namespace holds a shared document, and the three
-    search legs over the chunks held for no one user."""
+    search legs over the chunks written for no one user."""
     from server.knowledge.app.search import (
         HybridSearchQuery,
         hybrid_search,

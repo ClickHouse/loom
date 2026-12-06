@@ -418,7 +418,7 @@ SETUP: tuple[Prerequisite, ...] = (
     ),
     Prerequisite(
         "shared_documents",
-        "The namespace holds a document every member can read",
+        "The namespace holds a document written for no one user",
         NEEDED_DRAFTS,
         BY_NAMESPACE_ADMIN,
     ),

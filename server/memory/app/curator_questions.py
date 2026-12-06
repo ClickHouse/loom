@@ -17,10 +17,11 @@ A question no step ended is `draftable`. With knowledge gaps off, a namespace th
 keeps no query text or one that mirrors a document source, no step runs and every
 question is counted under that reason. A prerequisite that cannot be read is not met.
 
-The walk writes nothing and asks no chat model. Its search embeds the question, as the
-gap build did: a call made for the org and recorded as the namespace's spend, so the
-walk runs only while the org's model calls are on and the curator's share of the
-namespace's daily cost cap is unspent.
+The walk writes no fact and asks no chat model. Its search embeds the question, as the
+gap build did: a call made for the org and recorded as the namespace's spend, one cost
+event a search. The walk therefore reads the org's model switch and the curator's share
+of the namespace's daily cost cap once, before its first question, and decides none
+while the calls are off or the share is spent.
 
 The pass row holds a count per code and, of each question, a keyed hash and its code:
 no question, no key and no passage (docs/architecture/curator.md).
@@ -147,6 +148,7 @@ async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
         memory_repo.Identity(org=org, namespace=namespace, agent="-"),
         draft_key(gap.gap_id),
         scope=WHOLE_NAMESPACE,
+        fresh=True,
         strong=True,
         include_tombstoned=True,
     )

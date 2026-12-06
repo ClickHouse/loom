@@ -11,6 +11,7 @@ logged in the order it was made.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from types import SimpleNamespace
@@ -46,6 +47,8 @@ ORG, NOW, DAY, COUNTS = (
 NS = "team"
 # The steps a question's reads belong to, in the order the walk makes them.
 STEPS = ("eligibility", "definition", "draft", "stored", "other_wording", "search")
+# The codes that end the walk: every question of a pass is counted under the one.
+_ENDS_THE_WALK = ("gaps_off", "capture_off", "mirrored_source")
 
 
 def _gap(n: int, *samples: str) -> BuiltGap:
@@ -143,6 +146,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
         assert (identity.user_id, identity.session_id) == ("-", "-")
         assert kw == {
             "scope": curator_questions.WHOLE_NAMESPACE,
+            "fresh": True,
             "strong": True,
             "include_tombstoned": True,
         }
@@ -419,7 +423,7 @@ async def test_no_question_text_reaches_the_pass_row(asked: _Questions) -> None:
     people `knowledge.gaps.list` refuses, and keep it after its erasure."""
     asked.gaps = [_gap(n, f"SAMPLE-MARK-{n} shipping") for n in range(1, 31)]
     asked.passages = {g.head: [_passage(f"PASSAGE-MARK on {g.head}")] for g in asked.gaps}
-    # The longest code, twenty times: the largest the walk stores.
+    # The longest code, twenty times.
     longest = max(codes.QUESTION_TITLES, key=len)
     assert longest == "definition_draft_exists"
     asked.claims = {("knowledge_gap", g.gap_id) for g in asked.gaps}
@@ -437,6 +441,22 @@ async def test_no_question_text_reaches_the_pass_row(asked: _Questions) -> None:
     for gap in asked.gaps:
         assert gap.gap_id not in text
         assert curator_questions.draft_key(gap.gap_id).removeprefix("curator/gap/") not in text
+    # Each code a question ends under adds a count, so the largest the walk stores is a
+    # mix: one question under each of some codes, and the longest code for the rest.
+    alone = [c for c in codes.QUESTION_TITLES if c not in (longest, *_ENDS_THE_WALK)]
+    mixes = [
+        curator_questions.Walk(
+            decided=[
+                (f"{n:012x}", code)
+                for n, code in enumerate([*some, *[longest] * (codes.QUESTIONS_A_PASS - len(some))])
+            ]
+        ).metadata()
+        for size in range(len(alone) + 1)
+        for some in itertools.combinations(alone, size)
+    ]
+    mixed = max(mixes, key=lambda questions: len(run._dumps(questions)))
+    assert len(mixed["questions"]["counts"]) > 2
+    assert 1000 > len(run._dumps(mixed)) > len(run._dumps({"questions": stored}))
     # With the largest model step beside it, the row stays under its bound.
     opinion = {
         "memory_id": "00000000-0000-0000-0000-000000000001",
@@ -447,11 +467,11 @@ async def test_no_question_text_reaches_the_pass_row(asked: _Questions) -> None:
     }
     largest = {
         **row["metadata"],
+        **mixed,
         "unavailable": dict.fromkeys(codes.SECTIONS, "no_usage_labels"),
         "opinions": [opinion] * codes.OPINIONS_A_PASS,
     }
     assert len(run._dumps(largest)) < codes.PASS_METADATA_MAX
-    assert len(run._dumps({"questions": stored})) < 1000
 
 
 @pytest.mark.asyncio

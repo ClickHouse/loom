@@ -148,9 +148,9 @@ async def test_no_uri_prefix_means_no_scope_clause() -> None:
 
 @pytest.mark.asyncio
 async def test_shared_only_reads_no_user_document(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A read made for the namespace and not for a caller takes only chunks held for no
-    one user, on every leg: a passage of one person's own document would otherwise count
-    as something every member can read."""
+    """A read made for the namespace and not for a caller takes only chunks written for
+    no one user, on every leg: a passage of a document written for one user would
+    otherwise count as one of a shared document."""
     for search in (hybrid_search, lexical_search, keys_search):
         for shared_only in (True, False):
             ch = StubCH()
