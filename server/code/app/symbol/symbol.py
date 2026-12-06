@@ -11,10 +11,9 @@ import time
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import ValidationError as PydanticValidationError
-
 from server.code.api.models_symbol import (
     EDIT_CONTEXT_MAX_NAMES,
+    EDIT_NAME_CHARS,
     EDIT_TEST_CONTEXT_LINES,
     CodeEditContextInput,
     CodeEditContextTarget,
@@ -791,8 +790,8 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
         raise ValidationError(
             "code.edit_context diff changes no line of a file it keeps that a path:line name "
             "can spell: it only adds, copies, deletes or renames files, or changes only paths "
-            "without an extension (Makefile), or it is not a unified diff with file headers "
-            "(--- a/path, +++ b/path) and hunks"
+            "a name cannot spell (no extension, as Makefile, a space or a quoted path), or it "
+            "is not a unified diff with file headers (--- a/path, +++ b/path) and hunks"
         )
     names = await _source_lines(CodeRepo(), org, ns, changed)
     if not names:
@@ -800,32 +799,37 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
             "code.edit_context diff changes only files the index reads no definitions from "
             "(docs, plain config or a language it does not parse)"
         )
-    try:
-        asked = CodeEditContextInput.model_validate(
-            {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
-        )
-    except PydanticValidationError as e:  # a diff path over the length a name allows
-        error = e.errors()[0]
+    if long := next((name for name in names if len(name) > EDIT_NAME_CHARS), ""):
         raise ValidationError(
-            f"code.edit_context diff names {str(error.get('input'))[:200]!r}: {error['msg']}"
-        ) from e
+            f"code.edit_context diff names {long[:200]!r}, longer than the "
+            f"{EDIT_NAME_CHARS} characters a name allows"
+        )
+    asked = CodeEditContextInput.model_validate(
+        {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
+    )
     out = await handle_code_edit_context(asked)
     out.names_not_read = names[EDIT_CONTEXT_MAX_NAMES:]
     return out
 
 
 async def _source_lines(repo: CodeRepo, org: str, ns: str, names: list[str]) -> list[str]:
-    """The `path:line` names in files the index reads definitions from (`is_lane`): by the
-    language the index recorded for the file, or by its path alone for a file the index
-    does not hold. Docs and plain config take none of the reads a diff's names get."""
+    """The `path:line` names in files the index reads definitions from, as the review brief
+    counts source (`is_lane`): by the language the index recorded for the file, or, for a
+    file the index does not hold, by its path where the ingest's denylist lets it in.
+    Docs, plain config and refused files take none of the reads a diff's names get."""
+    from server.code.app.index.denylist import default_denylist, denylist_for
     from server.code.app.index.ingest_parse import detect_lang, is_lane
+    from server.code.domain.index.repos import repo_for_namespace
 
     paths = {name: name.rsplit(":", 1)[0] for name in names}
     rows = await repo.file_rows_for_paths(org, ns, list(dict.fromkeys(paths.values())))
+    cfg = repo_for_namespace(org, ns)
+    deny = denylist_for(cfg) if cfg is not None else default_denylist()
 
     def source(path: str) -> bool:
-        lang = rows[path]["lang"] if path in rows else detect_lang(path, b"")
-        return is_lane(path, lang)
+        if path in rows:
+            return is_lane(path, rows[path]["lang"])
+        return not deny.reason(path) and is_lane(path, detect_lang(path, b""))
 
     kept = {path for path in set(paths.values()) if source(path)}
     return [name for name in names if paths[name] in kept]

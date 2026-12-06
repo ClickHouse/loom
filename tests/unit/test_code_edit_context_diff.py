@@ -118,18 +118,26 @@ def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
 def test_a_path_longer_than_a_name_is_refused_by_its_name() -> None:
     path = "a" * 1022 + ".py"
     diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-x\n+y\n"
-    with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*at most 1024"):
+    with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
         run_edit_context(EditRepo([]), diff=diff)
+    # past the eighth name too: the whole diff is refused, not a later call's names
+    head = "".join(f"--- a/s{n}.py\n+++ b/s{n}.py\n@@ -1 +1 @@\n-x\n+y\n" for n in range(8))
+    with pytest.raises(ValidationError, match=f"diff names '{path[:20]}.*1024 characters"):
+        run_edit_context(EditRepo([]), diff=head + diff)
 
 
-def test_files_without_definitions_name_no_line() -> None:
+def test_files_without_definitions_name_no_line(monkeypatch) -> None:
     """Files the index reads no definitions from take none of the eight reads: by the
-    language it recorded for a file it holds, else by the path. A templated manifest, a
-    YAML only its text marks as one, reads by its recorded language."""
+    language it recorded for a file it holds, else by the path and the ingest's denylist.
+    A templated manifest, a YAML only its text marks as one, reads by its recorded
+    language."""
     import asyncio
 
     from server.code.app.index.ingest_parse import detect_lang, is_lane
     from server.code.app.symbol import symbol as h
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_ingest_denylist_builtin", True)
 
     def changed(path: str) -> str:
         return f"--- a/{path}\n+++ b/{path}\n@@ -3 +3 @@\n-x\n+y\n"
@@ -138,6 +146,7 @@ def test_files_without_definitions_name_no_line() -> None:
     lang = detect_lang(template, b"apiVersion: v1\nkind: Pod\nname: {{ .Values.name }}\n")
     assert is_lane(template, lang) and not is_lane(template, detect_lang(template, b""))
     skipped = ["docs/a.md", "docs/b.mdx", "web/a.html", "notes.txt", "deploy/values.yaml"]
+    skipped += ["vendor/lib/x.go", "web/app.min.js"]  # files the ingest's denylist refuses
     read = ["pkg/a/x.py", "cmake/x.cmake", "CMakeLists.txt", "web/a.ts", template]
     names = changed_line_names("".join(changed(p) for p in skipped + read))
     repo = EditRepo([GET_IN_X], langs={template: lang})
