@@ -17218,193 +17218,14 @@
             "read_only_token",
             "max_pages"
            ]
-          }
-         ],
-         "mutually_exclusive": [],
-         "arguments": [
-          {
-           "option_strings": [
-            "-h",
-            "--help"
-           ],
-           "dest": "help",
-           "action": "_HelpAction",
-           "default": "==SUPPRESS==",
-           "const": null,
-           "choices": null,
-           "nargs": 0,
-           "type": null,
-           "required": false,
-           "help": "show this help message and exit",
-           "metavar": null
           },
           {
-           "option_strings": [
-            "--org"
-           ],
-           "dest": "org",
-           "action": "_StoreAction",
-           "default": null,
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--writer-user"
-           ],
-           "dest": "writer_user",
-           "action": "_StoreAction",
-           "default": null,
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": null,
-           "required": true,
-           "help": "ClickHouse user that writes the record",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--writer-password-env"
-           ],
-           "dest": "writer_password_env",
-           "action": "_StoreAction",
-           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": null,
-           "required": false,
-           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--source"
-           ],
-           "dest": "source",
-           "action": "_StoreAction",
-           "default": null,
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": null,
-           "required": true,
-           "help": "Name of the tracker source",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--repo"
-           ],
-           "dest": "repo",
-           "action": "_StoreAction",
-           "default": null,
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": null,
-           "required": true,
-           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--provider"
-           ],
-           "dest": "provider",
-           "action": "_StoreAction",
-           "default": "github",
-           "const": null,
-           "choices": [
-            "github",
-            "linear"
-           ],
-           "nargs": null,
-           "type": null,
-           "required": false,
-           "help": "Where the repository's issues come from; sync reads it from the record",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--token-env"
-           ],
-           "dest": "token_env",
-           "action": "_StoreAction",
-           "default": null,
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": null,
-           "required": false,
-           "help": "Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--read-only-token"
-           ],
-           "dest": "read_only_token",
-           "action": "_StoreTrueAction",
-           "default": false,
-           "const": true,
-           "choices": null,
-           "nargs": 0,
-           "type": null,
-           "required": false,
-           "help": "Attest the token or API key has only read permissions",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--max-pages"
-           ],
-           "dest": "max_pages",
-           "action": "_StoreAction",
-           "default": 5,
-           "const": null,
-           "choices": null,
-           "nargs": null,
-           "type": "builtins:int",
-           "required": false,
-           "help": "Pages per stream, from 2 to 100",
-           "metavar": null
-          }
-         ]
-        },
-        "sync": {
-         "prog": "loom tracker-feed sync",
-         "usage": null,
-         "description": null,
-         "epilog": null,
-         "formatter_class": "argparse:HelpFormatter",
-         "add_help": true,
-         "allow_abbrev": true,
-         "defaults": {
-          "func": "server.cli.tracker_feed:_command"
-         },
-         "groups": [
-          {
-           "title": "positional arguments",
-           "description": null,
-           "dests": []
-          },
-          {
-           "title": "options",
-           "description": null,
+           "title": "application key",
+           "description": "Mint a short-lived installation token from an application key file at each run. Nothing about the application is stored.",
            "dests": [
-            "help",
-            "org",
-            "writer_user",
-            "writer_password_env",
-            "source",
-            "repo"
+            "app_id",
+            "installation_id",
+            "app_key_file"
            ]
           }
          ],
@@ -17500,6 +17321,293 @@
            "required": true,
            "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-id"
+           ],
+           "dest": "app_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The application's id or client id (or LOOM_TRACKER_FEED_APP_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--installation-id"
+           ],
+           "dest": "installation_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The id of the application's installation that holds the repository (or LOOM_TRACKER_FEED_INSTALLATION_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-key-file"
+           ],
+           "dest": "app_key_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "File that holds the application's private key, read at each run (or LOOM_TRACKER_FEED_APP_KEY_FILE)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--provider"
+           ],
+           "dest": "provider",
+           "action": "_StoreAction",
+           "default": "github",
+           "const": null,
+           "choices": [
+            "github",
+            "linear"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Where the repository's issues come from; sync reads it from the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--token-env"
+           ],
+           "dest": "token_env",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Credential variable; default by provider: github: LOOM_TRACKER_FEED_GITHUB_TOKEN, linear: LOOM_TRACKER_FEED_LINEAR_API_KEY",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--read-only-token"
+           ],
+           "dest": "read_only_token",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Attest the token or API key has only read permissions; an application key's token is checked instead",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--max-pages"
+           ],
+           "dest": "max_pages",
+           "action": "_StoreAction",
+           "default": 5,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "Pages per stream, from 2 to 100",
+           "metavar": null
+          }
+         ]
+        },
+        "sync": {
+         "prog": "loom tracker-feed sync",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.tracker_feed:_command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "writer_user",
+            "writer_password_env",
+            "source",
+            "repo"
+           ]
+          },
+          {
+           "title": "application key",
+           "description": "Mint a short-lived installation token from an application key file at each run. Nothing about the application is stored.",
+           "dests": [
+            "app_id",
+            "installation_id",
+            "app_key_file"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-user"
+           ],
+           "dest": "writer_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "ClickHouse user that writes the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-password-env"
+           ],
+           "dest": "writer_password_env",
+           "action": "_StoreAction",
+           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Name of the tracker source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--repo"
+           ],
+           "dest": "repo",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "A repository in the source's allowlist: owner/name, or workspace/TEAM",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-id"
+           ],
+           "dest": "app_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The application's id or client id (or LOOM_TRACKER_FEED_APP_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--installation-id"
+           ],
+           "dest": "installation_id",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The id of the application's installation that holds the repository (or LOOM_TRACKER_FEED_INSTALLATION_ID)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--app-key-file"
+           ],
+           "dest": "app_key_file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "File that holds the application's private key, read at each run (or LOOM_TRACKER_FEED_APP_KEY_FILE)",
+           "metavar": null
           }
          ]
         }
@@ -17517,7 +17625,7 @@
         },
         {
          "dest": "configure",
-         "help": "Seal the provider token and enable one allowlisted repository for a source",
+         "help": "Enable one allowlisted repository for a source, with a sealed provider token or an application key",
          "metavar": "configure"
         },
         {

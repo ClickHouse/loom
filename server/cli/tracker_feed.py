@@ -8,15 +8,29 @@ import json
 import os
 import sys
 from contextlib import suppress
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from server.core.github_values import FeedInputError
 from server.core.retirement import unfinished
+
+if TYPE_CHECKING:
+    from server.clients.github_feed import Application
 
 _TOKEN_ENV = {
     "github": "LOOM_TRACKER_FEED_GITHUB_TOKEN",
     "linear": "LOOM_TRACKER_FEED_LINEAR_API_KEY",
 }
+# The application values of configure and sync: each is its flag, else its variable.
+_APPLICATION = {
+    "app_id": ("--app-id", "LOOM_TRACKER_FEED_APP_ID"),
+    "installation_id": ("--installation-id", "LOOM_TRACKER_FEED_INSTALLATION_ID"),
+    "app_key_file": ("--app-key-file", "LOOM_TRACKER_FEED_APP_KEY_FILE"),
+}
+_APPLICATION_HELP = (
+    "Mint a short-lived installation token from an application key file at each run. "
+    "Nothing about the application is stored."
+)
 
 
 def _token_variable(args: argparse.Namespace) -> str:
@@ -24,11 +38,54 @@ def _token_variable(args: argparse.Namespace) -> str:
     return args.token_env or _TOKEN_ENV[args.provider]
 
 
+def _application(args: argparse.Namespace) -> Application | None:
+    """The application whose key mints this run's token, with the key file's text as it
+    is now; None when no application value is given."""
+    from server.clients.github_feed import Application
+
+    values = {
+        name: getattr(args, name) or os.environ.get(variable, "")
+        for name, (_flag, variable) in _APPLICATION.items()
+    }
+    if not any(values.values()):
+        return None
+    missing = [flag for name, (flag, _variable) in _APPLICATION.items() if not values[name]]
+    if missing:
+        raise FeedInputError("an application key needs three values; missing: " + " ".join(missing))
+    installation = values["installation_id"]
+    if not (installation.isascii() and installation.isdecimal() and 0 < int(installation) < 2**64):
+        raise FeedInputError("installation id must be a positive number")
+    try:
+        key = Path(values["app_key_file"]).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        key = ""
+    if not key.strip():
+        raise FeedInputError(
+            f"application key file is missing, unreadable or empty: {values['app_key_file']}"
+        )
+    return Application(values["app_id"], int(installation), key)
+
+
 def _environment(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
         raise FeedInputError(f"required credential environment variable is empty: {name}")
     return value
+
+
+def _say(line: str) -> None:
+    print(f"tracker feed: {line}", file=sys.stderr)
+
+
+def _configured_token(args: argparse.Namespace, application: Application | None) -> str:
+    """The token configure seals; none with an application, whose values win."""
+    if application is None:
+        if not args.read_only_token:
+            raise FeedInputError("token permission attestation requires --read-only-token")
+        return _environment(_token_variable(args))
+    if args.token_env:
+        _say("application key in use: --token-env is not read and no token is sealed")
+    return ""
 
 
 async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
@@ -124,6 +181,8 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
 
     if not settings.tracker_org or args.org != settings.tracker_org:
         raise FeedInputError("feed organization must match the configured tracker organization")
+    # Before any connection: a missing id or key file reads and writes nothing.
+    application = None if args.feed_command == "init" else _application(args)
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
     deployment = get_client()
     record = None
@@ -149,20 +208,17 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                     await feed.initialize(record, args.org, owner)
                     result: dict[str, Any] = {"initialized": True}
                 elif args.feed_command == "configure":
-                    if not args.read_only_token:
-                        raise FeedInputError(
-                            "token permission attestation requires --read-only-token"
-                        )
                     await feed.configure(
                         record,
                         org=args.org,
                         owner_uuid=owner,
                         repo=args.repo,
-                        token=_environment(_token_variable(args)),
+                        token=_configured_token(args, application),
                         allowed_repos=allowed,
                         provider_name=args.provider,
                         open_repos=open_repos,
                         max_pages=args.max_pages,
+                        application=application,
                     )
                     result = {"configured": True}
                 else:
@@ -172,6 +228,8 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         owner_uuid=owner,
                         repo=args.repo,
                         allowed_repos=allowed,
+                        application=application,
+                        say=_say,
                     )
             except BaseException:  # Keep work failure through the owned record close.
                 if record is not None:
@@ -208,6 +266,17 @@ def _command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _application_arguments(command: argparse.ArgumentParser) -> None:
+    group = command.add_argument_group("application key", _APPLICATION_HELP)
+    helps = {
+        "app_id": "The application's id or client id",
+        "installation_id": "The id of the application's installation that holds the repository",
+        "app_key_file": "File that holds the application's private key, read at each run",
+    }
+    for name, (flag, variable) in _APPLICATION.items():
+        group.add_argument(flag, help=f"{helps[name]} (or {variable})")
+
+
 def register_tracker_feed(sub: Any) -> None:
     parser = sub.add_parser(
         "tracker-feed", help="Maintain a team's GitHub or Linear tracker record"
@@ -215,7 +284,10 @@ def register_tracker_feed(sub: Any) -> None:
     commands = parser.add_subparsers(dest="feed_command", required=True)
     helps = {
         "init": "Initialize the team's tracker record database",
-        "configure": "Seal the provider token and enable one allowlisted repository for a source",
+        "configure": (
+            "Enable one allowlisted repository for a source, with a sealed provider token "
+            "or an application key"
+        ),
         "sync": (
             "Import issues, pull requests and comments from an allowlisted repository "
             "into the tracker record"
@@ -261,6 +333,7 @@ def register_tracker_feed(sub: Any) -> None:
                 required=True,
                 help="A repository in the source's allowlist: owner/name, or workspace/TEAM",
             )
+            _application_arguments(command)
         if name == "configure":
             command.add_argument(
                 "--provider",
@@ -276,7 +349,10 @@ def register_tracker_feed(sub: Any) -> None:
             command.add_argument(
                 "--read-only-token",
                 action="store_true",
-                help="Attest the token or API key has only read permissions",
+                help=(
+                    "Attest the token or API key has only read permissions; "
+                    "an application key's token is checked instead"
+                ),
             )
             command.add_argument(
                 "--max-pages", type=int, default=5, help="Pages per stream, from 2 to 100"
