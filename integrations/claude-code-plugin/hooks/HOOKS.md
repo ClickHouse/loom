@@ -1585,7 +1585,8 @@ not hard. Run `pytest -n auto`.``). A prohibition in a sentence that
     file itself has that file's path as its `classname`, so a data file
     whose path starts with the test file's, less `.py`
     (`tests/test_big/cases.yaml` for `tests/test_big.py`), is not in the
-    file. The summary is pytest's last
+    file. Nor is any such case where a folder of that name stands beside the
+    test file. The summary is pytest's last
     line, whatever it counts (`8000 deselected in 1.20s` and
     `no tests ran in 0.01s` too), read without the colours of a pytest told
     to colour its output. A run whose output shows no such line may not have

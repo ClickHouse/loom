@@ -1375,8 +1375,8 @@ const SHELL_COMMENT = /(?:^|[\s;&|()])#/;
 // but at a word's start (`make run-testsuite`).
 const BUILDS_TEST = new RegExp(String.raw`(?<![\w.-])${BUILDS}(?<![A-Za-z])test`);
 // A `&` that puts the command before it in the background: one that is no
-// part of `&&`, of a redirect (`&>`, `>&`) or of `|&`.
-const BACKGROUND = /(?<![&|>])&(?![&>])/;
+// part of `&&`, `&>` or `|&`.
+const BACKGROUND = /(?<![&|])&(?![&>])/;
 // True where the commands of `head` that are no set-up cannot pass for the
 // run `tail` starts with, as a session writes them that edits and then checks
 // in one shell call (an inline script, `git diff --stat`, `sed`): none starts
@@ -1545,14 +1545,13 @@ const counted = (line, kinds) =>
  * `cd`, `pushd`, a `cd` with no folder, one in a subshell that closed, one
  * to a folder that is not written plainly, `PLAIN_FOLDER`, or, where
  * `afterSetUpOnly` is false, the word `cd`, `pushd` or `popd` anywhere but
- * at the command's start, `MOVE_WORD`). The word after a
- * flag that may take a value is that value and no path (`BARE`); a short flag
- * written with its value (`-rf`, `-kparse`, `-n4`) takes none after it. A
- * long flag may take none (`--no-header`), and the word after it is then a
- * second path: a run with such a word that names a Python file is none, and
- * the others are `values`. The caller drops a run where one of them names a
- * folder (`--no-header tests`, and `--cov src` too): the flag may take no
- * value.
+ * at the command's start, `MOVE_WORD`). The word after a flag that may take a
+ * value is that value and no path (`BARE`); a short flag written with its
+ * value (`-rf`, `-kparse`, `-n4`) takes none after it. A long flag may take
+ * none (`--no-header`), and the word after it is then a second path: a run
+ * with such a word that names a Python file is none, and the others are
+ * `values`. The caller drops a run where one of them names a folder
+ * (`--no-header tests`, and `--cov src` too): the flag may take no value.
  */
 export function fileRun(command, output = "") {
   // A redirect between descriptors is left out: `PYTEST` ends a run's words

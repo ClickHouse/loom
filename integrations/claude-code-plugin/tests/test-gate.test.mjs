@@ -1288,6 +1288,8 @@ test("a run's paths are read from the directory its command moved to", () => {
     "[ -d sub ] || { cd\n}\npytest tests -q",
     "builtin cd; pytest tests -q",
     "command cd\npytest tests -q",
+    // An argument that is the word alone is not told apart from those.
+    "echo cd; pytest tests -q",
     // The word before a line's end is a move wherever it stands, and `\cd` is `cd`.
     "\\cd\npytest tests -q",
     "\\cd; pytest tests -q",
