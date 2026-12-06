@@ -1235,11 +1235,11 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
                 ("a", "k1", "held.md", "fact"),
                 ("-", "k-def", "def.md", "definition"),
             )
-            if key in params.get("keys", [key]) and uri in params.get("uris", [uri])
+            if key in params.get("keys", [key]) and uri == params.get("uri", uri)
         ]
 
     async def head_versions(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
-        return {u: object() for u in uris if u == "held.md"}
+        return {u: object() for u in uris if u == "pg-only.md"}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "held_in", held_in)
@@ -1251,7 +1251,8 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     assert {k[3] for k in held} == {"k-ch", "k-def", "k0", "k1", "k2", "k3"}
     assert {k[3] for k, definition in held.items() if definition} == {"k-def", "k3"}
     assert {k[3] for k in await imp._held_keys(ch, "o", "n", keys=["k1"])} == {"k1"}
-    assert await imp._held_uris(ch, "o", "n", ["held.md", "new.md"]) == {"held.md"}
+    held = [u for u in ("held.md", "pg-only.md", "new.md") if await imp._held_uri(ch, "o", "n", u)]
+    assert held == ["held.md", "pg-only.md"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1860,7 +1861,8 @@ async def test_the_held_reads_run_on_the_production_tables(
         ("a", "-", "-", "k-def"): False,
     }
     assert await imp._held_keys(ch, "o", "n", keys=["k-was"]) == {("-", "-", "-", "k-was"): False}
-    assert await imp._held_uris(ch, "o", "n", ["held.md", "new.md"]) == {"held.md"}
+    assert await imp._held_uri(ch, "o", "n", "held.md")
+    assert not await imp._held_uri(ch, "o", "n", "new.md")  # another namespace's
 
 
 async def test_an_original_changed_after_the_dry_run_stops_its_document(
@@ -1880,10 +1882,10 @@ async def test_an_original_changed_after_the_dry_run_stops_its_document(
     bundle = Bundle.open(tmp_path / "b")
     (tmp_path / "b" / ORIGINALS / sha).write_bytes(b"# Runbook, changed\n")
 
-    async def nothing(*_: Any) -> set[str]:
-        return set()
+    async def nothing(*_: Any) -> bool:
+        return False
 
-    monkeypatch.setattr(imp, "_held_uris", nothing)
+    monkeypatch.setattr(imp, "_held_uri", nothing)
     d = NsDecision("a", "n", "t", "n", "create")
     run: Any = SimpleNamespace(bundle=bundle, ch=None, by_source={("a", "n"): d})
     with pytest.raises(BundleError, match="differs from its name"):
@@ -2278,15 +2280,15 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     landed: list[str] = []
     counted: list[str] = []
 
-    async def held(ch: Any, org: str, ns: str, uris: list[str]) -> set[str]:
-        return {"own.md"} if landed else set()  # the owners wrote it since; not one asked
+    async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
+        return bool(landed) and uri == "own.md"  # the owners wrote it since; not one asked
 
     async def upsert(body: Any) -> None:
         landed.append(body.content)
         if body.source_uri == "runbook.md":
             raise PublicationPending()  # committed; the worker publishes it
 
-    monkeypatch.setattr(imp, "_held_uris", held)
+    monkeypatch.setattr(imp, "_held_uri", held)
     monkeypatch.setattr(imp, "_for", lambda d: nullcontext())
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     run: Any = SimpleNamespace(
@@ -2791,6 +2793,52 @@ async def test_gate_fold_matches_a_person_as_the_grant_map_does(
         admitted = {ns for ns, rank in ranks.items() if rank > 0}
         folded = {f"n{i}" for i, s in enumerate(names) if gate_fold(s) == spelling.lower()}
         assert admitted == folded, spelling
+
+
+async def test_a_landed_link_moves_its_org_grant_watermark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link verifies its account's email, which the gate's grant map reads: landing one
+    moves its target org's watermark, as the link writer does, even when the insert's
+    reply is lost."""
+    from types import SimpleNamespace
+
+    from server.cli import instance_import as imp
+    from server.core import grant_cache
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("sso_links") as sink:
+        sink.write({"email": "a@x", "org": "a", "namespace": "alice", "linked": 1})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    moved: list[str] = []
+
+    async def changed(org: str, *_: Any, **__: Any) -> None:
+        moved.append(org)
+
+    async def typed(run: Any, table: str, rows: list[dict[str, Any]]) -> Any:
+        return rows
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def insert(table: str, rows: Any) -> None:
+        raise ConnectionError("the reply was lost")
+
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    monkeypatch.setattr(imp, "_typed", typed)
+    d = NsDecision("a", "alice", "t", "alice", "create", account="sso")
+    run: Any = SimpleNamespace(
+        bundle=Bundle.open(tmp_path / "b"),
+        ch=SimpleNamespace(query_all=query_all, insert=insert),
+        by_source={("a", "alice"): d},
+        revoked=set(),
+        actor="human:op",
+        next_version=lambda: 1,
+        count=lambda *_: None,
+    )
+    with pytest.raises(ConnectionError):
+        await imp._links(run)
+    assert moved == ["t"]
 
 
 async def test_the_dry_run_names_a_memory_the_target_refuses(

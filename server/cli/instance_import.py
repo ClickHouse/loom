@@ -865,28 +865,32 @@ async def _links(run: _Run) -> None:
         )
         run.count(d, "sso_links")
     if links:
-        with _identity():
-            await run.ch.insert("loom.sso_links", await _typed(run, "sso_links", links))
+        from server.core import grant_cache
+
+        try:
+            with _identity():
+                await run.ch.insert("loom.sso_links", await _typed(run, "sso_links", links))
+        finally:
+            # A link verifies its account's email, which the gate's grant map reads: each
+            # org's watermark moves, as the link writer moves it, a lost reply's too.
+            for org in sorted({link["org"] for link in links}):
+                await grant_cache.changed(org)
 
 
-async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[str]:
-    """Which of `uris` the namespace holds or has held, deleted ones too, under the
-    Postgres authority its heads as well: one committed since its last publication to
-    ClickHouse is there only."""
+async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
+    """Whether the namespace holds or has held `uri`, deleted too, under the Postgres
+    authority its heads as well: one committed since its last publication to ClickHouse
+    is there only."""
     from server.core import pg
     from server.knowledge.store import pg_documents
 
-    held = {
-        str(r["source_uri"])
-        for r in await ch.query_all(
-            "SELECT DISTINCT source_uri FROM loom.documents WHERE org = {org:String} "
-            "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
-            params={"org": org, "ns": namespace, "uris": uris},
-        )
-    }
-    if pg.enabled():
-        held |= set(await pg_documents.head_versions(org, namespace, uris))
-    return held
+    if await ch.query_all(
+        "SELECT 1 FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri = {uri:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "uri": uri},
+    ):
+        return True
+    return pg.enabled() and bool(await pg_documents.head_versions(org, namespace, [uri]))
 
 
 async def _memories(run: _Run) -> None:
@@ -1358,7 +1362,7 @@ async def _documents(run: _Run) -> None:
             continue
         t, uri = (d.target_org, d.target), str(doc["source_uri"])
         # Two source namespaces may merge into one: the first copy of an address stays.
-        if uri in written.setdefault(t, set()) or uri in await _held_uris(run.ch, *t, [uri]):
+        if uri in written.setdefault(t, set()) or await _held_uri(run.ch, *t, uri):
             run.count(d, "documents_present")
             continue
         written[t].add(uri)
