@@ -84,8 +84,8 @@ def inert_lines(
     unseen: frozenset[int] = frozenset(),
 ) -> set[int]:
     """The lines of one side of `path` the diff changes (`lines`, by line) that change
-    nothing a program does: blank lines (`is_blank`), and in C++ a `//` or prose comment
-    line (`_comment_line`). A blank or comment line after a line that
+    nothing a program does: blank lines (`is_blank`), and in C++ a `//`, prose or
+    doxygen comment line (`_comment_line`). A blank or comment line after a line that
     continues (`_CONTINUES`: a changed line above it, or the hunk's line above its run,
     `continued`) ends that line's macro or statement, so it is a change; so is a comment
     that starts a run the hunk shows no line above (`unseen`), which may sit below such

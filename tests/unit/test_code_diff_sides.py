@@ -593,7 +593,7 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("", "src/run.sh", True),
     ],
 )
-def test_a_line_alone_is_inert_only_when_it_is_a_comment_holding_no_delimiter(
+def test_a_line_alone_is_inert_only_when_blank_or_an_exempt_cpp_comment(
     text: str, path: str, inert: bool
 ) -> None:
     assert inert_lines({3: text}, path) == ({3} if inert else set())
@@ -625,6 +625,13 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     for path, hunk, line in cases:
         _, _, changes = _parse_unified_diff_full(f"--- a/{path}\n+++ b/{path}\n{hunk}")
         assert unmapped_lines([], changes)[path] == [line]
+    # a changed `\\` line directly above a changed comment or blank line, on either side
+    for sign, head, side in (("+", "-1 +1,3", "added"), ("-", "-1,3 +1", "removed")):
+        for below in ("// note", ""):
+            hunk = f"@@ {head} @@\n int a;\n{sign}#define LIST(M) \\\n{sign}{below}\n"
+            _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{hunk}")
+            want = [(2, 2, side), (3, 3, side)]
+            assert unmapped_lines([], changes)["src/l.cpp"] == want, (sign, below)
     # with no `\\` above, a comment is no change
     shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
     _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")

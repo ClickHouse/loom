@@ -1871,7 +1871,7 @@ async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> 
 
 @pytest.mark.parametrize("open_pr", [False, True])
 @pytest.mark.asyncio
-async def test_a_pr_whose_source_changes_are_blank_lines_has_nothing_to_check(
+async def test_a_pr_whose_source_changes_are_blank_or_comment_lines_has_nothing_to_check(
     open_pr: bool,
 ) -> None:
     """Blank lines and a line comment above the class, in no function, merged or open:
@@ -1961,7 +1961,8 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
-    """A line in no function that is neither blank nor a C++ `//` or prose comment line
+    """A line in no function that is neither blank nor a C++ `//`, prose or doxygen
+    comment line
     stays `unmapped_changes`, and the brief cannot settle: a comment in another language
     can be one the compiler reads or sit inside a string, and a prototype or a call in a
     class body can change what the class holds."""
@@ -1985,8 +1986,8 @@ async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: st
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_holds_no_code_is_no_change(change: str) -> None:
     """The controls of the test above, one change each below a line the hunk shows:
-    blank lines in any language, and a C++ `//` or prose comment line, leave no
-    cause."""
+    blank lines in any language, and a C++ `//`, prose or doxygen comment line,
+    leave no cause."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
 
