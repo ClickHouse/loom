@@ -44,6 +44,8 @@ from tests.unit.test_code_test_gate import intel as intel  # the handler tests t
         ("cache::after", True),
         ("cache::test_after_close_flushes", False),
         ("cache::afterwards", False),
+        ("Suite.AfterTest", True),
+        ("fakeClock.After", False),
         ("oneTimeTearDown", True),
         ("teardown_file", True),
         ("Repo::~Repo", True),
@@ -385,3 +387,16 @@ async def test_a_teardown_named_nodes_use_in_a_plain_function_is_that_functions(
     [row] = (await _gate(intel, repo, diff=_DIFF, depth=1)).tests
     assert row["must_run"] is True
     assert row["evidence"] == "makeFixture reaches the change in 1 hop(s)"
+
+
+def test_of_two_parser_rows_of_one_span_holding_a_line_the_later_one_holds_it() -> None:
+    """The later of two equal spans is the inner one of an overlap; a line no row holds has
+    no owner."""
+    from server.code.app.symbol.test_links import _owner_for_test
+
+    rows = [
+        _parser("p1", "A::a", "t.cpp", 10, 20, "function"),
+        _parser("p2", "A::b", "t.cpp", 12, 22, "function"),
+    ]
+    assert _owner_for_test(rows, 15)["qualified_name"] == "A::b"
+    assert _owner_for_test(rows, 30) is None

@@ -119,24 +119,26 @@ def is_test_named(path: str) -> bool:
 _TEARDOWN_RE = re.compile(
     r"~.+|__del__"
     r"|(async|onetime)?tear_?down(class|module|test|testsuite|testcase|suite|subtest|afterclass)?"
-    r"|teardown_(method|function|class|module|file|suite)"
-    r"|after(each|all)?",
+    r"|teardown_(method|function|class|module|file|suite)|aftertest",
     re.IGNORECASE,
 )
+# a JavaScript test runner's hooks, as the extractor names them: in their own case, since
+# `After` is a fake clock's method elsewhere
+_JS_TEARDOWN_RE = re.compile(r"after|afterEach|afterAll")
 
 
 def is_teardown(qualified_name: str) -> bool:
-    """Whether a definition tears an object or a test down, by the rule of its language: a
-    C++ destructor or a C# finalizer (`~Name`), Python's `__del__`, and a test framework's
-    teardown hook in any language, by its whole name and case aside: `teardown` or
-    `tear_down`, prefixed `async` or `oneTime` or not, and suffixed `Class`, `Module`,
-    `Test`, `TestSuite`, `TestCase`, `Suite`, `SubTest` or `AfterClass` or not (`tearDown`,
-    `TearDownTestSuite`, `oneTimeTearDown`), or `teardown_` and `method`, `function`,
-    `class`, `module`, `file` or `suite` (pytest's and bats' hooks), and the JavaScript
-    test runners' `after`, `afterEach` and `afterAll`, which the extractor names a hook's
-    definition after."""
+    """Whether a definition tears an object or a test down, by its whole name: a C++
+    destructor (`~Name`), Python's `__del__`, and the teardown hooks of the test frameworks
+    the extractors index, case aside: `teardown` or `tear_down`, prefixed `async` or
+    `oneTime` or not, and suffixed `Class`, `Module`, `Test`, `TestSuite`, `TestCase`,
+    `Suite`, `SubTest` or `AfterClass` or not (unittest, JUnit 3, GoogleTest, testify,
+    shunit2), `teardown_` and `method`, `function`, `class`, `module`, `file` or `suite`
+    (pytest, bats) or testify's `AfterTest`; and, in their own case, a JavaScript test
+    runner's `after`, `afterEach` and `afterAll`. A teardown known by an annotation or a
+    trait alone (JUnit's `@AfterEach`, Rust's `Drop`) has no name to match."""
     name = re.split(r"::|\.", qualified_name or "")[-1]
-    return bool(_TEARDOWN_RE.fullmatch(name))
+    return bool(_TEARDOWN_RE.fullmatch(name) or _JS_TEARDOWN_RE.fullmatch(name))
 
 
 def _stem(path: str) -> str:
