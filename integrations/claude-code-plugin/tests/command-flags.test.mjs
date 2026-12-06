@@ -114,6 +114,13 @@ test("a run after a cd names the folder it changed to, and no other change of fo
     "cd a b",
     "cd 'my folder'",
     "cd pkg > log.txt",
+    // A stage of a pipeline runs in a shell of its own: its cd changes no folder.
+    "cd pkg | cat",
+    "cd pkg|cat",
+    "cd pkg |& cat",
+    // The plugin's walk of a list follows a cd that is `cd` and one word, with no quote inside it.
+    "A=1 cd pkg",
+    'cd p"k"g',
     "pushd pkg",
     "popd",
   ]) {
@@ -238,6 +245,7 @@ test("a refused program is never a run", () => {
     "gem --pretty x",
     "dnf --refresh x",
     "tox --develop",
+    "cmake --fresh -S . -B build",
     "nox --no-venv",
     "bazel --batch build",
     "gradle --offline build",
@@ -341,6 +349,10 @@ test("only a long flag written as its word alone is counted", () => {
     "--clobber",
     "--zero",
     "--full-refresh",
+    "--fresh",
+    "--implicit-optional",
+    "--no-implicit-reexport",
+    "--isolated",
     "--in-place",
     "--autocorrect-all",
     "--regen-all",

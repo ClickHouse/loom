@@ -2082,7 +2082,8 @@ In a call that is read:
 - a simple command of more than 24 words is no run;
 - a run is noted where its folder is in the checkout of the row the session read. Its
   folder is the command's, or the one a `cd` of the call to one plain path changed to.
-  After any other `cd`, a `pushd` or a `popd`, the rest of the call is not read;
+  After any other `cd`, a `pushd` or a `popd`, the rest of the call is not read. A `cd`
+  in a pipeline is such a one: it changes no folder;
 - a run in another checkout under that one is not noted. A folder that holds a `.git`,
   and every folder below it, is a submodule's, a worktree's or another clone's.
 
@@ -2135,7 +2136,7 @@ In a call that is read:
   `mysql`, `sqlite3`, `mongosh`, `redis-cli`, `clickhouse`, `clickhouse-client`,
   `clickhouse-local`, `dropdb`, `createdb`, `pg_dump`, `pg_restore`, `prisma`, `dbt`,
   `alembic`, `django-admin`, `make`, `just`, `rake`, `tox`, `nox`, `invoke`, `ninja`,
-  `gradle`, `mvn` and `bazel`;
+  `cmake`, `gradle`, `mvn` and `bazel`;
 - the programs the plugin reads as writing no file are left out by their names,
   whatever their arguments: `cat`, `grep`, `ls`, `sed`, `find` and the others of that
   list.
@@ -2163,12 +2164,13 @@ In a call that is read:
   `reverse`, `bless`, `nuke`, `undo`, `restore`, `amend`, `rebase`, `squash`, `unlink`,
   `expunge`, `trash`, `empty`, `modify`, `mutate`, `rename`, `merge`, `init`, `record`,
   `snapshot`, `baseline`, `abort`, `terminate`, `cancel`, `restart`, `update`, `fix`,
-  `write`, `place`, `correct`, `gen`, `refresh`, `apply`, `noqa`, `format`, `save`,
+  `write`, `place`, `correct`, `gen`, `fresh`, `apply`, `noqa`, `format`, `save`,
   `commit`, `exec`, `dry`, `run`, `real`, `live`, `plan`, `skip`, `only`, `collect`,
   `stepwise`, `ignore`, `verif`, `check`, `strict`, `unsafe`, `insecure`, `allow`,
   `disable`, `bypass`, `danger`, `bail`, `changed`, `quick`, `exclude`, `select`,
   `filter`, `partial`, `subset`, `sample`, `suppress`, `lenient`, `permi`, `loose`,
-  `tolera`, `waive`, `exempt`, `exit`, `fail`, `never`, `warn`, `quiet`, `silent`,
+  `tolera`, `waive`, `exempt`, `implicit`, `isolat`, `exit`, `fail`, `never`, `warn`,
+  `quiet`, `silent`,
   `fast`, `test`, `lint`, `valid`, `error`, `continue`, `keep`, `audit`, `sign`, `hook`,
   `lock`, `lax`, `cov`, `sandbox`, `privileged`, `trust`, `install`, `grade`, `prod`,
   `deploy`, `publish`, `push`, `upload`, `release`, `remote`, `global`, `send`,
@@ -2341,7 +2343,8 @@ What it does not do:
 - it is Claude Code only: the launcher that reads the shell commands is Claude Code's,
   and a Codex session reads no row and notes no run;
 - it does nothing on Windows: a `cd` there can name a folder by a path the reader does
-  not resolve (`/c/...`), so no run is noted and no row is read.
+  not resolve (`/tmp/...`, a folder under the shell's own root), so no run is noted and
+  no row is read.
 
 `LOOM_TEST_REPORT=off` stops the note and the line, `LOOM_SESSION_MEMORY=off` the note
 and the write, and [`code` mode](#modes) all three. A session with no credential notes

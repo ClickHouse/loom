@@ -268,11 +268,11 @@ record: the run and its usage counters.
 | loom-namespace-health | memory                                                                                                                                          |
 | loom-prompt-pack      | code; memory for the test cost line and the command conventions lines under a bug report's pointers                                             |
 | loom-prompt-recall    | memory; where code runs, a prompt naming a definition is left to the code index                                                                 |
-| loom-record           | ledger (keeps the run's begin); memory (a late run's cost at SessionEnd, each shell command's runs); each script it starts checks its own plane |
+| loom-record           | ledger (the run's begin); memory (a late run's cost); memory and code together (shell command runs); each script it starts checks its own plane |
 | loom-run              | ledger                                                                                                                                          |
 | loom-session-brief    | memory                                                                                                                                          |
 | loom-session-memory   | memory                                                                                                                                          |
-| loom-session-start    | memory (pack, tag, task, brief, collections and recording lines, the command conventions state); code (scope, map)                              |
+| loom-session-start    | memory (pack, tag, task, brief, collections and recording lines); code (scope, map); memory and code together (the command conventions state)   |
 | loom-test-gate        | code                                                                                                                                            |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost                     |
 | loom-usage            | ledger                                                                                                                                          |
@@ -1772,7 +1772,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   - **The folder.** A run is noted where its folder is in the checkout of
     the row the session read. Its folder is the payload's `cwd`, or the one
     a `cd` of the call to one plain path changed to. After any other `cd`,
-    a `pushd` or a `popd`, the rest of the call is not read. A run in
+    a `pushd` or a `popd`, the rest of the call is not read. A `cd` in a
+    pipeline is such a one: it changes no folder. The list is walked by
+    `listParts` (lib/shell-command.mjs), with this reader's plain path as
+    the folder it follows. A run in
     another checkout under that one is not noted: a folder that holds a
     `.git`, and every folder below it, is a submodule's, a worktree's or
     another clone's (`own`). The payload's `cwd` is the session's folder
@@ -1927,7 +1930,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     stores nothing. It is Claude Code only: the launcher that reads the
     shell commands is Claude Code's, and a Codex session reads no row and
     notes no run. It does nothing on Windows, where a `cd` can name a
-    folder by a path the reader does not resolve (`/c/...`). The row is an
+    folder by a path the reader does not resolve (`/tmp/...`, a folder
+    under the shell's own root). The row is an
     ordinary memory row, so recall can serve its sentence and the server's
     conflict check reads it, as with the test cost row.
   - **Switches and state.** LOOM_TEST_REPORT=off stops the note and the

@@ -57,8 +57,9 @@
 // launcher reads the planes and switches of the scripts the host waits for
 // (WAITED) only to leave one unloaded. What the launcher does itself is the
 // ledger's, keeping the run's begin, and memory's, reading the test report
-// at SessionEnd for the cost of a run that outlived its command, and noting
-// the runs of a shell command for the repository's command conventions.
+// at SessionEnd for the cost of a run that outlived its command. With memory
+// and code together it notes the runs of a shell command for the
+// repository's command conventions.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -256,8 +257,15 @@ async function hook(script, event, client) {
   const waited = names.length ? run(raw, names, payload, waits) : null;
   // The runs of a shell command, failed or not, where the session's commands
   // are counted for the command conventions (`countsRuns`), asked here to
-  // leave the library unloaded where they are not.
-  if (event.startsWith("PostToolUse") && payload.tool_name === "Bash" && countsRuns()) {
+  // leave the library unloaded where they are not. The two planes it asks
+  // for are named here too, as each script names the planes of what it does.
+  if (
+    event.startsWith("PostToolUse") &&
+    payload.tool_name === "Bash" &&
+    planeEnabled("memory") &&
+    planeEnabled("code") &&
+    countsRuns()
+  ) {
     const { noteRuns } = await import("../lib/command-flags.mjs");
     noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
   }

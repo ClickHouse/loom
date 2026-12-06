@@ -380,7 +380,7 @@ export function parseBashBulk(command) {
 }
 
 /** A command's list separators: `;`, `&&`, `||` and newlines. */
-export const LIST_SEPARATORS = [";", "&&", "||", "\n"];
+const LIST_SEPARATORS = [";", "&&", "||", "\n"];
 
 /** True when a command has more than one part: a `;` / `&&` / `||` / newline
  *  list or a pipeline, outside quotes. The shunt never refuses one: a refusal
@@ -434,6 +434,36 @@ export function gitBashPath(p, platform = process.platform) {
   return m ? `${m[1].toUpperCase()}:${m[2] || "/"}` : p;
 }
 
+// `~` expands only at the start of a word: C:/Users/RUNNER~1 is literal.
+const literalDir = (dir) => !(dir.includes("$") || dir.startsWith("~") || dir === "-");
+
+/**
+ * The parts of a compound command that are no `cd`, in order: `{ part, cwd }`
+ * each, the part without its harmless redirects and `cwd` the directory the
+ * `cd <literal>` parts before it moved to, relative to the hook's cwd or
+ * absolute ("" for none). A `cd` the walk cannot follow ends it: one that is
+ * not `cd` and one word, a `cd` in a pipeline among them, or whose word is
+ * not `followed`, by default one the shell expands.
+ */
+export function listParts(command, followed = literalDir) {
+  const out = [];
+  let cwd = "";
+  for (const seg of splitOutsideQuotes(command, LIST_SEPARATORS)) {
+    const part = seg.replace(HARMLESS_REDIRECT, "$1").trim();
+    if (!part) continue;
+    const words = tokens(part);
+    if (words[0] === "cd") {
+      const dir = words.length === 2 ? words[1] : "";
+      if (!dir || !followed(dir)) break;
+      const abs = gitBashPath(dir);
+      cwd = /^(\/|[A-Za-z]:[\\/])/.test(abs) ? abs : cwd ? `${cwd}/${abs}` : abs;
+      continue;
+    }
+    out.push({ part, cwd });
+  }
+  return out;
+}
+
 /**
  * `parseBashBulk` over each segment of a compound command — the shape agents
  * actually send: `cd /repo; wc -l a.py; cat a.py`, `sed -n '1,80p' a.py; echo
@@ -447,37 +477,23 @@ export function gitBashPath(p, platform = process.platform) {
  * next stage may slice it, so it is not a whole-file read. Still conservative:
  * a subshell, command substitution, heredoc or brace group anywhere makes the
  * whole command unjudged ([]), and a `cd` the parser cannot follow ends the
- * scan.
+ * scan (`listParts`).
  */
 export function parseBashBulkSegments(command) {
   const c = String(command || "");
   if (!c.trim()) return [];
   const bare = c.replace(/"[^"]*"|'[^']*'/g, "");
   if (/[`(){}]|<</.test(bare)) return [];
-  const out = [];
-  let cwd = "";
-  for (const seg of splitOutsideQuotes(c, LIST_SEPARATORS)) {
-    const s = seg.replace(HARMLESS_REDIRECT, "$1").trim();
-    if (!s) continue;
-    const words = tokens(s);
-    if (words[0] === "cd") {
-      const dir = words.length === 2 ? words[1] : "";
-      // `~` expands only at the start of a word: C:/Users/RUNNER~1 is literal.
-      if (!dir || dir.includes("$") || dir.startsWith("~") || dir === "-") break;
-      const abs = gitBashPath(dir);
-      cwd = /^(\/|[A-Za-z]:[\\/])/.test(abs) ? abs : cwd ? `${cwd}/${abs}` : abs;
-      continue;
-    }
-    const stages = splitOutsideQuotes(s, ["|"]);
+  return listParts(c).flatMap(({ part, cwd }) => {
+    const stages = splitOutsideQuotes(part, ["|"]);
     const bulk = parseBashBulk(stages[0]);
-    if (!bulk || (stages.length > 1 && bulk.kind !== "grep")) continue;
+    if (!bulk || (stages.length > 1 && bulk.kind !== "grep")) return [];
     // A Git Bash /c/... operand names the same file as its cd target would.
     if (bulk.file) bulk.file = gitBashPath(bulk.file);
     if (bulk.dir) bulk.dir = gitBashPath(bulk.dir);
     if (bulk.files) bulk.files = bulk.files.map((f) => gitBashPath(f));
-    out.push({ ...bulk, cmd: tokens(stages[0].trim())[0], cwd });
-  }
-  return out;
+    return [{ ...bulk, cmd: tokens(stages[0].trim())[0], cwd }];
+  });
 }
 
 // Programs that write no file. The ones with an option or an operand that

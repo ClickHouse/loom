@@ -32,11 +32,13 @@
 // A run is a simple command of the call, cut at `;`, `&&`, `||`, `|` and line
 // ends, that is no later stage of a pipeline, holds no `&`, `<` or `>`
 // outside quotes but for a redirect between descriptors or to the null
-// device, and has 24 words at most. After a `cd` to one plain path the runs
-// are that folder's (`dir`); after any other `cd`, a `pushd` or a `popd` the
-// rest of the call is not read. A run is noted where its folder is the
-// checkout's own (`place`): in the checkout of the row the session read, and
-// in no other checkout under it.
+// device, and has 24 words at most. The list is walked as the plugin's other
+// readers walk it (`listParts` in lib/shell-command.mjs). After a `cd` to one
+// plain path the runs are that folder's (`dir`); after any other `cd`, one
+// in a pipeline among them, a `pushd` or a `popd` the rest of the call is not
+// read. A run is noted where its folder is the checkout's own (`place`): in
+// the checkout of the row the session read, and in no other checkout under
+// it.
 //
 // The program is the first word after the variable assignments: a bare name
 // with no dot, or the module of `python -m` or `pypy -m`, where the
@@ -83,7 +85,7 @@ import path from "node:path";
 import { pathUnder, redactSecrets } from "./loom-client.mjs";
 import { heldRow, rowPost } from "./repo-row.mjs";
 import {
-  LIST_SEPARATORS,
+  listParts,
   NO_FILE_REDIRECT,
   READ_PROGRAMS,
   shellWords,
@@ -128,7 +130,7 @@ export const OUTSIDE = new Set(
     "bumpversion bump2version cz flit maturin vsce",
     "psql mysql sqlite3 mongosh redis-cli clickhouse clickhouse-client clickhouse-local",
     "dropdb createdb pg_dump pg_restore prisma dbt alembic django-admin",
-    "make just rake tox nox invoke ninja gradle mvn bazel",
+    "make just rake tox nox invoke ninja cmake gradle mvn bazel",
   ),
 );
 // What the word of a refused flag holds: it forces or confirms, destroys or
@@ -143,11 +145,11 @@ export const REFUSED = wordList(
   "truncate create replace discard revert rollback migrat",
   "kill flush cascade destruct reverse bless nuke undo restore amend rebase squash unlink expunge trash empty",
   "modify mutate rename merge init record snapshot baseline abort terminate cancel restart",
-  "update fix write place correct gen refresh apply noqa format save commit",
+  "update fix write place correct gen fresh apply noqa format save commit",
   "exec dry run real live plan",
   "skip only collect stepwise ignore verif check strict unsafe insecure allow disable bypass danger",
   "bail changed quick exclude select filter partial subset sample",
-  "suppress lenient permi loose tolera waive exempt",
+  "suppress lenient permi loose tolera waive exempt implicit isolat",
   "exit fail never warn quiet silent fast test lint valid error continue keep audit sign hook lock lax",
   "cov sandbox privileged trust",
   "install grade prod deploy publish push upload release remote global send submit download fetch pull sync",
@@ -174,6 +176,8 @@ const BODY_WORD = /^[A-Za-z_][\w.-]*$/;
 const MODULE_OPTION = /^-[A-Za-z]*?m/;
 // The one operand of a `cd` whose folder is read.
 const PLAIN_PATH = /^[\w./][\w./+@-]*$/;
+// A command that changes the folder, where the walk did not follow it.
+const MOVES = new Set(["cd", "pushd", "popd"]);
 const MAX_CALL = 64 * 1024;
 const MAX_WORDS = 24;
 // The programs a session's state holds, the runs of each, and the names that
@@ -268,14 +272,15 @@ function withoutComments(text) {
 }
 
 /** The simple commands of `text`, a shell call without its here-document
- *  bodies and comments: the words of each one's first stage and whether it is
- *  `read`; null for a call that is not read. */
+ *  bodies and comments: the words of each one's first stage, whether it is
+ *  `read`, and the folder the `cd`s before it changed to, each to one plain
+ *  path (`cwd`, as `listParts` gives it); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
   if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;
-  return splitOutsideQuotes(text, LIST_SEPARATORS).map((part) => {
+  return listParts(text, (dir) => PLAIN_PATH.test(dir)).map(({ part, cwd }) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
-    return { words: shellWords(stage), read: !/[&<>]/.test(unquotedText(stage)) };
+    return { words: shellWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd };
   });
 }
 
@@ -297,13 +302,12 @@ function runOf(all) {
 
 /** The runs of the shell call `command`, in order (the rules are above). A
  *  run after a `cd` names the folder it changed to as `dir`, as the call
- *  wrote it. */
+ *  wrote it: a POSIX shell's path, whatever the host. */
 export function runs(command) {
   const text = withoutBodies(String(command || "").replace(/\\\n/g, ""));
   const commands = text === null ? null : simpleCommands(withoutComments(text.replace(NO_FILE_REDIRECT, " ")));
   const found = [];
-  let dir = "";
-  for (const { words, read } of commands || []) {
+  for (const { words, read, cwd } of commands || []) {
     const all = words.slice(
       Math.max(
         0,
@@ -311,15 +315,10 @@ export function runs(command) {
       ),
     );
     if (KEYWORDS.has(all[0])) return [];
-    if (["cd", "pushd", "popd"].includes(all[0])) {
-      // The folder of what follows is known only after a `cd` to one plain path.
-      if (all[0] !== "cd" || !read || all.length !== 2 || !PLAIN_PATH.test(all[1])) break;
-      // The call's paths are a POSIX shell's, whatever the host.
-      dir = path.posix.isAbsolute(all[1]) ? all[1] : path.posix.join(dir, all[1]);
-      continue;
-    }
+    // The folder of what follows is known only after a `cd` to one plain path.
+    if (MOVES.has(all[0])) break;
     const run = read ? runOf(all) : null;
-    if (run) found.push(dir ? { ...run, dir } : run);
+    if (run) found.push(cwd ? { ...run, dir: path.posix.normalize(cwd) } : run);
   }
   return found;
 }
@@ -342,6 +341,12 @@ export function names(command) {
 /** A short hash of `words`, joined by a character none of them holds. Two
  *  runs are compared by the hash of their folder and their words. */
 const digest = (words) => crypto.createHash("sha1").update(words.join("\0")).digest("hex").slice(0, 12);
+
+/** The hash of a program's name, as a line holds the name of one that is not
+ *  counted (`entry`). It is made once a process: every read of the state
+ *  (`stateOf`) asks for it at each line. */
+const nameHashes = new Map();
+const nameHash = (program) => nameHashes.get(program) ?? nameHashes.set(program, digest([program])).get(program);
 
 /** What a row holds in place of the word of `flag` of `program` until it
  *  hands the pair. */
@@ -380,7 +385,7 @@ export function folded(state, line) {
   const programs = { ...state.programs };
   const named = new Set(state.named);
   const before = named.size;
-  const started = (name) => Object.keys(programs).some((program) => digest([program]) === name);
+  const started = (name) => Object.keys(programs).some((program) => nameHash(program) === name);
   for (const name of line.names) {
     if (!named.has(name) && named.size < MAX_NAMES && !started(name)) named.add(name);
   }
@@ -388,7 +393,7 @@ export function folded(state, line) {
   for (const [program, ...run] of line.runs) {
     const history = programs[program] || [];
     const closed =
-      named.has(digest([program])) || named.size >= MAX_NAMES || Object.keys(programs).length >= MAX_PROGRAMS;
+      named.has(nameHash(program)) || named.size >= MAX_NAMES || Object.keys(programs).length >= MAX_PROGRAMS;
     if (history.length >= MAX_RUNS || (!history.length && closed)) continue;
     programs[program] = [...history, run];
     added = true;
