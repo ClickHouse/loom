@@ -1923,9 +1923,7 @@ class _ClassUncovered(_WiringCalls):
         ("    int step = 0;", ["DB::Shift"]),
         ("    static constexpr int limit = 8;", ["DB::Shift"]),
         ('    static constexpr auto name = "shift";', ["DB::Shift"]),
-        # prototypes: of a function the index does not hold, and of `k`, which the
-        # brief lists for its body too
-        ("    int other() const;", ["DB::Shift"]),
+        # a prototype of `k`, which the brief lists for its body too
         ("    int k(int step) const;", ["DB::Shift::k", "DB::Shift"]),
     ],
 )
@@ -1998,6 +1996,9 @@ async def test_a_member_line_of_a_class_body_is_claimed_on_the_class(
         # below a member, lines of the class body that declare no member: a macro call,
         # which may expand to any member or none, and members spelled after other scope text
         _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    check(table);\n"),
+        # a prototype of a function the diff's files do not define: its callers see what
+        # it declares, which no claim on the class decides
+        _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    int other() const;\n"),
         # a prototype made virtual below a member: calls through a base reach the
         # overrides, which no claim on the class covers
         _file_diff(

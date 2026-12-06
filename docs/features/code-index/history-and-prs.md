@@ -420,21 +420,25 @@ uncovered one answers `gaps`.
   at file scope a free function of its name (not a method of a class the diff's files
   hold, nor one the compiler tier names in an anonymous namespace) in the same file or
   a file of the same stem in its directory (`widget.h` and `widget.cpp`), or a
-  registration function by the
-  index's registration rule (`registerWidgets`), which is often declared beside the
-  call that runs it. Two definitions of the name under different qualified names leave
-  it a change, and so does a file-scope line whose parentheses start with a literal
-  (`static const std::regex re("a+");`), a constant built by a constructor. A
-  registration statement inside a registration function's body is that function's
-  line already.
+  registration function by the index's registration rule (`registerWidgets`), which
+  is often declared beside the call that runs it. A prototype whose function the
+  diff's files do not define stays a change, in a class body too: its defaults and
+  parameters reach the function's callers, which a claim on the class does not
+  decide. So does a prototype in a class body when a function of its name sits in a
+  scope nested in the class, which it may declare instead. Two definitions of the
+  name under different qualified names leave it a change, and so does a file-scope
+  line whose parentheses start with a literal (`static const std::regex re("a+");`),
+  a constant built by a constructor. A registration statement inside a registration
+  function's body is that function's line already.
 - The rules read the changed line, the line above it and the index's rows, and they
   are as good as those rows. A line of a method the parser did not read as one (a head
   spelled with a macro it cannot expand) sits in the class body by the rows, so a
   declaration in its body (`size_t n = rows.size();`) reads as a member line and is
-  placed on the class that holds the method: a claim on the class then decides it. The
-  index serves a C++ `struct` as no definition the brief reads, so a struct's body is
-  file scope to these rules: its members stay changes, a prototype in it is placed
-  only as a file-scope one is, and a struct's method counts as a free function there.
+  placed on the class that holds the method: a claim on the class then decides it. A
+  C++ `struct` is no definition the brief claims, and `code.impact` reads its rows for
+  placement alone: a line of the body of a struct the index holds a row of stays a
+  change. The parser holds no row of a struct nested in a class, so a data member of
+  one reads as a member of the class around it.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.

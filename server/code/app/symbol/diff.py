@@ -720,8 +720,10 @@ def touched_by_diff(
     placed on no definition). A function is touched by a line it holds
     (`_touched_rows_for_diff`), a class or a function by a member line or a C++
     prototype placed on it (`place_lines`); a class that holds only lines that stay
-    changes in no definition is the test gate's alone."""
-    gate, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
+    changes in no definition is the test gate's alone. A `struct` row is read by
+    `place_lines` alone."""
+    rows = [r for r in definitions if str(r.get("kind")) != "struct"]
+    gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
     placement = place_lines(definitions, changes, new_side=new_side)
     placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
     seeds = [
@@ -780,11 +782,16 @@ def place_lines(
     leaves of the graph. Lines outside every definition are walked as ranges, the
     definitions that hold the rest are found once per file and the lines the diff adds by
     bisection, so the cost follows the file's extent and the diff's lines, not what the
-    hunk headers claim."""
+    hunk headers claim.
+
+    A C++ `struct` row in `definitions` is read only here, as a scope no claim is read
+    for: a line its body holds, at file scope or in a class, is placed on nothing."""
     by_path: dict[str, list[dict[str, Any]]] = {}
+    structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
-        by_path.setdefault(str(r["path"]), []).append(r)
-    functions = _Functions(definitions)
+        into = structs if str(r.get("kind")) == "struct" else by_path
+        into.setdefault(str(r["path"]), []).append(r)
+    functions = _Functions([r for rs in by_path.values() for r in rs])
     out: dict[str, list[tuple[int, int, Side]]] = {}
     placed: dict[str, dict[str, Any]] = {}
     for p, hunks in changes.items():
@@ -840,6 +847,8 @@ def place_lines(
                 else (m, None, False)
                 for m in _added(hunk, seeds, inert_new)
             ]
+        if p in structs:
+            loose = _outside_structs(loose, structs[p], hunks, by_lines, run_of)
         context = {
             "removed": (text, cont_old, unseen_old, above_old),
             "added": (added, cont_new, unseen_new, above_new),
@@ -858,6 +867,30 @@ def place_lines(
         if missed:
             out[p] = missed
     return Placement(out, list(placed.values()))
+
+
+def _outside_structs(
+    loose: list[tuple[tuple[int, int, Side], dict[str, Any] | None, bool]],
+    structs: list[dict[str, Any]],
+    hunks: list[Hunk],
+    by_lines: list[Hunk],
+    run_of: dict[int, int],
+) -> list[tuple[tuple[int, int, Side], dict[str, Any] | None, bool]]:
+    """`loose` with each line a struct's body holds inside its holder (or at file scope)
+    made unplaceable: the struct is the scope it declares in, and no row of it is read.
+    A removed line is held by the struct whose old extent holds it, an added one by the
+    struct that holds its run's old lines on both sides (`_FileSpans.around`)."""
+    spans = _FileSpans(structs, hunks, indented=False)
+    old = spans.owners(sorted({m[0] for m, _, ok in loose if ok and m[2] == "removed"}))
+    new = spans.around([b for h in by_lines for b in h.blocks if b.added])
+
+    def in_struct(m: tuple[int, int, Side], holder: dict[str, Any] | None) -> bool:
+        s = old.get(m[0]) if m[2] == "removed" else new.get(run_of.get(m[0], -1))
+        if s is None:
+            return False
+        return holder is None or _span(holder)[0] <= _span(s)[0] <= _span(s)[1] <= _span(holder)[1]
+
+    return [(m, h, ok and not in_struct(m, h)) for m, h, ok in loose]
 
 
 def _place_member(
@@ -879,7 +912,8 @@ def _place_member(
     In C++ a member line of a class body (`cpp_members.member_line`) is placed on the
     class (`holder`), and a prototype there also on the function it declares
     (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
-    name is the class's and the prototype's. A prototype at file scope (`holder` None) is
+    name is the class's and the prototype's. A prototype of a function they do not hold
+    stays a change. A prototype at file scope (`holder` None) is
     placed on the function of its name in the diff's files that sits in the same file or
     one of the same stem (`widget.h` and `widget.cpp`), or that is a registration
     function (`is_registration_caller`, often declared beside the call that runs it):
@@ -908,7 +942,12 @@ def _place_member(
         if not member_line(t, owner=owner[-1]):
             return []
         name = declared_name(t, in_class=True)
-        return [holder, *functions.named([*owner, name])] if name else [holder]
+        if not name:
+            return [holder]
+        # a prototype changes what calls of its function do (a default, a parameter):
+        # the class's claim decides it only with the function's
+        declared = functions.named([*owner, name])
+        return [holder, *declared] if declared and not functions.nested(owner, name) else []
     if holder is not None or not member_line(t):
         return []
     name = declared_name(t, in_class=False)
@@ -998,6 +1037,15 @@ class _Functions:
                 and "$anonymous_namespace" not in str(r["qualified_name"])
             ):
                 self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
+
+    def nested(self, owner: list[str], name: str) -> bool:
+        """Whether a function `name` sits in a scope inside class `owner` (a struct or a
+        class the index serves no row of): a prototype of that name in the class's
+        body may declare it rather than the class's own."""
+        return any(
+            len(q) > len(owner) + 1 and q[: len(owner)] == owner
+            for q in (_parts(str(r["qualified_name"])) for r in self.by_name.get(name, []))
+        )
 
     def named(
         self,

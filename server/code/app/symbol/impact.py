@@ -54,6 +54,7 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
+from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_NEW_SIDE_UNREAD,
@@ -191,7 +192,16 @@ async def _diff_seeds(
     new_side, unread, failed = await _new_side(
         repo, org, ns, changes, definitions, overlay, new_side_sha
     )
-    touched_rows, gate_touched, unmapped = touched_by_diff(definitions, changes, new_side=new_side)
+    # A C++ struct is no definition impact reads, but a line of its body declares in it,
+    # not in the class or the file around it: `place_lines` reads its rows for that alone
+    cpp = [p for p in changes if lang_for_path(p) == "cpp"]
+    read = (
+        await repo.functions_for_paths(org, ns, cpp, limit=2000, kinds=("struct",)) if cpp else []
+    )
+    structs = [r for r in read if str(r.get("kind")) == "struct"]
+    touched_rows, gate_touched, unmapped = touched_by_diff(
+        [*definitions, *structs], changes, new_side=new_side
+    )
     added_rows = _overlay_added_rows(overlay)
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
