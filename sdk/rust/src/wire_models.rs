@@ -20723,6 +20723,14 @@ pub enum CuratorStatusOutputState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorQuestionCount {
+    pub code: String,
+    pub title: String,
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorLastPass {
     pub run_id: String,
     pub started_at: String,
@@ -20738,6 +20746,8 @@ pub struct CuratorLastPass {
     pub llm_calls: Integer,
     #[serde(default = "default_curator_last_pass_spend_usd")]
     pub spend_usd: f64,
+    #[serde(default = "default_curator_last_pass_questions")]
+    pub questions: Vec<CuratorQuestionCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70970,6 +70980,9 @@ fn default_curator_last_pass_llm_calls() -> Integer {
 }
 fn default_curator_last_pass_spend_usd() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_curator_last_pass_questions() -> Vec<CuratorQuestionCount> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
     serde_json::from_str("null").expect("schema default")

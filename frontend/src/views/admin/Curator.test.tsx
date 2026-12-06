@@ -556,8 +556,9 @@ describe("CuratorPanel's scheduled pass", () => {
     need("mode", "pass", "namespace_admin", true),
     need("model_on", "opinions", "org_admin", false),
     need("guide", "opinions", "namespace_admin", false),
-    // A role a later server names is shown by its code.
-    need("drafts_on", "drafts", "reviewer", false),
+    need("gaps_on", "drafts", "operator", false),
+    // A purpose and a role a later server names are shown by their codes.
+    need("reports_on", "reports", "reviewer", false),
   ];
   /** Clears the panel and the read it made, for the next one in the same test. */
   const again = () => {
@@ -569,22 +570,26 @@ describe("CuratorPanel's scheduled pass", () => {
       .queryAllByRole("listitem")
       .map((item) => item.textContent);
 
-  // Fails when a met entry is listed, when an unmet one is listed without who can change
-  // it, or when a mode that asks no model lists what only the opinions need.
-  it("lists unmet setup entries with who can change them", async () => {
+  // Fails when a met entry is listed, when an unmet one is listed without what it is
+  // needed for or who can change it, or when a mode that asks no model lists what only
+  // the opinions or a draftable question need.
+  it("lists unmet setup entries with what each is needed for and who can change it", async () => {
     await show({ ...FULL, mode: "assist", state: "deployment_off", next_due_at: null, setup: SETUP });
     expect(passCard().getByText("Not met yet:")).toBeInTheDocument();
     expect(unmet()).toEqual([
-      "Title of deployment_on. An operator of this deployment can change this.",
-      "Title of model_on. An org admin can change this.",
-      "Title of guide. A namespace admin can change this.",
-      "Title of drafts_on. reviewer can change this.",
+      "Title of deployment_on. Needed for a pass. An operator of this deployment can change this.",
+      "Title of model_on. Needed for model opinions. An org admin can change this.",
+      "Title of guide. Needed for model opinions. A namespace admin can change this.",
+      "Title of gaps_on. Needed for a draftable question. An operator of this deployment can change this.",
+      "Title of reports_on. Needed for reports. reviewer can change this.",
     ]);
     expect(passCard().queryByText(/Title of mode\./)).toBeNull();
     again();
     // A mode that asks no model needs what a pass needs, and nothing more.
     await show({ ...FULL, mode: "findings", state: "deployment_off", next_due_at: null, setup: SETUP });
-    expect(unmet()).toEqual(["Title of deployment_on. An operator of this deployment can change this."]);
+    expect(unmet()).toEqual([
+      "Title of deployment_on. Needed for a pass. An operator of this deployment can change this.",
+    ]);
     again();
     // Off asks for no pass, and a list with every entry met is not drawn.
     await show({ ...FULL, mode: "off", state: "off", next_due_at: null, setup: SETUP });
