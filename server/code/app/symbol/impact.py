@@ -159,6 +159,7 @@ async def _impact_inputs(
 
 # The most definition rows impact reads for the diff's files, and the most parser-tier
 # struct and function rows it reads of their C++ files for placement.
+# not a setting: a bound on one request's reads; at that many rows no line is placed
 _ROWS_LIMIT = 2000
 # Per namespace, whether its rows come from the running symbol extraction, and the error
 # that kept the state from being read.
