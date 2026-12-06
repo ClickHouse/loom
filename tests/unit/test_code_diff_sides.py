@@ -960,6 +960,24 @@ def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path)
         rows = [*_widget_rows(), *other]
         got = _place_header(tmp_path / str(sub), path, WIDGET_H, changed, rows)
         assert got == (want, [] if want else ["ui::area"]), sub
+    # a header and its source at the repository's root
+    (tmp_path / "root").mkdir()
+    rows = [*_rows("widget.h", WIDGET_H), *_rows("widget.cpp", WIDGET_CPP)]
+    got = _place_header(tmp_path / "root", "widget.h", WIDGET_H, changed, rows)
+    assert got == (None, ["ui::area"])
+    # a scope inside a class (`ui::Widget::Parts`) is none of the namespaces a nested
+    # type's row shows: a function in it may be a method
+    nested = "namespace ui\n{\nint Widget::Parts::area(int x)\n{\n}\n}\n"
+    parts = {
+        **_rows("src/ui/widget.cpp", WIDGET_CPP)[0],
+        "symbol_id": "s-parts",
+        "qualified_name": "ui::Widget::Parts::Cell",
+        "kind": "struct",
+    }
+    (tmp_path / "n").mkdir()
+    rows = [*_rows(path, WIDGET_H), *_rows("src/ui/widget.cpp", nested), parts]
+    got = _place_header(tmp_path / "n", path, WIDGET_H, changed, rows)
+    assert got == ([(16, 16, "removed"), (16, 16, "added")], [])
     path = "src/ui/register.h"
     changed = REGISTER_H.replace("();", "(int flags);")
     (tmp_path / "r").mkdir()
@@ -1248,6 +1266,12 @@ def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None
         rows = _rows(path, before)
         got = _place_header(tmp_path / str(sub), path, before, after, rows)
         assert got == want, new
+    # a docstring below a generic class head
+    generic = before.replace("class Conf:", "class Conf[T](Base):")
+    (tmp_path / "g").mkdir()
+    after = generic.replace("Run settings.", "Settings of a run.")
+    got = _place_header(tmp_path / "g", path, generic, after, _rows(path, generic))
+    assert got == (None, ["src.app.conf::Conf"])
 
 
 def test_a_line_in_an_unpaired_function_stays_unmapped(tmp_path: Path) -> None:

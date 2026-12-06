@@ -5,6 +5,7 @@ touched definitions those lines sit in.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
@@ -971,24 +972,25 @@ def _place_member(
     prev = lines.get(n - 1, above.get(n, ""))
     if prev.rstrip().endswith(_CONTINUES):
         return []
-    is_class = holder is not None and str(holder.get("kind")) == "class"
+    cls = holder if holder is not None and str(holder.get("kind")) == "class" else None
     if lang == "python":
-        return [holder] if holder is not None and is_class and _python_member_line(t, prev) else []
+        return [cls] if cls is not None and _python_member_line(t, prev) else []
     if not _ends_declaration(prev):
         return []
-    if holder is not None and is_class:
-        owner = _parts(str(holder["qualified_name"]))
+    if cls is not None:
+        owner = _parts(str(cls["qualified_name"]))
         if not member_line(t, owner=owner[-1]):
             return []
         name = declared_name(t, in_class=True)
         if not name:
-            # a line naming a function it is not read as the prototype of (`void f(Size s
-            # = {});`) may declare one: the class's claim alone does not decide it
-            return [] if names_call(t) else [holder]
+            # a line naming a function it is not read as the prototype of (a default
+            # written with braces) may declare one: the class's claim alone does not
+            # decide it
+            return [] if names_call(t) else [cls]
         # a prototype changes what calls of its function do (a default, a parameter):
         # the class's claim decides it only with the function's
         declared = functions.method_rows([*owner, name])
-        return [holder, *declared] if declared and not functions.nested(owner, name) else []
+        return [cls, *declared] if declared and not functions.nested(owner, name) else []
     if holder is not None or not member_line(t):
         return []
     name = declared_name(t, in_class=False)
@@ -1011,7 +1013,7 @@ _PY_ATTRIBUTE = re.compile(
 )
 _PY_STRING = re.compile(r"\s*[rRbBuUfF]{0,2}[\"']")
 # A class head whole on its line, which a docstring sits right below.
-_PY_CLASS_HEAD = re.compile(r"\s*class\s+\w+\s*(?:\([^()]*\))?\s*:$")
+_PY_CLASS_HEAD = re.compile(r"\s*class\s+\w+\s*(?:\[[^\[\]]*\])?\s*(?:\([^()]*\))?\s*:$")
 
 
 def _python_member_line(text: str, prev: str) -> bool:
@@ -1031,7 +1033,7 @@ def _python_member_line(text: str, prev: str) -> bool:
     if _PY_STRING.match(text) is not None:
         # a docstring sits right below the class's head; a string line below another
         # line ending with `:` (a dict key, an `if`) is a value's or an argument's
-        return _PY_CLASS_HEAD.match(p) is not None and p.endswith(":") and _closed(text)
+        return _PY_CLASS_HEAD.match(p) is not None and _closed(text)
     if _PY_ATTRIBUTE.match(text) is None:
         return False
     return p != "" and _closed(text) and _closed(p)
@@ -1077,14 +1079,16 @@ class _Functions:
             if str(r.get("kind")) in ("class", "struct")
         }
         # the scopes the index shows to be namespaces: one that holds a class or a struct
-        # and is none itself. A scope nothing shows either way may be a class whose row
-        # sits in a file outside the diff.
-        held = {
-            "::".join(q[:k])
-            for q in (str(c).split("::")[:-1] for c in self.classes)
-            for k in range(1, len(q) + 1)
-        }
-        self.namespaces = held - self.classes
+        # and is none itself, nor sits in one. A scope nothing shows either way may be a
+        # class whose row sits in a file outside the diff.
+        self.namespaces: set[str] = set()
+        for c in self.classes:
+            q = str(c).split("::")[:-1]
+            for k in range(1, len(q) + 1):
+                scope = "::".join(q[:k])
+                if scope in self.classes:
+                    break
+                self.namespaces.add(scope)
         for r in definitions:
             if (
                 str(r.get("kind")) != "class"
@@ -1129,7 +1133,7 @@ def _same_unit(p: str, path: str, stem: str) -> bool:
     """Whether file `p` is of `path`'s stem in its directory: `src/ui/widget.cpp` for
     `src/ui/widget.h`, never a `widget.cpp` of another directory, which another
     namespace's function of the name may sit in."""
-    return _stem(p) == stem and p.rsplit("/", 1)[0] == path.rsplit("/", 1)[0]
+    return _stem(p) == stem and posixpath.dirname(p) == posixpath.dirname(path)
 
 
 def _stem(path: str) -> str:

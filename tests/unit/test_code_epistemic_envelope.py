@@ -384,6 +384,33 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
     assert place_lines([cls, seed], changes).unmapped
 
 
+async def test_no_line_is_placed_when_a_changed_file_is_past_the_rows_read(
+    intel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """impact reads the rows of the first 200 files a diff names: a changed file past them
+    has no rows at all, so its class-body lines would read as file scope, and nothing is
+    placed. A diff within the read places as usual."""
+    asked: list[bool] = []
+    real = impact.touched_by_diff
+
+    def recording(*args: Any, **kw: Any) -> Any:
+        asked.append(kw["placing"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(impact, "touched_by_diff", recording)
+
+    def diff(n: int) -> str:
+        return "".join(
+            f"diff --git a/src/f{k}.h b/src/f{k}.h\n--- a/src/f{k}.h\n+++ b/src/f{k}.h\n"
+            "@@ -2,1 +2,1 @@\n-a\n+b\n"
+            for k in range(n)
+        )
+
+    await _impact(impact, _Repo(), diff=diff(200))
+    await _impact(impact, _Repo(), diff=diff(201))
+    assert asked == [True, False]
+
+
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:
     """A file only the compiler tier holds: `f`'s row has its start line alone. The hunk
     git's header credits to `void f()` touches `f` for its claim, but no line number puts

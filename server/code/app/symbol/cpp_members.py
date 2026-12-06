@@ -101,10 +101,9 @@ def declared_name(text: str, *, in_class: bool) -> str:
     one line (`bool isEmpty(const Rows & rows) const;`, `static T f(X x);`), and in a
     class body also a constructor, which names no type. Outside a class the line must
     name a return type, and what follows the `(` must not start with a literal, which
-    makes the line a constant built by a constructor (`static const std::regex
-    re("a+");`). A name spelled in capitals is a macro (`DECLARE(...)`), and one after a
-    word that opens a statement (`return f(x);`) is a call. A trailing `//` comment is
-    not read."""
+    makes the line a constant built by a constructor (`const std::regex re("a+");`). A
+    name spelled in capitals is a macro (`DECLARE(...)`), and one after a word that
+    opens a statement (`return f(x);`) is a call. A trailing `//` comment is not read."""
     m = _HEAD.match(text.split("//", 1)[0])
     if m is None:
         return ""

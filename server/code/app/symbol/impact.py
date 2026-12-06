@@ -201,8 +201,14 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     # a line is placed by the rows around it: with either read cut at its limit a missing
-    # row (a method, a struct) would leave its lines in the class around it
-    complete = len(definitions) < _ROWS_LIMIT and len(structs) < _ROWS_LIMIT
+    # row (a method, a struct) would leave its lines in the class around it, and a file
+    # past the 200 read has no rows at all, so its class-body lines read as file scope
+    read = set(seed_paths)
+    complete = (
+        len(definitions) < _ROWS_LIMIT
+        and len(structs) < _ROWS_LIMIT
+        and all(p in read for p in changes)
+    )
     touched_rows, gate_touched, unmapped = touched_by_diff(
         [*definitions, *structs], changes, new_side=new_side, added=added_rows, placing=complete
     )
