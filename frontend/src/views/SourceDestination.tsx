@@ -17,7 +17,7 @@ import { listKnowledgeSources } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { CollectionsListNote } from "../components/ui/CollectionsListNote";
 import { Loading } from "../components/ui/Loading";
-import { CreateCollectionDialog } from "../flows/CreateCollectionDialog";
+import { CREATE_COLLECTION_PARENT_ID, CreateCollectionDialog } from "../flows/CreateCollectionDialog";
 import { AddSourceDialog, type AudienceConfirmed, type SourceDestination } from "../flows/KnowledgeSourceDialog";
 import { ErrorNote } from "../flows/TaskDialogFrame";
 import { canHold, collectionsListState, distinctTitle, namespaceLabel, repeatedTitles } from "../lib/collections";
@@ -102,7 +102,7 @@ function ParentAudience({
     repeated,
     truncated,
     // Retry stays in the create dialog, on the field the line describes.
-    retryFocus: () => document.getElementById("create-collection-parent")?.focus(),
+    retryFocus: () => document.getElementById(CREATE_COLLECTION_PARENT_ID)?.focus(),
   });
   return (
     <div role="status" aria-busy={audience.reading || undefined} className="space-y-1">
@@ -199,6 +199,20 @@ export function AddSourceToDestination({
   const repeated = useMemo(
     () => (built.length ? repeatedTitles(rows ?? []) : destinations.repeated),
     [built, rows, destinations.repeated],
+  );
+  // The dialog closes as this unmounts: on its own close, or as the Library leaves the place
+  // it opened on, which asks for no close. Nothing removes a collection nobody asked to
+  // delete: the person is told that each one this dialog made stays, from the last render.
+  const last = useRef({ created, byName, repeated });
+  last.current = { created, byName, repeated };
+  useEffect(
+    () => () => {
+      for (const c of last.current.created) {
+        const left = c.made && c.namespace !== addedTo.current ? last.current.byName.get(c.namespace) : undefined;
+        if (left) toast(`${distinctTitle(left, last.current.repeated)} stays in the Library, with no source.`, "info");
+      }
+    },
+    [],
   );
 
   const openedCollection = opened?.noun === "collection" ? (byName.get(opened.namespace) ?? null) : null;
@@ -508,14 +522,7 @@ export function AddSourceToDestination({
         label={opened?.label ?? ""}
         noun={openedNoun ?? "collection"}
         destination={destination}
-        onOpenChange={(open) => {
-          // Nothing removes a collection nobody asked to delete: the person is told it stays.
-          for (const c of open ? [] : created) {
-            const left = c.made && c.namespace !== addedTo.current ? byName.get(c.namespace) : undefined;
-            if (left) toast(`${distinctTitle(left, repeated)} stays in the Library, with no source.`, "info");
-          }
-          onOpenChange(open);
-        }}
+        onOpenChange={onOpenChange}
         onAdded={(name, to) => {
           if (!to) return;
           addedTo.current = to.namespace;

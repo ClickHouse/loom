@@ -126,6 +126,9 @@ afterEach(() => {
 type ListState = { rows: CollectionEntry[] | null; truncated?: boolean; error?: unknown };
 /** Set by the harness: replaces the Library's list while the dialog is open. */
 let setList: (list: ListState) => void;
+/** Set by the harness: closes the dialog as the Library does when its place changes, with no
+ *  `onOpenChange`. */
+let leave: () => void;
 const onAdded = vi.fn();
 const onOpenPlace = vi.fn();
 const onOpenChange = vi.fn();
@@ -144,10 +147,14 @@ function Harness({
 }) {
   const [state, set] = useState(list);
   setList = set;
+  // The Library closes the dialog by unmounting it: on its own close, and on a place change.
+  const [shown, setShown] = useState(true);
+  leave = () => setShown(false);
   // Memoized as the Library does: only a list read again gives new ones.
   const rows = useMemo(() => state.rows ?? [], [state.rows]);
   const repeated = useMemo(() => repeatedTitles(rows), [rows]);
   const byName = useMemo(() => new Map(rows.map((c) => [c.namespace, c])), [rows]);
+  if (!shown) return null;
   return (
     <AddSourceToDestination
       org={ORG}
@@ -163,7 +170,10 @@ function Harness({
         byName,
         onOpenPlace,
       }}
-      onOpenChange={onOpenChange}
+      onOpenChange={(v) => {
+        onOpenChange(v);
+        if (!v) setShown(false);
+      }}
       onAdded={onAdded}
     />
   );
@@ -212,6 +222,9 @@ const grantReads = (namespace: string) =>
 const sourceReads = (namespace: string) =>
   vi.mocked(listKnowledgeSources).mock.calls.filter(([id]) => id.namespace === namespace).length;
 const stays = (title: string) => [`${title} stays in the Library, with no source.`, "info"];
+/** How many times the notice that `title` stays was said. */
+const staysSaid = (title: string) =>
+  vi.mocked(toast).mock.calls.filter(([text, tone]) => text === stays(title)[0] && tone === "info").length;
 const select = () => screen.getByRole("button", { name: /Destination/ });
 const items = () => [...document.querySelectorAll<HTMLElement>("[cui-select-item]")];
 async function pick(label: string) {
@@ -646,6 +659,20 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(api.createCollection).not.toHaveBeenCalled();
   });
 
+  it("Retry of the parent's readers keeps the focus on Inside", async () => {
+    await openOwn();
+    // Nothing is picked, so the parent's grants are the first read.
+    api.listGrants.mockRejectedValueOnce(
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "the store did not answer" }),
+    );
+    const dialog = await typeCollection("Plans", "Research");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Retry" }));
+    expect(within(dialog).getByRole("button", { name: /Inside/ })).toHaveFocus();
+    await waitFor(() =>
+      expect(document.getElementById("create-collection-parent-audience")).toHaveTextContent("You and bob"),
+    );
+  });
+
   it("selects the collection it created, from the create answer", async () => {
     grantsAt["col-plans"] = [grant(ME, "admin")];
     // The Library's list is cut short and never holds the new collection.
@@ -670,8 +697,9 @@ describe("the add-source dialog from a person's own Library", () => {
       ["col-plans", true],
       ["col-plans", false],
     ]);
-    // It holds a source now: nothing says it was left without one.
-    expect(toast).not.toHaveBeenCalledWith(...stays("Plans"));
+    // It holds a source now: the dialog closes, and nothing says it was left without one.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(staysSaid("Plans")).toBe(0);
   });
 
   it("offers the Library's row once the list holds the collection, and drops one the list loses", async () => {
@@ -826,9 +854,21 @@ describe("the add-source dialog from a person's own Library", () => {
     expect(screen.getByLabelText(/^Content links/)).toHaveValue(LINK);
     expect(toast).not.toHaveBeenCalledWith(...stays("Plans"));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(toast).toHaveBeenCalledWith(...stays("Plans"));
+    expect(staysSaid("Plans")).toBe(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onAdded).not.toHaveBeenCalled();
+  });
+
+  it("says the collection stays when a place change closes the dialog", async () => {
+    grantsAt["col-plans"] = [grant(ME, "admin")];
+    await openOwn();
+    await create("Plans", PLANS);
+    expect(staysSaid("Plans")).toBe(0);
+    // Back or Forward with the dialog open: the Library unmounts it and asks for no close.
+    act(() => leave());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(staysSaid("Plans")).toBe(1);
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 
   it("a title that already names a collection selects it with its own audience", async () => {

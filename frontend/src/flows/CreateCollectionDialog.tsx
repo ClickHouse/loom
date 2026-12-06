@@ -18,6 +18,9 @@ import { useMounted } from "../lib/hooks";
 // The Select's value for "no parent": a Select item cannot carry "".
 const TOP_LEVEL = "__top__";
 
+/** The Inside field's id: what `parentAudience` renders under it sends the focus back there. */
+export const CREATE_COLLECTION_PARENT_ID = "create-collection-parent";
+
 /** Advances the place version for a create about to be sent and returns it: only the latest
  *  create opens what it made. */
 export type ClaimCreateVersion = () => number;
@@ -217,7 +220,7 @@ export function CreateCollectionDialog({
         )}
         <div>
           <Select
-            id="create-collection-parent"
+            id={CREATE_COLLECTION_PARENT_ID}
             label="Inside"
             value={parent}
             onSelect={setParent}
