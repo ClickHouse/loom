@@ -210,13 +210,14 @@ shared namespace: it stays a source a person owns.
 
 The assignment does not prove what a subject string names. Only a service account
 calling as itself is answered a turn ([who is answered](#a-worker-subjects-turn)), so a
-source that names a person is stored, shown, and never synced. So is a source assigned to
-a service account whose token does not hold the writer role on the source's namespace:
-its row shows no turn, and a copy it holds is served until the
-[copy age bound](#copies-of-a-connection-nobody-verified) passes. No row names a subject
-that is no agent's in an agent's namespace: the assignment refuses it, and a trust
-never makes an agent's namespace over a name that holds an active source, which counts
-as a namespace in use.
+source that names a person is stored, shown, and never synced. A source assigned to a
+service account whose token does not hold the writer role on the source's namespace is
+stored and shown as well, and no turn of it starts: its row keeps the `sync.status` and
+`sync.last_synced_at` of its last turn, both empty when it ran none, and a copy it holds
+is served until the [copy age bound](#copies-of-a-connection-nobody-verified) passes. No
+row names a subject that is no agent's in an agent's namespace: the assignment refuses
+it, and a trust never makes an agent's namespace over a name that holds an active source,
+which counts as a namespace in use.
 
 Only the subject that assigned a source changes it, an org administrator included: the
 source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
@@ -257,7 +258,8 @@ no lease taken, and the claim goes on to the caller's next due source. The gate 
 admits a commit decides the role, from the caller's grants read once a claim and not
 once a source, and grants that cannot be read refuse the claim with 503. An agent's
 claim is not checked so: it reads the agent's own namespace, where the agent holds its
-role. A
+role. An agent whose grant on its own namespace an administrator revoked or lowered is
+still offered its sources, and the transport refuses its commits. A
 worker subject is offered at most 2,000 sources: a team with more runs another worker
 under another subject. A caller that is no
 worker subject, or one with no source, is answered `status: none` exactly as a worker

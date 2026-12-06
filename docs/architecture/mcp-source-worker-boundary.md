@@ -260,8 +260,10 @@ channel's request cap: a `put` whose arguments are longer than the cap less 4,09
 is counted `too_large` and not sent.
 
 The backend refuses a claimed source before a tool is listed or called, and the refusal
-is the turn's last commit. A claim offers a source only in a namespace the caller's token
-writes, so the server takes that commit. The refusal is one of:
+is the turn's last commit. A claim across the org offers a source only in a namespace the
+caller's token writes, and an agent's token holds the writer role on its own namespace
+unless an administrator revoked or lowered the agent's grant there, so the server takes
+that commit. The refusal is one of:
 
 - `tool_not_allowed`: a `ref` outside the allow-list, a `ref` that is not a lower-case
   letter or digit followed by at most 31 lower-case letters, digits or `-` (the stricter
@@ -273,7 +275,9 @@ writes, so the server takes that commit. The refusal is one of:
 
 Either one leaves the source `blocked` with its copies, which are served until its
 registrant removes the source or the
-[copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes.
+[copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes. An
+agent whose grant on its own namespace was revoked or lowered is the exception: the
+transport refuses its commit, and the source keeps the sync state it had.
 
 The trust of a host connection: anything that holds the host identity's token can upload
 a copy under a source assigned to that identity. Four things bound it. A claim answers
