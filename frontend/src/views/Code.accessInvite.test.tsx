@@ -1,11 +1,13 @@
 /**
  * The Access tab adds a person through grants.invite, and names the subject the server
- * granted, which may be another spelling than the one typed.
+ * granted, which may be another spelling than the one typed; any other principal goes
+ * through grants.create.
  */
 import userEvent from "@testing-library/user-event";
 import { cleanup, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "../components/Toast";
+import * as api from "../api";
 import * as invites from "../api/invites";
 import { useStore } from "../lib/state";
 import { AccessTab } from "./Code";
@@ -14,6 +16,7 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listGrants: vi.fn(async () => ({ rows: [{ subject: "alice", role: "admin", status: "active" }] })),
   getNamespace: async () => ({ namespace: "code-app", join_policy: "approval" }),
+  createGrant: vi.fn(async () => ({})),
 }));
 vi.mock("../api/invites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/invites")>()),
@@ -54,6 +57,17 @@ it("names the handle the server granted, not what was typed", async () => {
   await user.type(field, "Robin{Enter}");
   await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a /), "ok"));
   expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "Robin", expect.any(String));
+});
+
+it("adds a service account through grants.create, not grants.invite", async () => {
+  const user = userEvent.setup();
+  render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "sa:ci-bot{Enter}");
+  await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^sa:ci-bot is now a /), "ok"));
+  expect(api.createGrant).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "sa:ci-bot", expect.any(String));
+  expect(invites.invite).not.toHaveBeenCalled();
 });
 
 const invited = {
