@@ -22,8 +22,14 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
+def link_base() -> str:
+    """The configured URL an invitation link starts with; "" when the setting names none."""
+    return settings.public_base_url.strip().rstrip("/")
+
+
 def can_send() -> bool:
-    return bool(settings.smtp_url and settings.mail_from and settings.public_base_url)
+    # On the link's own base, so a setting that names no URL ("/") sends no mail with no link.
+    return bool(settings.smtp_url and settings.mail_from and link_base())
 
 
 def _message(

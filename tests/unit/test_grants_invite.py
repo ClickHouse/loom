@@ -426,6 +426,18 @@ async def test_mail_waits_for_the_settings_counting_nothing(
     assert auth_attempts.rows == []
 
 
+@pytest.mark.parametrize(
+    ("base", "sends"), [("/", False), (" ", False), ("https://loom.example/", True)]
+)
+def test_mail_is_sent_only_with_a_link_to_put_in_it(
+    base: str, sends: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "smtp_url", "smtp://relay.example:25")
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    monkeypatch.setattr(settings, "public_base_url", base)
+    assert invite_mail.can_send() is sends
+
+
 @pytest.mark.asyncio
 async def test_mail_stops_at_twenty_an_hour_per_inviter_and_three_a_day_per_address(
     auth_attempts: Any, monkeypatch: pytest.MonkeyPatch

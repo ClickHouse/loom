@@ -246,7 +246,7 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
     may_mail = await _may_mail(input.org, maker, email)
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)
-    base = settings.public_base_url.strip().rstrip("/")
+    base = invite_mail.link_base()
     url = f"{base}{path}" if base else ""
     emailed = may_mail and await invite_mail.send_invite(
         email,
