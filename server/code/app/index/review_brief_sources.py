@@ -185,8 +185,8 @@ async def mirror_provenance(org: str, ns: str, facts: dict[str, Any]) -> dict[st
     return {
         "source": BUILT_FROM_MIRROR,
         "ledger": LEDGER_ABSENT,
-        # a commit the read named is taken as named; a PR's number is placed on the
-        # mirror's first-parent chain
+        # a commit the read or the stored row names is taken as named; a PR's number is
+        # placed on the mirror's first-parent chain
         "merge_commit": "named_commit" if facts.get("named_commit") else "mirror_first_parent",
         "files": "mirror_diff",
         "title": title_from,

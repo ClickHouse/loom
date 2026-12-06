@@ -671,6 +671,7 @@ async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_
     assert out.source == "built_from_mirror" and out.stored is True and notes == []
     assert not any(c.startswith("brief:") for c in out.verdict_causes)
     assert demo["mirror"] == [("/nonexistent/greeter.git", DEMO_SHA)]
+    assert out.provenance["merge_commit"] == "named_commit"  # the stored row's commit
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_SHA)
     assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
@@ -929,6 +930,21 @@ async def test_a_merge_commit_that_names_another_pr_marks_the_stale_row(
     repo.stored = marker
     again, _ = await _read()
     assert again.source == "precomputed" and len(repo.inserted) == 1 and len(demo["mirror"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_miss_that_names_a_commit_of_another_pr_is_missing(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read of PR 42 at a merge commit whose subject names PR 43 builds nothing."""
+    repo = demo["repo"]
+
+    async def _names_43(git_dir: str, merge_sha: str, **kw: Any) -> Any:
+        return {**DEMO_FACTS, "pr_number": 43}
+
+    monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _names_43)
+    out, _ = await _read(merge_sha=DEMO_SHA)
+    assert out.source == "missing" and repo.inserted == []
 
 
 @pytest.mark.asyncio
