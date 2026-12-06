@@ -1879,13 +1879,14 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
 ) -> None:
     """A plan that changed since its review writes nothing. The dry run reads every
     original back; one changed before the apply reads it stops the run with a line that
-    says to run it again."""
+    says to run it again. The run checks each value whole against the blacklist."""
     import argparse
     import asyncio
     from types import SimpleNamespace
 
     from server.cli import _ch, instance
     from server.cli import instance_import as imp
+    from server.memory.app import blacklist_guard
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return {}, {}
@@ -1894,6 +1895,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
 
     async def load(ch: Any, orgs: list[str]) -> Any:
         loaded.append(orgs)
+        assert blacklist_guard._whole.get()
         return {}, {}
 
     async def changed(*_: Any) -> Any:
@@ -2146,92 +2148,6 @@ async def test_a_resumed_run_writes_no_key_the_created_namespace_held(
     )
     await imp._memories(run)
     assert written == ["k1", "k2"] and counted == ["memories_the_target_holds"]
-
-
-async def test_a_long_value_is_checked_whole_where_the_import_writes_it_as_stored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Past the guard's regex budget, a created namespace's row, which the import writes as
-    stored and no request's budget binds, is checked whole: it lands unless a pattern
-    refuses it. A merged row goes through memory.bulk_set, which refuses it: it is counted
-    apart, unless a pattern or the source's refusals refuse it, when it is refused."""
-    from types import SimpleNamespace
-
-    from server.cli import instance_import as imp
-    from server.memory.app import blacklist_guard, conflicts
-
-    new = NsDecision("acme", "new", "acme", "new", "create")
-    old = NsDecision("acme", "old", "acme", "team", "merge")
-
-    def pattern(namespace: str, text: str) -> dict[str, Any]:
-        return {
-            "pattern_id": str(uuid.uuid4()),
-            "org": "acme",
-            "namespace": namespace,
-            "pattern": text,
-            "pattern_type": "substring",
-            "scope": "org",
-        }
-
-    on_target = imp.merge_patterns([pattern("*", "secret")], old)
-    w = BundleWriter(tmp_path / "b")
-    with w.section("memories") as sink:
-        for ns in ("new", "old"):
-            for k in ("long", "long refused", "long secret", "plain"):
-                sink.write(_head(ns, k, value=json.dumps(k)))
-    _finish(w, {"source": {"deployment_id": SOURCE}})
-    written: list[tuple[str, str]] = []
-    counted: list[tuple[str, str]] = []
-
-    async def held_keys(*_: Any, **__: Any) -> Any:
-        return {}
-
-    async def write(run: Any, d: Any, rows: list[Any]) -> None:
-        written.extend((d.target, r.memory_key) for r in rows)
-
-    async def policy(*_: Any, **__: Any) -> str:
-        return "keep_both"
-
-    async def find_match(*, org: str, namespace: str, value: str) -> Any:
-        # Every long value is past the budget; a substring pattern still names itself.
-        if "secret" in value:
-            return on_target[0]
-        if "long" in value:
-            return blacklist_guard._over_budget(org, namespace, "org", 9, 9, alone=True)
-        return None
-
-    async def applicable(org: str, namespace: str) -> Any:
-        return on_target
-
-    monkeypatch.setattr(imp, "_held_keys", held_keys)
-    monkeypatch.setattr(imp, "_write_memories", write)
-    monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
-    monkeypatch.setattr(blacklist_guard, "find_match", find_match)
-    monkeypatch.setattr(blacklist_guard, "applicable", applicable)
-    run: Any = SimpleNamespace(
-        bundle=Bundle.open(tmp_path / "b"),
-        ch=None,
-        held={},
-        reach={},
-        refusals={("acme", "old"): imp.merge_patterns([pattern("old", "refused")], old)},
-        now=datetime(2026, 2, 1),
-        by_source={("acme", "new"): new, ("acme", "old"): old},
-        user_id=lambda o, u: u,
-        count=lambda d, what, n=1: counted.append((d.target, what)),
-    )
-    await imp._memories(run)
-    assert sorted(written) == [
-        ("new", "long"),
-        ("new", "long refused"),
-        ("new", "plain"),
-        ("team", "plain"),
-    ]
-    assert sorted(counted) == [
-        ("new", "memories_refused"),
-        ("team", "memories_refused"),
-        ("team", "memories_refused"),
-        ("team", "memories_too_long_to_check"),
-    ]
 
 
 async def test_two_merges_into_one_namespace_land_an_address_once(
@@ -2781,35 +2697,10 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
 ) -> None:
     """The apply would stop at the same row at every run: the dry run builds each row it
     writes and names the ones the target refuses, but not a row it leaves out. A value
-    stored as raw text is read as the server reads it, and fits its limit as written. A
-    merged value too long for memory.bulk_set to check against the target's regexes is
-    named, unless a pattern refuses it checked whole; a created namespace's is checked
-    whole, so it is not."""
+    stored as raw text is read as the server reads it, and fits its limit as written."""
     from server.cli import instance_import as imp
     from server.cli.instance_plan import Plan
-    from server.memory.app import blacklist_guard
     from server.settings import settings
-
-    team = NsDecision("acme", "team", "acme", "team", "merge")
-    on_target = imp.merge_patterns(
-        [
-            {"pattern_id": str(uuid.uuid4()), "org": "acme", "namespace": "*", **pattern}
-            for pattern in (
-                {"pattern": "z+q", "pattern_type": "regex"},
-                {"pattern": "forbidden", "pattern_type": "substring"},
-            )
-        ],
-        team,
-    )
-
-    async def applicable(org: str, namespace: str) -> Any:
-        return on_target
-
-    monkeypatch.setattr(blacklist_guard, "applicable", applicable)
-    # A value past 40 bytes is past the budget for the target's one regex.
-    monkeypatch.setattr(
-        blacklist_guard, "REGEX_WORK_BUDGET", 40 * on_target[0].compiled.programsize
-    )
 
     monkeypatch.setattr(imp, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
     monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
@@ -2826,9 +2717,6 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         # memory.bulk_set measures json.dumps of the value, which escapes the é
         sink.write(_head("team", "long", value='"héllo"', char_limit=7))
         sink.write(_head("team", "raw", value="Alice likes coffee", char_limit=20))  # with quotes
-        sink.write(_head("team", "huge", value=json.dumps("x" * 60)))
-        sink.write(_head("team", "huge forbidden", value=json.dumps("forbidden " + "x" * 60)))
-        sink.write(_head("notes", "huge", value=json.dumps("x" * 60)))  # checked whole
         sink.write(_head("team", "demoted", on_expire="demote", expires_at="2099-01-01T00:00:00"))
         sink.write(_head("team", "never", on_expire="demote"))  # never expires: nothing lost
         # The target's window, on a row the source never expires or deletes at its expiry.
@@ -2857,10 +2745,8 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
         "acme/notes memory 'late'",
         "acme/team memory 'odd'",
         "acme/team memory 'long'",
-        "acme/team memory 'huge'",
         "acme/team memory 'demoted'",
     ], p.problems
-    assert "62 bytes are too long for the target's blacklist regexes" in p.problems[3]
     assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
 
 

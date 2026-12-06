@@ -682,7 +682,8 @@ def test_the_cache_keeps_a_scopes_oldest_regexes_within_its_program(monkeypatch)
 
 def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     """Bytes x instructions bound what one write's regexes scan; a value past it
-    is refused, as a matched pattern is, without running them."""
+    is refused, as a matched pattern is, without running them. Inside `whole_checks`, as
+    an operator's import runs, it is checked whole and lands unless a pattern matches."""
     import server.memory.app.blacklist_guard as bl
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
@@ -698,6 +699,13 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     # the budget is in bytes: RE2 scans UTF-8
     wide = "\u00e9" * (budget // 2 + 1)
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value=wide)) is not None
+    with bl.whole_checks():
+        assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1))) is None
+        hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * budget + " ssn"))
+        assert hit is not None and hit.pattern_id == "r"
+        # What memory.bulk_set and a restore's rows call: it lets the value through.
+        asyncio.run(bl.enforce_on_insert(org=ORG, namespace=NS, value="x" * (budget + 1)))
+    assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
 
 
 def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> None:

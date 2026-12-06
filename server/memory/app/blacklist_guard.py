@@ -16,8 +16,9 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -83,6 +84,21 @@ def regex_work_spent() -> int:
     """This request's regex work so far (0 outside a request)."""
     box = _request_work.get()
     return box[0] if box is not None else 0
+
+
+# An operator's own process (`loom instance import`) checks each value whole: no
+# request waits on it, so the work budget, which bounds a request, does not apply.
+_whole: ContextVar[bool] = ContextVar("blacklist_whole_checks", default=False)
+
+
+@contextmanager
+def whole_checks() -> Iterator[None]:
+    """Every value checked in this block is checked whole, past the regex work budget."""
+    token = _whole.set(True)
+    try:
+        yield
+    finally:
+        _whole.reset(token)
 
 
 def rewind_regex_work(spent: int) -> None:
@@ -310,7 +326,7 @@ async def find_match(
     spent_box = _request_work.get()  # bound per request by the transports
     spent = (spent_box[0] if spent_box is not None else 0) + len(data) * program
     alone = len(data) * program > REGEX_WORK_BUDGET  # no smaller request checks it either
-    if spent > REGEX_WORK_BUDGET:
+    if spent > REGEX_WORK_BUDGET and not _whole.get():
         # A substring pattern costs no regex work: one that matches still names itself.
         substrings = [p for p in applicable if p.compiled is None]
         hit = await _substring_match(org, substrings, value)
@@ -389,13 +405,6 @@ def _first_match(
         ),
         None,
     )
-
-
-async def applicable(org: str, namespace: str) -> list[BlacklistPattern]:
-    """The cached patterns a write to (org, namespace) is checked against, for a caller
-    that checks a value whole with `match_value`, outside any request's regex budget."""
-    await _ensure_loaded()
-    return [p for p in _cache if _applies_to(p, org, namespace)]
 
 
 def match_value(patterns: list[BlacklistPattern], value: str) -> BlacklistPattern | None:

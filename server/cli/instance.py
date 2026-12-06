@@ -161,6 +161,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.cli.instance_import import apply, build_plan, check, load_target
     from server.cli.instance_plan import MapError, parse_map
     from server.core.ch import sequential_reads
+    from server.memory.app.blacklist_guard import whole_checks
 
     try:
         bundle = Bundle.open(args.bundle)
@@ -172,8 +173,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
 
     async def _run(ch: Any) -> int:
         # Every read sees the target's latest writes, on whichever replica it lands: what a
-        # rerun must not write again is decided by them.
-        with sequential_reads():
+        # rerun must not write again is decided by them. No request waits on the run, so
+        # the blacklist checks each value whole rather than within a request's budget.
+        with sequential_reads(), whole_checks():
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:

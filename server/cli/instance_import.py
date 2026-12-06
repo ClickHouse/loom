@@ -307,8 +307,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     a task, as self-signup refuses it) or that the target revoked outright, so no token
     for it would sign in (`_name_problems`), a refusal this deployment cannot compile, a
     created namespace whose refusals would pass the regex budget, a memory the target
-    cannot store or a merge would lose the expiry action of (`_landing_problem`) or that
-    `memory.bulk_set` could not check against the blacklist (`_past_budget`), a
+    cannot store or a merge would lose the expiry action of (`_landing_problem`), a
     document whose address the Postgres authority cannot store, an original missing from
     the bundle or changed since the export. Each is added as a problem."""
     from pydantic import ValidationError as ModelError
@@ -354,17 +353,12 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             )
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
-    blacklist = list(bundle.records("blacklist"))
-    guards: dict[tuple[str, str], tuple[int, list[Any]]] = {}
     for m in bundle.records("memories"):
         if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
             row = _row(run, into, m)
-            if row is not None and (
-                why := await _landing_problem(into, row, run.now)
-                or await _past_budget(into, row, run.now, guards, blacklist)
-            ):
+            if row is not None and (why := await _landing_problem(into, row, run.now)):
                 p.problems.append(
                     f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
                 )
@@ -394,41 +388,6 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                     f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: {e}: "
                     "copy the whole bundle"
                 )
-
-
-async def _past_budget(
-    d: NsDecision,
-    row: Any,
-    now: datetime,
-    guards: dict[tuple[str, str], tuple[int, list[Any]]],
-    blacklist: list[Any],
-) -> str | None:
-    """Why `memory.bulk_set` would refuse merged row `row`: its value is too long for the
-    target's regex patterns that reach the namespace to check within the guard's budget,
-    and no pattern refuses it checked whole (the apply counts that one as refused).
-    `guards` holds, per merge, the RE2 instructions and the patterns, read once."""
-    from server.core.errors import ValidationError
-    from server.memory.app import blacklist_guard as guard
-
-    if d.action != "merge" or not _live(row, now):
-        return None
-    if (k := (d.source_org, d.source)) not in guards:
-        on_target = await guard.applicable(d.target_org, d.target)
-        try:
-            theirs = merge_patterns(blacklist, d)
-        except ValidationError:  # named already: the plan does not apply
-            theirs = []
-        program = sum(p.compiled.programsize for p in on_target if p.compiled is not None)
-        guards[k] = (program, on_target + theirs)
-    program, patterns = guards[k]
-    size = len(row.value.encode("utf-8", "replace"))
-    if size * program <= guard.REGEX_WORK_BUDGET or guard.match_value(patterns, row.value):
-        return None
-    return (
-        f"its {size} bytes are too long for the target's blacklist regexes on "
-        f"{d.target_org}/{d.target} ({program} RE2 instructions) to check, so memory.bulk_set "
-        "refuses it: shorten it on the source and export again, or remove some of those regexes"
-    )
 
 
 async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None:
@@ -1014,8 +973,7 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     """The landing and row of source head `m`; None, counted, when the run leaves it out:
     a dropped user's, one a merge does not carry (`_live`), one whose key the target
     namespace holds or has held ("Held keys" in docs/operations/consolidation.md), one a
-    refusal refuses, a merged one too long for `memory.bulk_set` to check against the
-    target's regex patterns (the dry run names those, `_past_budget`)."""
+    refusal refuses."""
     from server.memory.app import blacklist_guard
 
     if (d := run.by_source.get((m["org"], m["namespace"]))) is None:
@@ -1030,17 +988,10 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
         run.count(d, "memories_the_target_holds")
         return None
-    hit = await blacklist_guard.find_match(org=d.target_org, namespace=d.target, value=row.value)
-    if hit is not None and not hit.pattern_id and d.action == "create":
-        # Written as stored, by no request: a value past the regex budget is checked whole.
-        on_target = await blacklist_guard.applicable(d.target_org, d.target)
-        hit = blacklist_guard.match_value(on_target, row.value)
-    refusals = run.refusals.get((d.source_org, d.source), [])
-    if (hit and hit.pattern_id) or blacklist_guard.match_value(refusals, row.value):
+    if await blacklist_guard.find_match(
+        org=d.target_org, namespace=d.target, value=row.value
+    ) or blacklist_guard.match_value(run.refusals.get((d.source_org, d.source), []), row.value):
         run.count(d, "memories_refused")
-        return None
-    if hit:  # past the regex budget, which memory.bulk_set refuses
-        run.count(d, "memories_too_long_to_check")
         return None
     return d, row
 
