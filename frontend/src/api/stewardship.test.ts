@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assignStewardship, getStewardship, listStewardship } from "./stewardship";
+import { assignStewardship, getStewardship, listStewardship, reviewStewardship } from "./stewardship";
 
 // The server serves a field it does not know and names it in `ignored_args`, so a misspelt
 // filter or address would read as an answer: each body is compared whole.
@@ -26,16 +26,36 @@ afterEach(() => {
 describe("the stewardship clients", () => {
   // Fails when a filter is sent under a name the server does not read, so it lists every
   // item, or when the list asks for a field the register does not draw.
-  it("lists with both filters and the fields the register draws", async () => {
-    expect(await sent(() => listStewardship(SCOPE, { mine: true, problemsOnly: false, limit: 500 }))).toEqual([
+  it("lists with its filters and the fields the register draws", async () => {
+    const fields = ["steward", "responsible", "state", "problem", "next_review_at", "last_review"];
+    expect(
+      await sent(async () => {
+        await listStewardship(SCOPE, { mine: true, problemsOnly: false, limit: 500 });
+        await listStewardship(SCOPE, { mine: false, problemsOnly: true, states: ["overdue", "due"], limit: 500 });
+      }),
+    ).toEqual([
+      ["stewardship.list", { ...SCOPE, limit: 500, mine: true, problems_only: false, state: [], fields }],
       [
         "stewardship.list",
+        { ...SCOPE, limit: 500, mine: false, problems_only: true, state: ["overdue", "due"], fields },
+      ],
+    ]);
+  });
+
+  // Fails when a review addresses another row, names its result or its hash under a field
+  // the server does not read, or sends anything a reviewer did not choose.
+  it("reviews a memory with the result and the hash it is handed", async () => {
+    const sha = "a".repeat(64);
+    expect(await sent(() => reviewStewardship(SCOPE, MEMORY, "needs_evidence", sha))).toEqual([
+      [
+        "stewardship.review",
         {
           ...SCOPE,
-          limit: 500,
-          mine: true,
-          problems_only: false,
-          fields: ["steward", "responsible", "state", "problem"],
+          target_kind: "memory",
+          target_key: "refund-window",
+          agent: "support",
+          result: "needs_evidence",
+          if_match_sha256: sha,
         },
       ],
     ]);

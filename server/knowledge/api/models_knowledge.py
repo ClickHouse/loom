@@ -117,6 +117,26 @@ class KnowledgeUpsertOutput(BaseModel):
     source_uri: str = ""
 
 
+class _SyncedFrom(BaseModel):
+    """Where the copy a hit reads came from: a document a source's worker uploaded."""
+
+    # The source's name in the hit's namespace.
+    name: str = ""
+    # The document's title.
+    title: str = ""
+    # The https link to the document at the host; '' when it has none or the stored
+    # link is not one a reader may be shown.
+    link: str = ""
+    # The host's id of the document: what the host's own read tool takes.
+    document_id: str = ""
+    # When the source's worker last completed a turn without an error, ISO UTC: every
+    # copy of the source is at most this old. '' when no turn has, or the source's sync
+    # state could not be read.
+    synced_at: str = ""
+    # The worker subject that uploaded the copy.
+    uploaded_by: str = ""
+
+
 class _SearchHit(BaseModel):
     source_uri: str
     chunk_idx: int
@@ -173,6 +193,10 @@ class _SearchHit(BaseModel):
     keys_matched: list[str] = Field(default_factory=list)
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # For a chunk of a document a source's worker uploaded: the source, the document's
+    # title, link and id at the host, when the source was last checked and who uploaded
+    # the copy. None for every other chunk.
+    synced_from: _SyncedFrom | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
 

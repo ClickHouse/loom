@@ -1156,7 +1156,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "skill.decide": ("sdk_method",),
+    "skill.decide": (
+        "sdk_method",
+        "dashboard",
+    ),
     "skill.delete": (
         "sdk_method",
         "dashboard",
@@ -1182,6 +1185,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "stewardship.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "stewardship.review": (
         "sdk_method",
         "dashboard",
     ),

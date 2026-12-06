@@ -81,7 +81,10 @@ describe("mobileMoreItems", () => {
     const groups = (role: MyNamespaceEntry["role"]) =>
       mobileMoreItems(writer, [row(role)], NS, null).map((g) => g.group);
     expect(groups("admin")).toEqual(["Context", "Agent activity", "Sources", "Review", "Observe", "Workspace"]);
-    expect(groups("writer")).toEqual(["Context", "Agent activity", "Sources", "Workspace"]);
+    // A writer's Review group holds one entry, the Review queue open on Stewardship.
+    expect(groups("writer")).toEqual(["Context", "Agent activity", "Sources", "Review", "Workspace"]);
+    const review = mobileMoreItems(writer, [row("writer")], NS, null).find((g) => g.group === "Review");
+    expect(review?.items.map((i) => [i.id, i.query])).toEqual([["admin:review_queue", { tab: "stewardship" }]]);
     expect(groups("viewer")).not.toContain("Review");
     expect(groups("viewer")).not.toContain("Observe");
   });

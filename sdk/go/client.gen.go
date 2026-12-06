@@ -860,6 +860,9 @@ type CostSummaryOutput = wire.CostSummaryOutput
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
 
+// CuratorBudget is a model used by Loom operations.
+type CuratorBudget = wire.CuratorBudget
+
 // CuratorCode is a model used by Loom operations.
 type CuratorCode = wire.CuratorCode
 
@@ -883,6 +886,9 @@ type CuratorPrimer = wire.CuratorPrimer
 
 // CuratorProposals is a model used by Loom operations.
 type CuratorProposals = wire.CuratorProposals
+
+// CuratorSetup is a model used by Loom operations.
+type CuratorSetup = wire.CuratorSetup
 
 // CuratorStatusInput is the request to curator.status.
 type CuratorStatusInput = wire.CuratorStatusInput
@@ -3239,6 +3245,12 @@ type StewardshipListOutput = wire.StewardshipListOutput
 // StewardshipReview is a model used by Loom operations.
 type StewardshipReview = wire.StewardshipReview
 
+// StewardshipReviewInput is the request to stewardship.review.
+type StewardshipReviewInput = wire.StewardshipReviewInput
+
+// StewardshipReviewOutput is the response from stewardship.review.
+type StewardshipReviewOutput = wire.StewardshipReviewOutput
+
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow = wire.StewardshipReviewRow
 
@@ -3256,6 +3268,9 @@ type SuiteHead = wire.SuiteHead
 
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin = wire.SuiteOrigin
+
+// SyncedFrom is a model used by Loom operations.
+type SyncedFrom = wire.SyncedFrom
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
@@ -9017,6 +9032,20 @@ func (s StewardshipService) List(ctx context.Context, opts ...Option[Stewardship
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[StewardshipListOutput](s.client, ctx, "stewardship.list", in)
+}
+
+// Review calls stewardship.review.
+func (s StewardshipService) Review(ctx context.Context, in StewardshipReviewInput) (*StewardshipReviewOutput, error) {
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[StewardshipReviewOutput](s.client, ctx, "stewardship.review", in)
 }
 
 // Accept calls task.accept.

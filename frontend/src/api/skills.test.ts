@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deleteSkill, getLatestSkill, heldRevisions, listSkills, saveSkill, type SkillDetail } from "./skills";
+import {
+  decideSkill,
+  deleteSkill,
+  getLatestSkill,
+  heldRevisions,
+  listSkills,
+  saveSkill,
+  type SkillDetail,
+} from "./skills";
 
 // The skills client's requests: what the list read asks for, how the latest revision of a
-// namespace's skill is found, and what a save and a delete send.
+// namespace's skill is found, and what a save, a delete and a decision send.
 
 function stubFetch(...bodies: unknown[]) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
@@ -147,5 +155,28 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", name: "deploy-notes", revision: 2 });
     await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 0);
     expect(sent(fetchMock, 1)).toMatchObject({ name: "deploy-notes", revision: 0 });
+  });
+});
+
+describe("decideSkill", () => {
+  // Fails if a decision sends a field it does not take: the server refuses a hash on a
+  // reject, a note on a publish and a revision on an archive.
+  it("sends each decision its own fields and no other", async () => {
+    const answer = { revision: 2, state: "published", revision_state: "published", published_revision: 2 };
+    const fetchMock = stubFetch(answer, answer, answer, answer);
+    const id = { org: "acme", namespace: "team" };
+    const sha = "d".repeat(64);
+    // What every call names: the skill, and the consumer each dashboard call carries.
+    const named = { consumer: "loom-ui", org: "acme", namespace: "team", name: "deploy-notes" };
+    await decideSkill(id, "deploy-notes", { decision: "publish", revision: 2, approvedSha256: sha });
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.decide$/);
+    expect(sent(fetchMock)).toEqual({ ...named, decision: "publish", revision: 2, approved_sha256: sha });
+    await decideSkill(id, "deploy-notes", { decision: "reject", revision: 2, note: "Names the wrong tag." });
+    expect(sent(fetchMock, 1)).toEqual({ ...named, decision: "reject", revision: 2, note: "Names the wrong tag." });
+    await decideSkill(id, "deploy-notes", { decision: "archive" });
+    expect(sent(fetchMock, 2)).toEqual({ ...named, decision: "archive" });
+    await decideSkill(id, "deploy-notes", { decision: "archive", note: "Replaced by the runbook." });
+    expect(sent(fetchMock, 3)).toMatchObject({ decision: "archive", note: "Replaced by the runbook." });
+    expect(sent(fetchMock, 3)).not.toHaveProperty("revision");
   });
 });

@@ -9,11 +9,14 @@ from server.memory.api.models_stewardship import (
     StewardshipGetOutput,
     StewardshipListInput,
     StewardshipListOutput,
+    StewardshipReviewInput,
+    StewardshipReviewOutput,
 )
 from server.memory.app.stewardship import (
     handle_stewardship_assign,
     handle_stewardship_get,
     handle_stewardship_list,
+    handle_stewardship_review,
 )
 from server.operations.base import Operation, Role
 
@@ -25,6 +28,17 @@ stewardship_assign = Operation(
     handler=handle_stewardship_assign,
     idempotent=True,
     required_role=Role.ADMIN,
+    audit=True,
+)
+
+stewardship_review = Operation(
+    name="stewardship.review",
+    maturity="experimental",
+    input_model=StewardshipReviewInput,
+    output_model=StewardshipReviewOutput,
+    handler=handle_stewardship_review,
+    idempotent=True,
+    required_role=Role.WRITER,
     audit=True,
 )
 
@@ -51,4 +65,9 @@ stewardship_get = Operation(
 )
 
 
-OPERATIONS: list[Operation] = [stewardship_assign, stewardship_list, stewardship_get]
+OPERATIONS: list[Operation] = [
+    stewardship_assign,
+    stewardship_review,
+    stewardship_list,
+    stewardship_get,
+]

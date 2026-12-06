@@ -227,6 +227,16 @@ def test_manifest_finds_the_known_reach_paths():
     assert "dashboard" in op_reach("ops.health") and "plugin_hook" not in op_reach("ops.health")
 
 
+def test_the_skills_page_decides_so_skill_decide_gives_no_reason_to_be_off_it():
+    """The Skills page's decision bar and its Archive confirmation post `skill.decide`
+    (frontend/src/api/skills.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the page no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("skill.decide")
+    assert "skill.decide" not in NOT_IN_DASHBOARD
+
+
 # ------------------------------------------------------------------ the exposed verbs
 
 

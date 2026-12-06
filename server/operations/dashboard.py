@@ -305,7 +305,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
-        "skill.decide": "Experimental skills library; the dashboard has no skill review view yet",
     },
     # ---- copy rules
     {

@@ -10,24 +10,36 @@ import {
   type StewardshipItem,
   type StewardshipList,
 } from "../../api/stewardship";
+import { StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
 import { AgentBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Chip, TipTarget, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { ListTime } from "../../components/ui/ListTime";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
-import { ABSENT, problemLabel, stateLabel, stewardName, UNAVAILABLE_WHY } from "../../lib/stewardship";
+import {
+  ABSENT,
+  FILTER_STATES,
+  NEEDS_PERSON,
+  problemLabel,
+  resultLabel,
+  stateLabel,
+  stateTone,
+  stewardName,
+  UNAVAILABLE_WHY,
+} from "../../lib/stewardship";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 
 // The item dialog opens on a click: its chunk loads on the first open, here and in the
-// memory drawer.
+// memory drawer. The review dialog is part of this tab's own chunk: only the tab opens it.
 const StewardshipDialog = lazy(() =>
   import("../../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
@@ -39,6 +51,8 @@ const HEADERS = [
   { label: "Item" },
   { label: "Steward" },
   { label: "State" },
+  { label: "Last review" },
+  { label: "Next review" },
   { label: "Problems" },
   { label: <span className="sr-only">Actions</span>, width: "56px" },
 ];
@@ -53,7 +67,10 @@ const ROWS = {
     [...(box?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [el.dataset.key ?? "", el]),
 };
 
-const targetOf = (i: StewardshipItem): StewardTarget => ({ kind: "memory", key: i.target_key, agent: i.agent ?? "-" });
+const targetOf = (i: StewardshipItem): MemoryTarget => ({ kind: "memory", key: i.target_key, agent: i.agent ?? "-" });
+type MemoryTarget = Extract<StewardTarget, { kind: "memory" }>;
+
+const NONE_YET = <span className="text-text-muted">—</span>;
 
 /** The counts over every item of the namespace, whatever the filters: the total, then each
  *  state and each problem that holds an item. */
@@ -70,13 +87,15 @@ function countsLine(list: StewardshipList): string {
 
 /**
  * Stewardship: who answers for each shared memory of the namespace, as a register. Each row
- * is an item, its steward, whether its review is current and what keeps the steward from
- * acting. An admin changes or removes a steward and ends stewardship from the row's menu, and
+ * is an item, its steward, whether its review is current, its last and next review and what
+ * keeps the steward from acting. A writer who is signed in as a person records a review from
+ * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
+ * review needs a person. An admin changes or removes a steward and ends stewardship there, and
  * names the fallback steward; a first assignment is made from the memory's own menu. Every
  * other role sees the rows, and each control says the role it needs.
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
- * changes (both filters run on the server) or the memory drawer over it writes. A deployment
+ * changes (every filter runs on the server) or the memory drawer over it writes. A deployment
  * that does not serve stewardship says so in one line.
  */
 export function StewardshipPanel() {
@@ -87,15 +106,23 @@ export function StewardshipPanel() {
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   const listReason = useOpReason("stewardship.list", identity.namespace);
   const assignReason = useOpReason("stewardship.assign", identity.namespace);
+  const reviewRole = useOpReason("stewardship.review", identity.namespace);
+  // A review is a person's: the server refuses a service account, and with sign-in off a
+  // call carries no principal.
+  const noPerson = useStore((s) => s.whoami?.authenticated === false || s.whoami?.is_service_account === true);
+  const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
+  // The states listed; none lists every state.
+  const [states, setStates] = useState<string[]>([]);
   const [list, setList] = useState<StewardshipList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
-  const asked = `${mine}/${problemsOnly}/${reload}/${memoriesVersion}`;
+  const asked = `${mine}/${problemsOnly}/${states.join()}/${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const [editing, setEditing] = useState<StewardTarget | null>(null);
+  const [reviewing, setReviewing] = useState<MemoryTarget | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
 
   useAbortableEffect(
@@ -106,12 +133,12 @@ export function StewardshipPanel() {
         setList(null);
         return;
       }
-      listStewardship(scope, { mine, problemsOnly, limit: LISTED, signal })
+      listStewardship(scope, { mine, problemsOnly, states, limit: LISTED, signal })
         .then((r) => live() && setList(r))
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
     },
-    [identity.org, identity.namespace, mine, problemsOnly, reload, memoriesVersion, listReason],
+    [identity.org, identity.namespace, mine, problemsOnly, states.join(), reload, memoriesVersion, listReason],
   );
 
   const items = list?.items ?? NONE;
@@ -122,7 +149,9 @@ export function StewardshipPanel() {
     showMore,
   } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
   // The keys are one tab stop, as every row list (lib/useRowNav).
-  const nav = useRowNav({ enabled: !inspectedMemoryKey && editing === null && shown.length > 0 });
+  const nav = useRowNav({
+    enabled: !inspectedMemoryKey && editing === null && reviewing === null && shown.length > 0,
+  });
 
   if (listReason) return <p className="m-0 text-sm text-text-muted">{listReason}</p>;
   if (error)
@@ -152,7 +181,9 @@ export function StewardshipPanel() {
     // Both fields: an interval of 0 alone keeps the stored steward on the ended item.
     if (sure) await change(item, { steward: "", review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
   };
-  const filtered = mine || problemsOnly;
+  const filtered = mine || problemsOnly || states.length > 0;
+  const toggleState = (state: string) =>
+    setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
 
   return (
@@ -170,6 +201,17 @@ export function StewardshipPanel() {
       <div className="flex flex-wrap items-center gap-2">
         <Chip label="Mine" selected={mine} onClick={() => setMine((v) => !v)} />
         <Chip label="Problems only" selected={problemsOnly} onClick={() => setProblemsOnly((v) => !v)} />
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset draws a frame the filter row has none of */}
+        <span role="group" aria-label="State" className="flex flex-wrap items-center gap-2">
+          {FILTER_STATES.map((state) => (
+            <Chip
+              key={state}
+              label={stateLabel(state)}
+              selected={states.includes(state)}
+              onClick={() => toggleState(state)}
+            />
+          ))}
+        </span>
       </div>
       {items.length === 0 && filtered ? (
         <ListState
@@ -178,6 +220,7 @@ export function StewardshipPanel() {
           onClear={() => {
             setMine(false);
             setProblemsOnly(false);
+            setStates([]);
           }}
         />
       ) : items.length === 0 ? (
@@ -244,10 +287,29 @@ export function StewardshipPanel() {
                     {
                       label:
                         item.state && item.state !== "missing" ? (
-                          stateLabel(item.state)
+                          <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
                         ) : (
-                          <span className="text-text-muted">—</span>
+                          NONE_YET
                         ),
+                    },
+                    {
+                      label: item.last_review ? (
+                        <div className="min-w-0">
+                          <div>
+                            {resultLabel(item.last_review.result)},{" "}
+                            <ListTime time={item.last_review.reviewed_at} quiet />
+                          </div>
+                          <div className="break-all text-xs text-text-muted">
+                            by {stewardName(item.last_review.reviewed_by.replace(/^(human|process):/, ""))}
+                          </div>
+                        </div>
+                      ) : (
+                        NONE_YET
+                      ),
+                      overflowMode: "wrap",
+                    },
+                    {
+                      label: item.next_review_at ? <ListTime time={item.next_review_at} quiet /> : NONE_YET,
                     },
                     {
                       label: item.problem ? (
@@ -261,6 +323,16 @@ export function StewardshipPanel() {
                         <RowMenu
                           name={item.target_key}
                           items={[
+                            // An unavailable item has no content to read.
+                            ...(item.state === "missing"
+                              ? []
+                              : [
+                                  {
+                                    label: "Review…",
+                                    reason: reviewReason,
+                                    onSelect: () => setReviewing(targetOf(item)),
+                                  },
+                                ]),
                             {
                               label: "Change steward…",
                               reason: assignReason,
@@ -298,6 +370,16 @@ export function StewardshipPanel() {
           )}
           {list.truncated && <p className="m-0 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>}
         </>
+      )}
+      {reviewing && (
+        <StewardshipReviewDialog
+          key={`${reviewing.agent}/${reviewing.key}`}
+          org={identity.org}
+          namespace={identity.namespace}
+          target={reviewing}
+          onClose={() => setReviewing(null)}
+          onReviewed={() => setReload((n) => n + 1)}
+        />
       )}
       {editing && (
         <Suspense fallback={null}>

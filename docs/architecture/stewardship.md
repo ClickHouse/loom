@@ -1,10 +1,12 @@
 # Stewardship
 
-Stewardship records who answers for a shared memory and how often it is reviewed. A
-namespace admin names a steward with `stewardship.assign`, and every viewer of the
-namespace reads who maintains what with `stewardship.list` and `stewardship.get`. This
-page covers the table, how a state is derived, what erasure removes and the
-rolling-upgrade rule. The caller's side is in
+Stewardship records who answers for a shared memory, how often it is reviewed and each
+review of it. A namespace admin names a steward with `stewardship.assign`, a person who
+can write the namespace records a review of the content they read with
+`stewardship.review`, and every viewer of the namespace reads who maintains what with
+`stewardship.list` and `stewardship.get`. This page covers the table, how a state is
+derived, what a review writes, what erasure removes and the rolling-upgrade rule. The
+caller's side is in
 [history and provenance](../features/memory/history-and-provenance.md#stewardship).
 
 A state describes attention, never truth. No read, rank, expiry, pin or authorization
@@ -63,6 +65,10 @@ with the whole namespace as its scope (`stewardship_heads` in
 `server/memory/app/stewardship.py`). A head is reviewable when the row is live, shared,
 served by the namespace, not of high sensitivity and at most 16,384 bytes. Under the
 Postgres memory authority the read waits until ClickHouse holds what was committed.
+ClickHouse can still trail the authority's head of a key: a write committed after the
+wait began, or one whose delivery is parked. Such a memory is live: its head is read
+once more, and while ClickHouse still trails, the call answers 503 with a one-second
+retry, never `missing`.
 
 The first rule that holds is the state:
 
@@ -77,8 +83,9 @@ The first rule that holds is the state:
 | `due`                  | The interval passes within 14 days.                                   |
 | `current`              | None of the above.                                                    |
 
-No operation records a review, so an item under stewardship reads `never_reviewed`, or
-`missing` when its memory has no reviewable head.
+`next_review_at` is the time of a confirming review of the live content plus the
+interval in force, and null without such a review. It is never stored, so a changed
+interval applies at once and no call can push a date out.
 
 A problem says why the named steward cannot act, apart from the state:
 
@@ -97,7 +104,8 @@ item whose stewardship ended names nobody: its steward's standing is not read.
 
 `stewardship.assign` needs the admin role on the namespace, is audited, and appends a
 row only when the steward or the interval differs from the stored one; a repeat answers
-`changed: false`. A field the call leaves out keeps its stored value.
+`changed: false`. A field the call leaves out keeps its stored value. An assignment
+appends a row and updates none, so a reassignment keeps every review.
 
 - **The steward** is a Loom account or `group:<id>`. An account must hold a direct grant
   of writer or above on the namespace and be able to sign in; a role carried only by a
@@ -114,6 +122,54 @@ row only when the steward or the interval differs from the stored one; a repeat 
 Two calls on one target at once each append a row, and the later one is the
 assignment. When each sends a different single field, the later row carries the stored
 value of the field it left out, so one of the two changes is lost.
+
+## Reviewing
+
+`stewardship.review` needs the writer role on the namespace, is audited, and takes a
+`result` (`confirmed`, `correction_requested` or `needs_evidence`) and `if_match_sha256`,
+the `content_sha256` that `memory.get` served with the text the reviewer read. It
+appends one `review` row and changes no value. Being named the steward grants nothing:
+any person who can write the namespace reviews, and the row names who did.
+
+- **The caller is a person.** A service account and a call with no principal answer 403:
+  a review says somebody read the text. `actor` comes from the token; no field of the
+  request names a reviewer or a date.
+- **The item is under stewardship and its head is reviewable**, by the read the list
+  derives `missing` from (`stewardship_heads`); else 422.
+- **The hash names the live content.** The handler reads the memory with sequential
+  consistency, and other content than `if_match_sha256` answers 409
+  `PRECONDITION_FAILED` with `current_sha256` in its detail, never in its message.
+  Nothing is written.
+- **A confirm attests.** It calls the `memory.verify` handler with the same hash, which
+  checks it again under its own head fence, so the memory reads verified by the
+  reviewer. The other two results remove a live attestation of the reviewed content
+  through the same handler, so a review that asks for a correction leaves behind no
+  attestation it found. Content nobody attested takes no memory write.
+- **The review row is written last**, stamped one millisecond past the target's newest
+  review when the clock is not past it. A failed attestation or revoke records no
+  review. A failed insert after it leaves the item as it read before; the retry finds
+  the attestation in place, writes the memory no second time and appends the row. The
+  insert is the call's last statement: the item it answers is built from what the call
+  read before its writes and the row it writes, so a review that was recorded never
+  answers a failure that a retry would turn into a second row.
+- **`target_version`** is the version the attestation or the revoke wrote, else the
+  head's: the live version straight after the review.
+
+Verifying a memory outside a review records no review, and removing a verification does
+not undo one: the two acts are compared in
+[history and provenance](../features/memory/history-and-provenance.md#verification-and-review).
+Two reviews of one item at once each append a row, and the later one is the item's last
+review. The attestation and the newest review can disagree in three cases, each until
+the next review of the item:
+
+- A confirm overlaps a correction request, and attests after the other call found
+  nothing to remove. The memory reads verified by the confirmer under a newest review
+  that asks for a correction.
+- A confirm overlaps a correction request that removes the confirm's attestation and
+  writes its row before the confirm writes its own. The newest review is the confirm, so
+  the item reads `current` while the memory is not verified.
+- A confirm's attestation is written and its review row is not. The memory reads
+  verified by the confirmer, and the item reads as it did before, until the retry.
 
 ## Cost
 
@@ -141,20 +197,27 @@ an admin ends it. Loom deletes only what its writer asked to delete.
 
 ## What fails closed
 
-| Condition                                                   | Answer                                                    |
-| ----------------------------------------------------------- | --------------------------------------------------------- |
-| A live replica predates the table, or the fleet is not read | `stewardship.assign` answers 503 with a 30-second retry.  |
-| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass. |
-| The steward cannot sign in                                  | `steward_revoked` on the next read.                       |
-| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state.       |
-| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                     |
-| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.             |
+| Condition                                                   | Answer                                                                                                                                                                                                             |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                   |
+| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                              |
+| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                          |
+| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                          |
+| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                          |
+| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                |
+| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                          |
+| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                              |
+| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)). |
+| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                      |
 
 ## Rolling upgrades
 
-A build without the table has no erasure step for it. So `stewardship.assign` refuses
-while any live replica's schema version is below the table's migration, or no heartbeat
-has been read (`require_fleet`, `STEWARDSHIP_MIGRATION`); the two reads are served
+A build without the table has no erasure step for it. So `stewardship.assign` and
+`stewardship.review` refuse while any live replica's schema version is below the table's
+migration, or no heartbeat has been read (`require_fleet`, `STEWARDSHIP_MIGRATION`); the
+two reads are served. A build that has the table and not `stewardship.review` answers
+404 for it, and reads the `review` rows a newer replica wrote: its state function and
+both statements already read them
 ([rolling upgrades](rolling-upgrades.md), rule 87). After a rollback, an erasure the
 older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
@@ -163,8 +226,10 @@ older build runs leaves the rows; the
 
 - `server/memory/domain/stewardship.py` — the two vocabularies, the constants and the
   state function.
-- `server/memory/app/stewardship.py` — the three handlers, `stewardship_heads`,
+- `server/memory/app/stewardship.py` — the four handlers, `stewardship_heads`,
   `require_fleet`.
+- `server/memory/app/verify.py` — `handle_memory_verify`, which writes and removes the
+  attestation of a review.
 - `server/memory/store/stewardship.py` — every statement on the table.
 - `server/identity/app/direct_roles.py` — the direct grant of each subject.
 - `server/erasure/store/steps_ledgers.py` — `delete_stewardship_by_namespace`,
@@ -175,6 +240,9 @@ older build runs leaves the rows; the
 - A state is derived on read and never stored.
 - No read, rank, expiry, pin or authorization path depends on a stewardship row.
 - A revoked or ungranted steward reads as a problem, never as `current` without one.
+- A review binds the hash its caller read; no 2xx answer carries content or a hash.
+- A review changes no value, and one that asks for a correction or for evidence is
+  recorded only after the attestation it found on that content is removed.
 - Every statement on the table binds its scope and runs with sequential consistency.
 
 ## Related

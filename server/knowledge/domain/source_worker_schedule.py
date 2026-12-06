@@ -80,6 +80,9 @@ class TurnState:
     turn_partial: bool = False
     last_full_at: str = ""
     verified_at: str = ""
+    # When the source's copies were last queued for retirement because nobody had
+    # verified it within the copy age bound.
+    copies_expired_at: str = ""
     failures: int = 0
     not_before: str = ""
     status: str = ""
@@ -106,6 +109,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         turn_partial=detail.get("turn_partial") is True,
         last_full_at=_text(detail.get("last_full_at")),
         verified_at=_text(detail.get("verified_at")),
+        copies_expired_at=_text(detail.get("copies_expired_at")),
         failures=_number(detail.get("failures")),
         not_before=_text(detail.get("not_before")),
         status=_text(detail.get("status")),
@@ -163,6 +167,15 @@ def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -
         or now - listed >= timedelta(seconds=full_interval)
         or version != state.turn_version
     )
+
+
+def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
+    """Seconds since the source's connection was last verified: since its worker last
+    ended a turn without an error, or since the source's creation when that never
+    happened or its time does not parse. The worker's own statement, which bounds how
+    long a silent worker's copies are served; it is no evidence of a reader's
+    permission."""
+    return (now - (_time(state.verified_at) or created_at)).total_seconds()
 
 
 def outcome(error: str, listing: str) -> tuple[str, str]:
@@ -255,8 +268,9 @@ def ended(
 def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime) -> dict[str, Any]:
     """What every reader of the namespace sees of an assigned source's sync: the waiting
     request, the last turn's end, status and reason, when the source was last verified
-    and when its next turn is due ('' while a person must act), and the turn's counts
-    and the copies it retired as the sync block names them."""
+    and when its next turn is due ('' while a person must act), when its copies were
+    last retired for their age, and the turn's counts and the copies it retired as the
+    sync block names them."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -269,6 +283,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "status": state.status,
         "reason": state.reason,
         "verified_at": state.verified_at,
+        "copies_expired_at": state.copies_expired_at,
         "next_due_at": ""
         if waiting
         else due_at(state, version=version, interval=interval, now=now)
@@ -306,4 +321,5 @@ __all__ = [
     "own_request",
     "shown",
     "turn_state",
+    "unverified_seconds",
 ]

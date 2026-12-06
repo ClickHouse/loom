@@ -687,7 +687,12 @@ opinions: 2
 
 The calls are the namespace's spend, under the operation `worker.curator`, and stop at
 `LOOM_CURATOR_CAP_SHARE` of its daily cost cap
-([the model step](../../architecture/curator.md#the-model-step)).
+([the model step](../../architecture/curator.md#the-model-step)). When no opinion was
+given, the `setup` list of `curator.status` says which prerequisite is not met and who
+can change it ([what the curator needs](../../architecture/curator.md#what-the-curator-needs)),
+and its `budget` section says what the curator spent of its share. In the dashboard an
+admin reads an opinion on the proposal's row of the **Review queue**'s **Proposals** tab
+and in its review.
 
 [Curator status](../../architecture/curator.md) describes what each section reads, its
 bounds and its codes. In the dashboard the same findings are on the **Review queue**'s
