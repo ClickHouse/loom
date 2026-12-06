@@ -828,6 +828,23 @@ test("a report whose first case names a data file is the run's when the case's c
     });
     noteCommand(SESSION, { command: "pgrep -f pytest", output: "", report: read(driven), cwd });
     assert.deepEqual(runs(), { files: { [file]: { whole: { tests: 8000, seconds: 140 } } } });
+    fs.rmSync(sessionStatePath("test-cost", SESSION));
+    // A folder of the test file's name beside it is a package, and a test
+    // file in it has its classes under the same module: the report is not
+    // the run's, read with the run's command or while the run is pending.
+    fs.mkdirSync(path.join(cwd, "tests/test_big"));
+    note("tests.test_big.test_inner.Suite.parse.test");
+    assert.equal(runs()?.files, undefined);
+    noteCommand(SESSION, { command: `pytest ${FILE} -q`, output: STARTED, report: null, cwd });
+    const inner = report({
+      tests: 9000,
+      time: "300.1",
+      file: "tests/data/parse.test",
+      classname: "tests.test_big.test_inner.Suite.parse.test",
+    });
+    noteCommand(SESSION, { command: "pgrep -f pytest", output: "", report: read(inner), cwd });
+    assert.equal(runs().files, undefined);
+    assert.equal(runs().pending.file, file);
   });
 });
 
