@@ -230,6 +230,28 @@ and an **Open** action. A repository's card keeps its fixed destination. The dia
 decides no access: the server authorizes every call on the place it names, and a
 collection revoked between Check and Add answers as a missing one does.
 
+A person's own Library holds no source, so its header's **Add a source** opens the
+dialog with no destination picked. The page reads no source list there; the dialog reads
+that place's list once, for whether the deployment adds sources: with self-service
+adding off, or on a server that does not serve the op, it says so in place of the form,
+and a failed read has **Retry**. Otherwise the Destination shows "Pick a collection" and
+Check stays off until one is picked. **New collection**, beside the Destination wherever
+the Library opens the dialog, opens the collection create dialog, at the top level
+unless another parent is picked; under its Inside field it says who will see the
+collection: everyone who can see the parent picked, in the header's words, or at the top
+level only the members the person adds. Cancel there makes nothing and keeps the pick
+and its check. After Create the new collection is the pick, and a title that already
+names a collection picks that one with its own audience. A collection made at the top
+level is a private destination: the person alone reads the copies until they share it.
+One made inside a shared collection, or a team's collection picked from the list, is a
+team destination: everyone the dialog names under the pick reads what a shared
+credential imports. While the server still refuses the grants or the source list of a
+collection the dialog just made, or names no grant on it, the dialog reads them again a
+second later, three times in all; Check stays off until both answer, and a read that
+still fails shows as failed with **Retry**. Closing the dialog with no source added says that the collection
+it made stays in the Library, with no source; a failed Add keeps the pick and the form.
+A source added from a person's own Library is always reported with **Open**.
+
 The dashboard words who reads a source's copies from the server's `access_rule`
 ([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
 own. A source's details show the policy, one line per limit, how a token that is no
@@ -402,6 +424,12 @@ source's documents are the sync worker's. A namespace claimed at sign-up is refu
 same way, a person's or an agent's: its directory row's owner is the namespace itself.
 The name forms are refused by form alone, so a shared namespace registered under such a
 name is refused too, and so is one registered with its own name as `owner_email`.
+
+A user erasure revokes the person's grants, so each connected source they own stops and
+its copies are retired, while a shared-credential source keeps syncing, and in a
+collection only that person read its documents stay until the collection is erased: by
+`collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
+it or an org admin requests.
 
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps

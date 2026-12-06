@@ -130,7 +130,10 @@ the place in view, or a collection you write. Under the pick the dialog says who
 it, from its grants and those of each collection above it. Check and Add go to the pick,
 a change of pick asks for a new check, and Add reads who can see it once more and adds
 nothing when that changed or could not be read. A source added elsewhere than the place
-in view is reported with that place's title and an **Open** action. See
+in view is reported with that place's title and an **Open** action. **My files** take no
+source: **Add a source** in their header (its icon alone on a phone) opens the same
+dialog with nothing picked, and **New collection** beside the Destination creates the
+collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
 A source's details show a **Permissions** row under Access for a connected source whose
