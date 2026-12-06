@@ -154,8 +154,6 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
         raise ValidationError(f"data_b64 is not base64: {e}") from None
     if not data or len(data) > BUNDLE_PART_BYTES:
         raise ValidationError(f"a part holds 1 to {BUNDLE_PART_BYTES} bytes, not {len(data)}")
-    if inp.last and not inp.sha256:
-        raise ValidationError("the last part names the tar's sha256")
     if not inp.transfer_id:
         if inp.seq != 0:
             raise ValidationError("a new upload starts at part 0")

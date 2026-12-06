@@ -90,23 +90,23 @@ def _summary(manifest: dict[str, Any]) -> str:
     )
 
 
-async def _fetch(row: dict[str, Any], tmp: Path) -> Bundle:
-    """The stored bundle, unpacked into `tmp`, refused unless its bytes hash to the row's
-    sha256."""
+async def _fetch(row: dict[str, Any], tmp: Path) -> tuple[Bundle, str]:
+    """The stored bundle, unpacked into `tmp`, and its tar's SHA-256; refused when the row
+    names another. Opening the bundle checks each of its files against its manifest."""
     tar, digest = tmp / "bundle.tar", hashlib.sha256()
     async with store.bundle_bytes(row["id"]) as raw:
         with tar.open("wb") as fh:
             async for chunk in raw:
                 fh.write(chunk)
                 digest.update(chunk)
-    if digest.hexdigest() != row["sha256"]:
+    if row["sha256"] and digest.hexdigest() != row["sha256"]:
         raise TransferRefused(
             f"the bundle of transfer {row['id']} is not the bytes its sha256 names: "
             "upload or export it again"
         )
     with tar.open("rb") as fh:
         unpack(fh, tmp / "bundle")
-    return Bundle.open(tmp / "bundle")
+    return Bundle.open(tmp / "bundle"), digest.hexdigest()
 
 
 async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
@@ -143,12 +143,18 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         raise TransferRefused(
             f"the upload holds {len(held)} of parts 0 to {row['parts'] - 1}: upload it again"
         )
-    bundle = await _fetch(row, tmp)
+    bundle, sha256 = await _fetch(row, tmp)
     orgs = sorted(bundle.manifest["orgs"])
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     await refuse_erased({**row, "orgs": orgs})
     size = (tmp / "bundle.tar").stat().st_size
-    return {"status": "ready", "orgs": orgs, "size": size, "result": _summary(bundle.manifest)}
+    return {
+        "status": "ready",
+        "orgs": orgs,
+        "size": size,
+        "sha256": sha256,
+        "result": _summary(bundle.manifest),
+    }
 
 
 async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
@@ -165,7 +171,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         state = "gone" if source is None else source["status"]
         raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")
     await refuse_erased(source)
-    bundle = await _fetch(source, tmp)
+    bundle, _ = await _fetch(source, tmp)
     try:
         rules = parse_map(yaml.safe_load(row["map_yaml"]) if row["map_yaml"] else None)
     except (MapError, yaml.YAMLError) as e:

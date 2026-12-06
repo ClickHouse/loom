@@ -116,6 +116,7 @@ const AdminUsersView = lazy(() => import("./views/admin/Users").then((m) => ({ d
 const DeploymentSettings = lazy(() =>
   import("./views/admin/DeploymentSettings").then((m) => ({ default: m.DeploymentSettings })),
 );
+const Transfers = lazy(() => import("./views/admin/Transfers").then((m) => ({ default: m.Transfers })));
 // The shell's own optional surfaces load when first needed, not with every page. The
 // memory inspector (47 kB of source) opens on a card click; the token gate shows only
 // when signed out; the profile dialog opens on a click.
@@ -765,6 +766,8 @@ function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState>["view
       return <AdminUsersView />;
     case "admin:settings":
       return <DeploymentSettings />;
+    case "admin:transfers":
+      return <Transfers />;
     default:
       return <Recent />;
   }

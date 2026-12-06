@@ -3,6 +3,7 @@ what they queue, over an in-memory ledger and part store."""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -165,8 +166,9 @@ async def _pass() -> int:
         return await instance_jobs.run_pass()
 
 
-async def _upload(data: bytes, part: int) -> str:
-    """Upload `data` in parts of `part` bytes; the transfer id."""
+async def _upload(data: bytes, part: int, *, sha256: bool = True) -> str:
+    """Upload `data` in parts of `part` bytes, the last naming the tar's SHA-256 unless
+    `sha256` is false (a browser cannot hash a large file in parts); the transfer id."""
     chunks = [data[i : i + part] for i in range(0, len(data), part)]
     tid = ""
     for seq, chunk in enumerate(chunks):
@@ -177,7 +179,7 @@ async def _upload(data: bytes, part: int) -> str:
                 seq=seq,
                 data_b64=base64.b64encode(chunk).decode(),
                 last=last,
-                sha256=hashlib.sha256(data).hexdigest() if last else "",
+                sha256=hashlib.sha256(data).hexdigest() if last and sha256 else "",
             )
         )
         tid = t.id
@@ -300,6 +302,9 @@ async def test_an_upload_is_checked_and_named_by_its_manifests_orgs(
     assert (ready.status, ready.orgs, ready.size) == ("ready", ["a", "b"], len(data))
     assert ledger.orgs == {("a", tid), ("b", tid)}
     assert await _download(tid) == data
+    unnamed = await _upload(data, 700, sha256=False)
+    await _pass()
+    assert ledger.rows[unnamed]["sha256"] == ready.sha256 == hashlib.sha256(data).hexdigest()
 
 
 async def test_an_upload_whose_bytes_are_not_its_sha256_fails_and_keeps_nothing(
@@ -317,8 +322,6 @@ async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _S
     one = base64.b64encode(b"x").decode()
     with pytest.raises(ValidationError, match="starts at part 0"):
         await h.handle_put_part(BundlePutPartInput(seq=1, data_b64=one))
-    with pytest.raises(ValidationError, match="names the tar's sha256"):
-        await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one, last=True))
     with pytest.raises(ValidationError, match="not base64"):
         await h.handle_put_part(BundlePutPartInput(seq=0, data_b64="x"))
     t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
@@ -429,3 +432,37 @@ async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
     assert (await h.handle_delete(TransferDeleteInput(transfer_id=tid))).status == "deleted"
     with pytest.raises(NotFoundError):
         await h.handle_get(TransferGetInput(transfer_id=tid))
+
+
+class _Agent:
+    """The SDK's `call`, answered in process by the op's handler."""
+
+    async def call(self, op: str, body: dict[str, Any]) -> Any:
+        from server.operations.registry import OPERATIONS_BY_NAME
+
+        o = OPERATIONS_BY_NAME[op]
+        out = await o.handler(o.input_model.model_validate(body))
+        return out.model_dump(mode="json")
+
+
+async def test_the_sdk_uploads_waits_for_and_downloads_a_bundle_whole(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from loom import instance as sdk
+
+    data = _tar(tmp_path, ["a"])
+    (tmp_path / "in.tar").write_bytes(data)
+    monkeypatch.setattr(sdk, "PART_BYTES", 1000)
+    client = sdk.InstanceClient(_Agent())  # type: ignore[arg-type]
+    up = await client.upload(tmp_path / "in.tar")
+    assert up["status"] == "queued" and up["parts"] == -(-len(data) // 1000)
+
+    waited, _ = await asyncio.gather(client.wait(up["id"], poll_s=0), _pass())
+    assert waited["status"] == "ready"
+    await client.download(up["id"], tmp_path / "out.tar")
+    assert (tmp_path / "out.tar").read_bytes() == data
+    ledger.parts[(up["id"], 0)] = b"x" * 1000
+    with pytest.raises(ValueError, match="arrived damaged"):
+        await client.download(up["id"], io.BytesIO())
+    with pytest.raises(ValueError, match="empty"):
+        await client.upload(io.BytesIO())

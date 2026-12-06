@@ -96,7 +96,7 @@ class BundlePutPartInput(BaseModel):
     data_b64: str = Field(min_length=1, max_length=(BUNDLE_PART_BYTES // 3 + 1) * 4)
     # This is the last part: the server checks the bundle and stores it.
     last: bool = False
-    # With `last`: the SHA-256 (hex) of the whole tar, which the server checks.
+    # With `last`, optional: the SHA-256 (hex) of the whole tar, which the server checks.
     sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
 
 

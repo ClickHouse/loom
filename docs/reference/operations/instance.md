@@ -34,7 +34,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 | `seq` | `int` | required | The part's number, from 0, one after another; a retried part sends the same bytes. |
 | `data_b64` | `str` | required | The part's bytes, base64; at most 4 MiB before encoding. |
 | `last` | `bool` | `False` | This is the last part: the server checks the bundle and stores it. |
-| `sha256` | `str` | `''` | With `last`: the SHA-256 (hex) of the whole tar, which the server checks. |
+| `sha256` | `str` | `''` | With `last`, optional: the SHA-256 (hex) of the whole tar, which the server checks. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
