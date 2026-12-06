@@ -349,7 +349,8 @@
         "{\"entities\": [{\"text\": \"Cart-service\", \"type\": \"service\"}],\n \"relations\": []}",
         "{\"entities\": [{\"text\": \"risk team\", \"type\": \"team\"}], \"relations\": []}",
         "{\"entities\": [{\"text\": \"Billing-worker\", \"type\": \"person\"}, {\"text\": \"pricing-engine\", \"type\": \"service\"}],\n \"relations\": []}"
-      ]
+      ],
+      "untyped_endpoint_relations": 12
     }
   ]
 }

@@ -1,5 +1,13 @@
 {
   "settle_s": 5.0,
+  "instrument": {
+    "server_version": "1.4.1",
+    "embedding_model": "fake-ngram-1024",
+    "embedding_dim": 3072,
+    "llm_model": "fake-echo-1",
+    "llm_provider": "fake",
+    "build_commit": "276bb9bf8ca7f78d08163dee8d1ed39f9cd920ee"
+  },
   "check_retire": [
     {
       "note": "multi-001",
@@ -7,8 +15,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -23,10 +34,10 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "growth team",
-            "session-redis"
-          ]
+          "traverse": {
+            "growth team": 1,
+            "session-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -36,11 +47,11 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "session-redis",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "session-redis": 1,
+            "growth team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -50,11 +61,11 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "session-redis",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "session-redis": 1,
+            "growth team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -64,18 +75,17 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "session-redis",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "session-redis": 1,
+            "growth team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-002",
@@ -83,8 +93,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -104,11 +117,11 @@
               "data infra team"
             ]
           ],
-          "traverse": [
-            "cart-service",
-            "catalog-db",
-            "data infra team"
-          ]
+          "traverse": {
+            "cart-service": 1,
+            "catalog-db": 1,
+            "data infra team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -123,12 +136,12 @@
               "cart-service"
             ]
           ],
-          "traverse": [
-            "cart-service",
-            "catalog-db",
-            "data infra team",
-            "depend"
-          ]
+          "traverse": {
+            "cart-service": 1,
+            "catalog-db": 1,
+            "depend": 1,
+            "data infra team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -143,12 +156,12 @@
               "cart-service"
             ]
           ],
-          "traverse": [
-            "cart-service",
-            "catalog-db",
-            "depend",
-            "data infra team"
-          ]
+          "traverse": {
+            "cart-service": 1,
+            "catalog-db": 1,
+            "depend": 1,
+            "data infra team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -163,19 +176,18 @@
               "cart-service"
             ]
           ],
-          "traverse": [
-            "cart-service",
-            "catalog-db",
-            "depend",
-            "data infra team"
-          ]
+          "traverse": {
+            "cart-service": 1,
+            "catalog-db": 1,
+            "depend": 1,
+            "data infra team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-003",
@@ -183,8 +195,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -204,11 +219,11 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "devi ranganathan",
-            "orders-postgre",
-            "shipping-planner"
-          ]
+          "traverse": {
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "shipping-planner": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -223,15 +238,15 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "orders-postgre",
-            "owned",
-            "ranganathan",
-            "shipping-planner"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "shipping-planner": 2
+          }
         },
         "revise": {
           "triples": [
@@ -246,15 +261,15 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "orders-postgre",
-            "owned",
-            "ranganathan",
-            "shipping-planner"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "shipping-planner": 2
+          }
         },
         "delete": {
           "triples": [
@@ -269,22 +284,21 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "orders-postgre",
-            "owned",
-            "ranganathan",
-            "shipping-planner"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "shipping-planner": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-004",
@@ -292,8 +306,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -308,10 +325,10 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "data infra team",
-            "events-kafka"
-          ]
+          "traverse": {
+            "data infra team": 1,
+            "events-kafka": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -321,11 +338,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "data infra team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "data infra team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -335,11 +352,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "data infra team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "data infra team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -349,18 +366,17 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "data infra team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "data infra team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-005",
@@ -368,8 +384,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -389,78 +408,77 @@
               "data infra team"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "auth-gateway",
-            "data infra team"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "auth-gateway": 1,
+            "data infra team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
             [
               "image-resizer",
               "depend_on",
-              "auth-gateway"
+              "audit-postgre"
             ],
             [
               "image-resizer",
               "depend_on",
-              "audit-postgre"
+              "auth-gateway"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "auth-gateway",
-            "depend",
-            "data infra team"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "auth-gateway": 1,
+            "depend": 1,
+            "data infra team": 2
+          }
         },
         "revise": {
           "triples": [
             [
               "image-resizer",
               "depend_on",
-              "auth-gateway"
+              "audit-postgre"
             ],
             [
               "image-resizer",
               "depend_on",
-              "audit-postgre"
+              "auth-gateway"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "auth-gateway",
-            "depend",
-            "data infra team"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "auth-gateway": 1,
+            "depend": 1,
+            "data infra team": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "image-resizer",
               "depend_on",
-              "auth-gateway"
+              "audit-postgre"
             ],
             [
               "image-resizer",
               "depend_on",
-              "audit-postgre"
+              "auth-gateway"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "auth-gateway",
-            "depend",
-            "data infra team"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "auth-gateway": 1,
+            "depend": 1,
+            "data infra team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-006",
@@ -468,8 +486,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -489,11 +510,11 @@
               "orders-postgre"
             ]
           ],
-          "traverse": [
-            "aiko morland",
-            "orders-postgre",
-            "report-builder"
-          ]
+          "traverse": {
+            "aiko morland": 1,
+            "orders-postgre": 1,
+            "report-builder": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -508,68 +529,67 @@
               "orders-postgre"
             ]
           ],
-          "traverse": [
-            "aiko",
-            "aiko morland",
-            "depend",
-            "morland",
-            "orders-postgre",
-            "owned",
-            "report-builder"
-          ]
+          "traverse": {
+            "aiko": 1,
+            "aiko morland": 1,
+            "depend": 1,
+            "morland": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "report-builder": 2
+          }
         },
         "revise": {
           "triples": [
             [
               "shipping-planner",
-              "depend_on",
-              "orders-postgre"
+              "own_by",
+              "aiko morland"
             ],
             [
               "shipping-planner",
-              "own_by",
-              "aiko morland"
+              "depend_on",
+              "orders-postgre"
             ]
           ],
-          "traverse": [
-            "aiko",
-            "aiko morland",
-            "depend",
-            "morland",
-            "orders-postgre",
-            "owned",
-            "report-builder"
-          ]
+          "traverse": {
+            "aiko": 1,
+            "aiko morland": 1,
+            "depend": 1,
+            "morland": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "report-builder": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "shipping-planner",
-              "depend_on",
-              "orders-postgre"
+              "own_by",
+              "aiko morland"
             ],
             [
               "shipping-planner",
-              "own_by",
-              "aiko morland"
+              "depend_on",
+              "orders-postgre"
             ]
           ],
-          "traverse": [
-            "aiko",
-            "aiko morland",
-            "depend",
-            "morland",
-            "orders-postgre",
-            "owned",
-            "report-builder"
-          ]
+          "traverse": {
+            "aiko": 1,
+            "aiko morland": 1,
+            "depend": 1,
+            "morland": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "report-builder": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-007",
@@ -577,8 +597,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -593,10 +616,10 @@
               "platform team"
             ]
           ],
-          "traverse": [
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "events-kafka": 1,
+            "platform team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -606,11 +629,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "platform team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -620,11 +643,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "platform team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -634,27 +657,29 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "platform team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-008",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": false,
+      "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -674,83 +699,77 @@
               "payments team"
             ]
           ],
-          "traverse": [
-            "image-resizer",
-            "payments team",
-            "queue-redis"
-          ]
+          "traverse": {
+            "image-resizer": 1,
+            "payments team": 1,
+            "queue-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
             [
               "inventory-api",
               "depend_on",
-              "queue-redis"
-            ],
-            [
-              "inventory-api",
-              "depend_on",
               "image-resizer"
             ],
             [
               "inventory-api",
-              "own_by",
-              "payments team"
+              "depend_on",
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "image-resizer",
-            "payments team",
-            "queue-redis"
-          ]
+          "traverse": {
+            "depend": 1,
+            "image-resizer": 1,
+            "payments team": 1,
+            "queue-redis": 1
+          }
         },
         "revise": {
           "triples": [
             [
               "inventory-api",
               "depend_on",
-              "queue-redis"
+              "image-resizer"
             ],
             [
               "inventory-api",
               "depend_on",
-              "image-resizer"
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "image-resizer",
-            "queue-redis",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "image-resizer": 1,
+            "queue-redis": 1,
+            "payments team": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "inventory-api",
               "depend_on",
-              "queue-redis"
+              "image-resizer"
             ],
             [
               "inventory-api",
               "depend_on",
-              "image-resizer"
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "image-resizer",
-            "queue-redis",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "image-resizer": 1,
+            "queue-redis": 1,
+            "payments team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-009",
@@ -758,8 +777,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -779,11 +801,11 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "aiko morland",
-            "image-resizer",
-            "queue-redis"
-          ]
+          "traverse": {
+            "aiko morland": 1,
+            "image-resizer": 1,
+            "queue-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -798,38 +820,38 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "aiko",
-            "aiko morland",
-            "depend",
-            "image-resizer",
-            "morland",
-            "owned",
-            "queue-redis"
-          ]
+          "traverse": {
+            "aiko": 1,
+            "aiko morland": 1,
+            "depend": 1,
+            "morland": 1,
+            "owned": 1,
+            "queue-redis": 1,
+            "image-resizer": 2
+          }
         },
         "revise": {
           "triples": [
             [
               "inventory-api",
-              "depend_on",
-              "queue-redis"
+              "own_by",
+              "aiko morland"
             ],
             [
               "inventory-api",
-              "own_by",
-              "aiko morland"
+              "depend_on",
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "aiko",
-            "aiko morland",
-            "depend",
-            "morland",
-            "owned",
-            "queue-redis",
-            "image-resizer"
-          ]
+          "traverse": {
+            "aiko": 1,
+            "aiko morland": 1,
+            "depend": 1,
+            "morland": 1,
+            "owned": 1,
+            "queue-redis": 1,
+            "image-resizer": 2
+          }
         },
         "delete": {
           "triples": [
@@ -844,22 +866,21 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "aiko",
-            "aiko morland",
-            "depend",
-            "morland",
-            "owned",
-            "queue-redis",
-            "image-resizer"
-          ]
+          "traverse": {
+            "aiko": 1,
+            "aiko morland": 1,
+            "depend": 1,
+            "morland": 1,
+            "owned": 1,
+            "queue-redis": 1,
+            "image-resizer": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-010",
@@ -867,8 +888,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -883,10 +907,10 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "events-kafka": 1,
+            "platform team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -896,11 +920,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "platform team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -910,11 +934,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "platform team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -924,27 +948,29 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "platform team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-011",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": false,
+      "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -964,11 +990,11 @@
               "profile-api"
             ]
           ],
-          "traverse": [
-            "orders-postgre",
-            "payments team",
-            "profile-api"
-          ]
+          "traverse": {
+            "orders-postgre": 1,
+            "payments team": 1,
+            "profile-api": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -981,19 +1007,14 @@
               "checkout-api",
               "depend_on",
               "profile-api"
-            ],
-            [
-              "checkout-api",
-              "own_by",
-              "payments team"
             ]
           ],
-          "traverse": [
-            "depend",
-            "orders-postgre",
-            "payments team",
-            "profile-api"
-          ]
+          "traverse": {
+            "depend": 1,
+            "orders-postgre": 1,
+            "profile-api": 1,
+            "payments team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -1008,12 +1029,12 @@
               "profile-api"
             ]
           ],
-          "traverse": [
-            "depend",
-            "orders-postgre",
-            "profile-api",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "orders-postgre": 1,
+            "profile-api": 1,
+            "payments team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1028,28 +1049,30 @@
               "profile-api"
             ]
           ],
-          "traverse": [
-            "depend",
-            "orders-postgre",
-            "profile-api",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "orders-postgre": 1,
+            "profile-api": 1,
+            "payments team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-012",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": false,
+      "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1069,19 +1092,14 @@
               "tomas okafor"
             ]
           ],
-          "traverse": [
-            "notification-service",
-            "session-redis",
-            "tomas okafor"
-          ]
+          "traverse": {
+            "notification-service": 1,
+            "session-redis": 1,
+            "tomas okafor": 1
+          }
         },
         "revise_at_once": {
           "triples": [
-            [
-              "inventory-api",
-              "own_by",
-              "tomas okafor"
-            ],
             [
               "inventory-api",
               "depend_on",
@@ -1089,19 +1107,19 @@
             ],
             [
               "inventory-api",
-              "depend_on",
-              "notification-service"
+              "own_by",
+              "tomas okafor"
             ]
           ],
-          "traverse": [
-            "depend",
-            "notification-service",
-            "okafor",
-            "owned",
-            "session-redis",
-            "toma",
-            "tomas okafor"
-          ]
+          "traverse": {
+            "depend": 1,
+            "notification-service": 1,
+            "okafor": 1,
+            "owned": 1,
+            "session-redis": 1,
+            "toma": 1,
+            "tomas okafor": 1
+          }
         },
         "revise": {
           "triples": [
@@ -1116,15 +1134,15 @@
               "tomas okafor"
             ]
           ],
-          "traverse": [
-            "depend",
-            "okafor",
-            "owned",
-            "session-redis",
-            "toma",
-            "tomas okafor",
-            "notification-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "okafor": 1,
+            "owned": 1,
+            "session-redis": 1,
+            "toma": 1,
+            "tomas okafor": 1,
+            "notification-service": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1139,22 +1157,21 @@
               "tomas okafor"
             ]
           ],
-          "traverse": [
-            "depend",
-            "okafor",
-            "owned",
-            "session-redis",
-            "toma",
-            "tomas okafor",
-            "notification-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "okafor": 1,
+            "owned": 1,
+            "session-redis": 1,
+            "toma": 1,
+            "tomas okafor": 1,
+            "notification-service": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-013",
@@ -1162,8 +1179,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1178,10 +1198,10 @@
               "growth team"
             ]
           ],
-          "traverse": [
-            "growth team",
-            "session-redis"
-          ]
+          "traverse": {
+            "growth team": 1,
+            "session-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1191,11 +1211,11 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "session-redis",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "session-redis": 1,
+            "growth team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -1205,11 +1225,11 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "session-redis",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "session-redis": 1,
+            "growth team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1219,18 +1239,17 @@
               "session-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "session-redis",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "session-redis": 1,
+            "growth team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-014",
@@ -1238,8 +1257,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1259,11 +1281,11 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "growth team",
-            "profile-api"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "growth team": 1,
+            "profile-api": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1278,12 +1300,12 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "depend",
-            "growth team",
-            "profile-api"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "depend": 1,
+            "profile-api": 1,
+            "growth team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -1298,12 +1320,12 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "depend",
-            "profile-api",
-            "growth team"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "depend": 1,
+            "profile-api": 1,
+            "growth team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1318,28 +1340,30 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "depend",
-            "profile-api",
-            "growth team"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "depend": 1,
+            "profile-api": 1,
+            "growth team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-015",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": false,
+      "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1359,11 +1383,11 @@
               "fraud-scorer"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "fraud-scorer",
-            "tomas okafor"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "fraud-scorer": 1,
+            "tomas okafor": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1376,22 +1400,17 @@
               "cart-service",
               "depend_on",
               "audit-postgre"
-            ],
-            [
-              "cart-service",
-              "depend_on",
-              "fraud-scorer"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "depend",
-            "fraud-scorer",
-            "okafor",
-            "owned",
-            "toma",
-            "tomas okafor"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "depend": 1,
+            "okafor": 1,
+            "owned": 1,
+            "toma": 1,
+            "tomas okafor": 1,
+            "fraud-scorer": 2
+          }
         },
         "revise": {
           "triples": [
@@ -1406,45 +1425,44 @@
               "audit-postgre"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "depend",
-            "okafor",
-            "owned",
-            "toma",
-            "tomas okafor",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "depend": 1,
+            "okafor": 1,
+            "owned": 1,
+            "toma": 1,
+            "tomas okafor": 1,
+            "fraud-scorer": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "cart-service",
-              "depend_on",
-              "audit-postgre"
+              "own_by",
+              "tomas okafor"
             ],
             [
               "cart-service",
-              "own_by",
-              "tomas okafor"
+              "depend_on",
+              "audit-postgre"
             ]
           ],
-          "traverse": [
-            "audit-postgre",
-            "depend",
-            "okafor",
-            "owned",
-            "toma",
-            "tomas okafor",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "audit-postgre": 1,
+            "depend": 1,
+            "okafor": 1,
+            "owned": 1,
+            "toma": 1,
+            "tomas okafor": 1,
+            "fraud-scorer": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-016",
@@ -1452,8 +1470,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1468,10 +1489,10 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "risk team"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "risk team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1481,11 +1502,11 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "depend",
-            "risk team"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "depend": 1,
+            "risk team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -1495,11 +1516,11 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "depend",
-            "risk team"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "depend": 1,
+            "risk team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1509,18 +1530,17 @@
               "catalog-db"
             ]
           ],
-          "traverse": [
-            "catalog-db",
-            "depend",
-            "risk team"
-          ]
+          "traverse": {
+            "catalog-db": 1,
+            "depend": 1,
+            "risk team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-017",
@@ -1528,8 +1548,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1549,11 +1572,11 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "data infra team",
-            "events-kafka",
-            "shipping-planner"
-          ]
+          "traverse": {
+            "data infra team": 1,
+            "events-kafka": 1,
+            "shipping-planner": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1568,32 +1591,32 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "shipping-planner",
-            "data infra team"
-          ]
+          "traverse": {
+            "data infra team": 1,
+            "depend": 1,
+            "events-kafka": 1,
+            "shipping-planner": 1
+          }
         },
         "revise": {
           "triples": [
             [
               "profile-api",
               "depend_on",
-              "events-kafka"
+              "shipping-planner"
             ],
             [
               "profile-api",
               "depend_on",
-              "shipping-planner"
+              "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "shipping-planner",
-            "data infra team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "shipping-planner": 1,
+            "data infra team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1608,19 +1631,18 @@
               "events-kafka"
             ]
           ],
-          "traverse": [
-            "depend",
-            "events-kafka",
-            "shipping-planner",
-            "data infra team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "events-kafka": 1,
+            "shipping-planner": 1,
+            "data infra team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-018",
@@ -1628,8 +1650,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1649,11 +1674,11 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "devi ranganathan",
-            "fraud-scorer",
-            "ledger-db"
-          ]
+          "traverse": {
+            "devi ranganathan": 1,
+            "fraud-scorer": 1,
+            "ledger-db": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1668,15 +1693,15 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "ledger-db",
-            "owned",
-            "ranganathan",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "fraud-scorer": 1,
+            "ledger-db": 1,
+            "owned": 1,
+            "ranganathan": 1
+          }
         },
         "revise": {
           "triples": [
@@ -1691,15 +1716,15 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "ledger-db",
-            "owned",
-            "ranganathan",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "ledger-db": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "fraud-scorer": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1714,22 +1739,21 @@
               "devi ranganathan"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "ledger-db",
-            "owned",
-            "ranganathan",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "ledger-db": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "fraud-scorer": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-019",
@@ -1737,8 +1761,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1753,10 +1780,10 @@
               "storefront team"
             ]
           ],
-          "traverse": [
-            "ledger-db",
-            "storefront team"
-          ]
+          "traverse": {
+            "ledger-db": 1,
+            "storefront team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1766,11 +1793,11 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "ledger-db",
-            "storefront team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "ledger-db": 1,
+            "storefront team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -1780,11 +1807,11 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "ledger-db",
-            "storefront team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "ledger-db": 1,
+            "storefront team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1794,18 +1821,17 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "ledger-db",
-            "storefront team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "ledger-db": 1,
+            "storefront team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-020",
@@ -1813,8 +1839,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1834,11 +1863,11 @@
               "billing-worker"
             ]
           ],
-          "traverse": [
-            "billing-worker",
-            "platform team",
-            "queue-redis"
-          ]
+          "traverse": {
+            "billing-worker": 1,
+            "platform team": 1,
+            "queue-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -1853,12 +1882,12 @@
               "billing-worker"
             ]
           ],
-          "traverse": [
-            "billing-worker",
-            "depend",
-            "platform team",
-            "queue-redis"
-          ]
+          "traverse": {
+            "billing-worker": 1,
+            "depend": 1,
+            "platform team": 1,
+            "queue-redis": 1
+          }
         },
         "revise": {
           "triples": [
@@ -1873,12 +1902,12 @@
               "billing-worker"
             ]
           ],
-          "traverse": [
-            "billing-worker",
-            "depend",
-            "queue-redis",
-            "platform team"
-          ]
+          "traverse": {
+            "billing-worker": 1,
+            "depend": 1,
+            "queue-redis": 1,
+            "platform team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -1893,19 +1922,18 @@
               "billing-worker"
             ]
           ],
-          "traverse": [
-            "billing-worker",
-            "depend",
-            "queue-redis",
-            "platform team"
-          ]
+          "traverse": {
+            "billing-worker": 1,
+            "depend": 1,
+            "queue-redis": 1,
+            "platform team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-021",
@@ -1913,8 +1941,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -1934,34 +1965,34 @@
               "ines carvalho"
             ]
           ],
-          "traverse": [
-            "fraud-scorer",
-            "ines carvalho",
-            "ledger-db"
-          ]
+          "traverse": {
+            "fraud-scorer": 1,
+            "ines carvalho": 1,
+            "ledger-db": 1
+          }
         },
         "revise_at_once": {
           "triples": [
             [
               "search-indexer",
-              "own_by",
-              "ines carvalho"
+              "depend_on",
+              "ledger-db"
             ],
             [
               "search-indexer",
-              "depend_on",
-              "ledger-db"
+              "own_by",
+              "ines carvalho"
             ]
           ],
-          "traverse": [
-            "carvalho",
-            "depend",
-            "fraud-scorer",
-            "ine",
-            "ines carvalho",
-            "ledger-db",
-            "owned"
-          ]
+          "traverse": {
+            "carvalho": 1,
+            "depend": 1,
+            "fraud-scorer": 1,
+            "ine": 1,
+            "ines carvalho": 1,
+            "ledger-db": 1,
+            "owned": 1
+          }
         },
         "revise": {
           "triples": [
@@ -1976,45 +2007,44 @@
               "ines carvalho"
             ]
           ],
-          "traverse": [
-            "carvalho",
-            "depend",
-            "ine",
-            "ines carvalho",
-            "ledger-db",
-            "owned",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "carvalho": 1,
+            "depend": 1,
+            "ine": 1,
+            "ines carvalho": 1,
+            "ledger-db": 1,
+            "owned": 1,
+            "fraud-scorer": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "search-indexer",
-              "own_by",
-              "ines carvalho"
+              "depend_on",
+              "ledger-db"
             ],
             [
               "search-indexer",
-              "depend_on",
-              "ledger-db"
+              "own_by",
+              "ines carvalho"
             ]
           ],
-          "traverse": [
-            "carvalho",
-            "depend",
-            "ine",
-            "ines carvalho",
-            "ledger-db",
-            "owned",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "carvalho": 1,
+            "depend": 1,
+            "ine": 1,
+            "ines carvalho": 1,
+            "ledger-db": 1,
+            "owned": 1,
+            "fraud-scorer": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-022",
@@ -2022,8 +2052,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2038,10 +2071,10 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "ledger-db",
-            "payments team"
-          ]
+          "traverse": {
+            "ledger-db": 1,
+            "payments team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -2051,11 +2084,11 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "ledger-db",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "ledger-db": 1,
+            "payments team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -2065,11 +2098,11 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "ledger-db",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "ledger-db": 1,
+            "payments team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2079,18 +2112,17 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "ledger-db",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "ledger-db": 1,
+            "payments team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-023",
@@ -2098,8 +2130,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2119,11 +2154,11 @@
               "platform team"
             ]
           ],
-          "traverse": [
-            "inventory-api",
-            "ledger-db",
-            "platform team"
-          ]
+          "traverse": {
+            "inventory-api": 1,
+            "ledger-db": 1,
+            "platform team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -2138,12 +2173,12 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "inventory-api",
-            "ledger-db",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "inventory-api": 1,
+            "ledger-db": 1,
+            "platform team": 2
+          }
         },
         "revise": {
           "triples": [
@@ -2158,12 +2193,12 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "inventory-api",
-            "ledger-db",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "inventory-api": 1,
+            "ledger-db": 1,
+            "platform team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2178,19 +2213,18 @@
               "ledger-db"
             ]
           ],
-          "traverse": [
-            "depend",
-            "inventory-api",
-            "ledger-db",
-            "platform team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "inventory-api": 1,
+            "ledger-db": 1,
+            "platform team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-024",
@@ -2198,8 +2232,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2219,11 +2256,11 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "fraud-scorer",
-            "jonas petrov",
-            "queue-redis"
-          ]
+          "traverse": {
+            "fraud-scorer": 1,
+            "jonas petrov": 1,
+            "queue-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -2238,15 +2275,15 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "fraud-scorer",
-            "jona",
-            "jonas petrov",
-            "owned",
-            "petrov",
-            "queue-redis"
-          ]
+          "traverse": {
+            "depend": 1,
+            "fraud-scorer": 1,
+            "jona": 1,
+            "jonas petrov": 1,
+            "owned": 1,
+            "petrov": 1,
+            "queue-redis": 1
+          }
         },
         "revise": {
           "triples": [
@@ -2261,15 +2298,15 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "jona",
-            "jonas petrov",
-            "owned",
-            "petrov",
-            "queue-redis",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "depend": 1,
+            "jona": 1,
+            "jonas petrov": 1,
+            "owned": 1,
+            "petrov": 1,
+            "queue-redis": 1,
+            "fraud-scorer": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2284,31 +2321,33 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "jona",
-            "jonas petrov",
-            "owned",
-            "petrov",
-            "queue-redis",
-            "fraud-scorer"
-          ]
+          "traverse": {
+            "depend": 1,
+            "jona": 1,
+            "jonas petrov": 1,
+            "owned": 1,
+            "petrov": 1,
+            "queue-redis": 1,
+            "fraud-scorer": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-025",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": false,
+      "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2323,10 +2362,10 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "payments team",
-            "queue-redis"
-          ]
+          "traverse": {
+            "payments team": 1,
+            "queue-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -2334,18 +2373,13 @@
               "checkout-api",
               "depend_on",
               "queue-redis"
-            ],
-            [
-              "checkout-api",
-              "own_by",
-              "payments team"
             ]
           ],
-          "traverse": [
-            "depend",
-            "payments team",
-            "queue-redis"
-          ]
+          "traverse": {
+            "depend": 1,
+            "payments team": 1,
+            "queue-redis": 1
+          }
         },
         "revise": {
           "triples": [
@@ -2355,11 +2389,11 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "queue-redis",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "queue-redis": 1,
+            "payments team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2369,27 +2403,29 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "queue-redis",
-            "payments team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "queue-redis": 1,
+            "payments team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-026",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": true,
+      "revise_at_once": false,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2409,78 +2445,82 @@
               "rate-limiter"
             ]
           ],
-          "traverse": [
-            "growth team",
-            "metrics-clickhouse",
-            "rate-limiter"
-          ]
+          "traverse": {
+            "growth team": 1,
+            "metrics-clickhouse": 1,
+            "rate-limiter": 1
+          }
         },
         "revise_at_once": {
           "triples": [
             [
               "report-builder",
               "depend_on",
-              "rate-limiter"
+              "metrics-clickhouse"
             ],
             [
               "report-builder",
               "depend_on",
-              "metrics-clickhouse"
+              "rate-limiter"
+            ],
+            [
+              "report-builder",
+              "own_by",
+              "growth team"
             ]
           ],
-          "traverse": [
-            "depend",
-            "growth team",
-            "metrics-clickhouse",
-            "rate-limiter"
-          ]
+          "traverse": {
+            "depend": 1,
+            "growth team": 1,
+            "metrics-clickhouse": 1,
+            "rate-limiter": 1
+          }
         },
         "revise": {
           "triples": [
             [
               "report-builder",
               "depend_on",
-              "rate-limiter"
+              "metrics-clickhouse"
             ],
             [
               "report-builder",
               "depend_on",
-              "metrics-clickhouse"
+              "rate-limiter"
             ]
           ],
-          "traverse": [
-            "depend",
-            "metrics-clickhouse",
-            "rate-limiter",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "metrics-clickhouse": 1,
+            "rate-limiter": 1,
+            "growth team": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "report-builder",
               "depend_on",
-              "rate-limiter"
+              "metrics-clickhouse"
             ],
             [
               "report-builder",
               "depend_on",
-              "metrics-clickhouse"
+              "rate-limiter"
             ]
           ],
-          "traverse": [
-            "depend",
-            "metrics-clickhouse",
-            "rate-limiter",
-            "growth team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "metrics-clickhouse": 1,
+            "rate-limiter": 1,
+            "growth team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-027",
@@ -2488,8 +2528,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2509,34 +2552,34 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "cart-service",
-            "jonas petrov",
-            "queue-redis"
-          ]
+          "traverse": {
+            "cart-service": 1,
+            "jonas petrov": 1,
+            "queue-redis": 1
+          }
         },
         "revise_at_once": {
           "triples": [
             [
               "shipping-planner",
-              "depend_on",
-              "queue-redis"
+              "own_by",
+              "jonas petrov"
             ],
             [
               "shipping-planner",
-              "own_by",
-              "jonas petrov"
+              "depend_on",
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "jona",
-            "jonas petrov",
-            "owned",
-            "petrov",
-            "queue-redis",
-            "cart-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "jona": 1,
+            "jonas petrov": 1,
+            "owned": 1,
+            "petrov": 1,
+            "queue-redis": 1,
+            "cart-service": 2
+          }
         },
         "revise": {
           "triples": [
@@ -2551,15 +2594,15 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "jona",
-            "jonas petrov",
-            "owned",
-            "petrov",
-            "queue-redis",
-            "cart-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "jona": 1,
+            "jonas petrov": 1,
+            "owned": 1,
+            "petrov": 1,
+            "queue-redis": 1,
+            "cart-service": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2574,22 +2617,21 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "jona",
-            "jonas petrov",
-            "owned",
-            "petrov",
-            "queue-redis",
-            "cart-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "jona": 1,
+            "jonas petrov": 1,
+            "owned": 1,
+            "petrov": 1,
+            "queue-redis": 1,
+            "cart-service": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-028",
@@ -2597,8 +2639,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2613,10 +2658,10 @@
               "metrics-clickhouse"
             ]
           ],
-          "traverse": [
-            "metrics-clickhouse",
-            "risk team"
-          ]
+          "traverse": {
+            "metrics-clickhouse": 1,
+            "risk team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -2626,11 +2671,11 @@
               "metrics-clickhouse"
             ]
           ],
-          "traverse": [
-            "depend",
-            "metrics-clickhouse",
-            "risk team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "metrics-clickhouse": 1,
+            "risk team": 1
+          }
         },
         "revise": {
           "triples": [
@@ -2640,11 +2685,11 @@
               "metrics-clickhouse"
             ]
           ],
-          "traverse": [
-            "depend",
-            "metrics-clickhouse",
-            "risk team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "metrics-clickhouse": 1,
+            "risk team": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2654,18 +2699,17 @@
               "metrics-clickhouse"
             ]
           ],
-          "traverse": [
-            "depend",
-            "metrics-clickhouse",
-            "risk team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "metrics-clickhouse": 1,
+            "risk team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-029",
@@ -2673,8 +2717,11 @@
       "set": true,
       "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2694,87 +2741,89 @@
               "queue-redis"
             ]
           ],
-          "traverse": [
-            "queue-redis",
-            "shipping-planner",
-            "storefront team"
-          ]
+          "traverse": {
+            "queue-redis": 1,
+            "shipping-planner": 1,
+            "storefront team": 1
+          }
         },
         "revise_at_once": {
           "triples": [
             [
               "report-builder",
               "depend_on",
-              "queue-redis"
+              "shipping-planner"
             ],
             [
               "report-builder",
               "depend_on",
-              "shipping-planner"
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "queue-redis",
-            "shipping-planner",
-            "storefront team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "queue-redis": 1,
+            "shipping-planner": 1,
+            "storefront team": 2
+          }
         },
         "revise": {
           "triples": [
             [
               "report-builder",
               "depend_on",
-              "queue-redis"
+              "shipping-planner"
             ],
             [
               "report-builder",
               "depend_on",
-              "shipping-planner"
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "queue-redis",
-            "shipping-planner",
-            "storefront team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "queue-redis": 1,
+            "shipping-planner": 1,
+            "storefront team": 2
+          }
         },
         "delete": {
           "triples": [
             [
               "report-builder",
               "depend_on",
-              "queue-redis"
+              "shipping-planner"
             ],
             [
               "report-builder",
               "depend_on",
-              "shipping-planner"
+              "queue-redis"
             ]
           ],
-          "traverse": [
-            "depend",
-            "queue-redis",
-            "shipping-planner",
-            "storefront team"
-          ]
+          "traverse": {
+            "depend": 1,
+            "queue-redis": 1,
+            "shipping-planner": 1,
+            "storefront team": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     },
     {
       "note": "multi-030",
       "erasure": "completed",
       "set": true,
-      "revise_at_once": false,
+      "revise_at_once": true,
       "revise": true,
+      "revise_walk": false,
       "delete": false,
+      "delete_walk": false,
       "erase": true,
+      "revise_walk_hop": 2,
       "reads": {
         "set": {
           "triples": [
@@ -2794,11 +2843,11 @@
               "orders-postgre"
             ]
           ],
-          "traverse": [
-            "devi ranganathan",
-            "notification-service",
-            "orders-postgre"
-          ]
+          "traverse": {
+            "devi ranganathan": 1,
+            "notification-service": 1,
+            "orders-postgre": 1
+          }
         },
         "revise_at_once": {
           "triples": [
@@ -2811,22 +2860,17 @@
               "inventory-api",
               "depend_on",
               "orders-postgre"
-            ],
-            [
-              "inventory-api",
-              "depend_on",
-              "notification-service"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "notification-service",
-            "orders-postgre",
-            "owned",
-            "ranganathan"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "notification-service": 2
+          }
         },
         "revise": {
           "triples": [
@@ -2841,15 +2885,15 @@
               "orders-postgre"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "orders-postgre",
-            "owned",
-            "ranganathan",
-            "notification-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "notification-service": 2
+          }
         },
         "delete": {
           "triples": [
@@ -2864,22 +2908,21 @@
               "orders-postgre"
             ]
           ],
-          "traverse": [
-            "depend",
-            "devi",
-            "devi ranganathan",
-            "orders-postgre",
-            "owned",
-            "ranganathan",
-            "notification-service"
-          ]
+          "traverse": {
+            "depend": 1,
+            "devi": 1,
+            "devi ranganathan": 1,
+            "orders-postgre": 1,
+            "owned": 1,
+            "ranganathan": 1,
+            "notification-service": 2
+          }
         },
         "erase": {
           "triples": [],
-          "traverse": []
+          "traverse": {}
         }
-      },
-      "revise_walk": false
+      }
     }
   ]
 }
