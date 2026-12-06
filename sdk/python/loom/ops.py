@@ -12820,7 +12820,7 @@ class SearchHit(TypedDict, total=False):
 
 
 class SyncedFrom(TypedDict, total=False):
-    "Where the copy a hit reads came from: a document a source's worker uploaded."
+    "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
 
     name: NotRequired[str]
     title: NotRequired[str]
@@ -17337,6 +17337,8 @@ class MemoryProposal(TypedDict, total=False):
     advice: NotRequired[Literal["", "accept", "reject"]]
     advice_reasons: NotRequired[list["ProposalAdviceReason"]]
     checks: NotRequired[Optional["ProposalChecks"]]
+    copied_from: NotRequired[str]
+    copy_rule: NotRequired[str]
 
 
 class ProposalAdviceReason(TypedDict, total=False):

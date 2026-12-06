@@ -217,8 +217,10 @@ async def test_a_batch_is_planned_and_applied_over_http(control_plane_url: str) 
 
 
 async def test_two_decisions_of_one_key_at_once_decide_it_once(control_plane_url: str) -> None:
-    """Eight rejections of one proposal sent together. Fails when two calls both answer
-    decided for the row, or the audit log names it twice."""
+    """Eight rejections of one proposal sent together, then the same one once more. Fails
+    when two calls both answer decided for the row, a call that lost it answers a code
+    other than `not_proposed` or `changed`, the call sent after them is not told the row is
+    rejected, or the audit log names the row twice."""
     async with _review(control_plane_url, "decide-at-once") as review:
         wrote = await review.propose("badge_office", "Badges are issued on the second floor")
         body = {
@@ -230,12 +232,19 @@ async def test_two_decisions_of_one_key_at_once_decide_it_once(control_plane_url
         answers = await asyncio.gather(
             *(review.post("memory.proposal_decide", body, review.reviewer) for _ in range(8))
         )
-        # A call that lost the row answers that it is no proposal now, or is refused
-        # because the row moved under it; neither writes.
+        # A call that lost the row answers 200 with a code and no decision, or is refused
+        # with 503 because the row moved under it; neither writes.
         assert {r.status_code for r in answers} <= {200, 503}, [r.text[:200] for r in answers]
         results = [r.json()["results"][0] for r in answers if r.status_code == 200]
         assert [r["memory_id"] for r in results if r["decided"]] == [wrote["memory_id"]]
-        assert {r["code"] for r in results if not r["decided"]} <= {"not_proposed"}
+        # `not_proposed`: the deciding write landed before the call's first read. `changed`:
+        # it landed between the two reads and a merge had dropped the version the call picked.
+        assert {r["code"] for r in results if not r["decided"]} <= {"not_proposed", "changed"}
+        # A reviewer told `changed` reads again: the same decision names the rejected row.
+        replay = await review.call("memory.proposal_decide", body, review.reviewer)
+        assert [(r["code"], r["status"], r["memory_id"]) for r in replay["results"]] == [
+            ("not_proposed", "rejected", wrote["memory_id"])
+        ]
 
         audited = await review.call(
             "audit.list",
@@ -244,10 +253,6 @@ async def test_two_decisions_of_one_key_at_once_decide_it_once(control_plane_url
         )
         named = [json.loads(row["subject"])["memory_id"] for row in audited["rows"]]
         assert named == [wrote["memory_id"]]
-        replay = await review.call("memory.proposal_decide", body, review.reviewer)
-        assert [(r["code"], r["status"]) for r in replay["results"]] == [
-            ("not_proposed", "rejected")
-        ]
 
 
 @pytest.mark.asyncio
