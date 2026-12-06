@@ -155,6 +155,15 @@ type BulkSetEntry = wire.BulkSetEntry
 // BulkSetResult is a model used by Loom operations.
 type BulkSetResult = wire.BulkSetResult
 
+// BundleGetPartInput is a model used by Loom operations.
+type BundleGetPartInput = wire.BundleGetPartInput
+
+// BundlePart is a model used by Loom operations.
+type BundlePart = wire.BundlePart
+
+// BundlePutPartInput is a model used by Loom operations.
+type BundlePutPartInput = wire.BundlePutPartInput
+
 // CalibrationGetInput is the request to calibration.get.
 type CalibrationGetInput = wire.CalibrationGetInput
 
@@ -1246,6 +1255,48 @@ type InspectSettings = wire.InspectSettings
 
 // InspectView is a model used by Loom operations.
 type InspectView = wire.InspectView
+
+// InstanceBundleGetPartInput is the request to instance.bundle.get_part.
+type InstanceBundleGetPartInput = wire.InstanceBundleGetPartInput
+
+// InstanceBundleGetPartOutput is the response from instance.bundle.get_part.
+type InstanceBundleGetPartOutput = wire.InstanceBundleGetPartOutput
+
+// InstanceBundlePutPartInput is the request to instance.bundle.put_part.
+type InstanceBundlePutPartInput = wire.InstanceBundlePutPartInput
+
+// InstanceBundlePutPartOutput is the response from instance.bundle.put_part.
+type InstanceBundlePutPartOutput = wire.InstanceBundlePutPartOutput
+
+// InstanceExportInput is the request to instance.export.
+type InstanceExportInput = wire.InstanceExportInput
+
+// InstanceExportOutput is the response from instance.export.
+type InstanceExportOutput = wire.InstanceExportOutput
+
+// InstanceImportInput is the request to instance.import.
+type InstanceImportInput = wire.InstanceImportInput
+
+// InstanceImportOutput is the response from instance.import.
+type InstanceImportOutput = wire.InstanceImportOutput
+
+// InstanceTransferDeleteInput is the request to instance.transfer.delete.
+type InstanceTransferDeleteInput = wire.InstanceTransferDeleteInput
+
+// InstanceTransferDeleteOutput is the response from instance.transfer.delete.
+type InstanceTransferDeleteOutput = wire.InstanceTransferDeleteOutput
+
+// InstanceTransferGetInput is the request to instance.transfer.get.
+type InstanceTransferGetInput = wire.InstanceTransferGetInput
+
+// InstanceTransferGetOutput is the response from instance.transfer.get.
+type InstanceTransferGetOutput = wire.InstanceTransferGetOutput
+
+// InstanceTransferListInput is the request to instance.transfer.list.
+type InstanceTransferListInput = wire.InstanceTransferListInput
+
+// InstanceTransferListOutput is the response from instance.transfer.list.
+type InstanceTransferListOutput = wire.InstanceTransferListOutput
 
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability = wire.InventoryCapability
@@ -3614,6 +3665,24 @@ type TrackerTestSignalInput = wire.TrackerTestSignalInput
 // TrackerTestSignalOutput is the response from tracker.test_signal.
 type TrackerTestSignalOutput = wire.TrackerTestSignalOutput
 
+// Transfer is a model used by Loom operations.
+type Transfer = wire.Transfer
+
+// TransferDeleteInput is a model used by Loom operations.
+type TransferDeleteInput = wire.TransferDeleteInput
+
+// TransferGetInput is a model used by Loom operations.
+type TransferGetInput = wire.TransferGetInput
+
+// TransferHTTPResponse is a model used by Loom operations.
+type TransferHTTPResponse = wire.TransferHTTPResponse
+
+// TransferListInput is a model used by Loom operations.
+type TransferListInput = wire.TransferListInput
+
+// TransferListOutput is a model used by Loom operations.
+type TransferListOutput = wire.TransferListOutput
+
 // TraversalNode is a model used by Loom operations.
 type TraversalNode = wire.TraversalNode
 
@@ -3808,6 +3877,7 @@ type Client struct {
 	Help             HelpService
 	Inbox            InboxService
 	Insights         InsightsService
+	Instance         InstanceService
 	Knowledge        KnowledgeService
 	Learnings        LearningsService
 	LoomSearch       LoomSearchService
@@ -3859,6 +3929,7 @@ func (c *Client) initServices() {
 	c.Help = HelpService{client: &c.clientTransport}
 	c.Inbox = InboxService{client: &c.clientTransport}
 	c.Insights = InsightsService{client: &c.clientTransport}
+	c.Instance = InstanceService{client: &c.clientTransport}
 	c.Knowledge = KnowledgeService{client: &c.clientTransport}
 	c.Learnings = LearningsService{client: &c.clientTransport}
 	c.LoomSearch = LoomSearchService{client: &c.clientTransport}
@@ -3952,6 +4023,9 @@ type InboxService struct{ client *clientTransport }
 
 // InsightsService provides the operations on Client.Insights.
 type InsightsService struct{ client *clientTransport }
+
+// InstanceService provides the operations on Client.Instance.
+type InstanceService struct{ client *clientTransport }
 
 // KnowledgeService provides the operations on Client.Knowledge.
 type KnowledgeService struct{ client *clientTransport }
@@ -5915,6 +5989,52 @@ func (s InsightsService) Query(ctx context.Context, sql string, opts ...Option[I
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[InsightsQueryOutput](s.client, ctx, "insights.query", in)
+}
+
+// BundleGetPart calls instance.bundle.get_part.
+func (s InstanceService) BundleGetPart(ctx context.Context, in InstanceBundleGetPartInput) (*InstanceBundleGetPartOutput, error) {
+	return callOperation[InstanceBundleGetPartOutput](s.client, ctx, "instance.bundle.get_part", in)
+}
+
+// BundlePutPart calls instance.bundle.put_part.
+func (s InstanceService) BundlePutPart(ctx context.Context, in InstanceBundlePutPartInput) (*InstanceBundlePutPartOutput, error) {
+	return callOperation[InstanceBundlePutPartOutput](s.client, ctx, "instance.bundle.put_part", in)
+}
+
+// Export calls instance.export.
+func (s InstanceService) Export(ctx context.Context, in InstanceExportInput) (*InstanceExportOutput, error) {
+	return callOperation[InstanceExportOutput](s.client, ctx, "instance.export", in)
+}
+
+// Import calls instance.import.
+// Use WithInput to supply additional request fields.
+func (s InstanceService) Import(ctx context.Context, bundleID string, opts ...Option[InstanceImportInput]) (*InstanceImportOutput, error) {
+	in := applyOptions(opts)
+	in.BundleID = bundleID
+	return callOperation[InstanceImportOutput](s.client, ctx, "instance.import", in)
+}
+
+// TransferDelete calls instance.transfer.delete.
+// Use WithInput to supply additional request fields.
+func (s InstanceService) TransferDelete(ctx context.Context, transferID string, opts ...Option[InstanceTransferDeleteInput]) (*InstanceTransferDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.TransferID = transferID
+	return callOperation[InstanceTransferDeleteOutput](s.client, ctx, "instance.transfer.delete", in)
+}
+
+// TransferGet calls instance.transfer.get.
+// Use WithInput to supply additional request fields.
+func (s InstanceService) TransferGet(ctx context.Context, transferID string, opts ...Option[InstanceTransferGetInput]) (*InstanceTransferGetOutput, error) {
+	in := applyOptions(opts)
+	in.TransferID = transferID
+	return callOperation[InstanceTransferGetOutput](s.client, ctx, "instance.transfer.get", in)
+}
+
+// TransferList calls instance.transfer.list.
+// Use WithInput to supply additional request fields.
+func (s InstanceService) TransferList(ctx context.Context, opts ...Option[InstanceTransferListInput]) (*InstanceTransferListOutput, error) {
+	in := applyOptions(opts)
+	return callOperation[InstanceTransferListOutput](s.client, ctx, "instance.transfer.list", in)
 }
 
 // Add calls knowledge.add.

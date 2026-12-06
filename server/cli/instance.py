@@ -87,7 +87,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
 
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
-    from server.cli.instance_import import apply, build_plan, check, load_target, plan_lines
+    from server.cli.instance_import import apply, plan_import
     from server.cli.instance_plan import MapError, parse_map
     from server.core.ch import sequential_reads
     from server.memory.app.blacklist_guard import whole_checks
@@ -97,8 +97,6 @@ def _cmd_import(args: argparse.Namespace) -> int:
         rules = parse_map(yaml.safe_load(args.map.read_text()) if args.map else None)
     except (BundleError, MapError, OSError, yaml.YAMLError) as e:
         raise SystemExit(str(e)) from None
-    # The orgs the plan reads: the manifest's namespaces name them.
-    target_orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
 
     async def _run(ch: Any) -> int:
         # Every read sees the target's latest writes, on whichever replica it lands: what a
@@ -108,10 +106,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:
-        targets, signs_in = await load_target(ch, target_orgs)
-        p = build_plan(bundle, rules, targets, signs_in)
-        await check(ch, bundle, p, targets)
-        print("\n".join(plan_lines(bundle, p, targets)))
+        planned = await plan_import(ch, bundle, rules)
+        p = planned.plan
+        print("\n".join(planned.lines))
         if p.problems:
             return 1
         if args.dry_run:
@@ -129,9 +126,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return 2
         # The target orgs are declared, and a recording cell records them, only to write a
         # reviewed plan.
-        await check_acceptance(orgs=target_orgs)
+        await check_acceptance(orgs=planned.orgs)
         try:
-            receipt = await apply(ch, bundle, p, targets)
+            receipt = await apply(ch, bundle, p, planned.targets)
         except BundleError as e:  # a file changed since the dry run read it
             raise SystemExit(f"{e}: the import stopped part way; run it again") from None
         except TransferRefused as e:

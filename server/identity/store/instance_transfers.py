@@ -5,11 +5,14 @@ bundle carries, which an erasure of an org reads to drop it."""
 
 from __future__ import annotations
 
+import time
+import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
+from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 
 LEDGER = "loom.instance_transfers"
@@ -39,6 +42,54 @@ COLUMNS = (
 )
 # Committed before the call returns: the next read, a poll or the worker, must see it.
 _SYNC = {"async_insert": 0, "wait_for_async_insert": 1}
+
+
+# How much earlier than a transfer's creation an erasure's stamp may read and still count
+# as requested after it: the two stamps come from different hosts' clocks.
+_CLOCK_MARGIN = timedelta(minutes=5)  # not a setting: a bound on clock skew, not a policy
+
+
+def new_row(
+    kind: str, status: str, requested_by: str, retention_hours: int, **fields: Any
+) -> dict[str, Any]:
+    """The first version of a transfer; `fields` sets the columns it names."""
+    now = naive_utc_now()
+    row: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "version": time.time_ns(),
+        "kind": kind,
+        "status": status,
+        "requested_by": requested_by,
+        "orgs": [],
+        "namespaces": [],
+        "bundle_id": "",
+        "map_yaml": "",
+        "apply": False,
+        "expect_plan": "",
+        "parts": 0,
+        "size": 0,
+        "sha256": "",
+        "result": "",
+        "error": "",
+        "attempts": 0,
+        "created_at": now,
+        "updated_at": now,
+        "expires_at": now + timedelta(hours=retention_hours),
+    }
+    if unknown := set(fields) - set(row):
+        raise TypeError(f"not a transfer column: {sorted(unknown)}")
+    return {**row, **fields}
+
+
+def next_row(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """The transfer's next version: a version above the row's even when this clock runs
+    behind the one that wrote it."""
+    return {
+        **row,
+        **changes,
+        "version": max(time.time_ns(), int(row["version"]) + 1),
+        "updated_at": naive_utc_now(),
+    }
 
 
 async def write(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
@@ -149,3 +200,18 @@ async def drop_bundle(transfer_id: str, *, ch: _CHClient | None = None) -> None:
             f"DELETE FROM {table} WHERE transfer_id = {{id:String}}",
             params={"id": transfer_id},
         )
+
+
+async def erased_since(
+    orgs: Sequence[str], since: datetime, *, ch: _CHClient | None = None
+) -> list[str]:
+    """Ids of erasures of `orgs` requested at or after `since`, whatever their status: a
+    bundle stored since may hold what they delete."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
+        "WHERE org IN {orgs:Array(String)} AND requested_at >= {since:DateTime} "
+        "ORDER BY id LIMIT 10",
+        params={"orgs": list(orgs), "since": (since - _CLOCK_MARGIN).replace(microsecond=0)},
+    )
+    return [str(r["id"]) for r in rows]

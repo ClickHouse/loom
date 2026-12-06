@@ -1,0 +1,197 @@
+"""The `instance_transfers` worker: runs the exports, uploads and imports a platform admin
+queues over the API (`server.identity.app.instance_transfers`) with the engine the
+`loom instance` commands run, one transfer a pass, each under its own lease, as the admin
+who asked for it. An export's bundle, and an upload's once checked, is stored as a tar in
+`loom.instance_transfer_parts`."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, pack, unpack
+from server.core.errors import LoomServerError
+from server.identity.api.models_instance import BUNDLE_PART_BYTES
+from server.identity.app.instance_transfers import refuse_erased
+from server.identity.store import instance_transfers as store
+from server.memory.domain.provenance import pipeline_actor
+
+log = logging.getLogger("server.cli.instance_jobs")
+
+_LEASE_S = 120.0  # not a setting: renewed while the transfer runs
+# A transfer stopped this often before it ended (its process died, its pass ran out of
+# time) is failed rather than run again.
+_ATTEMPTS = 3  # not a setting: a bound on retries of one admin's request
+_SCAN = 20  # not a setting: open transfers are a platform admin's few
+
+
+async def run_pass() -> int:
+    """Run the oldest open transfer no other process runs; how many ran (0 or 1)."""
+    from server.core import leases
+
+    for row in await store.open_transfers(_SCAN):
+        lease = await leases.take(f"instance-transfer:{row['id']}", ttl_s=_LEASE_S)
+        if lease is None:
+            continue
+        async with lease.renewed():
+            await _run(row["id"])
+        return 1
+    return 0
+
+
+async def _run(transfer_id: str) -> None:
+    row = await store.get(transfer_id)
+    if row is None or row["status"] not in ("queued", "running"):
+        return  # deleted, or run by another process since the scan read it
+    if row["attempts"] >= _ATTEMPTS:
+        await _end(row, {"status": "failed", "error": f"stopped {_ATTEMPTS} times before it ended"})
+        return
+    row = store.next_row(row, status="running", attempts=row["attempts"] + 1)
+    await store.write(row)
+    try:
+        with pipeline_actor(row["requested_by"]), tempfile.TemporaryDirectory() as tmp:
+            changes = await _KINDS[row["kind"]](row, Path(tmp))
+    except Exception as e:  # one failing transfer must not stop the others
+        # A refusal is settled only by the admin; anything else (an outage) runs again.
+        if not (
+            isinstance(e, TransferRefused)
+            or (isinstance(e, LoomServerError) and e.status_code < 500)
+        ):
+            log.exception("instance transfer %s failed; it runs again", transfer_id)
+            await store.write(store.next_row(row, error=f"{type(e).__name__}: {e}"[:2000]))
+            return
+        changes = {"status": "failed", "error": str(e)}
+    await _end(row, changes)
+
+
+async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
+    """Write the transfer's outcome; a failed one, or one deleted meanwhile, keeps no bundle."""
+    current = await store.get(row["id"]) or row
+    failed = changes.get("status") == "failed" or current["status"] == "deleted"
+    if failed and row["kind"] in ("export", "upload"):
+        await store.drop_bundle(row["id"])
+    if current["status"] != "deleted":
+        await store.write(store.next_row(current, **changes))
+
+
+def _summary(manifest: dict[str, Any]) -> str:
+    return json.dumps(
+        {
+            "source": manifest["source"],
+            "exported_at": manifest["exported_at"],
+            "namespaces": manifest["namespaces"],
+            "sections": {name: s["rows"] for name, s in manifest["sections"].items()},
+            "originals": manifest["originals"],
+        }
+    )
+
+
+async def _fetch(row: dict[str, Any], tmp: Path) -> Bundle:
+    """The stored bundle, unpacked into `tmp`, refused unless its bytes hash to the row's
+    sha256."""
+    tar, digest = tmp / "bundle.tar", hashlib.sha256()
+    async with store.bundle_bytes(row["id"]) as raw:
+        with tar.open("wb") as fh:
+            async for chunk in raw:
+                fh.write(chunk)
+                digest.update(chunk)
+    if digest.hexdigest() != row["sha256"]:
+        raise TransferRefused(
+            f"the bundle of transfer {row['id']} is not the bytes its sha256 names: "
+            "upload or export it again"
+        )
+    with tar.open("rb") as fh:
+        unpack(fh, tmp / "bundle")
+    return Bundle.open(tmp / "bundle")
+
+
+async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
+    from server.cli.instance_export import export
+    from server.core.ch import get_client
+
+    await store.drop_bundle(row["id"])  # an earlier attempt's parts
+    manifest = await export(
+        get_client(), orgs=row["orgs"], namespaces=row["namespaces"] or None, out=tmp / "bundle"
+    )
+    # The orgs first: an erasure of one, from now on, drops whatever parts are stored.
+    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
+    with (tmp / "bundle.tar").open("wb") as fh:
+        pack(tmp / "bundle", fh)
+    digest, size, seq = hashlib.sha256(), 0, 0
+    with (tmp / "bundle.tar").open("rb") as fh:
+        while chunk := fh.read(BUNDLE_PART_BYTES):
+            await store.put_part(row["id"], seq, chunk, row["expires_at"])
+            digest.update(chunk)
+            size, seq = size + len(chunk), seq + 1
+    # An erasure requested before the orgs were named may have run past the parts.
+    await refuse_erased(row)
+    return {
+        "status": "ready",
+        "parts": seq,
+        "size": size,
+        "sha256": digest.hexdigest(),
+        "result": _summary(manifest),
+    }
+
+
+async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
+    if (held := await store.held_parts(row["id"])) != list(range(row["parts"])):
+        raise TransferRefused(
+            f"the upload holds {len(held)} of parts 0 to {row['parts'] - 1}: upload it again"
+        )
+    bundle = await _fetch(row, tmp)
+    orgs = sorted(bundle.manifest["orgs"])
+    await store.index_orgs(row["id"], orgs, row["expires_at"])
+    await refuse_erased({**row, "orgs": orgs})
+    size = (tmp / "bundle.tar").stat().st_size
+    return {"status": "ready", "orgs": orgs, "size": size, "result": _summary(bundle.manifest)}
+
+
+async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
+    import yaml
+
+    from server.auth import tenancy
+    from server.cli.instance_import import apply, plan_import
+    from server.cli.instance_plan import MapError, parse_map
+    from server.core.ch import get_client, sequential_reads
+    from server.memory.app.blacklist_guard import whole_checks
+
+    source = await store.get(row["bundle_id"])
+    if source is None or source["status"] != "ready":
+        state = "gone" if source is None else source["status"]
+        raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")
+    await refuse_erased(source)
+    bundle = await _fetch(source, tmp)
+    try:
+        rules = parse_map(yaml.safe_load(row["map_yaml"]) if row["map_yaml"] else None)
+    except (MapError, yaml.YAMLError) as e:
+        raise TransferRefused(f"the map: {e}") from None
+    ch = get_client()
+    # As the CLI runs it: every read sees the target's latest writes, and the blacklist
+    # checks each value whole (no request waits on the run).
+    with sequential_reads(), whole_checks():
+        planned = await plan_import(ch, bundle, rules)
+        p = planned.plan
+        result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
+        if p.problems:
+            error = f"the plan is refused: {len(p.problems)} problem(s)"
+            return {"status": "failed", "error": error, "result": json.dumps(result)}
+        if not row["apply"]:
+            return {"status": "done", "result": json.dumps(result)}
+        if row["expect_plan"] != p.digest:
+            error = f"expect_plan {row['expect_plan']!r} is not this plan ({p.digest}): review it"
+            return {"status": "failed", "error": error, "result": json.dumps(result)}
+        for org in planned.orgs:  # each target org held here, or placed as the cell allows
+            await tenancy.ensure_held(org, None)
+        try:
+            result["receipt"] = await apply(ch, bundle, p, planned.targets)
+        except BundleError as e:
+            raise TransferRefused(f"{e}: the import stopped part way; import it again") from None
+    return {"status": "done", "result": json.dumps(result, default=str)}
+
+
+_KINDS = {"export": _export, "upload": _upload, "import": _import}

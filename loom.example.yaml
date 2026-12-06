@@ -5060,7 +5060,20 @@ settings:
   # link-local address; "" = none. [restart]
   # memory_webhook_private_hosts: ""
 
-  # ===== Namespace registration, write marks and bench-namespace GC =====
+  # ===== Namespace registration, write marks, bench-namespace GC and instance transfers =====
+
+  # --- instance transfers ---
+
+  # Hours a bundle stored for an instance transfer (an export, an upload) is kept before
+  # it expires; its ledger row stays 30 days longer. [restart]
+  # instance_bundle_retention_hours: 72
+
+  # Seconds between instance-transfer passes. A pass runs one queued transfer. [restart]
+  # instance_transfer_interval_seconds: 30
+
+  # Seconds one export or import may run before its pass is cancelled; a cancelled
+  # transfer is run again, at most three times. [restart]
+  # instance_transfer_max_pass_seconds: 21600
 
   # --- namespace write marks ---
 

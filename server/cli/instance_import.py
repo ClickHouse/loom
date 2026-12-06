@@ -30,7 +30,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from itertools import batched
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
 from server.cli.instance_export import (
@@ -1471,6 +1471,24 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
         return lines
     lines.append(f"plan {p.digest}")
     return lines
+
+
+class Planned(NamedTuple):
+    plan: Plan
+    targets: dict[str, TargetOrg]
+    orgs: list[str]  # the target orgs, which an apply writes
+    lines: list[str]  # the plan as the dry run prints it
+
+
+async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
+    """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
+    and the transfer worker's, which write it with `apply`."""
+    # The orgs the plan reads: the manifest's namespaces name them.
+    orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
+    targets, signs_in = await load_target(ch, orgs)
+    p = build_plan(bundle, rules, targets, signs_in)
+    await check(ch, bundle, p, targets)
+    return Planned(p, targets, orgs, plan_lines(bundle, p, targets))
 
 
 async def apply(

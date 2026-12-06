@@ -3742,6 +3742,76 @@ export interface InsightsQueryOutput {
   sql_digest?: string;
 }
 
+export interface InstanceBundleGetPartInput {
+  transfer_id: string;
+  seq: number;
+}
+
+export interface InstanceBundleGetPartOutput {
+  transfer_id: string;
+  seq: number;
+  parts: number;
+  data_b64: string;
+}
+
+export interface InstanceBundlePutPartInput {
+  transfer_id?: string;
+  seq: number;
+  data_b64: string;
+  last?: boolean;
+  sha256?: string;
+}
+
+export interface Transfer {
+  id: string;
+  kind: "export" | "upload" | "import";
+  status: "receiving" | "queued" | "running" | "ready" | "done" | "failed" | "deleted";
+  requested_by: string;
+  orgs: string[];
+  namespaces: string[];
+  bundle_id: string;
+  map_yaml: string;
+  apply: boolean;
+  expect_plan: string;
+  parts: number;
+  size: number;
+  sha256: string;
+  result: Record<string, unknown>;
+  error: string;
+  attempts: number;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+  expires_at: string; // date-time
+}
+
+export interface InstanceExportInput {
+  orgs: string[];
+  namespaces?: string[] | null;
+}
+
+export interface InstanceImportInput {
+  bundle_id: string;
+  map_yaml?: string;
+  apply?: boolean;
+  expect_plan?: string;
+}
+
+export interface InstanceTransferDeleteInput {
+  transfer_id: string;
+}
+
+export interface InstanceTransferGetInput {
+  transfer_id: string;
+}
+
+export interface InstanceTransferListInput {
+  limit?: number;
+}
+
+export interface InstanceTransferListOutput {
+  transfers: Transfer[];
+}
+
 export interface KnowledgeAddInput {
   org: string;
   namespace: string;
@@ -12585,6 +12655,13 @@ export type OpName =
   | "inbox.register"
   | "insights.catalog"
   | "insights.query"
+  | "instance.bundle.get_part"
+  | "instance.bundle.put_part"
+  | "instance.export"
+  | "instance.import"
+  | "instance.transfer.delete"
+  | "instance.transfer.get"
+  | "instance.transfer.list"
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
@@ -13015,6 +13092,13 @@ export interface OpMap {
   "inbox.register": { input: InboxRegisterInput; output: InboxRegisterOutput };
   "insights.catalog": { input: InsightsCatalogInput; output: InsightsCatalogOutput };
   "insights.query": { input: InsightsQueryInput; output: InsightsQueryOutput };
+  "instance.bundle.get_part": { input: InstanceBundleGetPartInput; output: InstanceBundleGetPartOutput };
+  "instance.bundle.put_part": { input: InstanceBundlePutPartInput; output: Transfer };
+  "instance.export": { input: InstanceExportInput; output: Transfer };
+  "instance.import": { input: InstanceImportInput; output: Transfer };
+  "instance.transfer.delete": { input: InstanceTransferDeleteInput; output: Transfer };
+  "instance.transfer.get": { input: InstanceTransferGetInput; output: Transfer };
+  "instance.transfer.list": { input: InstanceTransferListInput; output: InstanceTransferListOutput };
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
@@ -13445,6 +13529,13 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
   { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "instance.export", group: "instance", method: "export", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.import", group: "instance", method: "import", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
@@ -13747,4 +13838,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 427;
+export const GENERATED_OP_COUNT = 434;
