@@ -517,10 +517,9 @@ async def _owner_or_test_links(
     try:
         if owner:
             with code_span("enrich.owner_context"):
-                owned = await code_enrich.bounded(
-                    _owner_context(repo, org, ns, input, row, out), {}
+                out.update(
+                    await code_enrich.bounded(_owner_context(repo, org, ns, input, row, out), {})
                 )
-            out.update(owned or {})
         if links_read is not None and not out["examples"]:
             test_links, link_notes = await links_read
             out.update(test_links)
@@ -653,9 +652,7 @@ async def _enrichment(
         out["lessons"] = lessons_out
     if input.include_lessons and (lessons_out is None or unread):
         out["lessons_unread"] = True  # cut off or failed: not "no lessons"
-    # The test links stand in when neither the definition nor its owning type has a test
-    # example. Their read starts beside the owning type's; when the owner supplies an
-    # example it is cancelled, not waited for, and the notes it recorded go with it.
+    # the test links stand in when neither the definition nor its owner has a test example
     owner = for_edit and (matched_members or _uses_brief.single_declaration(head))
     links = for_edit and input.test_examples_only and examples is not None and not examples
     if owner or links:

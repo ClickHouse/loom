@@ -6,7 +6,6 @@ definition."""
 from __future__ import annotations
 
 import asyncio
-import time
 from typing import Any
 from unittest.mock import patch
 
@@ -84,7 +83,8 @@ def _intel_on(monkeypatch):
     monkeypatch.setattr(settings, "code_namespace", "n")
 
 
-def _edit(repo: _Repo, **fields: Any) -> Any:
+def _edit(repo: _Repo, after: Any = None, **fields: Any) -> Any:
+    """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers."""
     from server.code.api.models_symbol import CodeEditContextInput
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
@@ -100,9 +100,13 @@ def _edit(repo: _Repo, **fields: Any) -> Any:
             patch.object(outline, "symbol_body", new=body),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
         ):
-            return await h.handle_code_edit_context(
+            out = await h.handle_code_edit_context(
                 CodeEditContextInput(include_lessons=False, include_related_source=False, **fields)
             )
+        if after is not None:
+            await asyncio.sleep(0)
+            after()
+        return out
 
     return asyncio.run(go())
 
@@ -523,8 +527,8 @@ def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
 
 
 def test_a_test_link_walk_the_owner_drops_is_not_waited_for(monkeypatch):
-    """With the owning type's example the links read is cancelled, not awaited: under a
-    bound longer than the walk, the call still returns at once."""
+    """With the owning type's example the links read is cancelled before the call answers,
+    not awaited: under a bound longer than the walk, the call still returns."""
     from server.code.app.symbol import symbol as h
 
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 60.0)
@@ -547,8 +551,10 @@ def test_a_test_link_walk_the_owner_drops_is_not_waited_for(monkeypatch):
         return {}
 
     repo = _Repo([_row("open", "pkg.a::open_reader", "pkg/a/x.py")])
-    started = time.monotonic()
+    seen_on_return: list[bool] = []
     with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
-        (unit,) = _edit(repo, names=["open_reader"]).definitions
-    assert time.monotonic() - started < 5 and unit.examples == [example]
-    assert cancelled == [True]
+        (unit,) = _edit(
+            repo, after=lambda: seen_on_return.extend(cancelled), names=["open_reader"]
+        ).definitions
+    assert unit.examples == [example]
+    assert seen_on_return == [True]
