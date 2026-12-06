@@ -54,7 +54,9 @@ gap of the latest build, which only namespace admins read, and only while
 `knowledge.gaps.list` shows them one (`listed` in `server/knowledge/app/gaps.py`): with
 gaps or query capture off, a build stored until its TTL ends is not read. A write that
 cites one the caller cannot read is refused as not found, and a read serves only those
-the caller can read then. Related reports name other report ids of the namespace that
+the caller can read then. A `run_id` of `-`, which the SDKs send on a call that names no
+run, means no run, as an empty one does: no run is checked and the report stores an empty
+`run_id`. Related reports name other report ids of the namespace that
 the caller reads as `get` decides it: their own, or any for a maintainer. Another
 reporter's report is refused as a missing one is, so a link never says whether an id
 exists. The rules are in `server/knowledge/domain/reports.py`; a broken report is a 422.
