@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assignStewardship, getStewardship, listStewardship, reviewStewardship } from "./stewardship";
+import { assignStewardship, getStewardship, listStewardship, reportCorrection, reviewStewardship } from "./stewardship";
 
 // The server serves a field it does not know and names it in `ignored_args`, so a misspelt
 // filter or address would read as an answer: each body is compared whole.
@@ -90,6 +90,54 @@ describe("the stewardship clients", () => {
       ["stewardship.get", address],
       ["stewardship.assign", { ...address, review_every_days: 90 }],
       ["stewardship.review", { ...address, result: "confirmed", if_match_sha256: sha }],
+    ]);
+  });
+
+  // Fails when a report names the write it read under a field the server does not read, so
+  // the server stamps whatever is there at submit; when a memory's version is sent as a
+  // number, which rounds it; when a memory's report reads another row than the shared one;
+  // or when a document's carries a hash or no doc_id.
+  it("files a correction report on the write that was read", async () => {
+    const sha = "a".repeat(64);
+    const problem = "The window is 14 days.";
+    expect(
+      await sent(async () => {
+        await reportCorrection(SCOPE, MEMORY, { kind: "memory", version: "1765000000000000123", sha256: sha }, problem);
+        await reportCorrection(
+          SCOPE,
+          { kind: "document", uri: "handbook/refunds.md" },
+          { kind: "document", docId: "d-read", revision: 3 },
+          problem,
+        );
+      }),
+    ).toEqual([
+      [
+        "knowledge.reports.submit",
+        {
+          ...SCOPE,
+          agent: "support",
+          user_id: "-",
+          session_id: "-",
+          kind: "incorrect",
+          target_kind: "memory",
+          target_key: "refund-window",
+          target_version: "1765000000000000123",
+          target_sha256: sha,
+          problem,
+        },
+      ],
+      [
+        "knowledge.reports.submit",
+        {
+          ...SCOPE,
+          kind: "incorrect",
+          target_kind: "document",
+          target_key: "handbook/refunds.md",
+          target_doc_id: "d-read",
+          target_version: 3,
+          problem,
+        },
+      ],
     ]);
   });
 
