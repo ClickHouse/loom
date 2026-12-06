@@ -58,6 +58,14 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     return await documents_repo.current_document_tally(org, namespace)
 
 
+async def has_shared_document(org: str, namespace: str) -> bool:
+    """Whether the namespace holds a current document every member can read: one held
+    for no one user."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.shared_document_exists(org, namespace)
+
+
 async def document_heads(
     org: str, namespace: str, source_uris: list[str]
 ) -> dict[str, DocumentHead]:

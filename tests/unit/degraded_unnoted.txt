@@ -282,6 +282,8 @@ server/memory/app/coverage_sweep_gate.py::_load::1                              
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
 server/memory/app/curator_opinions.py::run_step::1                                     logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
 server/memory/app/curator_opinions.py::run_step::timeout::1                            logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
+server/memory/app/curator_questions.py::_eligibility::1                                fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
+server/memory/app/curator_questions.py::_holds::1                                      fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
 server/memory/app/decision.py::handle_decision_record::1                               write

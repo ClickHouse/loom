@@ -8,7 +8,10 @@ proposal a model may be sent, stored in the pass row and served by `curator.stat
 while the proposal's content is the one the model read, and the calls are recorded as
 the namespace's spend, which `curator.status` shows against the curator's share of the
 namespace's daily cost cap. A namespace in `assist` mode without a guide gets no call,
-and the `setup` list of `curator.status` says the guide is what it lacks.
+and the `setup` list of `curator.status` says the guide is what it lacks. An `assist`
+pass also decides each question people keep asking: one a shared document answers is
+counted as `draftable`, one that only a user's own document answers is not, and one a
+definition draft claims is left to it; no pass writes a fact for any of them.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
@@ -35,8 +38,17 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.app import gaps as gaps_app
+from server.knowledge.domain.gaps import gap_id, normalize_query
+from server.knowledge.workers import knowledge_gaps
 from server.memory.api.models_curator import CuratorStatusInput
-from server.memory.app import curator_gates, curator_opinions, curator_status
+from server.memory.app import (
+    curator_gates,
+    curator_opinions,
+    curator_questions,
+    curator_status,
+    definition_drafts,
+)
 from server.memory.domain import curator as codes
 from server.memory.workers import curator as worker
 from server.observability import cost_accumulator
@@ -54,8 +66,9 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 OWNER = "owner@example.com"
-# What `last_pass` says of the model work of a pass that called no model.
-NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0}
+# What `last_pass` says of the model work and the repeated questions of a pass that
+# called no model and decided no question.
+NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
 
 
 class _Org:
@@ -634,3 +647,152 @@ async def test_setup_says_why_no_opinion_was_given(
     after = await org.call("curator.status", namespace=team, sections=["proposals"])
     assert {entry["code"]: entry["met"] for entry in after["setup"]}["guide"] is True
     assert after["budget"] is None
+
+
+QUESTION = "what is the refund window for annual plans"
+ANSWERS = (
+    "What is the refund window for annual plans? The refund window for annual plans is "
+    "thirty days from the day of purchase."
+)
+OTHER = "The office kitchen is cleaned on Fridays and the dishwasher runs overnight."
+
+
+async def _asked(org: _Org, namespace: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Three people asked `QUESTION` in the namespace and found nothing, on a
+    deployment that records knowledge gaps and keeps query text, and the gap build
+    grouped them. Returns the gap's id."""
+    from server.core.ch import get_client
+
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    monkeypatch.setattr(settings, "langfuse_capture_io_level", "query")
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    head = normalize_query(QUESTION)
+    await get_client().insert(
+        "loom.search_misses",
+        [
+            {"org": org.org, "namespace": namespace, "asker": user, "normalized": head}
+            for user in ("u1", "u2", "u3")
+        ],
+    )
+    assert await knowledge_gaps.build_namespace(org.org, namespace) == 1
+    return gap_id(org.org, namespace, head)
+
+
+async def _document(
+    org: _Org, namespace: str, uri: str, content: str, mint_test_token: Any = None, user: str = ""
+) -> None:
+    """Add a document to the namespace: one every member reads, or with `user` one
+    held for that user alone."""
+    token = (
+        mint_test_token(org=org.org, namespaces=["*"], roles=["writer"], read_user_id=user)
+        if user
+        else org.token
+    )
+    r = await org.client.post(
+        "/v1/knowledge.add",
+        json={"org": org.org, "namespace": namespace, "source_uri": uri, "content": content},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert r.status_code == 200 and r.json()["chunks_created"] >= 1, r.text[:400]
+
+
+async def _walked(org: _Org, namespace: str, gap: str) -> dict[str, Any]:
+    """Run one tick and return the questions its pass row holds for the namespace:
+    the one question, by the keyed hash the row names it with."""
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = await org.passes(namespace)
+    questions = row["metadata"]["questions"]
+    assert list(questions["by_hash"]) == [curator_questions.question_hash(gap)]
+    # The row holds counts, hashes and codes: no question, no gap id and no draft key.
+    stored = str(row["metadata"])
+    assert "refund" not in stored and gap not in stored
+    assert curator_questions.draft_key(gap) not in stored
+    return questions
+
+
+def _written(ch_client: Any, org: _Org, namespace: str) -> tuple[int, int]:
+    """How many memory rows the namespace holds, in any status, and how many
+    candidates wait in its review queue."""
+    scope = {"org": org.org, "ns": namespace}
+    where = "WHERE org = {org:String} AND namespace = {ns:String}"
+    memory = ch_client.query(f"SELECT count() FROM loom.memory {where}", parameters=scope)
+    queued = ch_client.query(f"SELECT count() FROM loom.learnings_queue {where}", parameters=scope)
+    return int(memory.result_rows[0][0]), int(queued.result_rows[0][0])
+
+
+async def test_a_repeated_question_with_a_shared_document_is_draftable(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a question a shared document answers is not counted as `draftable`,
+    when the count is not 1, or when the pass writes a fact for it."""
+    team = await org.namespace("assist")
+    await _document(org, team, "kb://refunds.md", ANSWERS)
+    gap = await _asked(org, team, monkeypatch)
+
+    questions = await _walked(org, team, gap)
+    assert questions["counts"] == {"draftable": 1}
+    assert list(questions["by_hash"].values()) == ["draftable"]
+    assert _written(ch_client, org, team) == (0, 0)
+    stored = await curator_questions.memory_repo.get_by_key(
+        curator_questions.memory_repo.Identity(org=org.org, namespace=team, agent="-"),
+        curator_questions.draft_key(gap),
+        scope=curator_questions.WHOLE_NAMESPACE,
+        strong=True,
+        include_tombstoned=True,
+    )
+    assert stored is None
+    # `curator.status` serves the count with the code's title, and every prerequisite
+    # of a draftable question as met.
+    served = await org.call("curator.status", namespace=team, sections=["proposals"])
+    assert served["last_pass"]["questions"] == [
+        {"code": "draftable", "title": "A shared document could answer it", "count": 1}
+    ]
+    setup = {entry["code"]: entry for entry in served["setup"]}
+    assert setup["shared_documents"] == {
+        "code": "shared_documents",
+        "title": "The namespace holds a document every member can read",
+        "needed_for": "drafts",
+        "met": True,
+        "changed_by": "namespace_admin",
+    }
+    assert setup["no_mirrored_source"]["met"] is True
+
+
+async def test_a_question_answered_only_by_a_users_own_document_has_no_evidence(
+    org: _Org, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a passage of one person's own document counts as something every
+    member can read: the namespace's shared document says nothing on the question."""
+    team = await org.namespace("assist")
+    await _document(org, team, "kb://kitchen.md", OTHER)
+    await _document(org, team, "kb://my-notes.md", ANSWERS, mint_test_token, user="alice")
+    gap = await _asked(org, team, monkeypatch)
+
+    questions = await _walked(org, team, gap)
+    assert questions["counts"] == {"draftable": 0, "no_evidence": 1}
+    served = await org.call("curator.status", namespace=team, sections=["proposals"])
+    assert served["last_pass"]["questions"] == [
+        {"code": "draftable", "title": "A shared document could answer it", "count": 0},
+        {"code": "no_evidence", "title": "No shared document answers it", "count": 1},
+    ]
+
+
+async def test_a_question_with_a_definition_draft_is_left_to_it(
+    org: _Org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a question whose gap a definition draft claims is counted as
+    `draftable`: two drafts would then answer one question."""
+    from server.knowledge.api.models_gaps import KnowledgeGapsDraftInput
+    from server.knowledge.app.gap_drafts import handle_gap_draft
+    from server.llm import client
+    from server.llm.fake import FakeLLMClient
+
+    monkeypatch.setattr(client, "get_llm_client", FakeLLMClient)
+    team = await org.namespace("assist")
+    await _document(org, team, "kb://refunds.md", ANSWERS)
+    gap = await _asked(org, team, monkeypatch)
+    await handle_gap_draft(KnowledgeGapsDraftInput(org=org.org, namespace=team, gap_id=gap))
+    assert await definition_drafts.already_claimed(org.org, team, "knowledge_gap", gap)
+
+    questions = await _walked(org, team, gap)
+    assert questions["counts"] == {"draftable": 0, "definition_draft_exists": 1}

@@ -10430,6 +10430,15 @@ class CuratorLastPass(TypedDict, total=False):
     model: NotRequired[str]
     llm_calls: NotRequired[int]
     spend_usd: NotRequired[float]
+    questions: NotRequired[list["CuratorQuestionCount"]]
+
+
+class CuratorQuestionCount(TypedDict, total=False):
+    "How many of the questions people keep asking a pass decided one way."
+
+    code: Required[str]
+    title: Required[str]
+    count: Required[int]
 
 
 class CuratorSetup(TypedDict, total=False):

@@ -204,6 +204,40 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
     return checked.output
 
 
+async def shared_passages(org: str, namespace: str, query: str, top_k: int) -> list[ChunkHit]:
+    """The passages of the namespace's shared documents that answer `query`, of the
+    `top_k` that rank first: the vector, BM25 and exact-key legs fused, each reading
+    only chunks of documents held for no one user, and each hit one its source's head
+    serves. A passage answers by the rule that keeps a search from being recorded as a
+    miss (`_missed`): it is as close as `_close`, or an exact-key match. A read made
+    for the namespace and not for a caller: it records no miss and no receipt."""
+    from server.knowledge.app import bm25 as knowledge_bm25
+    from server.knowledge.app import pg_serving
+    from server.knowledge.app.search import HybridSearchQuery
+    from server.knowledge.app.search_legs import collect
+    from server.knowledge.domain.exact_keys import query_keys
+
+    embedder = get_embedder()
+    base = HybridSearchQuery(
+        org=org,
+        namespaces=(namespace,),
+        embedding_model=embedder.model_name,
+        query_vec=await embedder.embed(query),
+        top_k=top_k,
+        tokens=knowledge_bm25.tokenize(query),
+        keys=query_keys(query),
+        shared_only=True,
+    )
+
+    async def fetch(width: int) -> list[ChunkHit]:
+        legs = await collect(dataclasses.replace(base, top_k=width), "hybrid", lexical_weight=1.0)
+        return legs.ranked()
+
+    hits, _ = await pg_serving.served_search(org, fetch, top_k)
+    close = _close()
+    return [h for h in hits[:top_k] if 1.0 - h.distance >= close or h.keys_matched]
+
+
 async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     from server.auth.context import current_auth
     from server.auth.gateway import is_end_user

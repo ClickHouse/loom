@@ -184,6 +184,19 @@ async def current_document_tally(
     return (int(row["n"]), row["latest"]) if row else (0, None)
 
 
+async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a current document held for no one user (`user_id`
+    '-'), which every member of the namespace can read."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        "SELECT 1 AS found FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND superseded_at IS NULL AND user_id = '-' LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
 async def current_document_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
