@@ -1,7 +1,7 @@
 """bench/_gate.py — the accuracy gate every judged bench reads: majority
-labels, per-item flip rate, the paired clustered bootstrap
-over majority labels, the pass|fail|unresolved verdict, the judge TPR/FPR
-correction, and the evaluation-read defaults."""
+labels, per-item flip rate, run health and the withheld verdict, the paired
+clustered bootstrap over majority labels, the pass|fail|unresolved verdict,
+the judge TPR/FPR correction, and the evaluation-read defaults."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from bench._gate import (
     ASK_MEASUREMENT_FIELDS,
     DEFAULT_BAND_PP,
+    DEFAULT_FAILURE_LIMIT,
     SEARCH_MEASUREMENT_FIELDS,
     JudgeCalibration,
     add_gate_arguments,
@@ -28,6 +29,7 @@ from bench._gate import (
     normalize_label,
     paired_gate,
     parse_calibration,
+    printed_lines,
     verdict_for,
 )
 
@@ -44,6 +46,29 @@ def test_majority_is_conservative_on_ties_and_outvotes_errors() -> None:
     assert majority_label(["correct", "wrong", "correct"]) == "CORRECT"
     assert majority_label([True, False, False]) == "WRONG"  # type: ignore[list-item]
     assert majority_label(["abstained", "correct"]) == "WRONG"
+
+
+def test_missing_result_withholds_without_headline() -> None:
+    result = paired_gate({"one": ["CORRECT"], "two": ["WRONG"]}, {"one": ["CORRECT"]})
+    assert result.verdict == "withheld"
+    assert result.as_dict()["excluded"] == 1
+    assert "delta_pp" not in result.as_dict()
+
+
+def test_failed_ingest_withholds_and_reports_count() -> None:
+    labels = {"one": ["CORRECT"], "two": ["WRONG"]}
+    result = paired_gate(labels, labels, broken_b={"two": "failed_ingest"}, failure_limit=0.1)
+    assert result.verdict == "withheld"
+    assert result.as_dict()["health_b"]["broken"] == 1
+    assert result.as_dict()["health_b"]["reasons"] == {"failed_ingest": 1}
+
+
+def test_healthy_pair_reports_excluded_count() -> None:
+    labels = {"one": ["CORRECT"], "two": ["WRONG"]}
+    result = paired_gate(labels, labels)
+    assert result.verdict == "unresolved"
+    assert result.as_dict()["excluded"] == 0
+    assert "excluded=0" in "\n".join(result.lines())
 
 
 def test_normalize_label_covers_bench_vocabularies() -> None:
@@ -136,9 +161,197 @@ def test_paired_gate_votes_over_repeats_and_reports_flip_rates() -> None:
 
 def test_paired_gate_drops_items_whose_majority_errored() -> None:
     a = {"q1": ["CORRECT"], "q2": ["ERROR", "ERROR"], "q3": ["WRONG"]}
-    b = {"q1": ["CORRECT"], "q2": ["CORRECT"], "q3": ["CORRECT"], "q9": ["CORRECT"]}
-    g = paired_gate(a, b)
+    b = {"q1": ["CORRECT"], "q2": ["CORRECT"], "q3": ["CORRECT"]}
+    g = paired_gate(a, b, failure_limit=0.5)
     assert g.n == 2 and g.wins == 1 and g.ties == 1
+    assert g.excluded == 1 and g.health_a.reasons == {"all_repeats_errored": 1}
+
+
+def test_an_item_only_one_arm_holds_withholds_at_any_limit() -> None:
+    a = {"q1": ["CORRECT"], "q2": ["ERROR", "ERROR"], "q3": ["WRONG"]}
+    b = {"q1": ["CORRECT"], "q2": ["CORRECT"], "q3": ["CORRECT"], "q9": ["CORRECT"]}
+    g = paired_gate(a, b, failure_limit=1.0)
+    assert g.verdict == "withheld"
+    assert g.excluded == 2
+
+
+@pytest.mark.parametrize("limit, verdict", [(0.25, "unresolved"), (0.249, "withheld")])
+def test_failure_limit_boundary_and_symmetric_exclusion(limit, verdict) -> None:
+    a = {str(i): ["CORRECT"] for i in range(4)}
+    b = {**a, "0": ["WRONG"]}
+    result = paired_gate(a, b, broken_b={"0": "failed_ingest"}, failure_limit=limit)
+    assert result.verdict == verdict
+    assert result.excluded == 1
+    if verdict != "withheld":
+        assert result.n == 3 and result.delta_pp == 0
+
+
+@pytest.mark.parametrize("labels", [[], [""], ["ERROR", "ERROR"]])
+def test_unusable_labels_withhold_at_the_default_limit(labels) -> None:
+    result = paired_gate({"q": ["CORRECT"]}, {"q": labels})
+    assert result.verdict == "withheld"
+    assert "accuracy_a" not in result.as_dict()
+    assert not any("delta" in line for line in result.lines())
+
+
+def test_expected_item_missing_from_both_arms_withholds() -> None:
+    result = paired_gate({"q": ["WRONG"]}, {"q": ["WRONG"]}, expected=["q", "missing"])
+    assert result.verdict == "withheld"
+    assert result.health_a.unfinished == result.health_b.unfinished == 1
+
+
+def test_zero_evaluated_evidence_withholds() -> None:
+    labels = {"q": ["CORRECT"], "healthy": ["CORRECT"]}
+    result = paired_gate(labels, labels, broken_a={"q": "zero_evidence"}, failure_limit=0.25)
+    assert result.verdict == "withheld"
+    assert result.health_a.reasons == {"zero_evidence": 1}
+
+
+@pytest.mark.parametrize("limit", [-0.1, 1.1, float("nan"), float("inf")])
+def test_invalid_failure_limit_is_rejected(limit) -> None:
+    with pytest.raises(ValueError, match="failure_limit"):
+        paired_gate({}, {}, failure_limit=limit)
+
+
+def test_judged_repeats_still_outvote_errors() -> None:
+    result = paired_gate({"q": ["CORRECT", "ERROR"]}, {"q": ["CORRECT"]})
+    assert result.verdict == "unresolved" and result.excluded == 0
+
+
+def test_withheld_result_cannot_supply_a_null_band() -> None:
+    with pytest.raises(ValueError, match="withheld"):
+        band_from_null(paired_gate({}, {}))
+
+
+def test_cli_zero_limit_is_not_treated_as_unset() -> None:
+    parser = argparse.ArgumentParser()
+    add_gate_arguments(parser)
+    args = parser.parse_args(["--gate-failure-limit", "0"])
+    result = gate_from_args(args, {"q": ["CORRECT"]}, {"q": ["CORRECT"]})
+    assert result.failure_limit == 0
+
+
+@pytest.mark.parametrize("broken_count, verdict", [(1, "unresolved"), (2, "withheld")])
+@pytest.mark.parametrize("arm", ["a", "b"])
+def test_default_failure_limit_allows_five_percent_but_not_more(broken_count, verdict, arm):
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    broken = {str(i): "failed_ingest" for i in range(broken_count)}
+    result = paired_gate(labels, labels, **{f"broken_{arm}": broken})
+    assert result.failure_limit == DEFAULT_FAILURE_LIMIT == 0.05
+    assert result.verdict == verdict and result.excluded == broken_count
+    if verdict != "withheld":
+        assert result.n == 19 and result.accuracy_a == result.accuracy_b == 1.0
+
+
+def test_default_is_used_by_cli_and_namespace_callers() -> None:
+    parser = argparse.ArgumentParser()
+    add_gate_arguments(parser)
+    for args in (parser.parse_args([]), argparse.Namespace()):
+        labels = {str(i): ["CORRECT"] for i in range(20)}
+        result = gate_from_args(args, labels, labels, broken_b={"0": "failed_ingest"})
+        assert result.failure_limit == 0.05 and result.verdict == "unresolved"
+
+
+@pytest.mark.parametrize("limit", [DEFAULT_FAILURE_LIMIT, 1.0])
+def test_small_unfinished_share_always_withholds(limit) -> None:
+    labels = {str(i): ["CORRECT"] for i in range(100)}
+    result = paired_gate(labels, {k: v for k, v in labels.items() if k != "0"}, failure_limit=limit)
+    assert result.verdict == "withheld" and result.reason == "an arm has unfinished items"
+    # The item is unfinished, not broken: the share the limit applies to is 0.
+    assert (result.health_b.unfinished, result.health_b.broken) == (1, 0)
+    assert result.health_b.broken_share == 0
+    assert result.excluded == 1 and result.health_b.reasons == {"no_output": 1}
+
+
+def test_an_unfinished_item_is_not_counted_in_the_broken_share() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    missing = {k: v for k, v in labels.items() if k != "0"}
+    result = paired_gate(labels, missing, broken_b={"1": "failed_ingest"})
+    assert result.verdict == "withheld" and result.excluded == 2
+    # One item of twenty has a receipt: the printed share is the one the limit reads.
+    assert result.lines()[2] == (
+        "  B: expected=20 unfinished=1 broken=1 share=0.0500 "
+        "reasons={'no_output': 1, 'failed_ingest': 1}"
+    )
+    health = result.as_dict()["health_b"]
+    assert (health["unfinished"], health["broken"], health["broken_share"]) == (1, 1, 0.05)
+
+
+def test_symmetric_exclusion_can_exceed_the_per_arm_limit() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    result = paired_gate(
+        labels, labels, broken_a={"0": "failed_ingest"}, broken_b={"1": "failed_ingest"}
+    )
+    assert result.verdict == "unresolved" and result.n == 18
+    assert result.excluded == 2
+    assert result.health_a.broken_share == result.health_b.broken_share == 0.05
+
+
+def test_stable_only_result_keeps_the_requested_failure_limit() -> None:
+    labels = {"q": ["CORRECT", "WRONG"], "stable": ["CORRECT"]}
+    result = paired_gate(labels, labels, failure_limit=0.02)
+    assert result.stable["failure_limit"] == 0.02
+
+
+def test_same_broken_item_in_both_arms_is_excluded_once() -> None:
+    labels = {"q": ["WRONG"], "ok": ["CORRECT"]}
+    result = paired_gate(
+        labels,
+        labels,
+        broken_a={"q": "failed_ingest"},
+        broken_b={"q": "failed_ingest"},
+        failure_limit=0.5,
+    )
+    assert result.excluded == 1 and result.n == 1
+    assert result.health_a.broken == result.health_b.broken == 1
+
+
+def test_a_receipt_without_labels_is_broken_and_no_labels_without_a_receipt_is_unfinished() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    missing = {k: v for k, v in labels.items() if k != "0"}
+    # The harness left the errored item out of arm B and named why it has no label.
+    broken = paired_gate(labels, missing, broken_b={"0": "request_error"})
+    assert broken.verdict == "unresolved" and (broken.n, broken.excluded) == (19, 1)
+    assert broken.health_b.unfinished == 0
+    assert broken.health_b.reasons == {"request_error": 1}
+    # The same gap with no receipt: nothing says the item ran.
+    unfinished = paired_gate(labels, missing)
+    assert unfinished.verdict == "withheld" and unfinished.health_b.unfinished == 1
+    assert unfinished.health_b.reasons == {"no_output": 1}
+    # A receipt names the failure of an item that also carries a label.
+    labelled = paired_gate(labels, {**labels, "0": ["WRONG"]}, broken_b={"0": "request_error"})
+    assert labelled.health_b == broken.health_b and labelled.n == 19
+
+
+def test_run_health_prints_whatever_the_flag_and_the_verdict_block_under_gate() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    published = paired_gate(labels, {**labels, "1": ["WRONG"]}, broken_b={"0": "failed_ingest"})
+    quiet = printed_lines(published, argparse.Namespace(gate=False))
+    # The excluded count stands beside every report; the statistics do not.
+    assert quiet == published.health_lines() and "excluded=1" in quiet[0]
+    assert not any("VERDICT" in line or "delta" in line for line in quiet)
+    assert printed_lines(published, argparse.Namespace()) == quiet
+    assert printed_lines(published, None) == quiet
+    full = printed_lines(published, argparse.Namespace(gate=True))
+    assert full == published.lines() and full[: len(quiet)] == quiet
+    assert "VERDICT UNRESOLVED" in full[-1]
+    # A withheld pair says so with or without the flag.
+    withheld = paired_gate(labels, {})
+    for args in (argparse.Namespace(gate=False), argparse.Namespace(gate=True), None):
+        assert printed_lines(withheld, args) == withheld.lines()
+    assert "VERDICT WITHHELD" in withheld.lines()[-1]
+
+
+def test_gate_names_the_items_of_the_validated_pair() -> None:
+    labels = {str(i): ["CORRECT"] for i in range(20)}
+    result = paired_gate(
+        labels, {**labels, "7": ["ERROR"]}, expected=list(labels), broken_a={"3": "failed_ingest"}
+    )
+    assert result.excluded == 2 and result.n == 18
+    assert result.keys == tuple(k for k in labels if k not in ("3", "7"))
+    # The record carries the count; the keys are for the harness's own report.
+    assert "keys" not in result.as_dict()
+    assert not hasattr(paired_gate(labels, {}), "keys")
 
 
 def test_majority_voting_narrows_the_null_band_on_synthetic_reader_noise() -> None:
@@ -186,6 +399,16 @@ def test_stable_only_pair_removes_coin_flip_items() -> None:
         g.stable is not None and g.stable["n"] == 49 and g.stable["discordance"] == round(1 / 49, 4)
     )
     assert g.stable["wins"] == 1 and g.stable["losses"] == 0
+
+
+def test_a_pair_whose_items_are_all_unstable_has_a_withheld_stable_block_and_no_line() -> None:
+    g = paired_gate({"q": ["CORRECT", "WRONG"]}, {"q": ["CORRECT", "CORRECT"]})
+    assert (g.n, g.n_unstable) == (1, 1)
+    # The stable-only pair has no item left, so it holds no number to print.
+    assert g.stable is not None and g.stable["verdict"] == "withheld"
+    assert not {"n", "delta_pp", "lb_pp"} & set(g.stable)
+    lines = "\n".join(g.lines())
+    assert "stable items only" not in lines and "VERDICT" in lines
 
 
 # ------------------------------------------------------------------ calibration
@@ -248,6 +471,11 @@ def test_add_gate_arguments_and_gate_from_args() -> None:
     q.add_argument("--repeats", type=int, default=1)
     add_gate_arguments(q, repeats=False)
     assert q.parse_args([]).gate_band == DEFAULT_BAND_PP
+    # a command that regrades saved answers reads no memory and asks nothing again
+    r = argparse.ArgumentParser()
+    add_gate_arguments(r, repeats=False, credit=False)
+    assert {"gate", "gate_failure_limit"} <= set(vars(r.parse_args([])))
+    assert not {"credit", "repeats"} & set(vars(r.parse_args([])))
 
 
 def test_labels_by_key_reads_repeat_cells_else_the_label() -> None:

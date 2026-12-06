@@ -34,10 +34,16 @@ Metrics per PI depth n and kind:
 `clean_correct` labels, so an abstention is a wrong answer. `--gate` pairs each
 one-fact question (arm A) with the two-fact question of the same episode, depth
 and time (arm B) and prints the paired bootstrap verdict of `bench/_gate.py`,
-resampling whole episodes. `--out` writes JSONL: a header (flags, the server's
-instrument, the gate), then one line per namespace and question with every
-repeat's answer and label and the reply fields that show the second hop and the
-supersession filter ran. `--audit-out` runs `supersession_audit.audit` over the
+resampling whole episodes. A question whose requests failed is a broken run of
+its arm and leaves the pair; the verdict is `withheld`, with no accuracy or
+delta, when a planned question has no row or an arm's broken share is above
+`--gate-failure-limit`. The table per depth and kind is each kind's own report,
+not the comparison's: it prints as each depth finishes, whatever the verdict,
+over the questions that were answered (`errs` counts the rest). `--out` writes
+JSONL: a header (flags, the server's instrument, and the gate's record under
+`--gate`), then one line per namespace and question with every repeat's answer
+and label and the reply fields that show the second hop and the supersession
+filter ran. `--audit-out` runs `supersession_audit.audit` over the
 run's namespaces before they are erased; it needs `OPENAI_API_KEY` for the
 audit's judge and the server's `.env` for ClickHouse, and the run exits 2 before
 its first write without either. `--dry` contacts no server: two scripted readers
@@ -423,23 +429,63 @@ def _item(
     return {**row, **{f: majority_label([r[f] for r in answered]) == "CORRECT" for f in FLAGS}}
 
 
+# An item of the paired gate: (episode, depth, "current" or "asof").
+PairKey = tuple[int, int, str]
+
+
+def planned_pairs(episodes: int, depths: Iterable[int], kinds: Iterable[str]) -> list[PairKey]:
+    """The items the paired gate expects: each (episode, depth, time) the run
+    asks as both a one-fact and a two-fact question. A kind asked without its
+    twin pairs with nothing, so its questions are no items of the comparison."""
+    asked_kinds = list(kinds)
+    out: list[PairKey] = []
+    for depth in depths:
+        for ep in range(episodes):
+            asked = {q.kind for q in questions(ep, depth, asked_kinds)}
+            out.extend((ep, depth, t) for t in ("current", "asof") if {t, f"{t}_2hop"} <= asked)
+    return out
+
+
+def _pair_key(row: dict[str, Any]) -> PairKey:
+    return (row["ep"], row["depth"], "asof" if row["kind"].startswith("asof") else "current")
+
+
 def gate_pairs(
-    rows: Iterable[dict[str, Any]],
+    rows: Iterable[dict[str, Any]], planned: Iterable[PairKey]
 ) -> tuple[dict[Any, list[str]], dict[Any, list[str]], dict[Any, str]]:
     """The paired gate's arms from question rows: A the one-fact kind, B the
     two-fact kind of the same (episode, depth, time), where time is today or
-    as-of. A row that errored is left out, so its item is not paired. The
-    clusters are episodes: one coined entity serves every depth."""
+    as-of, over the `planned` items. A row that errored has no label in its
+    arm: `gate_receipts` names it, so the gate counts a broken run and not an
+    unfinished item. The clusters are episodes: one coined entity serves every
+    depth."""
+    items = set(planned)
     a: dict[Any, list[str]] = {}
     b: dict[Any, list[str]] = {}
     clusters: dict[Any, str] = {}
     for r in rows:
-        if r.get("error"):
+        key = _pair_key(r)
+        if r.get("error") or key not in items:
             continue
-        key = (r["ep"], r["depth"], "asof" if r["kind"].startswith("asof") else "current")
         (b if r["kind"].endswith("_2hop") else a)[key] = r["labels"]
         clusters[key] = str(r["ep"])
     return a, b, clusters
+
+
+def gate_receipts(
+    rows: Iterable[dict[str, Any]], planned: Iterable[PairKey]
+) -> tuple[dict[Any, str], dict[Any, str]]:
+    """The failure receipts of arm A and arm B: each `planned` item whose row
+    carries `error`, because a write of its episode or every ask of its
+    question failed."""
+    items = set(planned)
+    broken_a: dict[Any, str] = {}
+    broken_b: dict[Any, str] = {}
+    for r in rows:
+        key = _pair_key(r)
+        if r.get("error") and key in items:
+            (broken_b if r["kind"].endswith("_2hop") else broken_a)[key] = "request_error"
+    return broken_a, broken_b
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
@@ -548,6 +594,7 @@ async def _run_depths(
 
 def _finish(
     args: argparse.Namespace,
+    depths: list[int],
     run_id: str,
     instrument: dict[str, object],
     items: list[dict[str, Any]],
@@ -561,14 +608,23 @@ def _finish(
         print(f"\nPI stale-retrieval rate at depth>=10 (mean): {avg_stale:.1f}%")
     gate = None
     if args.gate:
-        a, b, clusters = gate_pairs(items)
-        if set(a) & set(b):
-            gate = gate_from_args(args, a, b, clusters=clusters)
+        planned = planned_pairs(args.episodes, depths, args.kinds)
+        if planned:
+            a, b, clusters = gate_pairs(items, planned)
+            broken_a, broken_b = gate_receipts(items, planned)
+            gate = gate_from_args(
+                args,
+                a,
+                b,
+                clusters=clusters,
+                expected=planned,
+                broken_a=broken_a,
+                broken_b=broken_b,
+            )
             print("\nA = the one-fact question, B = the two-fact question of the same item")
             print("\n".join(gate.lines()))
         else:
-            # An empty pair has a lower bound of 0, which would read as a pass.
-            print("\ngate: no item answered as both a one-fact and a two-fact question")
+            print("\ngate: the run asks no item as both a one-fact and a two-fact question")
     if args.out:
         # The header records what was measured: not the credential, the
         # server's address or this machine's paths.
@@ -636,7 +692,7 @@ async def _dry(args: argparse.Namespace, depths: list[int], run_id: str) -> int:
     other, _ = await _run_depths(
         args, depths, reader(lambda q: next(iter(q.earlier + q.later), ""))
     )
-    code = _finish(args, run_id, run_metadata({}), gold, table)
+    code = _finish(args, depths, run_id, run_metadata({}), gold, table)
     missed = sum(not r["clean_correct"] for r in gold)
     passed = sum(r["clean_correct"] for r in other if r["depth"] >= 2)
     if missed or passed:
@@ -718,7 +774,7 @@ async def main(argv: list[str] | None = None) -> int:
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
             items, table = await _run_depths(args, depths, episode)
             # The table, the gate and --out come first: a failed audit keeps the answers.
-            code = _finish(args, run_id, instrument, items, table)
+            code = _finish(args, depths, run_id, instrument, items, table)
             if args.audit_out:
                 # Inside the block: its exit erases the versions the audit reads.
                 record = await supersession_audit.audit(
