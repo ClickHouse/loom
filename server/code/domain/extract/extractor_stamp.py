@@ -280,6 +280,14 @@ def moved_stages(recorded: Mapping[str, str], current: Mapping[str, str]) -> fro
     return frozenset(s for s in STAGES if str(recorded.get(s) or "") != str(current.get(s) or ""))
 
 
+def heal_stages(detail: Mapping[str, object]) -> frozenset[str]:
+    """The stages a re-extraction's progress detail re-runs: the known names its `stages`
+    list holds, or every stage when it holds none or is no list."""
+    stages = detail.get("stages")
+    named = frozenset(s for s in stages if s in STAGES) if isinstance(stages, list) else None
+    return named or frozenset(STAGES)
+
+
 # ---------------------------------------------------------------------------
 # The heal is scoped by language. Every stage module shapes either every file's rows or
 # one language family's; a stamp per family says whether that family's files must
