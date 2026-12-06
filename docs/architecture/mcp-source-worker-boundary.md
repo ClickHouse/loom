@@ -216,6 +216,9 @@ namespace, not the worker subject, assigned the source: in the agent's own names
 for an agent's subject, or in a shared namespace for a service account that is no
 agent's
 ([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)).
+An agent's claim reads the agent's own namespace alone. The claim of a service account
+that is no agent's reads the org's rows that name it, in whichever shared namespace each
+was assigned.
 
 ### The host backend
 
@@ -231,7 +234,7 @@ calls it and gives it:
 | `list_tools(ref)`                 | The tool definitions the connection advertises. The reader checks them against the mapping's pinned digests before it calls a tool.                                                        |
 | The mappings                      | A directory of [read mappings](source-mapping.md), one a JSON file. The worker claims only a source whose `profile_digest` is the digest of one of them.                                   |
 | The allow-list                    | The ids of the connections the host allowed for indexing.                                                                                                                                  |
-| The home namespace                | The host identity's own namespace, the only one whose sources the worker syncs.                                                                                                            |
+| The home namespace                | The one namespace whose sources the worker syncs: the host identity's own for an agent's subject, one shared namespace for a service account that is no agent's.                           |
 
 Both functions raise `ReaderError` with one of the reader's
 [failure codes](source-mapping.md#failure-codes) and nothing else. Turning the host's own
@@ -272,11 +275,14 @@ registrant removes the source or the
 [copy age bound](document-sources.md#copies-of-a-connection-nobody-verified) passes.
 
 The trust of a host connection: anything that holds the host identity's token can upload
-a copy under a source assigned to that identity. Four things bound it. A claim reads the
-home namespace alone, and the backend refuses any other. Only the subject that assigned
-a source changes its registration, and the worker subject never assigns one to itself. A
-turn writes inside its source's key range (`source-doc:<source id>:`) and nowhere else.
-Every hit of a copy names the uploader as `uploaded_by` in its `synced_from`.
+a copy under a source assigned to that identity. Four things bound it. The backend syncs
+the home namespace alone: an agent's claim reads no other, and a source that the claim
+of a service account that is no agent's answers from another shared namespace is
+refused `tool_not_allowed`, so such an account run beside a host is assigned sources in
+that one namespace. Only the subject that assigned a source changes its registration,
+and the worker subject never assigns one to itself. A turn writes inside its source's
+key range (`source-doc:<source id>:`) and nowhere else. Every hit of a copy names the
+uploader as `uploaded_by` in its `synced_from`.
 
 The host never puts a server its platform runs for itself in the allow-list: the list
 holds what a person turned on for indexing. The worker drops its own route to Loom, the
