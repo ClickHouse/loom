@@ -84,6 +84,9 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "advice_reasons": [{"code": "untested", "title": REASON_TITLES["untested"]}],
             # No regression suite covers the key.
             "checks": None,
+            # Written into the namespace, not copied into it.
+            "copied_from": "",
+            "copy_rule": "",
         }
 
         counted = await post(

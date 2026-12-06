@@ -8079,6 +8079,8 @@ export interface MemoryProposal {
   advice?: "" | "accept" | "reject";
   advice_reasons?: ProposalAdviceReason[];
   checks?: ProposalChecks | null;
+  copied_from?: string;
+  copy_rule?: string;
 }
 
 export interface ProposalAdviceReason {

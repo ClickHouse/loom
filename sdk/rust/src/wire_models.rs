@@ -43662,6 +43662,10 @@ pub struct MemoryProposal {
     pub advice_reasons: Vec<ProposalAdviceReason>,
     #[serde(default = "default_memory_proposal_checks")]
     pub checks: Option<ProposalChecks>,
+    #[serde(default = "default_memory_proposal_copied_from")]
+    pub copied_from: String,
+    #[serde(default = "default_memory_proposal_copy_rule")]
+    pub copy_rule: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73807,6 +73811,12 @@ fn default_memory_proposal_advice_reasons() -> Vec<ProposalAdviceReason> {
 }
 fn default_memory_proposal_checks() -> Option<ProposalChecks> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_proposal_copied_from() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_copy_rule() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")
