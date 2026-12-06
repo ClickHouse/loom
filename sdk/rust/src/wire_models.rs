@@ -2276,6 +2276,8 @@ pub enum ContextPackInputOnlySectionsItem {
     Mentor,
     #[serde(rename = "other_namespaces")]
     OtherNamespaces,
+    #[serde(rename = "skills")]
+    Skills,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60043,6 +60045,8 @@ pub struct SkillCheckOutput {
     pub name: String,
     #[serde(default = "default_skill_check_output_description")]
     pub description: String,
+    #[serde(default = "default_skill_check_output_listing_line")]
+    pub listing_line: String,
     #[serde(default = "default_skill_check_output_content_sha256")]
     pub content_sha256: String,
     #[serde(default = "default_skill_check_output_bytes")]
@@ -60432,6 +60436,8 @@ pub struct SkillGetOutput {
     pub kind: SkillGetOutputKind,
     #[serde(default = "default_skill_get_output_description")]
     pub description: String,
+    #[serde(default = "default_skill_get_output_listing_line")]
+    pub listing_line: String,
     #[serde(default = "default_skill_get_output_frontmatter")]
     pub frontmatter: std::collections::HashMap<String, Value>,
     #[serde(default = "default_skill_get_output_notice")]
@@ -60636,6 +60642,8 @@ pub struct SkillListOutput {
     pub next_cursor: String,
     #[serde(default = "default_skill_list_output_namespaces_skipped")]
     pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_skill_list_output_namespaces_not_listed")]
+    pub namespaces_not_listed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74479,6 +74487,9 @@ fn default_skill_check_output_name() -> String {
 fn default_skill_check_output_description() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_skill_check_output_listing_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_skill_check_output_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -74525,6 +74536,9 @@ fn default_skill_get_output_kind() -> SkillGetOutputKind {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_get_output_description() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_skill_get_output_listing_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_get_output_frontmatter() -> std::collections::HashMap<String, Value> {
@@ -74661,6 +74675,9 @@ fn default_skill_list_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_skill_list_output_namespaces_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_list_output_namespaces_not_listed() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_skill_save_output_conflict() -> bool {

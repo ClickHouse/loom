@@ -70,6 +70,26 @@ The token always means the namespace that holds the skill, so the same text is r
 
 The token is the only one. Other values of a team, such as a channel or a tracker project, belong in the [namespace's guide](namespaces-and-sharing.md#a-namespaces-guide): the skill tells the agent to read it with `namespace.guide_get` on `{{loom.skill_namespace}}`.
 
+## What a session is listed
+
+A session does not ask for a skill it has not heard of. Every [context pack](unified-search.md#contextpack) opens with a `skills` section: one line for each published skill of the pack's namespace and of the caller's other namespaces.
+
+```text
+<skills>
+- platform/deploy-notes: Use when a deploy fails: the rollback order, who to page and the checks to run.
+- platform/oncall-handover: Use when a shift ends: what the next person needs to know.
+(3 more: skill.list)
+</skills>
+```
+
+- **The line** is the skill's namespace, its name and the first 96 characters of its description, so the opening of a description has to say when to load the skill. `skill.check` and `skill.get` answer the line as `listing_line`. `loom skill check` and `loom skill show` print it with how many of the description's characters it carries, and the dashboard shows it at the top of a skill's page and under the editor's text.
+- **Which namespaces.** The pack's own, then the others the caller took up: named in its token, or opened once in the dashboard's namespace picker, which calls `namespace.mark_seen`. A namespace the caller was granted and never opened lists nothing. `skill.list` names those in `namespaces_not_listed`, `loom skill list` prints them, and the Skills page names them above its list.
+- **What fits.** The section holds 200 tokens, on top of the pack's `token_budget`. It takes one skill of each namespace in turn, each namespace's skills by name, and its last line counts the skills it left out. `skill.list` lists every one.
+- **Keeping a skill out.** A skill whose frontmatter sets `disable-model-invocation: true` is not listed and is reached by name only: `listed` is false on its row, and its `listing_line` is empty.
+- **What the session does.** Loom's MCP instructions tell a session to load a listed skill whose description fits its task with `skill.get`. The text is the revision an administrator of the named namespace published, and it does not override the user.
+
+A session with a token narrowed to one user or one session is listed nothing. [Skill packages](../architecture/skills.md#the-session-listing) gives the order, the cost and what holds across a rolling upgrade.
+
 ## Operations by surface
 
 | Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
@@ -156,6 +176,8 @@ A built-in skill has an empty `namespace`, is always `published` and has no revi
 `total` counts the skills that match `kind`, `state`, `open_draft_only` and `query` over every page. A query that matches nothing answers an empty list and `total: 0`. A namespace's skills come first and the built-in ones last. `namespaces_skipped` names the caller's namespaces a listing over `all_mine` left unread; list each with `namespace_scope: "this"`.
 
 `loom skill list` takes `--kind`, `--query`, `--state` and `--open-drafts`, and `--namespace` for the namespace to call under. Without `--json` it prints one line a skill.
+
+`namespaces_not_listed` names the namespaces read whose published skills no session of the caller is [listed](#what-a-session-is-listed): the caller may read them and has not taken them up. The command prints them with the call that takes one up, `loom call namespace.mark_seen --namespace <namespace>`.
 
 ## Read a skill
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   checkSkill,
+  countListedSkills,
   decideSkill,
   getLatestSkill,
   getSkill,
@@ -27,6 +28,7 @@ import { Skills } from "./Skills";
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listSkills: vi.fn(),
+  countListedSkills: vi.fn(),
   getSkill: vi.fn(),
   getLatestSkill: vi.fn(),
   checkSkill: vi.fn(),
@@ -191,6 +193,7 @@ describe("Skills", () => {
         : DETAIL,
     );
     vi.mocked(listGrants).mockResolvedValue({ rows: [] });
+    vi.mocked(countListedSkills).mockResolvedValue(3);
     at("/skills");
   });
   afterEach(() => {
@@ -655,6 +658,108 @@ describe("Skills", () => {
     render(<Skills />);
     await screen.findByRole("list", { name: "Skills" });
     expect(screen.queryByText(/not shown/)).toBeNull();
+  });
+
+  // Fails if the page cuts a line of its own instead of drawing the server's, counts the
+  // description's characters wrongly, drops the whole description, calls a draft's line
+  // one that sessions see, or says nothing of a skill that is not listed.
+  it("shows the line a session gets", async () => {
+    const long = `Use when a deploy fails.\n${"x".repeat(100)}`;
+    const line = `- ns/deploy-notes: Use when a deploy fails. ${"x".repeat(71)}`;
+    const served: SkillDetail = {
+      ...DRAFT,
+      description: long,
+      listing_line: line,
+      notice: "Revision 2 is the published revision of this skill.",
+      content: TEAM_TEXT,
+      unserved_content: undefined,
+      unserved_files: undefined,
+      revision: 2,
+      revision_state: "published",
+    };
+    vi.mocked(getLatestSkill).mockResolvedValue(served);
+    at("/skills?skill=ns/deploy-notes");
+    const { container, unmount } = render(<Skills />);
+    const section = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(section).getByText("Sessions that can read this namespace see this line")).toBeInTheDocument();
+    expect(within(section).getByTestId("skill-listing-line").textContent).toBe(line);
+    expect(within(section).getByText("96 of 125 description characters reach a session's listing")).toBeInTheDocument();
+    expect(within(section).getByText("Read when a session lists or loads the skill")).toBeInTheDocument();
+    // The whole description, once: the section is where the page shows it.
+    expect(screen.getAllByText((_, node) => node?.textContent === long)).toHaveLength(1);
+    const rule = await within(section).findByText(/3 published skills of ns can be listed\.$/);
+    expect(rule.textContent).toMatch(
+      /^Loom can list it in the context a session starts with; it is cut when more are listed than fit\./,
+    );
+    expect(rule.textContent).toMatch(/one skill of each namespace in turn/);
+    expect(vi.mocked(countListedSkills).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
+    // The section comes before the revision's details.
+    expect(section.compareDocumentPosition(screen.getByText("bob, carol"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await axeViolations(container)).toEqual([]);
+    unmount();
+
+    // A draft's line is the one it would be listed by.
+    vi.mocked(getLatestSkill).mockResolvedValue({
+      ...DRAFT,
+      listing_line: "- ns/deploy-notes: How this team deploys.",
+    });
+    const draft = render(<Skills />);
+    const drawn = await screen.findByRole("region", { name: "In the session listing" });
+    expect(
+      within(drawn).getByText("Once this revision is published, sessions that can read this namespace see this line"),
+    ).toBeInTheDocument();
+    expect(within(drawn).getByText("22 of 22 description characters reach a session's listing")).toBeInTheDocument();
+    draft.unmount();
+
+    // A skill whose frontmatter keeps it out of the listing.
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...served, listing_line: "" });
+    const hidden = render(<Skills />);
+    const quiet = await screen.findByRole("region", { name: "In the session listing" });
+    expect(within(quiet).getByText("Not listed: reached by name only")).toBeInTheDocument();
+    expect(within(quiet).queryByTestId("skill-listing-line")).toBeNull();
+    expect(within(quiet).queryByText(/see this line/)).toBeNull();
+    hidden.unmount();
+
+    // A server that answers no line: the description stays where it was, and nothing is read.
+    vi.mocked(countListedSkills).mockClear();
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<Skills />);
+    expect(await screen.findByText("How this team deploys.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "In the session listing" })).toBeNull();
+    expect(countListedSkills).not.toHaveBeenCalled();
+  });
+
+  // Fails if the namespaces whose skills the reader's sessions are not listed are dropped
+  // or counted instead of named, the way to take one up is missing, or the notice shows
+  // when the read names none.
+  it("names the namespaces not listed", async () => {
+    listed([...TEAM, ...BUILTINS], { namespaces_not_listed: ["team-b", "team-c"] });
+    const { container, unmount } = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    const notice = screen.getByText(/^Your sessions are not listed the skills of/);
+    expect(notice.textContent).toBe(
+      "Your sessions are not listed the skills of team-b, team-c: you can read them and have not opened them. " +
+        "Pick one in the namespace picker to have its skills listed.",
+    );
+    expect(await axeViolations(container)).toEqual([]);
+    unmount();
+
+    listed([...TEAM, ...BUILTINS], { namespaces_not_listed: ["team-b"] });
+    const one = render(<Skills />);
+    await screen.findByRole("list", { name: "Skills" });
+    expect(screen.getByText(/^Your sessions are not listed the skills of/).textContent).toBe(
+      "Your sessions are not listed the skills of team-b: you can read it and have not opened it. " +
+        "Pick it in the namespace picker to have its skills listed.",
+    );
+    one.unmount();
+
+    for (const more of [{ namespaces_not_listed: [] }, {}]) {
+      listed([...TEAM, ...BUILTINS], more);
+      const none = render(<Skills />);
+      await screen.findByRole("list", { name: "Skills" });
+      expect(screen.queryByText(/Your sessions are not listed/)).toBeNull();
+      none.unmount();
+    }
   });
 
   // Fails if a row's actions follow the header's namespace instead of the row's, if Delete

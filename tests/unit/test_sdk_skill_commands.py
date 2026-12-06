@@ -137,6 +137,61 @@ def test_list_names_a_namespaces_skill_as_show_takes_it_and_says_when_rows_remai
     assert lines[1].split() == ["builtin", "loom", "g"] and lines[2] == "2 of 5 skills"
 
 
+def test_list_names_the_namespaces_not_listed_and_how_to_take_one_up() -> None:
+    """Fails when the namespaces whose skills no session of the caller is listed are
+    not printed, the command that takes one up is missing, or an answer without the
+    field prints either."""
+    answer = {"skills": [], "total": 0, "namespaces_not_listed": ["team-b", "team-c"]}
+    assert cli_skill.render_list(answer).splitlines() == [
+        "0 skills",
+        "Not listed to your sessions: team-b, team-c",
+        "  You can read these namespaces and have not taken them up. To take one up:",
+        "  loom call namespace.mark_seen --namespace <namespace>",
+    ]
+    for quiet in ({"skills": [], "total": 0}, {"skills": [], "namespaces_not_listed": []}):
+        assert cli_skill.render_list(quiet) == "0 skills"
+
+
+def test_check_and_show_print_the_listing_line_the_server_answers() -> None:
+    """Fails when `check` or `show` prints a line other than the answer's, counts the
+    description characters wrongly, or says nothing of a skill that is not listed."""
+    long = "x" * 150
+    listed = {
+        "ok": True,
+        "name": "deploy-notes",
+        "description": f"Deploys.\n{long}",
+        "listing_line": "- team/deploy-notes: Deploys. " + "x" * 87,
+    }
+    report = cli_skill.render(listed, [], "abc1234").splitlines()
+    assert report[:2] == [
+        "listing    - team/deploy-notes: Deploys. " + "x" * 87,
+        "           96 of 159 description characters reach a session's listing",
+    ]
+    short = {**listed, "description": "Deploys.", "listing_line": "- team/deploy-notes: Deploys."}
+    assert cli_skill.render(short, [], "")[:200].splitlines()[1] == (
+        "           8 of 8 description characters reach a session's listing"
+    )
+    hidden = {**listed, "listing_line": ""}
+    assert cli_skill.render(hidden, [], "").splitlines()[0] == (
+        "listing    Not listed: reached by name only"
+    )
+    # A refused folder has no name, and an older server answers no such field.
+    for quiet in ({"ok": False, "listing_line": ""}, {"ok": True, "name": "n", "description": "d"}):
+        assert "listing" not in cli_skill.render(quiet, [], "")
+    shown = {"kind": "team", "revision": 2, "notice": "Revision 2 is published.", **short}
+    assert cli_skill.render_show(shown).splitlines()[:3] == [
+        "Revision 2 is published.",
+        "listing    - team/deploy-notes: Deploys.",
+        "           8 of 8 description characters reach a session's listing",
+    ]
+    assert cli_skill.render_show({**shown, "listing_line": ""}).splitlines()[1] == (
+        "listing    Not listed: reached by name only"
+    )
+    # A built-in is in no session's listing, and says nothing of it.
+    builtin = {"kind": "builtin", "notice": "Built in.", "description": "d", "listing_line": ""}
+    assert cli_skill.render_show(builtin) == "Built in."
+
+
 # ---------------------------------------------------------------- show
 
 

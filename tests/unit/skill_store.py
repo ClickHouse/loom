@@ -6,10 +6,10 @@
     assert [r["revision"] for r in store.rows] == [1]
 
 `install` replaces the repository's statements with reads of `Skills.rows`, and the
-seams of a save, a delete or a decision that reach other stores: the fleet gate, the
-namespace kinds, the namespace's claim, the role gate, the alias directory and the
-audit log. The role gate answers from the token's role claims, as
-`tests/unit/test_reviewer_rule.py` does.
+seams of a save, a delete, a decision or a listing that reach other stores: the fleet
+gate, the namespace kinds, the namespace's claim, the role gate, the alias directory,
+the namespaces the caller took up and the audit log. The role gate answers from the
+token's role claims, as `tests/unit/test_reviewer_rule.py` does.
 
 A removal a delete starts stays in `Skills.running` until `finish()` applies it, as
 ClickHouse finishes a mutation nobody waits for.
@@ -27,7 +27,7 @@ import pytest
 from server.auth import aliases, authz
 from server.auth.fanout import Split
 from server.identity.api.models_skills import SkillFile, SkillSaveInput
-from server.identity.app import skill_delete, skill_save, skills
+from server.identity.app import namespace_membership, skill_delete, skill_save, skills
 from server.identity.store import skills as repo
 from server.operations.base import Role
 from tests.unit.principals import NAMESPACE, ORG
@@ -44,6 +44,16 @@ _LIST = (
     "actor",
     "source_class",
     "at",
+)
+_LINE = (
+    "namespace",
+    "name",
+    "seq",
+    "act",
+    "revision",
+    "content_sha256",
+    "description",
+    "listed",
 )
 _SKILL = (
     "seq",
@@ -88,6 +98,8 @@ class Skills:
         # namespace, and what its cap cut.
         self.others: list[str] = []
         self.skipped: list[str] = []
+        # Of the namespaces a listing asks about, the ones the caller has not taken up.
+        self.not_taken_up: list[str] = []
         # What a delete did, in order (`audit`, `insert`, `remove`), the audit rows it
         # wrote, and the removals it started: every one, and those not finished.
         self.events: list[str] = []
@@ -191,6 +203,17 @@ class Skills:
     ) -> list[dict[str, Any]]:
         return [{c: r[c] for c in _LIST} for r in self._of(org, namespaces)]
 
+    async def last_acts_but(
+        self, org: str, namespaces: list[str], skipped: Sequence[str], *, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        rows = [r for r in self._of(org, namespaces) if r["act"] not in skipped]
+        top: dict[tuple[str, str], int] = {}
+        for r in rows:
+            skill = (r["namespace"], r["name"])
+            top[skill] = max(top.get(skill, 0), r["seq"])
+        last = [r for r in rows if r["seq"] == top[(r["namespace"], r["name"])]]
+        return [{c: r[c] for c in _LINE} for r in last]
+
     async def skill_acts(
         self, org: str, namespace: str, name: str, *, ch: Any = None
     ) -> list[dict[str, Any]]:
@@ -220,6 +243,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     statements = (
         "insert_rows",
         "namespace_acts",
+        "last_acts_but",
         "skill_acts",
         "body",
         "removal_unfinished",
@@ -249,6 +273,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
             return Split([namespace], [])
         return Split([namespace, *store.others], list(store.skipped))
 
+    async def taken_up(org: str, namespaces: Sequence[str], **_: Any) -> list[str]:
+        return [ns for ns in namespaces if ns not in store.not_taken_up]
+
     async def emit_strict(event_type: str, **row: Any) -> str:
         if store.audit_fails:
             raise RuntimeError("the audit insert failed")
@@ -269,6 +296,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_save.leases, "holding", holding)
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
+    monkeypatch.setattr(namespace_membership, "taken_up", taken_up)
     return store
 
 

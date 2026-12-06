@@ -2435,7 +2435,7 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
   include_decisions?: boolean;
   deadline_ms?: number;
 }
@@ -10999,6 +10999,7 @@ export interface SkillCheckOutput {
   findings?: SkillNote[];
   name?: string;
   description?: string;
+  listing_line?: string;
   content_sha256?: string;
   bytes?: number;
   file_count?: number;
@@ -11095,6 +11096,7 @@ export interface SkillGetOutput {
   name?: string;
   kind?: "" | "team" | "builtin";
   description?: string;
+  listing_line?: string;
   frontmatter?: Record<string, unknown>;
   notice?: string;
   binding?: SkillBinding;
@@ -11149,6 +11151,7 @@ export interface SkillListOutput {
   total?: number;
   next_cursor?: string;
   namespaces_skipped?: string[];
+  namespaces_not_listed?: string[];
 }
 
 export interface SkillSaveInput {

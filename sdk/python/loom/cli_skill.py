@@ -41,6 +41,10 @@ prints whether the deleted text has left the table. Exit 0 when the plan was pri
 the op answered, 1 when there is no such skill or revision to plan for, 2 when
 `--revision` is below 1.
 
+`check` and `show` print the line a session's context lists the skill by, as the
+server answers it, and `list` names the namespaces whose skills no session of the
+caller is listed. A server that answers neither field prints neither.
+
 Every action exits 2 when the server does not serve its op.
 """
 
@@ -68,6 +72,9 @@ DECIDE_OP = "skill.decide"
 # `consumer` claim keeps that name. tests/unit/test_inspector_consumers.py holds it to
 # the server's constant.
 INSPECT_CONSUMER = "loom-cli-inspect"
+# How many characters of a description the server puts on a listing line.
+# tests/unit/test_skill_listing.py holds it to the server's constant.
+LISTING_DESCRIPTION_CHARS = 96
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
 its package rules, save one as a draft, publish, reject or archive it, and delete a
@@ -411,6 +418,24 @@ def _note_line(kind: str, note: dict[str, Any]) -> str:
     return f"{kind:<10} {note.get('code'):<24} {message}{where}"
 
 
+def _listing_lines(answer: dict[str, Any]) -> list[str]:
+    """The line a session's context lists the skill by, and how much of the description
+    it carries; for a skill with a name and a description and no line, that it is not
+    listed. Nothing for an answer without the field."""
+    if "listing_line" not in answer:
+        return []
+    if answer["listing_line"]:
+        said = len(" ".join(str(answer.get("description") or "").split()))
+        reach = min(said, LISTING_DESCRIPTION_CHARS)
+        return [
+            f"listing    {answer['listing_line']}",
+            f"           {reach} of {said} description characters reach a session's listing",
+        ]
+    if answer.get("name") and answer.get("description"):
+        return ["listing    Not listed: reached by name only"]
+    return []
+
+
 def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> str:
     """The report as text: local findings, refusals, findings, operations, hash, verdict."""
     lines = [f"left out   {f['path']}" for f in local if f["code"] == "left_out"]
@@ -423,6 +448,7 @@ def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> s
         lines += [_operation_line(entry, build) for entry in operations]
     if answer.get("content_sha256"):
         lines.append(f"content_sha256  {answer['content_sha256']}")
+    lines += _listing_lines(answer)
     size = f"{answer.get('file_count', 0)} files, {answer.get('bytes', 0)} bytes"
     if answer.get("ok"):
         lines.append(f"ok: the package rules pass ({size}). This does not say the text is safe.")
@@ -447,6 +473,13 @@ def render_list(answer: dict[str, Any]) -> str:
         lines.append(line)
     total = answer.get("total", 0)
     lines.append(f"{total} skills" if len(skills) == total else f"{len(skills)} of {total} skills")
+    not_listed = answer.get("namespaces_not_listed") or []
+    if not_listed:
+        lines += [
+            f"Not listed to your sessions: {', '.join(not_listed)}",
+            "  You can read these namespaces and have not taken them up. To take one up:",
+            "  loom call namespace.mark_seen --namespace <namespace>",
+        ]
     return "\n".join(_shown(line) for line in lines)
 
 
@@ -472,6 +505,8 @@ def render_show(answer: dict[str, Any]) -> str:
     published follows a line that says so; a skill with nothing published and no
     revision named prints its state and its open draft."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
+    if answer.get("kind") == "team" and answer.get("revision"):
+        parts += [_shown(line) for line in _listing_lines(answer)]
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))

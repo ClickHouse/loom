@@ -40,7 +40,7 @@ ARCHIVED: Final = "archived"  # nothing is served, and an act that decides says 
 SkillStateName = Literal["published", "unpublished", "archived"]
 
 # The acts that never decide what is served.
-_NEVER_DECIDE = (SAVE, REJECT, DELETE)
+NEVER_DECIDE = (SAVE, REJECT, DELETE)
 
 # A row of one skill: `seq`, `act`, `revision`, `content_sha256`, and any column
 # its caller selected, which the fold hands back untouched.
@@ -117,7 +117,7 @@ def fold(rows: Iterable[Row]) -> SkillState:
     else:
         # A row that decides and serves nothing reads as an archive: an `archive`, an
         # act this build does not know, a tie that disagrees, a void `publish`.
-        state = ARCHIVED if any(a.act not in _NEVER_DECIDE for a in acts) else UNPUBLISHED
+        state = ARCHIVED if any(a.act not in NEVER_DECIDE for a in acts) else UNPUBLISHED
     return SkillState(
         served=served,
         state=state,
@@ -146,7 +146,7 @@ def _served(acts: list[_Act], void: Callable[[int], bool]) -> Served | None:
     a ``delete`` decides, and it serves only when every row of that `seq` is a
     ``publish`` of one revision and one hash, the hash is not empty and the
     revision is not void. An older ``publish`` row never takes its place."""
-    deciding = [a for a in acts if a.act not in _NEVER_DECIDE]
+    deciding = [a for a in acts if a.act not in NEVER_DECIDE]
     if not deciding:
         return None
     top = [a for a in deciding if a.seq == deciding[-1].seq]

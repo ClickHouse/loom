@@ -12,6 +12,8 @@ const TEXT = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\
 const SAVED_AT = "2026-09-20 10:00:00";
 const DECIDED_AT = "2026-09-20 11:00:00";
 const SHA = "d".repeat(64);
+/** The line a session's context lists the skill by, as the server cuts it. */
+const LINE = `- ${NAMESPACE}/deploy-notes: How this team deploys.`;
 
 interface Held {
   name: string;
@@ -91,6 +93,7 @@ async function installSkills(
       findings: [],
       name: "deploy-notes",
       description: "How this team deploys.",
+      listing_line: LINE,
       content_sha256: SHA,
       bytes: TEXT.length,
       file_count: 1,
@@ -146,6 +149,7 @@ async function installSkills(
     if (asked !== 0 && asked !== held.revision) return json(route, { found: false });
     const revision = {
       ...skill,
+      listing_line: LINE,
       revision: held.revision,
       content_sha256: SHA,
       author: held.author,
@@ -361,6 +365,10 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   await expect(row(viewer).getByText("A draft waits", { exact: true })).toHaveCount(0);
   await openSkill(viewer);
   await expect(viewer.getByTestId("skill-raw")).toHaveText(TEXT);
+  // The page opens with the line a session is listed the skill by.
+  const listing = viewer.getByRole("region", { name: "In the session listing" });
+  await expect(listing.getByText("Sessions that can read this namespace see this line")).toBeVisible();
+  await expect(listing.getByTestId("skill-listing-line")).toHaveText(LINE);
   await expect(decision(viewer)).toHaveCount(0);
   const tabs = viewer.getByRole("tablist", { name: "Skill sections" });
   await expect(tabs.getByRole("tab")).toHaveText(["Files"]);
