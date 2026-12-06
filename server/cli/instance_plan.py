@@ -15,7 +15,7 @@ file (YAML):
     sso_same_issuer: false                 # the source signed people in with this IdP too
     namespaces:                            # "<org>/<namespace>": rule (default: create)
       acme/notes: {rename: notes-legacy}
-      acme/lessons: {merge: lessons}       # add {grants: true} to carry its grants too
+      acme/lessons: {merge: lessons}       # add grants: true to carry its grants too
       acme/scratch: skip
     subjects:                              # "<org>/<subject>": rule (default: see below)
       acme/alice: u-alice-1a2b3c4d          # the same person's account on the target
@@ -865,14 +865,20 @@ def plan(
         )
         rows = o.rows
         # The rows an export writes, and no other: a checksum does not make a bundle's
-        # content trusted.
-        for name in o.selected:
-            if not exported_namespace(rows[name]):
-                o.problem(f"namespace {name!r}: an export writes no deleted or non-memory row")
-        accounts = {n for n in o.selected if is_account(rows[n])}
+        # content trusted. Another row is no landing, so neither it nor its subjects are
+        # planned.
+        foreign = {n for n in o.selected if not exported_namespace(rows[n])}
+        for name in sorted(foreign):
+            o.problem(
+                f"namespace {name!r}: no export writes this row (a deleted one, a code "
+                "index's, a mirror's or a collection's): export again and import the bundle "
+                "the export wrote"
+            )
+        kept = set(o.selected) - foreign
+        accounts = {n for n in kept if is_account(rows[n])}
         for name in sorted(accounts):
             _plan_account(o, name, rows[name])
-        for name in sorted(set(o.selected) - accounts):
+        for name in sorted(kept - accounts):
             _plan_namespace(o, name)
         # An account is planned above, a problem there included.
         decided = accounts | {s.subject for s in p.subjects if s.source_org == org}
@@ -880,6 +886,7 @@ def plan(
         needed = {
             s
             for ns, kinds in subjects_by_namespace.get(org, {}).items()
+            if ns not in foreign
             for kind, subs in kinds.items()
             if _needs(lands.get(ns), kind)
             for s in subs

@@ -546,19 +546,27 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
 
 
 def test_a_row_no_export_writes_refuses_the_plan() -> None:
-    """A bundle row the export would not have written, a deleted one, a code index's or a
-    mirror's, refuses the plan: its checksum proves only that the files are the export's."""
+    """A bundle row the export would not have written, a deleted one, a code index's, a
+    mirror's or a collection's, refuses the plan: its checksum proves only that the files
+    are the export's. It is no landing, so it and the subjects only it names (`y`) get no
+    decision and no proposal."""
     mirror = new_mirror_name()
     rows = [
         _ns("acme", "team", "x"),
         {**_ns("acme", "code", "x"), "kind": "code"},
         {**_ns("acme", "gone", "x"), "active": False},
         _ns("acme", mirror, "x"),
+        _ns("acme", "col-shared", "x"),
     ]
-    p = _plan(rows, subjects={"x"}, rules={"subjects": {"acme/x": "drop"}})
-    refused = [x for x in p.problems if "an export writes no" in x]
-    assert [x.split("'")[1] for x in refused] == [mirror, "code", "gone"], p.problems
-    assert _plan(rows[:1], subjects={"x"}, rules={"subjects": {"acme/x": "drop"}}).problems == []
+    named = {r["namespace"]: {"grant": {"y"}} for r in rows} | {"team": {"grant": {"x"}}}
+    rules = {"subjects": {"acme/x": "drop"}}
+    p = _plan(rows, rules=rules, by_namespace={"acme": named})
+    assert [x.split("'")[1] for x in p.problems] == [mirror, "code", "col-shared", "gone"]
+    assert all(x.endswith("import the bundle the export wrote") for x in p.problems)
+    assert [d.source for d in p.namespaces] == ["team"]
+    assert [s.subject for s in p.subjects] == ["x"] and p.proposals == {}
+    team = {"acme": {"team": named["team"]}}
+    assert _plan(rows[:1], rules=rules, by_namespace=team).problems == []
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
