@@ -1710,6 +1710,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
+106. **Memory links written during a recheck**: Migration
+     `141_memory_code_link_covered.sql` adds `memory_code_links.covered` with a default
+     of 0, and no setting is added. A build that takes the repository's recheck lease
+     inserts its links covered. The previous build omits the column, so its links are
+     not covered, and it inserts without the lease, so a link can arrive after a pass
+     read the table. Guidance on a link that is neither checked at the checked head nor
+     covered is unknown until the next pass covers it, whether or not a previous-build
+     replica is still running. A page parked by the previous build answers
+     `page_expired` on this one.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -1802,16 +1812,6 @@ without flags and then with `--apply`. It refuses recent worker activity and nev
 remaps a scratch restore target into the deployment client. Both paths fence all
 historical connection keys and verify physical owner-history deletion. Complete the
 separate mirror-content cleanup before serving; this account procedure does not replace it.
-
-### Memory links written during a recheck
-
-Migration `122_memory_code_link_covered.sql` adds `memory_code_links.covered` with a
-default of 0, and no setting is added. A build that takes the repository's recheck lease
-inserts its links covered. The previous build omits the column, so its links are not
-covered, and it inserts without the lease, so a link can arrive after a pass read the
-table. Guidance on a link that is neither checked at the checked head nor covered is
-unknown until the next pass covers it, whether or not a previous-build replica is still
-running.
 
 ## Independent proposal approval
 
