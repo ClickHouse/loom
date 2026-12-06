@@ -29,6 +29,7 @@ Branch from `origin/main`, not a local `main` or `FETCH_HEAD` (a concurrent fetc
 
 ```bash
 cd <worktree> && uv sync --locked --python 3.12 --extra dev --extra code   # the lockfile CI installs: same ruff, mypy, pytest
+uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # the worker package an integration test imports; a later uv sync removes it
 .venv/bin/python -P -c 'import server; print(server.__file__)'   # must be inside this worktree
 ```
 

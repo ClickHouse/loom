@@ -660,6 +660,16 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, False
 
 
+def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> str:
+    """A connected source's listing state as its owner reads it, from the plan the request
+    prepared: `unknown` when the plan was not read, failed or bound no mirror; `fresh` when
+    it holds a current listing for the source; else `stale`, one code for any cause, since
+    a plan that dropped the source admits nobody to its copies."""
+    if not plan.marked or plan.unread or plan.failed:
+        return "unknown"
+    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
+
+
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
@@ -763,6 +773,9 @@ async def handle_knowledge_source_inspect(
             ]
             for title in titles:
                 source_publication.retain(title.proof)
+            if src.credential_mode == "connected" and owned:
+                # After the titles: a plan that failed while they were read is not `fresh`.
+                output.permission_evidence = _permission_evidence(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
             output.documents = [

@@ -192,6 +192,7 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
         "covered": False,
         "suite": "",
         "revision": 0,
+        "required": False,
         "state": "",
         "passed": 0,
         "failed": 0,

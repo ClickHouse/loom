@@ -98,6 +98,7 @@ server/code/app/prose_candidates.py::discover_candidates::timeout::1            
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
+server/code/app/review_brief.py::_rebuild::2                                           write  # the marker of a rebuild that failed; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
@@ -124,7 +125,6 @@ server/knowledge/app/connected_restore.py::offline_refusal::1                   
 server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
-server/knowledge/app/gaps.py::_person::1                                               telemetry  # the background gap-miss insert's asker fold; no answer reads it
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
@@ -283,6 +283,8 @@ server/memory/app/coverage_sweep_gate.py::_load::1                              
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
 server/memory/app/curator_opinions.py::run_step::1                                     logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
 server/memory/app/curator_opinions.py::run_step::timeout::1                            logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
+server/memory/app/curator_questions.py::_eligibility::1                                fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
+server/memory/app/curator_questions.py::_holds::1                                      fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
 server/memory/app/decision.py::handle_decision_record::1                               write

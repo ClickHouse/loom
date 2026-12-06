@@ -771,6 +771,10 @@ the nested one), or an override or a subclass, as a test double is. The other `s
 rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run
 the changed code, and a caller with a budget can leave them out.
 
+A review brief names the first five tests of this list, one per test, in its `tests`
+section's `run_first` row, with the count of the test files it leaves out ([review
+briefs](history-and-prs.md#review-briefs-and-conventions)).
+
 The gate reads a test file (one under a test directory such as `tests/`, `test/` or `spec/`,
 or a test-named file such as `foo_test.go`) as a test, except a definition there that other
 tests call or take as a fixture (a `conftest.py` fixture, a builder): that is a helper. A

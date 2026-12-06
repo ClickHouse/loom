@@ -1,7 +1,7 @@
 {
   "about": "A labelled set of pending proposals. Each case holds one key, the writes that put it in the queue, the decision a script sends for it and the code that decision answers. The set is decided over HTTP with no model. It counts calls and undecided keys; it does not measure a reviewer's time.",
   "fields": {
-    "seed": "writes made before the plan is read: a proposal of the case's key (`propose`), a fact under another key (`set`) or a deletion (`delete`), by the writer as `release-bot` unless `as` and `agent` say otherwise",
+    "seed": "writes made before the plan is read: a proposal of the case's key (`propose`), a fact under another key (`set`), a deletion (`delete`) or a required regression suite that covers the case's key (`require`, the suite's name), by the writer as `release-bot` unless `as` and `agent` say otherwise",
     "after_plan": "writes made between the plan and the decision",
     "by": "who sends the decision",
     "hash": "the hash the decision sends: `read` is the full read of the listed row, `listed` the hash the list served, {`of`: key} the listed hash of another key",
@@ -182,6 +182,20 @@
       "hash": "read",
       "code": "proposer_unknown",
       "replayed": "proposer_unknown",
+      "pending": 1
+    },
+    {
+      "key": "refund_window",
+      "about": "An acceptance of a key a required suite covers, with no results recorded for its text.",
+      "seed": [
+        { "require": "refunds", "as": "triage_bot" },
+        { "propose": "Refunds are accepted for 30 days after delivery" }
+      ],
+      "decision": "accept",
+      "by": "reviewer",
+      "hash": "read",
+      "code": "checks_required",
+      "replayed": "checks_required",
       "pending": 1
     }
   ]

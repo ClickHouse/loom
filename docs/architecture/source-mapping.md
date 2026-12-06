@@ -26,8 +26,16 @@ replace.
   answered, and `SyncBackend`, which supplies its reader.
 - `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the four turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
+- `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
+  (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
+  an account host
+  ([the host backend](mcp-source-worker-boundary.md#the-host-backend)).
 - `source_worker/qualification/record_mapped.py`: the recorder, and `Replay`, which
   answers a reader from a recording.
+- `source_worker/qualification/stand_in_channel.py` (`Channel`, `Stdio`): a stand-in for
+  an account host's tool channel over a server started as a local process.
+- `source_worker/mappings/wiki.json`: the reference mapping, for an open-source wiki's
+  protocol server.
 
 ## Invariants
 
@@ -89,12 +97,23 @@ sorted keys, no space after `:` or `,`, and each string JSON-escaped. A flag is 
 | `items_path`                                                | The list of items in the result; empty when the result is the list |
 | `id_path`                                                   | The id inside one item                                             |
 | `revision_path`, `modified_path`, `title_path`, `link_path` | Optional paths inside one item                                     |
-| `next_cursor_path`                                          | The cursor of the next page; absent, `null` or empty on the last   |
+| `next_cursor_path`                                          | The cursor of the next page; no page follows without one           |
 | `complete`                                                  | Whether a listing read to its end names every document             |
 | `changed_since`                                             | Whether the tool can list only what changed since a time           |
 
 A result that is itself the list has no place for a cursor, so `load` refuses
 `next_cursor_path` beside an empty `items_path`.
+
+An optional path of an item (`revision_path`, `modified_path`, `title_path`,
+`link_path`) reads as empty when its last key is absent or `null`. A member above the
+last key that is absent, `null` or not an object refuses with `protocol`, and so does a
+value that is not a string.
+
+`next_cursor_path` is optional along its whole length. A member that is absent or
+`null` at any depth means that no page follows, and so does an empty cursor: a server
+may leave out the whole member that holds its cursor on a listing's last page. A member
+that is present and is not an object where the path goes on, and a cursor that is not a
+string, refuse with `protocol`.
 
 A path is a list of object keys. `not_found` and `denied` are matchers: `is_error` and
 `text_prefix`. A result matches when its error flag equals `is_error` and its one text
@@ -203,7 +222,10 @@ the fetch.
 
 A `ToolCaller` raises the same error for its own failures, with one of the remaining
 codes: `reconnect_required`, `access_revoked`, `tool_not_allowed`, `server_off`,
-`rate_limited` or `upstream_unavailable`.
+`rate_limited` or `upstream_unavailable`. A caller over an account host's channel also
+raises `timeout` for a call the channel timed out and `too_large` for a result the
+channel refused for its size
+([the host backend](mcp-source-worker-boundary.md#the-host-backend)).
 
 ## The engine's turn
 
@@ -339,14 +361,33 @@ SHA-256 of its text.
 
 Before anything is written, every upstream id, every cursor and every name given with
 `--name` is replaced by a neutral value such as `doc-0001`, the same wherever it recurs.
-A UUID is found in either spelling; another id is replaced as written. The recorder
-stops when a call still holds one of them. Tool definitions are written as advertised,
-without their descriptions, because their digest is what a mapping pins. Run
-`make format` on the written files before committing them.
+A UUID is found in either spelling. Any other value is replaced as written and as a
+link spells it: with `_` for a space, percent-encoded, or both. A number is never
+replaced, so a server that names its rows by number is recorded from a workspace made
+for the recording. The recorder stops when a call still holds one of the values in one
+of those spellings. Tool
+definitions are written as advertised, parameter descriptions included and without the
+tool's own description, because their digest is what a mapping pins. Run `make format`
+on the written files before committing them.
 
-`source_worker/tests/test_mapping_proof.py` replays the recording under
-`source_worker/tests/fixtures/mapped/example/`, which is built by hand for a made-up
-server, through `Replay`, which refuses a call the recording does not hold.
+`source_worker/tests/test_mapping_proof.py` replays two recordings through `Replay`,
+which refuses a call the recording does not hold:
+
+- `source_worker/tests/fixtures/mapped/example/` is built by hand for a made-up server.
+- `source_worker/tests/fixtures/mapped/wiki/` holds what an open-source wiki's protocol
+  server answered for a wiki of made-up pages. `source_worker/mappings/wiki.json`, the
+  reference mapping, reads it. The directory's `README.md` says how to repeat the
+  recording.
+
+`source_worker/qualification/stand_in_channel.py` is the `ToolCaller` of the second
+recording. `Channel` stands between the reader and a server as an account host's
+channel does: it lists the server's tools as advertised, and it raises `too_large` for
+a result over its cap, `reconnect_required` when the account needs a sign-in,
+`server_off` when the server is not enabled and `tool_not_allowed` for a tool the
+host's policy refuses. `Stdio` starts the server as a local process. The proof test
+puts `Channel` in each of those states over the recording, and the reader raises the
+channel's code unchanged. The package never imports the module.
+
 `source_worker/tests/test_reader_contract.py` holds the rules every reader keeps.
 
 ## Related

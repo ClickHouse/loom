@@ -414,3 +414,79 @@ export async function decideSkill(
     opts.signal,
   );
 }
+
+/** The fetches of one revision that is or was published. Each count is a lower bound. */
+export interface SkillFetches {
+  revision: number;
+  content_sha256: string;
+  sessions: number;
+  /** How many principals fetched it. */
+  subjects: number;
+  /** Null when only inspectors read the revision. */
+  last_at: string | null;
+  /** Reads by the dashboard, the assistant and the command line's inspection: looks,
+   *  counted in neither `sessions` nor `subjects`. */
+  inspector_fetches: number;
+}
+
+/** One principal's reads of one revision over one transport, under one consumer. */
+export interface SkillFetchSubject {
+  subject: string;
+  revision: number;
+  /** `mcp` or `http`. */
+  transport: string;
+  consumer: string;
+  first_at: string;
+  last_at: string;
+}
+
+export interface SkillUsage {
+  namespace: string;
+  name: string;
+  published_revision: number;
+  published_at: string | null;
+  /** One entry for each revision fetched in the window, highest revision first. */
+  fetches: SkillFetches[];
+  /** What needs attention: `draft_waiting`, `unknown_operation`, or a code a later build
+   *  answers. */
+  stale: string[];
+  /** The counts in the server's words. */
+  statement: string;
+  /** Who read each revision; answered only to a read that asked `bySubject`. */
+  subjects?: SkillFetchSubject[];
+}
+
+export interface SkillUsageResponse {
+  window_days: number;
+  /** What every count means and what the report cannot see, in the server's words. */
+  statement: string;
+  skills: SkillUsage[];
+}
+
+export interface SkillUsageOpts {
+  /** Report this skill alone. */
+  name?: string;
+  /** How many days back fetches are counted; the server's default without one. */
+  days?: number;
+  /** Also answer who fetched each revision: an administrator's read. */
+  bySubject?: boolean;
+}
+
+/** POST /v1/skill.usage: which revisions of the skills of `id.namespace` were fetched, and
+ *  which skills are stale. */
+export async function skillUsage(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: SkillUsageOpts & RequestOpts = {},
+): Promise<SkillUsageResponse> {
+  return post<SkillUsageResponse>(
+    "/v1/skill.usage",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      ...(opts.name ? { name: opts.name } : {}),
+      ...(opts.days ? { days: opts.days } : {}),
+      ...(opts.bySubject ? { by_subject: true } : {}),
+    },
+    opts.signal,
+  );
+}

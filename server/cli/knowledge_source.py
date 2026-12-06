@@ -1,7 +1,8 @@
-"""`loom knowledge source list|add|update|assign|remove|worker-*`: a namespace's document
-sources over a running server's `knowledge.source.*` ops, as the token's principal. Items
-are given as pasted links (`--link`) or as JSON objects (`--item-json`); a credential
-is read from a file, never from the command line. `assign` names the worker subject that
+"""`loom knowledge source list|add|update|sync-now|assign|remove|worker-*`: a namespace's
+document sources over a running server's `knowledge.source.*` ops, as the token's
+principal. Items are given as pasted links (`--link`) or as JSON objects (`--item-json`);
+a credential is read from a file, never from the command line. `sync-now` records a sync
+request and prints when its turn starts. `assign` names the worker subject that
 syncs a source and takes no credential. `remove` retires a source of any kind and sends
 nothing unless the name is typed again. The `worker-*` commands call the source worker
 setup ops; a selection and a preview's answer are read from JSON files."""
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -62,16 +64,35 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _include(p_update)
     _items(p_update, prefix="remove-", verb="remove")
     p_update.set_defaults(func=_cmd_update)
+    p_sync = ssub.add_parser(
+        "sync-now",
+        help="Record a request to sync a source and print when its turn starts; nothing is "
+        "fetched on the request (knowledge.source.sync_now).",
+    )
+    _common(p_sync)
+    p_sync.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_sync.add_argument(
+        "--full",
+        action="store_true",
+        help="List every document, not only those changed since the last sync",
+    )
+    p_sync.set_defaults(func=_cmd_sync_now)
     p_assign = ssub.add_parser(
         "assign",
-        help="Assign a source to a worker subject, or change that assignment; the namespace "
-        "is that subject's own, and every reader of it reads the copies "
-        "(knowledge.source.worker_assign, experimental).",
+        help="Assign a source to a worker subject, or change that assignment; every reader "
+        "of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
     )
-    _common(p_assign, "The worker subject's own namespace")
+    _common(
+        p_assign,
+        "The namespace the copies live in: the agent's own for an agent's subject, a "
+        "shared one for any other",
+    )
     p_assign.add_argument("--name", required=True, help="The source's name in the namespace")
     p_assign.add_argument(
-        "--worker-subject", required=True, help="The agent's subject, sa:<trust>:<agent>"
+        "--worker-subject",
+        required=True,
+        help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
+        "or a service account's",
     )
     p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
@@ -356,7 +377,10 @@ def _call(
     body: dict[str, Any],
     timeout: float | None = None,
     has_status: bool = False,
+    show: Callable[[dict[str, Any]], None] | None = None,
 ) -> int:
+    """Call `op` and print its answer: as JSON, or through `show` for a command that
+    words it."""
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2
@@ -380,7 +404,10 @@ def _call(
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         print(f"{op} → {line}", file=sys.stderr)
         return 1
-    print(json.dumps(out, indent=2, sort_keys=True))
+    if show is None:
+        print(json.dumps(out, indent=2, sort_keys=True))
+    else:
+        show(out)
     # A worker setup op answers a refusal as a 200 carrying its `status`.
     if has_status and out.get("status") != "ok":
         print(f"{op} → {out.get('status')}", file=sys.stderr)
@@ -419,6 +446,36 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if args.include:
         body["include"] = args.include
     return _call(args, "knowledge.source.add", body)
+
+
+def _show_sync_request(out: dict[str, Any]) -> None:
+    """A recorded sync request: the source, whether the server runs the sync worker, and
+    when the turn starts. `starts_after` is the earliest time the request worker starts
+    the turn; an empty one, and an older server's answer without the field, is a request
+    that waits for a pass. A deployment with sync off starts nothing, whatever time it
+    answered."""
+    enabled = out.get("enabled") is True
+    if not enabled:
+        starts = (
+            "once sync is enabled on the server; the request is recorded and nothing runs "
+            "until then"
+        )
+    elif out.get("starts_after"):
+        starts = f"after {out['starts_after']}"
+    else:
+        # The answer does not say whether a worker subject syncs the source.
+        starts = (
+            "at the sync worker's next pass (an assigned source: at its worker subject's "
+            "next claim)"
+        )
+    print(f"source: {out.get('name', '')}")
+    print(f"sync enabled on the server: {'yes' if enabled else 'no'}")
+    print(f"starts: {starts}")
+
+
+def _cmd_sync_now(args: argparse.Namespace) -> int:
+    body = {"name": args.name, "full": args.full}
+    return _call(args, "knowledge.source.sync_now", body, show=_show_sync_request)
 
 
 def _cmd_assign(args: argparse.Namespace) -> int:

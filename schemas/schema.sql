@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 204 tables + 5 views + 19 materialized views.
+-- Counts: 205 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (204)
+-- Tables (205)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2259,6 +2259,43 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, mirror)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_reports
+CREATE TABLE IF NOT EXISTS loom.knowledge_reports
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `report_id` String,
+    `version` UInt64,
+    `kind` LowCardinality(String),
+    `state` LowCardinality(String),
+    `target_kind` LowCardinality(String) DEFAULT '',
+    `target_key` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `target_sha256` String DEFAULT '',
+    `target_copy` String DEFAULT '',
+    `problem` String,
+    `suggested_correction` String DEFAULT '',
+    `run_id` String DEFAULT '',
+    `evidence` Array(String) DEFAULT [],
+    `related` Array(String) DEFAULT [],
+    `reporter` String,
+    `assignee` String DEFAULT '',
+    `reason` String DEFAULT '',
+    `reason_by` String DEFAULT '',
+    `resolution_revision` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `written_by` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `created_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, report_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_source_listings
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_listings
 (
@@ -2382,7 +2419,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suites
     `case_kinds` Array(LowCardinality(String)),
     `cases` String,
     `written_by` String,
-    `written_at` DateTime64(3, 'UTC')
+    `written_at` DateTime64(3, 'UTC'),
+    `required` Int8 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, revision)
@@ -2435,7 +2473,8 @@ CREATE TABLE IF NOT EXISTS loom.learnings_queue
     `seeded_from_msg_id` Nullable(String) DEFAULT NULL,
     `seeded_from_thread_id` Nullable(String) DEFAULT NULL,
     `agent` LowCardinality(String) DEFAULT '',
-    `source_resource_id` String DEFAULT ''
+    `source_resource_id` String DEFAULT '',
+    `evidence` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(proposed_at)

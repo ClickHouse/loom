@@ -6,7 +6,14 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app.search import ChunkHit, HybridSearchQuery, hybrid_search
+from server.knowledge.app import knowledge_search, pg_serving, search_legs
+from server.knowledge.app.search import (
+    ChunkHit,
+    HybridSearchQuery,
+    hybrid_search,
+    keys_search,
+    lexical_search,
+)
 
 
 class StubCH:
@@ -137,3 +144,64 @@ async def test_no_uri_prefix_means_no_scope_clause() -> None:
     await hybrid_search(_q(), ch=ch)
     sql, _ = ch.query_all_calls[0]
     assert "startsWith(source_uri" not in sql
+
+
+@pytest.mark.asyncio
+async def test_shared_only_reads_no_user_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read made for the namespace and not for a caller takes only chunks written for
+    no one user, on every leg: a passage of a document written for one user would
+    otherwise count as one of a shared document."""
+    for search in (hybrid_search, lexical_search, keys_search):
+        for shared_only in (True, False):
+            ch = StubCH()
+            query = _q(
+                shared_only=shared_only,
+                tokens=["refund"],
+                idfs=[1.0],
+                avgdl=10.0,
+                keys=["refund"],
+            )
+            await search(query, ch=ch)
+            asked_sql = [sql for sql, _ in ch.query_all_calls]
+            assert asked_sql, search.__name__
+            for sql in asked_sql:
+                assert ("user_id = '-'" in sql) is shared_only, (search.__name__, shared_only)
+    # No operation's wire model can ask for it.
+    assert "shared_only" not in knowledge_search.KnowledgeSearchInput.model_fields
+
+    # The namespace's own read asks every leg for shared chunks alone, and keeps the
+    # passages that answer the question: a close one, or an exact-key match.
+    asked: list[HybridSearchQuery] = []
+    close = knowledge_search._close()
+    ranked = [
+        ChunkHit("ns", "kb://a.md", 0, "close", [], distance=1.0 - close),
+        ChunkHit("ns", "kb://b.md", 0, "far", [], distance=1.0 - close + 0.01),
+        ChunkHit("ns", "kb://c.md", 0, "key", [], distance=0.9, keys_matched=("refund",)),
+        ChunkHit("ns", "kb://d.md", 0, "past the width", [], distance=0.0),
+    ]
+
+    class Pools:
+        def ranked(self) -> list[ChunkHit]:
+            return ranked
+
+    async def collect(query: HybridSearchQuery, mode: str, **kw: Any) -> Pools:
+        assert mode == "hybrid"
+        asked.append(query)
+        return Pools()
+
+    async def served_search(org: str, fetch: Any, k: int) -> tuple[list[Any], int]:
+        return await fetch(k), 0
+
+    class Embedder:
+        model_name = "fake"
+
+        async def embed(self, text: str) -> list[float]:
+            return [0.5]
+
+    monkeypatch.setattr(search_legs, "collect", collect)
+    monkeypatch.setattr(pg_serving, "served_search", served_search)
+    monkeypatch.setattr(knowledge_search, "get_embedder", Embedder)
+    hits = await knowledge_search.shared_passages("o", "ns", "what is the refund window", 3)
+    assert [h.content for h in hits] == ["close", "key"]
+    (query,) = asked
+    assert query.shared_only and (query.org, query.namespaces, query.top_k) == ("o", ("ns",), 3)

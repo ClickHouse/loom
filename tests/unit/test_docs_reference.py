@@ -93,3 +93,73 @@ def test_status_ops_lists_each_experimental_op_once_and_counts_the_rest() -> Non
     listed = [name for _, names in rows.values() for name in names]
     assert sum(stable for stable, _ in rows.values()) + len(listed) == total
     assert rendered[0] == f"{total} operations, {len(listed)} of them experimental."
+
+
+def _address_lines() -> dict[str, str]:
+    """Each op's address line on its group page: the line that names its route and tool."""
+    lines: dict[str, str] = {}
+    for text in gen.render_group_pages().values():
+        for m in re.finditer(r"^`POST /v1/(?P<op>[a-z0-9_.]+)` · .*$", text, re.MULTILINE):
+            lines[m.group("op")] = m.group(0)
+    return lines
+
+
+def _mcp_serves_somewhere(op) -> bool:
+    """Whether `tools/call` answers the op on some connection: any op MCP does not hide,
+    a hidden one where the upload switch serves it, and a hidden read of the assistant
+    toolset. Asked of the functions the transport calls, not of the generator."""
+    from server.operations.toolsets import MCP_ASSISTANT_OPS, hidden_from_mcp
+
+    if not hidden_from_mcp(op.name, code_upload_tools=True):
+        return True
+    return op.name in MCP_ASSISTANT_OPS and op.read_only
+
+
+def test_no_mcp_tool_is_named_for_an_op_mcp_does_not_serve() -> None:
+    """A line that carries `loom_<op>` for an op `tools/call` refuses on every connection
+    sends a reader to a tool that does not exist; the index marks the same ops `hidden`."""
+    from server.operations import registry
+    from server.operations.toolsets import _MCP_HIDDEN_OPS
+
+    lines = _address_lines()
+    assert set(lines) == {op.name for op in registry.ALL_OPERATIONS}
+    unserved = [op for op in registry.ALL_OPERATIONS if not _mcp_serves_somewhere(op)]
+    assert unserved, "the registry has ops MCP hides everywhere"
+    for op in registry.ALL_OPERATIONS:
+        line = lines[op.name]
+        if op in unserved:
+            assert " · not served over MCP · " in line and "loom_" not in line, line
+        else:
+            assert f" · MCP `{op.mcp_tool_name}`" in line and "not served" not in line, line
+
+    index = gen.render_operations()
+    for op in registry.ALL_OPERATIONS:
+        row = next(r for r in index.splitlines() if r.startswith(f"| [`{op.name}`]("))
+        cell = row.split(" | ")[-2]
+        assert (cell == "hidden") == (op.name in _MCP_HIDDEN_OPS), row
+        assert cell in {"yes", "no", "hidden"}, row
+    for intro in (index, gen.render_group("memory", gen._op_groups()["memory"])):
+        assert "and, unless its line says otherwise, as the MCP tool `loom_<op>`" in intro
+
+
+def test_an_op_served_in_one_place_names_the_place() -> None:
+    """A hidden op one kind of connection serves names that connection: a bare tool name
+    reads as a tool every connection calls, and no tool name as one none does."""
+    from server.operations import registry
+    from server.operations.toolsets import _MCP_HIDDEN_OPS
+    from server.settings import Settings
+
+    lines = _address_lines()
+    assistant = " on the `assistant` toolset only · "
+    upload = " where `LOOM_MCP_CODE_UPLOAD_TOOLS` is set · "
+    assert "mcp_code_upload_tools" in Settings.model_fields  # the switch the line names
+    assert f"MCP `loom_memory_search`{assistant}" in lines["memory.search"]
+    assert f"MCP `loom_knowledge_search`{assistant}" in lines["knowledge.search"]
+    assert f"MCP `loom_code_scip_ingest`{upload}" in lines["code.scip_ingest"]
+    assert f"MCP `loom_code_scip_status`{upload}" in lines["code.scip_status"]
+    for op in registry.ALL_OPERATIONS:
+        line = lines[op.name]
+        one_place = op.name in _MCP_HIDDEN_OPS and _mcp_serves_somewhere(op)
+        assert one_place == (assistant in line or upload in line), line
+        # The place says where the op is listed too: no second clause about `all`.
+        assert not (op.name in _MCP_HIDDEN_OPS and "not listed under" in line), line

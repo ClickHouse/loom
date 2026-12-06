@@ -197,6 +197,14 @@ off. It lists what users asked, so it does not honour a read-narrowed token
 `knowledge.gaps.` prefix). The Library page shows a gaps tile for a namespace the viewer
 administers, on a deployment that records misses.
 
+`knowledge.gaps.draft` and the curator's [question walk](curator.md#the-question-walk)
+decide whether a gap may still be drafted from through one function (`eligibility` in
+`server/knowledge/app/gap_drafts.py`), so a rule added there holds for both: knowledge
+gaps are on, the asker floor is the one the caller read, the namespace's capture level
+is not `off`, no erasure that may have deleted a question was open at the caller's
+time or has finished since, the gap is in the latest build, and enough distinct people
+still asked one of its questions, counted again from the stored misses.
+
 ## Cost
 
 - On the request's path, a miss costs the rollout gate's cached read of the live replicas
@@ -265,6 +273,7 @@ between.
 - `server/knowledge/domain/gaps.py` (`normalize_query`, `merge_groups`)
 - `server/knowledge/store/gaps.py`
 - `server/knowledge/workers/knowledge_gaps.py`
+- `server/knowledge/app/gap_drafts.py` (`eligibility`, `handle_gap_draft`)
 
 ## Related
 

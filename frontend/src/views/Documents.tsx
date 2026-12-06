@@ -104,6 +104,10 @@ import { focusViewHeading } from "../lib/place";
 
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
+// Loaded when My files' Add a source is pressed.
+const AddSourceToDestination = lazy(() =>
+  import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
+);
 // The item dialog opens on a click: its chunk loads on the first open, as in the memory
 // drawer and on the Review queue's Stewardship tab.
 const StewardshipDialog = lazy(() =>
@@ -373,6 +377,8 @@ export function Documents() {
   }, [addOpen]);
   // New collection: the picker's dialog, which the empty Library opens too.
   const [creatingCollection, setCreatingCollection] = useState(false);
+  // My files' Add a source: its dialog picks, or makes, the collection the source goes to.
+  const [addingSource, setAddingSource] = useState(false);
   // An upload of many files has started: the dialog stays open when the place shown changes.
   const batchStarted = useRef(false);
   // The header's New › Document adds to the header's namespace: it steps aside while a
@@ -912,6 +918,7 @@ export function Documents() {
     setShowText(false);
     // A batch that has started keeps sending where it began; a dialog with nothing sent closes.
     if (!batchStarted.current) setAddOpen(false);
+    setAddingSource(false);
     setReplaceEntry(null);
     setEditEntry(null);
     setStewardOf(null);
@@ -1006,7 +1013,8 @@ export function Documents() {
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
-  const dialogOpen = !!previewEntry || addOpen || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
+  const dialogOpen =
+    !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1415,6 +1423,28 @@ export function Documents() {
       onAdded={reloadAfterWrite}
     />
   );
+  // A person's own files take no source: from there one goes to a collection picked, or
+  // made, in the dialog, which reads the source list the page did not.
+  const sourceDialog = addingSource && shown?.personal && (
+    <Suspense fallback={null}>
+      <AddSourceToDestination
+        org={identity.org}
+        opened={null}
+        own={shown.namespace}
+        admin={false}
+        destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
+        onOpenChange={(v) => {
+          if (!v) setAddingSource(false);
+        }}
+        onAdded={(name, to) =>
+          // The source is in another place than the one in view: Open leads to it.
+          toast(`Added ${name} to ${to.title}`, "ok", {
+            action: { label: "Open", run: () => goTo(to.namespace) },
+          })
+        }
+      />
+    </Suspense>
+  );
   const emptyDropAllowed = !!shown && !across && writeReason === null;
   const emptyAdd = (
     <Unavailable reason={writeReason}>
@@ -1432,6 +1462,7 @@ export function Documents() {
         {page}
       </div>
       {addDialog}
+      {sourceDialog}
       {moveDialog}
       {share.dialog}
     </>
@@ -1537,6 +1568,18 @@ export function Documents() {
                 />
               </Suspense>
             )}
+            {/* My files hold no source and read no source list: the button is the way to add
+                one elsewhere. Its icon alone on a phone, as Sources. */}
+            {!resolving &&
+              !all &&
+              shown?.personal &&
+              (phone ? (
+                <IconButton icon="connect" label="Add a source" onClick={() => setAddingSource(true)} />
+              ) : (
+                <Button type="secondary" htmlType="button" iconLeft="connect" onClick={() => setAddingSource(true)}>
+                  Add a source
+                </Button>
+              ))}
             {seesGaps && !resolving && !all && (
               <QueryHistorySources
                 key={`${identity.org}/${identity.namespace}`}
@@ -1974,7 +2017,7 @@ export function Documents() {
               aria-label={previewEntry.original_filename || "document preview"}
               // biome-ignore lint/a11y/noNoninteractiveTabindex: the file scrolls in this box, and the keyboard scrolls it only once it has focus
               tabIndex={0}
-              className="doc-preview-text absolute inset-0 overflow-auto bg-bg"
+              className="doc-preview-text absolute inset-0 overflow-auto bg-surface"
             >
               {previewFile.size > PREVIEW_TEXT_BYTES && (
                 <p className="m-0 px-3 pt-3 text-xs text-text-muted">
