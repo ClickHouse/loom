@@ -332,8 +332,12 @@ async def _rebuild(
         return _stale_served(stale, REBUILD_FAILED, stale.get(REBUILD_NOTES))
     if not store:
         return _stale_served(stale, "not stored by this read")
-    if not await present_dir(repo_for_namespace(org, ns)):
+    git_dir = await present_dir(repo_for_namespace(org, ns))
+    if not git_dir:
         return _stale_served(stale, "no mirror on this host")
+    if not is_open and not await _mirror_holds(git_dir, sha):
+        # a merge the mirror has yet to fetch: no build and no marker, a later read builds it
+        return _stale_served(stale, "merge not on this host's mirror")
     with code_span("review_brief.rebuild") as sp, degradations.scoped():
         try:
             fresh, source = await _build_at(
@@ -379,6 +383,16 @@ async def _rebuild(
     except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
         logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
     return _stale_served(stale, REBUILD_FAILED, notes)
+
+
+async def _mirror_holds(git_dir: str, sha: str) -> bool:
+    from server.code.app.index import gitrepo
+
+    try:
+        return await gitrepo.holds_commit(git_dir, sha)
+    except gitrepo.GitError as e:  # an unreadable mirror holds nothing this read can build
+        logger.info("code.review_brief: mirror %s unread for %s: %s", git_dir, sha[:12], e)
+        return False
 
 
 def _stale_served(

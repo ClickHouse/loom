@@ -623,7 +623,12 @@ def demo(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(review_brief_sources, "mirror_merge_facts", _mirror)
     monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _by_sha)
     monkeypatch.setattr(h, "call_code_op", _demo_calls)
+
+    async def _holds(git_dir: str, sha: str, **kw: Any) -> bool:
+        return sha == DEMO_SHA
+
     monkeypatch.setattr(gitrepo_mod, "run", _git_run)
+    monkeypatch.setattr(gitrepo_mod, "holds_commit", _holds)
     return wired
 
 
@@ -695,11 +700,11 @@ async def test_a_ledger_backed_brief_is_rebuilt_from_its_ledger_row(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("consumer", ["reviewer", "eval-b12"])
-async def test_a_read_that_may_not_store_or_has_no_mirror_serves_the_stale_brief_unbuilt(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch, consumer: str
+async def test_a_read_that_may_not_store_serves_the_stale_brief_unbuilt(
+    demo: dict[str, Any], consumer: str
 ) -> None:
     """A rebuild nobody stores would run again on every read: a read that does not store
-    serves the stored brief, and so does a host whose mirror cannot read the diff."""
+    serves the stored brief."""
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
     store = consumer != "reviewer"  # the measurement label never stores, whatever it passes
@@ -708,14 +713,44 @@ async def test_a_read_that_may_not_store_or_has_no_mirror_serves_the_stale_brief
     assert notes == ["code.review_brief: stale_brief_served (not stored by this read)"]
     assert demo["mirror"] == [] and repo.inserted == []
 
+
+@pytest.mark.asyncio
+async def test_a_host_without_the_merge_serves_the_stale_brief_unbuilt_and_unmarked(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host with no mirror, or whose mirror has yet to fetch the merge, builds nothing
+    and writes no marker, so a read on a host that holds the merge still builds it."""
+    import server.code.app.index.gitrepo as gitrepo_mod
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+
     async def _no_mirror_here(cfg: Any) -> str:
         return ""
 
-    monkeypatch.setattr(h, "present_dir", _no_mirror_here)
-    out, notes = await _read()
+    with monkeypatch.context() as m:
+        m.setattr(h, "present_dir", _no_mirror_here)
+        out, notes = await _read()
     assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
     assert notes == ["code.review_brief: stale_brief_served (no mirror on this host)"]
     assert demo["mirror"] == [] and repo.inserted == []
+
+    async def _not_fetched(git_dir: str, sha: str, **kw: Any) -> bool:
+        return False
+
+    async def _unreadable(git_dir: str, sha: str, **kw: Any) -> bool:
+        raise gitrepo_mod.GitError("fatal: not a git repository", returncode=128)
+
+    for holds in (_not_fetched, _unreadable):
+        with monkeypatch.context() as m:
+            m.setattr(gitrepo_mod, "holds_commit", holds)
+            out, notes = await _read()
+        assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+        assert notes == ["code.review_brief: stale_brief_served (merge not on this host's mirror)"]
+        assert demo["mirror"] == [] and repo.inserted == []
+
+    out, _ = await _read()  # the host that holds the merge builds it
+    assert out.source == "built_from_mirror" and out.stored is True
 
 
 def _diff_fails(monkeypatch: pytest.MonkeyPatch) -> list[str]:
