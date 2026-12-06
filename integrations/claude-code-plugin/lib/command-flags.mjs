@@ -9,7 +9,10 @@
 // only while it holds the state its start wrote (`startFlags`): one whose
 // state is not there, or was removed, stores nothing. The launcher
 // (hooks/loom-record.mjs) notes the runs of each shell command in that state
-// (`noteRuns`), from the prompt that read the repository's row on.
+// (`noteRuns`), from the prompt that read the repository's row on. A
+// command adds one line to the state and rewrites none, so commands whose
+// hooks run at the same time are all noted, in the order their lines were
+// written.
 // hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a
 // bug report's search and prints a line for at most two of its pairs under
 // the pointers (`flagsLine`). At the session's end
@@ -55,13 +58,12 @@
 // flag.
 //
 // A program has no first run the session knows where a call names it before
-// the first run that is noted (`names`): the name is a word of the call's
-// text, the last part of a path there, or what follows the first `m` of a
-// word of one dash and letters (`python -mmypy`), and no program of a run
-// noted from that call. Every call is read for its names, whether or not its
-// runs are.
-// The run may have been in a shape this does not read, with the flag. Such a
-// program is not counted.
+// the first run that is noted (`names`). The run may have been in a shape
+// this does not read, with the flag. Such a program is not counted. A name
+// is a word of the call's text, the last part of a path there, or what
+// follows the first `m` of a word of one dash and letters (`python -mmypy`),
+// and no program of a run noted from that call. Every call is read for its
+// names, whether or not its runs are.
 //
 // The state holds, for each program, a hash of each run's folder and words
 // and, for each of its flags, a hash of them without the flag, and a hash of
@@ -86,7 +88,7 @@ import {
   unquotedText,
 } from "./shell-command.mjs";
 import { conventionsOn, countsRuns } from "./test-report.mjs";
-import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
+import { readPrivateFile, readSessionState, removeFile, sessionStatePath, writePrivateFile } from "./tmp-state.mjs";
 
 /** The words of `lines`, each a list of words with a space between them. */
 const wordList = (...lines) => lines.join(" ").split(" ");
@@ -190,13 +192,16 @@ const MAX_VALUE = 4096;
 // The session's runs: `{ programs, named }`, each program's runs in order as
 // `[hash of the folder and the words, { flag: hash of them without it }]`,
 // with "" for a flag that stands where it is not counted as added. `named`
-// holds a hash of each name whose program is not counted (`noted`). The
-// session's start writes the state with no program (`startFlags`), and a
-// session whose first run of a program may not be among its runs has no
-// state: it stores nothing. The sweep of day-old state files
-// (`sweepStaleStateFiles`) removes the state like any other, and a session
-// that lost it stores nothing either.
+// holds a hash of each name whose program is not counted (`folded`). The
+// state is kept as lines (`stateOf`): the session's start writes the first,
+// a state with no program (`startFlags`), and each shell call that changes
+// the state adds one, of what the state takes of it (`taken`). A session
+// whose first run of a program may not be among its runs has no state: it
+// stores nothing. The sweep of day-old state files (`sweepStaleStateFiles`)
+// removes the state like any other, and a session that lost it stores
+// nothing either.
 const RUNS = "command-flags";
+const runsPath = (sessionId) => sessionStatePath(RUNS, sessionId, { ext: ".jsonl" });
 // The repository's row as the session read it (`heldRow` in
 // lib/repo-row.mjs). Its `pairs` are null for a value that is not `claim`'s
 // text.
@@ -340,39 +345,87 @@ const digest = (words) => crypto.createHash("sha1").update(words.join("\0")).dig
 const hidden = (program, flag) => `flag:${digest([program, flag])}`;
 const HIDDEN = /^flag:[0-9a-f]{12}$/;
 
-/** `state` after a shell call whose runs to note are `found` (`runs`) and
- *  whose text holds the names `nameCounts` (`names`), or `state` itself for no
- *  change. A program with no run yet that the call names more often than
- *  `found` runs it has no first run the session knows: its name is kept, and
- *  no run of it is noted from then on. A program's first `MAX_RUNS` runs and
- *  the first `MAX_PROGRAMS` programs are kept, and no program starts once
- *  `MAX_NAMES` names are. A run carries each counted flag it holds: one
- *  that stands where it is not counted as added has no hash. A run's hashes
- *  are of its folder (`at`, the two parts `place` gives) and its words: the
- *  same words in another folder are another command. */
-export function noted(state, found, nameCounts) {
+/** The line a shell call adds to the state, `{ runs, names }`: `found` are
+ *  its runs to note (`runs`) and `nameCounts` the names its text holds
+ *  (`names`). A run is `[program, hash, { flag: hash }]` and carries each
+ *  counted flag it holds: one that stands where it is not counted as added
+ *  has no hash. A run's hashes are of its folder (`at`, the two parts
+ *  `place` gives) and its words: the same words in another folder are
+ *  another command. `names` holds a hash of each name the call holds more
+ *  often than `found` runs it. */
+export function entry(found, nameCounts) {
+  const ran = (name) => found.filter((run) => run.program === name).length;
+  return {
+    runs: found.map(({ program, words, flags, at = ["", ""] }) => {
+      const less = Object.fromEntries([
+        ...words.filter(countedFlag).map((flag) => [flag, ""]),
+        ...flags.map((flag) => [flag, digest([...at, ...words.filter((word) => word !== flag)])]),
+      ]);
+      const whole = digest([...at, ...words]);
+      return Object.keys(less).length ? [program, whole, less] : [program, whole];
+    }),
+    names: [...nameCounts].filter(([name, times]) => times > ran(name)).map(([name]) => digest([name])),
+  };
+}
+
+/** `state` after the line of a shell call (`entry`), or `state` itself for
+ *  no change. A program with no run yet that the line names has no first run
+ *  the session knows: its name is kept, and no run of it is noted from then
+ *  on. A program's first `MAX_RUNS` runs and the first `MAX_PROGRAMS`
+ *  programs are kept, and no program starts once `MAX_NAMES` names are. */
+export function folded(state, line) {
   const programs = { ...state.programs };
   const named = new Set(state.named);
   const before = named.size;
-  for (const [name, times] of nameCounts) {
-    const ran = found.filter((run) => run.program === name).length;
-    if (!programs[name] && times > ran && named.size < MAX_NAMES) named.add(digest([name]));
+  const started = (name) => Object.keys(programs).some((program) => digest([program]) === name);
+  for (const name of line.names) {
+    if (!named.has(name) && named.size < MAX_NAMES && !started(name)) named.add(name);
   }
   let added = false;
-  for (const { program, words, flags, at = ["", ""] } of found) {
+  for (const [program, ...run] of line.runs) {
     const history = programs[program] || [];
     const closed =
       named.has(digest([program])) || named.size >= MAX_NAMES || Object.keys(programs).length >= MAX_PROGRAMS;
     if (history.length >= MAX_RUNS || (!history.length && closed)) continue;
-    const less = Object.fromEntries([
-      ...words.filter(countedFlag).map((flag) => [flag, ""]),
-      ...flags.map((flag) => [flag, digest([...at, ...words.filter((word) => word !== flag)])]),
-    ]);
-    const whole = digest([...at, ...words]);
-    programs[program] = [...history, Object.keys(less).length ? [whole, less] : [whole]];
+    programs[program] = [...history, run];
     added = true;
   }
   return added || named.size > before ? { ...state, programs, named: [...named] } : state;
+}
+
+/** The state the text of a session's state file holds: its first line, the
+ *  start's, with every later line folded in (`folded`). {} for a text whose
+ *  first line is not the start's, as one a call added to after the state was
+ *  removed, or with a line that does not parse. A last line with no line end
+ *  is being written, and is not read. */
+export function stateOf(text) {
+  try {
+    const [first, ...lines] = text
+      .split("\n")
+      .slice(0, -1)
+      .map((line) => JSON.parse(line));
+    return first?.programs ? lines.reduce((state, line) => folded(state, line), first) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The line that takes `state` to `next`, the state after a call's line
+ *  (`folded`): the runs and the names of that line that the state took. */
+const taken = (state, next) => ({
+  runs: Object.entries(next.programs).flatMap(([program, history]) =>
+    history.slice(state.programs[program]?.length || 0).map((run) => [program, ...run]),
+  ),
+  names: next.named.slice(state.named?.length || 0),
+});
+
+/** The session's state (`stateOf`), {} for none. */
+function readRuns(sessionId) {
+  try {
+    return stateOf(readPrivateFile(runsPath(sessionId)));
+  } catch {
+    return {};
+  }
 }
 
 /** Whether the folder at `rel` under the checkout at `root` is the
@@ -412,10 +465,10 @@ function place(root, cwd, dir) {
 const untouched = (state) => Boolean(state.programs) && !Object.keys(state.programs).length && !state.named?.length;
 
 /** The session is counted no more: it stores nothing. */
-const close = (sessionId) => removeFile(sessionStatePath(RUNS, sessionId));
+const close = (sessionId) => removeFile(runsPath(sessionId));
 
 /**
- * Note the runs and the names (`noted`) of the shell command `command`, run
+ * Note the runs and the names (`entry`) of the shell command `command`, run
  * in `cwd`, in the state of a session that is counted: the one its start
  * wrote (`startFlags`) is there. The launcher calls this where the session's
  * commands are counted (`countsRuns` in lib/test-report.mjs). A run is noted
@@ -424,12 +477,17 @@ const close = (sessionId) => removeFile(sessionStatePath(RUNS, sessionId));
  * names its program. A session that runs a shell command before a prompt
  * read the row is counted no more (`close`): its first run of a program is
  * unknown. So is one that runs a command over `MAX_CALL`, whose names are
- * not read. A command that changes nothing writes no state. Two commands
- * whose hooks run at the same time can lose what one of them noted.
+ * not read. A command adds one line after the ones the state holds and
+ * rewrites none, so two commands whose hooks run at the same time are both
+ * noted. The line holds what the state its hook read takes of the command
+ * (`taken`), and a command it takes nothing of adds none. A later state
+ * takes no run and no name that an earlier one refused, so what a line
+ * leaves out would change nothing after the line of a command whose hook
+ * ran at the same time.
  */
 export function noteRuns(sessionId, command, cwd) {
   try {
-    const state = readSessionState(RUNS, sessionId);
+    const state = readRuns(sessionId);
     if (!state.programs) return;
     const held = readSessionState(ROW, sessionId);
     const text = String(command || "");
@@ -441,8 +499,9 @@ export function noteRuns(sessionId, command, cwd) {
       const at = place(held.root, cwd || process.cwd(), run.dir || "");
       return at === null ? [] : [{ ...run, at }];
     });
-    const next = noted(state, inside, names(text));
-    if (next !== state) writeSessionState(RUNS, sessionId, next);
+    const next = folded(state, entry(inside, names(text)));
+    if (next === state) return;
+    writePrivateFile(runsPath(sessionId), `${JSON.stringify(taken(state, next))}\n`, { append: true });
   } catch {
     /* nothing noted */
   }
@@ -463,7 +522,12 @@ export function noteRuns(sessionId, command, cwd) {
 export function startFlags(sessionId, source) {
   if (source === "compact") return;
   endFlags(sessionId);
-  if (["startup", "clear"].includes(source) && countsRuns()) writeSessionState(RUNS, sessionId, { programs: {} });
+  if (!["startup", "clear"].includes(source) || !countsRuns()) return;
+  try {
+    writePrivateFile(runsPath(sessionId), `${JSON.stringify({ programs: {} })}\n`);
+  } catch {
+    /* a session with no state stores nothing */
+  }
 }
 
 /**
@@ -546,7 +610,7 @@ export function revised(counts, pairs) {
       flag,
       converged: add(pair.converged, seen[flag] === "converged"),
       first: add(pair.first, seen[flag] === "first"),
-      ran: add(pair.ran, true),
+      ran: pair.ran + 1,
     };
   });
   const inRow = (program, flag) =>
@@ -658,7 +722,7 @@ export async function flagsLine(sessionId, root, scopeOf, options) {
     const parse = (repo, value) => ({ pairs: parseClaim(repo, value) });
     const held = await heldRow(ROW, sessionId, root, scopeOf, flagsKey, parse, options);
     if (!held) return "";
-    if (held.fresh && !untouched(readSessionState(RUNS, sessionId))) close(sessionId);
+    if (held.fresh && !untouched(readRuns(sessionId))) close(sessionId);
     return handed(held.row?.pairs || [])
       .map(renderFlag)
       .join("\n");
@@ -678,7 +742,7 @@ export async function flagsLine(sessionId, root, scopeOf, options) {
  */
 export function flagsPost(sessionId) {
   try {
-    const state = readSessionState(RUNS, sessionId);
+    const state = readRuns(sessionId);
     const held = readSessionState(ROW, sessionId);
     if (!state.programs || !held.read || (held.row && !held.row.pairs)) return null;
     const next = revised(sessionCounts(state), held.row?.pairs || []);
@@ -693,5 +757,5 @@ export function flagsPost(sessionId) {
  *  session stores. The launcher calls it for a session that ends with no
  *  credential, whose hand-off does not run. */
 export function endFlags(sessionId) {
-  for (const kind of [RUNS, ROW]) removeFile(sessionStatePath(kind, sessionId));
+  for (const file of [runsPath(sessionId), sessionStatePath(ROW, sessionId)]) removeFile(file);
 }

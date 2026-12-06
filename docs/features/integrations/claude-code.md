@@ -2236,9 +2236,12 @@ nothing where it cannot tell at all:
   second checkout's, or the session's copy of its own row was removed;
 - the state is removed a day after its last write, at any session's start. A session
   that lost it so stores nothing, and neither does one that lost its copy of the row:
-  that copy is written once, when the row is read;
-- two shell commands whose hooks run at the same time can lose what one of them noted.
-  A session that loses its first run of a program so can read as one that converged.
+  that copy is written once, when the row is read.
+
+The state is a file of lines. The session's start writes the first. Each shell command
+that changes the state adds one line after the others and rewrites none. So two shell
+commands whose hooks run at the same time are both noted, in the order their lines were
+written. A command that changes nothing adds no line.
 
 **What is stored.** When the session ends, its counts go to the repository's one memory
 row, in the hand-off that carries the session's turns (`memory.set`, key

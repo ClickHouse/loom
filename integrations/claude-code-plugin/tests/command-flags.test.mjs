@@ -21,15 +21,17 @@ import {
   OUTSIDE,
   REFUSED,
   claim,
+  entry,
   flagsKey,
+  folded,
   handed,
   names,
-  noted,
   parseClaim,
   renderFlag,
   revised,
   runs,
   sessionCounts,
+  stateOf,
 } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
@@ -50,6 +52,8 @@ const pair = (converged, first, ran, program = "mypy", flag = FLAG) => ({ progra
 /** What a row holds in place of a flag's word until it hands the pair. */
 const hash = (program, flag) =>
   `flag:${crypto.createHash("sha1").update(`${program}\0${flag}`).digest("hex").slice(0, 12)}`;
+/** A session's state after a shell call that runs `found` and names `nameCounts`. */
+const noted = (state, found, nameCounts) => folded(state, entry(found, nameCounts));
 /** What a session of `commands`, in order, says of the programs it ran. */
 const session = (...commands) =>
   sessionCounts(commands.reduce((state, command) => noted(state, runs(command), names(command)), {}));
@@ -694,6 +698,29 @@ test("the session's state holds a program's name, its flag words and hashes, and
   assert.deepEqual([Object.keys(many.programs), many.programs.mypy.length], [["mypy"], 2]);
 });
 
+test("the state is the start's line and the lines of the session's calls, folded in order", () => {
+  const start = { programs: {} };
+  const lines = ["mypy t.py", "grep -rn x pytest", `mypy ${FLAG} t.py`, "pytest t.py"].map((command) =>
+    entry(runs(command), names(command)),
+  );
+  const text = (...all) => all.map((line) => `${JSON.stringify(line)}\n`).join("");
+  const state = stateOf(text(start, ...lines));
+  assert.deepEqual(state, lines.reduce(folded, start));
+  // The call that named pytest before its first run ended its count.
+  assert.deepEqual(sessionCounts(state), { mypy: { [FLAG]: "converged" } });
+  assert.deepEqual(stateOf(text(start)), start);
+  // A last line with no line end is being written: it is not read.
+  for (const part of [JSON.stringify(lines[2]), '{"runs":[["my']) {
+    assert.deepEqual(stateOf(text(start, lines[0]) + part), stateOf(text(start, lines[0])), part);
+  }
+  // A text whose first line is not the start's is no state: a call added its line after the state was removed.
+  for (const none of ["", text(lines[0]), text(lines[0], start)]) assert.deepEqual(stateOf(none), {}, none);
+  // Nor is one with a line that is no call's.
+  for (const none of [text(start, "x", lines[0]), `${text(start)}{"runs":\n${text(lines[0])}`]) {
+    assert.deepEqual(stateOf(none), {}, none);
+  }
+});
+
 // --- the repository's row -------------------------------------------------------
 
 test("three sessions that converged hand the line, and two do not", () => {
@@ -997,7 +1024,7 @@ function sandbox(t, server) {
       prefixes: [],
     }),
   );
-  box.runs = sessionStatePath("command-flags", SESSION, { tmp: box.tmp });
+  box.runs = sessionStatePath("command-flags", SESSION, { tmp: box.tmp, ext: ".jsonl" });
   box.row = sessionStatePath("command-flags-row", SESSION, { tmp: box.tmp });
   box.env = (extra = {}) =>
     hostEnv({
@@ -1052,6 +1079,8 @@ const begin = (box, { source = "startup", extra, id = SESSION } = {}) =>
   });
 // The state a start writes for a session that is counted.
 const OPEN = { programs: {} };
+/** The state the session's file holds. */
+const kept = (box) => stateOf(fs.readFileSync(box.runs, "utf8"));
 
 /** The prompt hook on `prompt`: alone, or in the launcher as Claude Code runs it. */
 const ask = (box, { prompt = BUG, extra, launcher = false, client = "" } = {}) =>
@@ -1090,22 +1119,27 @@ test("a session's runs are noted after its bug report read the row, and its end 
   const box = sandbox(t, server);
   const quiet = { code: 0, stdout: "", stderr: "" };
   await begin(box);
-  assert.deepEqual(readJsonFile(box.runs, null), OPEN);
+  assert.deepEqual(kept(box), OPEN);
   // The session's bug report finds no row, and prints no line.
   assert.equal(context(await ask(box)), BLOCK);
   assert.deepEqual(
     server.sent("memory.get").map((r) => r.body),
     [WIRE.requests["memory.get"]],
   );
+  const text = () => fs.readFileSync(box.runs, "utf8");
   assert.deepEqual(await afterCommand(box, ADDS[0]), quiet);
+  const first = text();
   // mypy exits non-zero where it reports an error: a failed call is noted too.
   assert.deepEqual(await afterCommand(box, ADDS[1], { failed: true }), quiet);
   assert.deepEqual(await afterCommand(box, ADDS[2]), quiet);
+  // Each command added one line after the ones the state held, and rewrote none.
+  const noted = text();
+  assert.deepEqual([noted.startsWith(first), noted.split("\n").length], [true, 5]);
   // A command that holds no run leaves the state as it is.
   assert.deepEqual(await afterCommand(box, "cat t.py | head -5"), quiet);
-  const state = readJsonFile(box.runs, null);
-  assert.deepEqual(sessionCounts(state), { mypy: { [FLAG]: "converged" } });
-  assert.equal(fs.readFileSync(box.runs, "utf8").includes("t.py"), false);
+  assert.equal(text(), noted);
+  assert.deepEqual(sessionCounts(kept(box)), { mypy: { [FLAG]: "converged" } });
+  assert.equal(noted.includes("t.py"), false);
   await settled(box);
   // Nothing of it has left the machine before the session ends.
   assert.deepEqual(server.sent("memory.set"), []);
@@ -1121,6 +1155,16 @@ test("a session's runs are noted after its bug report read the row, and its end 
   assert.equal(fs.existsSync(box.runs), false);
   assert.equal(fs.existsSync(box.row), false);
   assert.equal(server.sent("memory.get").length, 1);
+});
+
+test("shell commands whose hooks run at the same time are all noted", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await begin(box);
+  await ask(box);
+  const tools = Array.from({ length: 12 }, (_, i) => `tool${i}`);
+  await Promise.all(tools.map((tool) => afterCommand(box, `${tool} t.py`)));
+  assert.deepEqual(Object.keys(kept(box).programs).sort(), [...tools].sort());
 });
 
 test("a bug report carries the line of a row three sessions converged on, and that session adds nothing to the pair", {
@@ -1194,15 +1238,20 @@ test("a session that ran a shell command over 64 KiB stores nothing", { skip: WI
   await begin(box);
   await ask(box);
   await afterCommand(box, ADDS[0]);
-  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+  assert.deepEqual(Object.keys(kept(box).programs), ["mypy"]);
   // Its names are not read: it may hold the first run of a program, in any shape.
   await afterCommand(box, `mypy t.py # ${"x".repeat(64 * 1024)}`);
   assert.equal(fs.existsSync(box.runs), false);
   for (const command of ADDS) await afterCommand(box, command);
   assert.equal(fs.existsSync(box.runs), false);
+  // A hook that read the state before it was removed adds its line to a new file, which is no state.
+  fs.writeFileSync(box.runs, `${JSON.stringify(entry(runs(ADDS[0]), names(ADDS[0])))}\n`);
+  for (const command of ADDS) await afterCommand(box, command);
+  assert.deepEqual([kept(box), fs.readFileSync(box.runs, "utf8").split("\n").length], [{}, 2]);
   await endSession(box);
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);
+  assert.equal(fs.existsSync(box.runs), false);
 });
 
 test("a session whose start the hooks did not see stores nothing", { skip: WINDOWS }, async (t) => {
@@ -1343,7 +1392,7 @@ test("a session that is resumed stores nothing, and a start after a compaction i
   assert.deepEqual(server.sent("memory.set"), []);
   // A session that starts after `/clear` is a new one.
   await begin(box, { source: "clear" });
-  assert.deepEqual(readJsonFile(box.runs, null), OPEN);
+  assert.deepEqual(kept(box), OPEN);
 });
 
 test("a session whose shell commands are not counted has no state from its start", {
@@ -1415,16 +1464,20 @@ test("a run in a folder outside the checkout of the row is not noted", { skip: W
   await afterCommand(box, "mypy t.py", { cwd: path.join(box.cwd, "pkg") });
   await afterCommand(box, `cd pkg && mypy t.py; cd ${box.home}; mypy t.py`);
   await afterCommand(box, `cd ${box.cwd} && mypy ${FLAG} t.py`, { cwd: box.home });
-  assert.equal(readJsonFile(box.runs, null).programs.mypy.length, 3);
+  assert.equal(kept(box).programs.mypy.length, 3);
   // A run in a folder outside it is another repository's: in the command's own folder, or after a cd.
   const other = ["pytest t.py", "pytest --no-header t.py", "pytest --no-header t.py"];
   await afterCommand(box, other[0], { cwd: box.home });
   await afterCommand(box, `cd ${box.home} && ${other[1]}`);
   await afterCommand(box, `cd ../home; ${other[2]}`);
-  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+  assert.deepEqual(Object.keys(kept(box).programs), ["mypy"]);
   // The program's first run was not noted, so no later run of it in the checkout is.
   for (const command of other) await afterCommand(box, command);
-  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+  assert.deepEqual(Object.keys(kept(box).programs), ["mypy"]);
+  // A line holds what the state took of its command: no run of a program that is not counted.
+  await afterCommand(box, `${other[0]}; mypy ${FLAG} z.py`);
+  assert.equal(kept(box).programs.mypy.length, 4);
+  assert.equal(fs.readFileSync(box.runs, "utf8").includes("pytest"), false);
 });
 
 test("a run in another checkout under the row's checkout is not noted", { skip: WINDOWS }, async (t) => {
@@ -1447,10 +1500,10 @@ test("a run in another checkout under the row's checkout is not noted", { skip: 
   await afterCommand(box, `cd src && ${other[2]}`, { cwd: nested });
   // Its runs only name the program: no later run of it in the outer checkout is noted.
   for (const command of other) await afterCommand(box, command);
-  assert.deepEqual(readJsonFile(box.runs, null).programs, {});
+  assert.deepEqual(kept(box).programs, {});
   // A folder of the outer checkout beside them is its own.
   await afterCommand(box, "mypy t.py", { cwd: path.join(box.cwd, "vendor") });
-  assert.deepEqual(Object.keys(readJsonFile(box.runs, null).programs), ["mypy"]);
+  assert.deepEqual(Object.keys(kept(box).programs), ["mypy"]);
 });
 
 test("a flag added with a move to another folder is added to no command the session had run", {
@@ -1459,7 +1512,7 @@ test("a flag added with a move to another folder is added to no command the sess
   const server = await loom(t);
   const box = sandbox(t, server);
   for (const folder of ["a", "b"]) fs.mkdirSync(path.join(box.cwd, "services", folder), { recursive: true });
-  const counts = () => sessionCounts(readJsonFile(box.runs, null));
+  const counts = () => sessionCounts(kept(box));
   await begin(box);
   await ask(box);
   await afterCommand(box, "cd services/a && mypy .");
@@ -1499,7 +1552,7 @@ test("a row whose value the secret redaction would change is not sent", { skip: 
   for (const command of [`${token} x.py`, `${token} --pretty x.py`, `${token} --pretty x.py`]) {
     await afterCommand(box, command);
   }
-  assert.deepEqual(sessionCounts(readJsonFile(box.runs, null)), { [token]: { "--pretty": "converged" } });
+  assert.deepEqual(sessionCounts(kept(box)), { [token]: { "--pretty": "converged" } });
   await endSession(box);
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);
@@ -1509,7 +1562,7 @@ test("a row whose value the secret redaction would change is not sent", { skip: 
   );
 });
 
-test("the test report's switch, session memory's and code mode stop the note, and the first one the line", {
+test("the test report's switch and code mode stop the line and the note, and session memory's the note and the write", {
   skip: WINDOWS,
 }, async (t) => {
   const row = [pair(3, 0, 5)];
@@ -1520,18 +1573,21 @@ test("the test report's switch, session memory's and code mode stop the note, an
   // The launcher that reads the shell commands is Claude Code's: another client reads no row.
   assert.equal((await ask(box, { client: "codex" })).stdout.includes("Command conventions"), false);
   assert.deepEqual(server.sent("memory.get"), []);
+  // Session memory's switch stops no line: a session that stores nothing is still told.
+  const told = `${BLOCK}\n${renderFlag(row[0])}`;
+  assert.equal(context(await ask(box, { extra: { LOOM_SESSION_MEMORY: "off" } })), told);
   // The session needs no test report: the checkout configures no pytest.
   await begin(box);
-  assert.equal(context(await ask(box)), `${BLOCK}\n${renderFlag(row[0])}`);
+  assert.equal(context(await ask(box)), told);
   // A session that read the row notes no run with a switch off.
   for (const extra of [{ LOOM_TEST_REPORT: "off" }, { LOOM_SESSION_MEMORY: "off" }, { LOOM_MODE: "code" }]) {
     await afterCommand(box, "pytest t.py", { extra });
   }
-  assert.deepEqual(readJsonFile(box.runs, null), OPEN);
+  assert.deepEqual(kept(box), OPEN);
   // Nor does its end store what an earlier command noted.
   await afterCommand(box, "pytest t.py");
   await afterCommand(box, "pytest --no-header t.py");
-  assert.deepEqual(sessionCounts(readJsonFile(box.runs, null)), { pytest: { "--no-header": "converged" } });
+  assert.deepEqual(sessionCounts(kept(box)), { pytest: { "--no-header": "converged" } });
   await endSession(box, { LOOM_SESSION_MEMORY: "off" });
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);

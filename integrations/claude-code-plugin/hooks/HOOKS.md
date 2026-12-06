@@ -1802,7 +1802,7 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     with no dash and holds no dot and no slash: it can be a subcommand, or
     the command a wrapper runs, and the flags after it are that one's. A
     run that holds the flag's word after that still carries the flag
-    (`noted`). A flag whose word holds one of `REFUSED` is never counted.
+    (`entry`). A flag whose word holds one of `REFUSED` is never counted.
     Such a flag forces or confirms, destroys or rewrites, turns a trial run
     into a real one or back, skips, narrows or weakens a check, reaches
     outside the checkout, waits for a person, or only prints what the
@@ -1857,10 +1857,17 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     removes the state and the row's copy a day after their last write, and
     the copy is written once: a session that lost either stores nothing.
     With no credential no hand-off runs at SessionEnd, and the launcher
-    removes the state (`endFlags`). A command that changes nothing writes
-    no state. Two shell commands whose hooks run at the same time can lose
-    what one of them noted, and a session that loses its first run so can
-    read as one that converged.
+    removes the state (`endFlags`).
+  - **The state's lines.** The state is a file of lines. The session's
+    start writes the first. Each shell command that changes the state adds
+    one line after the others and rewrites none (`noteRuns`). So two shell
+    commands whose hooks run at the same time are both noted, in the order
+    their lines were written. A command that changes nothing adds no line.
+    The state is read as the first line with every later one folded in
+    (`stateOf`). A last line with no line end is being written, and is not
+    read. A file whose first line is not the start's is no state: a hook
+    that read the state before another removed it adds its line to a new
+    file.
   - **The row.** At SessionEnd `loom-session-memory` hands one
     `memory.set` to the flusher with the turns' hand-off, whether or not
     the turns are sent (`flagsPost`). The key is
