@@ -591,17 +591,18 @@ async def test_handler_orders_test_files_by_the_deployments_run_templates(
 
 
 def test_one_suites_files_do_not_crowd_out_another_suite() -> None:
-    suite_a = [f"tests/integration/test_a/configs/{c}.xml" for c in "abcd"]
+    suite_a = [f"spec/alpha/{c}.case" for c in "abcd"]
     row = sh.PrRow(
         pr_number=4,
         title="Fix reconnect",
         merged_at="2026-09-01T00:00:00",
         is_fix=True,
         touches_symbol="true",
-        files=[*suite_a, "tests/integration/test_b/test.py"],
+        files=[*suite_a, "spec/beta/a.case"],
     )
-    files = _evidence([row])[0]["test_gate"]["files"]
-    assert files[:2] == [suite_a[0], "tests/integration/test_b/test.py"]
+    recipes = '[{"pattern": "^spec/([^/]+)/", "run": "./run-suite {g1}"}]'
+    files = _evidence([row], run_templates=recipes)[0]["test_gate"]["files"]
+    assert files[:2] == [suite_a[0], "spec/beta/a.case"]
     assert len(files) == 4
 
 

@@ -617,18 +617,8 @@ class CodeSymbolHistoryOutput(BaseModel):
     # {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[],
     #  open_issues_naming, last_touched, oldest_in_window, authors[], note}
     summary: dict[str, Any] = Field(default_factory=dict)
-    # The PRs behind the summary's named_fix_prs, reverts and caused_issues, from the whole
-    # window whatever `limit` serves, strongest first (≤3): behind more of the counts, then
-    # a fix counted only for closing an issue after the rest, then fix, revert,
-    # caused_issue, then the newest. {pr_number, title, merged_at (date), kinds[] (fix |
-    # revert | caused_issue), fix_by (with fix: title, when the title says fix, crash,
-    # regression and the like, or linked_issue, when it only closes an issue),
-    # caused_issues[] (with caused_issue), test_gate (only when the PR changed test files:
-    # the code.test_gate arguments {org, namespace, files} that list how to run them,
-    # files ≤4 of the ledger's test paths: those code.test_gate has a run recipe for, then
-    # those named as tests, then fixtures under a test directory, one file of each run
-    # command before a second of it; a path the PR deleted or a later PR renamed may be
-    # gone)}
+    # Up to 3 PRs behind named_fix_prs, reverts and caused_issues, strongest first, each
+    # with its title, merge date, kinds and a code.test_gate query for the tests it changed.
     regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or
     # its read failed.

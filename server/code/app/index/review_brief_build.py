@@ -951,6 +951,14 @@ async def _history_section(
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
+    # a name that resolved to another file's definition reads as unknown
+    results = [
+        r
+        if isinstance(r, BaseException)
+        or str((r.get("symbol") or {}).get("path") or "") in ("", path)
+        else {"verdict": "unknown"}
+        for (_, path), r in zip(defs, results, strict=True)
+    ]
     listed = any(not isinstance(r, BaseException) and r.get("regression_prs") for r in results)
     gate = await _tracker_gate(inp.org, inp.ns, results) if listed else TRACKER_OPEN
     for (name, path), res in zip(defs, results, strict=True):
@@ -961,9 +969,6 @@ async def _history_section(
                 degradations.partial("code.review_brief", "symbol_history_failed", res)
                 causes.append(failure_cause("symbol_history", res))
             continue
-        resolved = str((res.get("symbol") or {}).get("path") or "")
-        if resolved and resolved != path:
-            res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
         row: dict[str, Any] = {
             "qualified_name": name,

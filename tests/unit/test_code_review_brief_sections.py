@@ -3683,3 +3683,38 @@ async def test_history_rows_name_no_pr_a_restricted_tracker_read(
         ["history:tracker_classification_unread"] if unread else []
     )
     assert hist["causes"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_another_file_reads_no_tracker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record whose symbol is another file's is discarded, so its tracker does not keep
+    the brief unstored."""
+    import server.identity.app.namespace_classification as nc
+    import server.tracker.app.binding as binding_mod
+    from server.auth.directory import ClassificationUnavailable
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        raise ClassificationUnavailable("directory unread")
+
+    async def refresh() -> None:
+        return None
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: "qa")
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "verdict": "history",
+            "symbol": {"path": "app/other.py"},
+            "summary": {"named_fix_prs": 1},
+            "regression_prs": [{"pr_number": 3, "kinds": ["fix"]}],
+            "tracker_namespace": "qa",
+        }
+
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("app.counter::bump", "app/counter.py")]
+    )
+    assert hist["rows"][0]["verdict"] == "unknown"
+    assert "regression_prs" not in hist["rows"][0]
+    assert rb.failed_reads({"history": hist}) == []

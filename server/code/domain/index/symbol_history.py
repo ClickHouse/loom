@@ -291,7 +291,7 @@ def _test_files(row: PrRow, run_templates: str) -> list[str]:
     seen: set[str] = set()
     repeat: dict[str, bool] = {}
     for p in tests:
-        run = runs[p][0] or p  # a file with no recipe is its own
+        run = runs[p][0] or p  # a file with no recipe is its own run command
         repeat[p] = run in seen
         seen.add(run)
     tests.sort(key=lambda p: repeat[p])
