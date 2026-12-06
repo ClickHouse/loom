@@ -18,9 +18,10 @@ given and fills neither from a read: the hash is the one its caller saw the text
 Exit 0 when the plan was printed or the decision was answered, 1 when there is no such
 skill or revision or the decision would be refused.
 
-Every read of a skill these commands make names the consumer `INSPECT_CONSUMER`: a
-person looking at a skill is not a session loading it, and the server leaves such
-reads out of what it counts as use.
+Every read of a skill these commands make, except the read of `pull`, names the
+consumer `INSPECT_CONSUMER`: a person looking at a skill is not a session loading it,
+and the server leaves such reads out of what it counts as use. The read of `pull` names
+no consumer: it is a fetch, and the server counts it (`loom.cli_skill_pull`).
 
 `check` reads a folder (`loom.skills.read_folder`), sends its files to `skill.check` and
 prints what was left out, every refusal, the findings, the operations the text names

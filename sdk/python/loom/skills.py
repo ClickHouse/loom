@@ -422,18 +422,20 @@ def _replace(root: Path, name: str, files: Sequence[tuple[str, bytes]], lock: Lo
             _create(at / last, data)
         _create(new / LOCK_FILE, (json.dumps(lock.as_json(), indent=2) + "\n").encode())
         target, previous = root / name, staging / _PREVIOUS
-        replaces = os.path.lexists(target)
-        if replaces:
-            os.rename(target, previous)
+        # From the first move to the second, the staging folder holds the only copy of
+        # what was there: an interrupt as a move returns must not remove it.
+        stranded = True
         try:
+            if os.path.lexists(target):
+                os.rename(target, previous)
             os.rename(new, target)
+            stranded = False
         except BaseException:
-            if replaces:
-                # Put back what was there. Where that fails too, the staging folder
-                # holds the only copy of it and is left in place.
-                stranded = True
+            # Put back what was there. Where that fails too, the staging folder is
+            # left in place.
+            if os.path.lexists(previous) and not os.path.lexists(target):
                 os.rename(previous, target)
-                stranded = False
+            stranded = False
             raise
     finally:
         if not stranded:

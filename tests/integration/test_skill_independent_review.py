@@ -268,11 +268,15 @@ def test_a_reader_pulls_the_published_revision_and_status_follows_the_server(
     out = capsys.readouterr().out
     assert f"{skill} revision 1  unchanged, behind: revision 2 is published" in out
     assert f"loom skill pull {skill} --to {to}" in out
-    assert space.receipts(ch_client, name, 1) == served
 
     # The command status printed writes the published revision over the copy.
     assert cli.main(["skill", "pull", skill, "--to", str(to), *scope]) == 0
     assert json.loads((to / name / LOCK_FILE).read_text("utf-8"))["revision"] == 2
+    # Each pull left one receipt and no status left any: one a status left is queued
+    # before the second pull's, so it would be in this list. A receipt's time is in
+    # whole seconds and the two pulls can share one, so they are compared by revision.
+    fetched = sorted(space.receipts(ch_client, name, 2))
+    assert fetched == [*served, (2, second["content_sha256"], "skill.get")]
     assert cli.main(["skill", "status", str(to), *scope]) == 0
     # An archived skill is not listed to a reader: the copy stays, and status says so.
     space.ok("skill.decide", reviewer, name=name, decision="archive")

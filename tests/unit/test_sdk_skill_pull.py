@@ -355,7 +355,8 @@ def test_pull_writes_plain_files_and_a_second_pull_replaces_them(
     second = server.serve(_answer(FILES[:2], revision=2))
     assert _pull(to, "--json") == 0
     printed = json.loads(capsys.readouterr().out.split("\n", 2)[2])
-    assert printed == {"path": str(folder), **_lock(folder)}
+    # The path, the lock, and no notice for a text without the namespace token.
+    assert printed == {"path": str(folder), **_lock(folder), "notice": ""}
     assert (printed["revision"], printed["content_sha256"]) == (2, second["content_sha256"])
     assert first["content_sha256"] != second["content_sha256"]
     assert sorted(_tree(folder)) == [LOCK_FILE, "LICENSE", "SKILL.md"]
@@ -536,17 +537,25 @@ def test_a_pull_that_fails_midway_leaves_the_previous_folder(
     monkeypatch.setattr(skills, "_create", real)
     real_rename = os.rename
 
-    failures = [1]
+    failures, interrupts = [1], [0]
 
     def fail_into_place(src: Any, dst: Any) -> None:
         if Path(dst) == to / "deploy-notes" and failures[0]:
             failures[0] -= 1
             raise OSError(13, "Permission denied")
         real_rename(src, dst)
+        if Path(src) == to / "deploy-notes" and interrupts[0]:
+            interrupts[0] -= 1
+            raise KeyboardInterrupt
 
     monkeypatch.setattr(os, "rename", fail_into_place)
     assert _pull(to) == 2
     assert _tree(to) == before
+    # An interrupt as the folder is moved aside: it is put back, with nothing beside it.
+    interrupts[0] = 1
+    with pytest.raises(KeyboardInterrupt):
+        _pull(to)
+    assert interrupts[0] == 0 and _tree(to) == before
     # Where it cannot be put back either, the one copy of it is not removed.
     failures[0] = 2
     assert _pull(to) == 2
@@ -578,10 +587,19 @@ def test_pull_replaces_the_token_and_records_it(
     # The folder's reader is given no notice: the server's line on a caller who may not
     # write to the namespace is printed, with what the copy is.
     assert f"{NAMESPACE_TOKEN} was replaced with team" in out and NOTICE in out
+    # A job that reads the JSON is given the same line, beside the path and the lock.
+    assert _pull(to, "--json", skill="team/notes") == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "path": str(folder),
+        **_lock(folder),
+        "notice": NOTICE,
+    }
     # A caller who may write there is told nothing more.
     server.serve(_answer(TOKEN_FILES, name="notes", writable=True))
     assert _pull(to, skill="team/notes") == 0
     assert NOTICE not in capsys.readouterr().out
+    assert _pull(to, "--json", skill="team/notes") == 0
+    assert json.loads(capsys.readouterr().out)["notice"] == ""
 
     raw = tmp_path / "raw"
     raw.mkdir()
@@ -737,10 +755,14 @@ def test_status(
 
 
 def test_status_exits_2_on_an_error(
-    server: _Server, to: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    server: _Server,
+    to: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when a lock that cannot be read, a folder that is not there or a request
-    that failed exits as a finding would."""
+    """Fails when a lock that cannot be read, a folder that is not there or cannot be
+    listed, or a request that failed exits as a finding would."""
     answer = server.serve(_answer())
     assert _pull(to) == 0
     server.listed["team"] = [_row(answer)]
@@ -754,6 +776,23 @@ def test_status_exits_2_on_an_error(
     # The copies that were read are still reported.
     assert "team/deploy-notes revision 1  unchanged, current" in printed.out
     (to / "newer" / LOCK_FILE).unlink()
+
+    # A folder that cannot be listed is an error too, and the others are still reported.
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    listed = Path.iterdir
+
+    def refuse_closed(self: Path) -> Any:
+        if self == closed:
+            raise PermissionError(13, "Permission denied", str(self))
+        return listed(self)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "iterdir", refuse_closed)
+        assert cli.main(["skill", "status", str(closed), str(to)]) == 2
+    printed = capsys.readouterr()
+    assert f"loom skill status: [Errno 13] Permission denied: '{closed}'" in printed.err
+    assert "team/deploy-notes revision 1  unchanged, current" in printed.out
 
     server.expired = True
     assert cli.main(["skill", "status", str(to)]) == 2

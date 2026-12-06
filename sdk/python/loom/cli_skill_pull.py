@@ -30,7 +30,7 @@ from typing import Any
 import httpx
 
 from loom.cli_skill import GET_OP, LIST_OP, _action, _ask, _caller_flags, _named, _shown, _texts
-from loom.credentials import same_server, signed_in_server
+from loom.credentials import signed_in_server
 from loom.errors import AuthInsufficient, LoomError, NotFound
 from loom.skills import (
     CURRENT,
@@ -39,6 +39,7 @@ from loom.skills import (
     FolderError,
     Lock,
     PullError,
+    _same_server,
     edited,
     read_lock,
     served_state,
@@ -155,12 +156,19 @@ def render_pulled(folder: Path, lock: Lock, answer: dict[str, Any]) -> str:
         )
     if not lock.reviewed:
         lines.append("Not reviewed: read this copy to review it, not to follow it.")
-    # A client that reads the folder is given no notice: the server's words on a token
-    # that reads the namespace and may not write to it are printed here.
-    writable = (answer.get("binding") or {}).get("writable")
-    if not writable and any(NAMESPACE_TOKEN in text for text in _texts(answer).values()):
-        lines.append(str(answer.get("notice") or ""))
+    lines.append(_notice(answer))
     return "\n".join(_shown(line) for line in lines if line)
+
+
+def _notice(answer: dict[str, Any]) -> str:
+    """The server's words on a token that reads the namespace the text names and may
+    not write to it; '' for a caller who may write there and for a text without the
+    namespace token. A client that reads the folder is given no notice, so the command
+    prints it."""
+    writable = (answer.get("binding") or {}).get("writable")
+    if writable or not any(NAMESPACE_TOKEN in text for text in _texts(answer).values()):
+        return ""
+    return str(answer.get("notice") or "")
 
 
 def pull(args: argparse.Namespace, server: str | None) -> int:
@@ -205,7 +213,8 @@ def pull(args: argparse.Namespace, server: str | None) -> int:
         return 2
     folder = Path(args.to) / name
     if args.json:
-        print(json.dumps({"path": str(folder), **lock.as_json()}, indent=2))
+        printed = {"path": str(folder), **lock.as_json(), "notice": _notice(answer)}
+        print(json.dumps(printed, indent=2))
     else:
         print(render_pulled(folder, lock, answer))
     return 0
@@ -228,7 +237,8 @@ def _unwritable(args: argparse.Namespace, answer: dict[str, Any], namespace: str
 
 def _locks(dirs: list[str]) -> tuple[list[tuple[Path, Lock]], list[str]]:
     """Every folder under `dirs` that holds a lock, with the lock, by path; and what
-    could not be read: a `dirs` entry that is no folder, a lock of another format."""
+    could not be read: a `dirs` entry that is no folder or cannot be listed, a lock of
+    another format."""
     found: list[tuple[Path, Lock]] = []
     unread: list[str] = []
     for directory in dirs:
@@ -236,7 +246,12 @@ def _locks(dirs: list[str]) -> tuple[list[tuple[Path, Lock]], list[str]]:
         if not root.is_dir():
             unread.append(f"{directory}: not a folder")
             continue
-        for folder in sorted(root.iterdir()):
+        try:
+            folders = sorted(root.iterdir())
+        except OSError as e:
+            unread.append(str(e))
+            continue
+        for folder in folders:
             if folder.name.startswith("."):
                 continue
             try:
@@ -270,20 +285,13 @@ def _published(
     return rows
 
 
-def _same(a: str, b: str) -> bool:
-    try:
-        return same_server(a, b)
-    except (httpx.InvalidURL, ValueError):
-        return False
-
-
 def copy_report(
     folder: Path, lock: Lock, configured: str, rows: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     """One pulled folder: its files against its lock, and its lock against the
     listing. A copy pulled from another server is not compared with this one's."""
     skill = f"{lock.namespace}/{lock.name}"
-    ours = _same(lock.server, configured)
+    ours = _same_server(lock.server, configured)
     row = rows.get(skill) if ours else None
     served = served_state(lock, row) if ours else _ELSEWHERE
     behind = ours and served not in (CURRENT, NOT_SERVED)
@@ -332,7 +340,9 @@ def status(args: argparse.Namespace, server: str | None) -> int:
     for line in unread:
         print(f"loom skill status: {_shown(line)}", file=sys.stderr)
     # Only the configured server is asked, and only about the namespaces its locks name.
-    namespaces = sorted({lock.namespace for _, lock in found if _same(lock.server, configured)})
+    namespaces = sorted(
+        {lock.namespace for _, lock in found if _same_server(lock.server, configured)}
+    )
     try:
         rows = _published(args, server, namespaces)
     except (LoomError, httpx.HTTPError, OSError, ValueError) as e:

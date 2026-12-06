@@ -20,8 +20,8 @@ SDK_COMMANDS = {
     "curator": "Report what in a namespace needs a person, and set its curator mode "
     "(`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
-    "publish, reject or archive it, delete a revision or a whole skill, and write a "
-    "published skill to a folder (`loom skill --help`).",
+    "publish, reject, archive or delete it, and write a published skill to a folder "
+    "(`loom skill --help`).",
 }
 
 
