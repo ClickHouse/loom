@@ -1062,7 +1062,7 @@ def _shared_read_key(target: EditTarget) -> str:
     its own read, since its candidates come from the name."""
     if not target.rows:
         return f"name:{target.name}"
-    rest = dataclasses.replace(target, name="", declarations=[])
+    rest = dataclasses.replace(target, name="")
     return repr((_parse_location(target.name) is not None, rest))
 
 
