@@ -7,10 +7,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import ValidationError
 
 NsAction = Literal["create", "merge", "skip"]
 SubjectAction = Literal["claim", "map", "keep", "drop"]
+# Not a setting: the org index rows one import writes, which a consolidation's handful
+# of orgs, each key's prefixes counted, stays far below.
+MAP_ORGS_MAX = 10_000
 
 
 class MapError(ValidationError):
@@ -127,16 +131,24 @@ def load_map(text: str) -> MapFile:
             for m in (getattr(e, "problem_mark", None), getattr(e, "context_mark", None))
             if m is not None
         ]
+        if not at and isinstance(position := getattr(e, "position", None), int):
+            at = [f"character {position + 1}"]  # a character YAML reads in no place
         raise MapError(f"the map is not YAML: {', in what starts at '.join(at)}") from None
     return parse_map(raw)
 
 
 def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
     """Every org an import of `source_orgs` under `rules` names: each source org, each org
-    an entry of the map may name, and the target org each lands in. An org's name may hold
-    `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than the
-    plan reads, which only lets an erasure in one of them end the import."""
-    orgs = {*source_orgs, *rules.orgs}
+    an entry of the map may name, and the target orgs they land in. An org's name may hold
+    `/`, so a `<org>/<name>` key names each of its prefixes up to a `/` that is no longer
+    than an org's name: more orgs than the plan reads, which only lets an erasure in one of
+    them end the import. A map naming more than `MAP_ORGS_MAX` is refused."""
+    named = {*source_orgs, *rules.orgs, *rules.orgs.values()}
     for key in (*rules.namespaces, *rules.subjects):
-        orgs |= {key[:i] for i, c in enumerate(key) if c == "/"}
-    return sorted(orgs | {rules.orgs.get(o, o) for o in orgs})
+        i = key.find("/")
+        while 0 <= i <= ORG_MAX_BYTES and len(named) <= MAP_ORGS_MAX:
+            named.add(key[:i])
+            i = key.find("/", i + 1)
+    if len(named) > MAP_ORGS_MAX:
+        raise MapError(f"the map names more than {MAP_ORGS_MAX} orgs, counting each key's prefixes")
+    return sorted(named)

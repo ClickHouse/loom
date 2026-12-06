@@ -277,7 +277,7 @@ class _Org:
     target: TargetOrg
     # Lower-cased email → each "<org>/<subject>" it signs in as on the target, in
     # any org: single sign-on refuses an email whose accounts are in two orgs.
-    signs_in: Mapping[str, list[str]]
+    signs_in: Mapping[str, list[tuple[str, str]]]  # email → (org, holder)
     rows: dict[str, Mapping[str, Any]]  # the source org's namespace rows by name
     selected: list[str]
     plan: Plan
@@ -320,11 +320,12 @@ class _Org:
 
 def _signs_in_elsewhere(o: _Org, name: str, handle: str, email: str) -> str:
     """The first target account other than this source's landing of `name` as `handle`,
-    while it is still the import's, that `email` signs in as; '' when none."""
+    while it is still the import's, that `email` signs in as; '' when none. One of another
+    org is not named: the plan names subjects of the orgs the import names only."""
     landed = f"{o.source}/{o.org}/{name}"
-    for h in o.signs_in.get(email, []):
-        if h != f"{o.target_org}/{handle}" or not o.target.holds(handle, landed):
-            return h
+    for org, h in o.signs_in.get(email, []):
+        if (org, h) != (o.target_org, handle) or not o.target.holds(handle, landed):
+            return repr(f"{org}/{h}") if org == o.target_org else "an account of another org"
     return ""
 
 
@@ -336,7 +337,6 @@ def _still_signs_in(o: _Org, name: str) -> str:
     key = f"{o.source}/{o.org}/{name}"
     for handle, landing in sorted(o.target.landed):
         row = o.target.namespaces.get(handle) or {}
-        mine = f"{o.target_org}/{handle}"
         if (
             landing == key
             and o.target.holds(handle, key)
@@ -344,7 +344,8 @@ def _still_signs_in(o: _Org, name: str) -> str:
             # A deleted account signs nobody in (password and single sign-on read `active`).
             and bool(row.get("active", True))
             and (
-                bool(row.get("password_hash")) or any(mine in held for held in o.signs_in.values())
+                bool(row.get("password_hash"))
+                or any((o.target_org, handle) in held for held in o.signs_in.values())
             )
         ):
             return handle
@@ -395,7 +396,7 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
     if email and (holder := _signs_in_elsewhere(o, name, handle, email)):
         # Nothing proves that account's contact email: the proposal hands it nothing.
         o.problem(
-            f"account {name!r}: its email already signs in as {holder!r} on the target; map "
+            f"account {name!r}: its email already signs in as {holder} on the target; map "
             "it there if it is the same person (same org only), or drop it",
             key,
             "subjects",
@@ -702,7 +703,7 @@ def plan(
     subjects_by_namespace: Mapping[str, Mapping[str, Mapping[str, set[str]]]],
     revoked: set[str],
     targets: Mapping[str, TargetOrg],
-    signs_in: Mapping[str, list[str]],
+    signs_in: Mapping[str, list[tuple[str, str]]],
 ) -> Plan:
     """The decisions for every source org in `selected` (org → exported namespaces) of
     deployment `source`. `subjects_by_namespace` is, per source org and namespace, the

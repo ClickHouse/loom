@@ -152,6 +152,15 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
+    named = named_orgs(bundle["orgs"], rules)
+    # The worker ends an import an erasure of these was requested for since it was queued,
+    # counting the clock margin before it: one requested just now is waited out.
+    if erased := await store.erased_since(named, naive_utc_now()):
+        raise OverloadedError(
+            f"erasures in orgs the import names were just requested ({', '.join(erased)}); "
+            "import once they are a few minutes old",
+            retry_after_s=300,
+        )
     row = _new_row(
         "import",
         "queued",
@@ -166,7 +175,7 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     # target orgs they land in), whose subjects the map and the plan name: an erasure of one
     # ends every transfer the org index names, or fails its census on one named after its read.
     await store.write(row)
-    await store.index_orgs(row["id"], named_orgs(row["orgs"], rules), row["expires_at"])
+    await store.index_orgs(row["id"], named, row["expires_at"])
     return transfer(row)
 
 

@@ -1,7 +1,7 @@
 """Repository for instance transfers (migration 141): the ledger `loom.instance_transfers`,
 one row per transfer version read with FINAL; the bytes of a stored bundle,
 `loom.instance_transfer_parts`; and `loom.instance_transfer_orgs`, the orgs each
-transfer's bundle or plan names, which an erasure of an org reads to drop it."""
+transfer's bundle, map or plan names, which an erasure of an org reads to drop it."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.ch import own_write_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 
@@ -223,7 +224,7 @@ async def bundle_bytes(transfer_id: str, *, ch: Any = None) -> AsyncIterator[Asy
 async def index_orgs(
     transfer_id: str, orgs: Sequence[str], expires_at: datetime, *, ch: _CHClient | None = None
 ) -> None:
-    """Name each org the transfer's bundle or plan carries, for an erasure of it: kept a
+    """Name each org the transfer's bundle, map or plan carries, for an erasure of it: kept a
     day past a ledger row expiring at `expires_at`, since each table's TTL removes rows at
     its own merges."""
     ch = ch or _default_client()
@@ -261,13 +262,17 @@ async def erased_since(
 ) -> list[str]:
     """Ids of erasures of `orgs` requested at or after `since`, whatever their status: a
     bundle stored since may hold what they delete. Sequential: a request acknowledged on
-    another replica counts."""
+    another replica counts. The orgs go in parts that each fit a form field."""
     ch = ch or _default_client()
+    cut = (since - _CLOCK_MARGIN).replace(microsecond=0)
+    found: set[str] = set()
     with own_write_reads():
-        rows = await ch.query_all(
-            "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
-            "WHERE org IN {orgs:Array(String)} AND requested_at >= {since:DateTime} "
-            "ORDER BY id LIMIT 10",
-            params={"orgs": list(orgs), "since": (since - _CLOCK_MARGIN).replace(microsecond=0)},
-        )
-    return [str(r["id"]) for r in rows]
+        for part in chunks(sorted(set(orgs))):
+            rows = await ch.query_all(
+                "SELECT toString(id) AS id FROM loom.erasure_requests FINAL "
+                "WHERE org IN {orgs:Array(String)} AND requested_at >= {since:DateTime} "
+                "ORDER BY id LIMIT 10",
+                params={"orgs": part, "since": cut},
+            )
+            found |= {str(r["id"]) for r in rows}
+    return sorted(found)[:10]

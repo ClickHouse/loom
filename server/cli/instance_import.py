@@ -112,9 +112,9 @@ SIGNS_IN = (
 
 async def load_target(
     ch: Any, target_orgs: Iterable[str]
-) -> tuple[dict[str, TargetOrg], dict[str, list[str]]]:
+) -> tuple[dict[str, TargetOrg], dict[str, list[tuple[str, str]]]]:
     """Each target org's state the plan reads, and by lower-cased email the
-    `<org>/<subject>` each signs in as on the deployment (`SIGNS_IN`)."""
+    `(org, subject)` each signs in as on the deployment (`SIGNS_IN`)."""
     orgs = sorted(set(target_orgs))
     p = {"orgs": orgs, "events": [LANDED, MERGED, DONE]}
     rows = await ch.query_all(
@@ -187,9 +187,9 @@ async def load_target(
             done=pairs(DONE),
             revoked=gone,
         )
-    signs_in: dict[str, list[str]] = {}
+    signs_in: dict[str, list[tuple[str, str]]] = {}
     async for r in stream_rows(ch, SIGNS_IN, {}):
-        signs_in.setdefault(str(r["email"]), []).append(f"{r['org']}/{r['holder']}")
+        signs_in.setdefault(str(r["email"]), []).append((str(r["org"]), str(r["holder"])))
     return out, signs_in
 
 
@@ -197,7 +197,7 @@ def build_plan(
     bundle: Bundle,
     rules: MapFile,
     targets: Mapping[str, TargetOrg],
-    signs_in: Mapping[str, list[str]],
+    signs_in: Mapping[str, list[tuple[str, str]]],
 ) -> Plan:
     rows = list(bundle.records("namespaces"))
     named: dict[str, dict[str, dict[str, set[str]]]] = {}

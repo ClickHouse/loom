@@ -9,6 +9,7 @@ import base64
 import hashlib
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -137,6 +138,18 @@ async def _erase(ch: Any, org: str) -> None:
     )
 
 
+@asynccontextmanager
+async def _merges_held(ch: Any) -> AsyncIterator[None]:
+    """An older version a test writes stays until the sweep's read lists it: a merge would
+    drop it first. Held for the read only: the sweep's own `DELETE` is a mutation, which a
+    table whose merges are stopped never runs."""
+    await ch.execute("SYSTEM STOP MERGES loom.instance_transfers")
+    try:
+        yield
+    finally:
+        await ch.execute("SYSTEM START MERGES loom.instance_transfers")
+
+
 async def _versions(ch: Any, ids: list[str]) -> dict[str, list[int]]:
     """Every stored version of each transfer, read without FINAL."""
     rows = await ch.query_all(
@@ -241,10 +254,10 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     # One its run could not delete (a timeout, a crash) goes at the next pass.
     outcome = await store.get(late)
     assert outcome is not None
-    await ch.insert("loom.instance_transfers", [{**outcome, "version": 7, "map_yaml": mapping}])
-    assert {"id": late, "kind": "import", "status": "failed", "version": outcome["version"]} in (
-        await store.leftovers(200)
-    )
+    async with _merges_held(ch):
+        await ch.insert("loom.instance_transfers", [{**outcome, "version": 7, "map_yaml": mapping}])
+        left = {"id": late, "kind": "import", "status": "failed", "version": outcome["version"]}
+        assert left in await store.leftovers(200)
     with acting_as(None):
         await instance_jobs.run_pass()
     assert await _versions(ch, [late]) == {late: [outcome["version"]]}
@@ -272,15 +285,16 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     # worker's next pass.
     deleted = await store.get(uploaded.id)
     assert deleted is not None
-    await store.put_part(uploaded.id, 0, b"late", deleted["expires_at"])
-    await ch.insert("loom.instance_transfers", [{**deleted, "version": 7, "status": "done"}])
-    # An older version alone, written by a run cut off between its outcome and its re-read.
     stale = await store.get(planned.id)
     assert stale is not None and await store.held_parts(planned.id) == []
-    await ch.insert("loom.instance_transfers", [{**stale, "version": 7, "status": "done"}])
-    left = {r["id"]: (r["kind"], r["status"], r["version"]) for r in await store.leftovers(200)}
-    assert left[uploaded.id] == ("upload", "deleted", 2**64 - 1)
-    assert left[planned.id] == ("import", "deleted", 2**64 - 1)
+    async with _merges_held(ch):
+        await store.put_part(uploaded.id, 0, b"late", deleted["expires_at"])
+        await ch.insert("loom.instance_transfers", [{**deleted, "version": 7, "status": "done"}])
+        # An older version alone, written by a run cut off between its outcome and its re-read.
+        await ch.insert("loom.instance_transfers", [{**stale, "version": 7, "status": "done"}])
+        left = {r["id"]: (r["kind"], r["status"], r["version"]) for r in await store.leftovers(200)}
+        assert left[uploaded.id] == ("upload", "deleted", 2**64 - 1)
+        assert left[planned.id] == ("import", "deleted", 2**64 - 1)
     with acting_as(None):
         await instance_jobs.run_pass()
     assert await store.held_parts(uploaded.id) == []

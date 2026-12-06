@@ -38,6 +38,7 @@ from server.identity.api.models_instance import (
     TransferGetInput,
 )
 from server.identity.app import instance_transfers as h
+from server.identity.domain.instance_map import MAP_ORGS_MAX, load_map, named_orgs, parse_map
 from server.identity.store import instance_transfers as store
 from server.operations.base import Role
 from server.settings import settings
@@ -412,7 +413,7 @@ async def test_an_upload_whose_manifest_holds_namespaces_of_another_org_fails(
     await _pass()
     row = ledger.rows[tid]
     assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
-    assert "namespaces are not of its orgs" in row["error"]
+    assert "orgs and namespaces are not an export's" in row["error"]
     twice = await _upload(_tar(tmp_path, ["a", "a"]), 4096)
     await _pass()
     assert (ledger.rows[twice]["status"], ledger.rows[twice]["orgs"]) == ("ready", ["a"])
@@ -667,6 +668,38 @@ async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_o
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=other))
     named = {org for org, tid in ledger.orgs if tid == t.id}
     assert named == {"a", "t", "b", "u", "c", "acme", "acme/eu"}
+    # A character YAML reads nowhere has no line: its place in the text instead.
+    with pytest.raises(ValidationError, match="not YAML: character 7"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: \x07"))
+
+
+def test_a_maps_orgs_are_bounded_by_an_orgs_name_and_by_their_count() -> None:
+    """A key's prefixes stop where no org's name reaches, and a map naming more orgs than
+    one import's index takes is refused: the set stays small whatever the keys."""
+    slashes = "a" + "/x" * 5000 + "/bob"  # longer than a YAML key: as `parse_map` takes it
+    named = named_orgs(["a"], parse_map({"subjects": {slashes: "keep"}}))
+    assert max(len(o) for o in named) <= 2048 and len(named) == 1024
+    many = "\n".join(f"  o{i}/bob: keep" for i in range(MAP_ORGS_MAX))
+    with pytest.raises(ValidationError, match=f"names more than {MAP_ORGS_MAX} orgs"):
+        named_orgs(["a"], load_map(f"subjects:\n{many}"))
+
+
+async def test_an_import_waits_out_an_erasure_just_requested_in_an_org_it_names(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    """The worker counts erasures from a clock margin before the import was queued: one in
+    an org the map names, requested just before, is waited out, not failed later."""
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    ledger.erase("e0", orgs=["t"])
+    imp = InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}")
+    with pytest.raises(OverloadedError, match="e0") as refused:
+        await h.handle_import(imp)
+    assert refused.value.extra["retry_after_s"] == 300
+    assert [r["kind"] for r in ledger.rows.values()] == ["upload"]
+    ledger.erase("e0", timedelta(minutes=6), orgs=["t"])
+    t = await h.handle_import(imp)
+    assert ledger.rows[t.id]["status"] == "queued"
 
 
 async def test_an_import_refused_before_its_plan_is_ended_by_an_erasure_of_its_target_org(

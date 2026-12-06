@@ -8,7 +8,7 @@
 -- `expires_at`; an import names that transfer in `bundle_id` and keeps its map, its
 -- plan's lines and digest, and its receipt in `result`. A bundle holds password hashes
 -- and memory content, and a plan names subjects and keys: `loom.instance_transfer_orgs`
--- names each org a transfer's bundle or plan carries, and an erasure of the org drops
+-- names each org a transfer's bundle, map or plan carries, and an erasure of the org drops
 -- every transfer it names. Older builds do not read these tables.
 CREATE TABLE IF NOT EXISTS loom.instance_transfers
 (
@@ -52,7 +52,7 @@ ORDER BY (transfer_id, seq)
 TTL toDateTime(expires_at)
 SETTINGS non_replicated_deduplication_window = 1000;
 
--- One row for each org a transfer's bundle or plan names, kept a day past its ledger
+-- One row for each org a transfer's bundle, map or plan names, kept a day past its ledger
 -- row (each table's TTL removes rows at its own merges): the erasure saga's census and
 -- its `instance_transfers.drop` step find the transfer by its orgs here.
 CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs

@@ -76,7 +76,7 @@ def _plan(
     target: TargetOrg | None = None,
     targets: dict[str, TargetOrg] | None = None,
     rules: Any = None,
-    signs_in: dict[str, list[str]] | None = None,
+    signs_in: dict[str, list[tuple[str, str]]] | None = None,
     revoked: set[str] | None = None,
     bundle: str = "b1",
     by_namespace: dict[str, dict[str, dict[str, set[str]]]] | None = None,
@@ -214,7 +214,7 @@ def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
         subjects={"alice", "Alice"},
         target=landed,
         rules=refused.proposals,
-        signs_in={"alice@x": ["acme/alice-legacy"]},
+        signs_in={"alice@x": [("acme", "alice-legacy")]},
     )
     assert again.problems == [] and again.digest == ok.digest
 
@@ -771,10 +771,12 @@ def test_two_source_orgs_into_one_target_org() -> None:
 
 def test_an_email_another_account_signs_in_with_refuses_the_claim() -> None:
     rows = [_account("acme", "bob", "Bob@X")]
-    p = _plan(rows, signs_in={"bob@x": ["other/bob"]})
+    p = _plan(rows, signs_in={"bob@x": [("zeta", "bob")]})
     assert p.proposals == {"subjects": {"acme/bob": "drop"}}  # another org: never mapped
+    # Nor named: a transfer keeps the plan, and the org index names no other org.
+    assert "an account of another org" in p.problems[0] and "zeta" not in p.problems[0]
     # Nothing proves robert's contact email: the proposal hands bob's content to no one.
-    p = _plan(rows, signs_in={"bob@x": ["acme/robert"]})
+    p = _plan(rows, signs_in={"bob@x": [("acme", "robert")]})
     assert p.proposals == {"subjects": {"acme/bob": "drop"}} and "'acme/robert'" in p.problems[0]
 
 
@@ -786,7 +788,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
     marks = frozenset({("alice", f"{SOURCE}/acme/alice"), ("team", f"{SOURCE}/acme/team")})
     names = {"alice": LANDED, "team": LANDED}
     landed = TargetOrg(names, frozenset({"alice"}), landed=dict.fromkeys(marks, AT))
-    again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": ["acme/alice"]})
+    again = _plan(rows, subjects=subjects, target=landed, signs_in={"alice@x": [("acme", "alice")]})
     assert again.problems == [] and again.digest == first.digest
     other = _plan(rows, subjects=subjects, target=TargetOrg(landed.namespaces, landed.subjects))
     assert other.problems  # the same names, not landed by this source
@@ -801,14 +803,14 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         "namespaces": {"acme/team": {"rename": "team-legacy"}},
         "subjects": {"acme/user:7": "drop"},
     }
-    p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=taken, signs_in={"alice@x": [("acme", "alice")]})
     assert p.proposals == renamed
     deleted = TargetOrg(
         {**names, "team": {**LANDED, "active": False}},
         landed.subjects,
         landed=dict.fromkeys(marks, AT),
     )
-    p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=deleted, signs_in={"alice@x": [("acme", "alice")]})
     assert p.proposals == renamed
     # Someone signed up as alice since, with her email: it signs in to their account now.
     signed_up = TargetOrg(
@@ -816,7 +818,7 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         landed.subjects,
         landed=dict.fromkeys(marks, AT),
     )
-    p = _plan(rows, subjects=subjects, target=signed_up, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=signed_up, signs_in={"alice@x": [("acme", "alice")]})
     assert p.proposals == {"subjects": {"acme/alice": "drop", "acme/user:7": "drop"}}
     # The landing is still the import's, but under another handle than the map's now.
     moved = {"acme/alice": {"claim": "alice-2"}}
@@ -824,13 +826,13 @@ def test_a_resumed_run_plans_the_same_digest() -> None:
         rows,
         subjects=subjects,
         target=landed,
-        signs_in={"alice@x": ["acme/alice"]},
+        signs_in={"alice@x": [("acme", "alice")]},
         rules={"subjects": moved},
     )
     assert any("already signs in as 'acme/alice'" in s for s in p.problems), p.problems
     # A finished landing is the target's now, whatever its owners did to the row.
     done = TargetOrg(taken.namespaces, landed.subjects, landed=dict.fromkeys(marks, AT), done=marks)
-    p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": ["acme/alice"]})
+    p = _plan(rows, subjects=subjects, target=done, signs_in={"alice@x": [("acme", "alice")]})
     assert p.problems == []
     assert _plan(rows, subjects=subjects, bundle="b2").digest != first.digest
 
@@ -1053,7 +1055,7 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     """Its email never lands, so another account signing in with it is no collision; its
     content may still move, but never onto a target account by a mapping."""
     rows = [_account("acme", "carol", "c@x")]
-    p = _plan(rows, signs_in={"c@x": ["acme/carla"]}, revoked={"carol"})
+    p = _plan(rows, signs_in={"c@x": [("acme", "carla")]}, revoked={"carol"})
     assert p.problems == []
     assert [s.note for s in p.subjects] == ["revoked on the source: lands with no way to sign in"]
     mapped = _plan(
@@ -1091,7 +1093,7 @@ def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_fi
     marks = dict.fromkeys([("carol", f"{SOURCE}/acme/carol")], AT)
     claimable = {"carol": {**LANDED, "password_hash": True}}
     target = TargetOrg(claimable, frozenset({"carol"}), landed=marks)
-    p = _plan(rows, target=target, signs_in={"c@x": ["acme/carol"]}, revoked={"carol"})
+    p = _plan(rows, target=target, signs_in={"c@x": [("acme", "carol")]}, revoked={"carol"})
     assert any("revoke-token --subject carol" in s for s in p.problems), p.problems
     # Dropped now, or claimed under another handle: the earlier landing still signs in.
     for rule in ("drop", {"claim": "carol-2"}):

@@ -146,10 +146,10 @@ outcome; what a run cut off since then stored goes at the worker's next pass. A 
 an erasure of its orgs was requested for since its transfer began is dropped before any
 part of it is served or imported. An import an erasure in an org its bundle or map
 names was requested for since it was queued ends unapplied, with no map or plan, and an
-export waits a few minutes after an erasure of its orgs (503, `retry_after_s` 300). An
-import already applying when such an erasure is requested still writes the rest of its
-bundle, as any write after an erasure lands: the worker logs the erasures to request
-again. During a rolling upgrade, `instance.export`, `instance.import` and an upload's
+export or an import waits a few minutes after an erasure in an org it names (503,
+`retry_after_s` 300). An import already applying when such an erasure is requested
+still writes the rest of its bundle, as any write after an erasure lands: the worker
+logs the erasures to request again. During a rolling upgrade, `instance.export`, `instance.import` and an upload's
 first part answer 503 until every replica serves the transfer tables
 ([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
 `instance.import` and `instance.transfer.delete` each write an audit row; the map file
