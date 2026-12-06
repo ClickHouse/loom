@@ -223,10 +223,9 @@ values are tried in this order:
     `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
     `git_head:unread`, and `detect_lang` for a file read by its text whose language
     rule's parse could not run);
-  - `symbols:unmapped_changes` for a changed source line in no function that is neither
-    blank nor a C++ `//`, prose or doxygen comment line the brief exempts (below), and
-    `symbols:new_side_unread` for a changed source file whose new side impact did not
-    read to place the lines the diff adds (below), with
+  - `symbols:unmapped_changes` for a changed source line in no function that the brief
+    does not exempt (below), and `symbols:new_side_unread` for a changed source file
+    whose new side impact did not read to place the lines the diff adds (below), with
     `symbols:code.impact:new_side_failed` when that read failed and a later read may
     succeed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
@@ -260,8 +259,8 @@ values are tried in this order:
   `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
   changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
   co-change does not show that the test runs the changed code.
-- `nothing_to_check`: the PR's source changes are blank lines and C++ `//`, prose or
-  doxygen comment lines the brief exempts (below), in no function
+- `nothing_to_check`: each source line the PR changes is in no function and one the
+  brief exempts (below): a blank line or a C++ `//`, prose or doxygen comment line
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
@@ -377,9 +376,10 @@ since the compiler reads some (a Go build constraint, a cgo preamble, a TypeScri
 reference). A prototype or a call in a class body can change what the class holds. A
 registration above a changed signature, or a member below a function's closing line, is
 in no function at the side that holds it. The rule reads the changed lines and the line
-above each run alone, so a blank line inside a multi-line string or a heredoc, or a
-comment-like line inside a C++ raw string or a macro argument, reads as blank or as a
-comment.
+above each run alone, so a blank line inside a multi-line string or a heredoc, a
+comment-like line inside a C++ raw string or a macro argument, or a declarator line
+whose macro is spelled in lower case or as one capital (`* buf unused`), reads as blank
+or as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

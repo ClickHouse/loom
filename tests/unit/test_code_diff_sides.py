@@ -565,6 +565,8 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * factor, max_rows);", "src/a.cpp", False),
         ("    * sizeof value", "src/a.cpp", False),
         ("    * co_await next_value", "src/a.cpp", False),
+        ("    * new row", "src/a.cpp", False),
+        ("    * delete row", "src/a.cpp", False),
         ("    * limits. rows", "src/a.cpp", False),
         ("    * NONNULL g_foo", "src/a.h", False),
         ("    * MAYBE_UNUSED value", "src/a.h", False),

@@ -90,7 +90,8 @@ def inert_lines(
     encoding cookie are read on. A line of another language is inert only when blank: a
     Python `#` line may sit inside a module's string. The rule reads the changed lines
     and the line above each run alone: a comment-like C++ line inside a raw string
-    literal or a macro argument reads as a comment, as a blank one does."""
+    literal or a macro argument, or a declarator line whose macro is spelled in lower
+    case or as one capital, reads as a comment, as a blank one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}
     quiet: set[int] = set()
