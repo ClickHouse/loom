@@ -331,7 +331,12 @@ so another org, an ended trust and a token that may not write there are refused 
 any write. It never applies to a [restricted namespace](#restricted-namespaces), and
 it reaches no namespace the agent was lent or granted and no other admin op.
 `conflicts.resolve` refuses to tombstone a locked row (423 `LOCKED`), whoever calls it,
-so the rule gives the agent no way past a lock that `memory.delete` refuses it.
+so the rule gives the agent no way past a lock that `memory.delete` refuses it. The op
+also records that two definitions of one name both apply
+([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)),
+which settles no conflict: that branch (`server/memory/app/definition_allow.py`) checks
+`admin` on the token itself, so the agent gets `resolved: false` there and records
+nothing.
 
 The `all_mine` fan-out and the org-wide rollups use the same predicate, so they never
 exceed the gate, except for a token holding `platform_admin` that step 8 gives no

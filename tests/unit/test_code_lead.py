@@ -2395,3 +2395,57 @@ def test_every_caller_inside_loom_says_whether_it_wants_the_block():
     assert missing == []
     # the presence fan-outs' copies and the callers' own inputs are all seen
     assert built >= 6
+
+
+def test_a_location_rows_ids_are_walked_from_its_location():
+    """A row the location read gave several ids, a twin of both tiers or an overload with
+    its file's compiler ids, is asked for by its location, which seeds them all; its symbol
+    id seeds one. Any other row is asked by its id: a row a read without revisions joined
+    (no `extent_commit`) can hold another definition's ids, a nested row's location also
+    seeds what encloses it, and a path with a space does not read back as a location."""
+    twin = {
+        "qualified_name": "A::f",
+        "path": "src/a.cpp",
+        "start_line": 30,
+        "end_line": 40,
+        "symbol_id": "c1",
+        "tier_ids": ["c1", "p1"],
+        "extent_commit": "new",
+    }
+    overload = {**twin, "symbol_id": "p2", "tier_ids": None, "overload_ids": ["c1", "c2"]}
+    joined = {k: v for k, v in twin.items() if k != "extent_commit"}
+    single = {**twin, "tier_ids": None}
+    outer = {**twin, "qualified_name": "A::g", "start_line": 1, "end_line": 50}
+    spaced = {**twin, "path": "src/my file.cpp"}
+    callers = lead.LEGS["callers"][1]
+    for row in (twin, overload):
+        picked = lead.lead_definition([row])
+        assert picked is not None and picked["location"] == "src/a.cpp:30"
+        assert callers(picked, None)["name"] == "src/a.cpp:30"
+    for rows in ([joined], [single], [twin, outer], [spaced]):
+        picked = lead.lead_definition(rows)
+        assert picked is not None and "location" not in picked
+        assert callers(picked, None)["symbol_id"] == rows[0]["symbol_id"]
+
+
+def test_a_location_that_now_holds_another_definition_answers_no_callers(monkeypatch) -> None:
+    """The callers leg asks a row by its location; a file re-read in between can put
+    another definition there, whose callers are not the picked row's."""
+    rows = [
+        {
+            "qualified_name": "A::f",
+            "path": "src/a.cpp",
+            "start_line": 3,
+            "end_line": 9,
+            "symbol_id": "c1",
+            "tier_ids": ["c1", "p1"],
+            "extent_commit": "head",
+        }
+    ]
+    moved = _Ops(**{"code.callers": lambda q: CodeCallersOutput(edges=[], seed_symbols=["B::g"])})
+    entries, _ = _run_leads(monkeypatch, moved, rows=rows)
+    assert moved.queries["code.callers"].name == "src/a.cpp:3"
+    assert entries[0]["callers"] == {"unread": "unresolved"}
+    answer = CodeCallersOutput(edges=[], seed_symbols=["A::f"])
+    entries, _ = _run_leads(monkeypatch, _Ops(**{"code.callers": lambda q: answer}), rows=rows)
+    assert entries[0]["callers"] == lead.callers_entry(answer)

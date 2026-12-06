@@ -121,14 +121,24 @@ class PreconditionFailedError(LoomServerError):
     landed while a `namespace.restore` ran, or a copy rule saved with another source or
     past the 100 its namespace holds. A mismatch returns the live hash so the caller can
     retry without a separate read; for `approved_sha256`, show the current text again
-    and approve that, never resend the returned hash unseen. A copy rule's refusal
-    carries no hash: delete the rule and save another, or delete a rule first."""
+    and approve that, never resend the returned hash unseen. An allow of two definitions
+    (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
+    copy rule's refusal carries no hash: delete the rule and save another, or delete a
+    rule first."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
 
-    def __init__(self, message: str = "", *, current_sha256: str = "") -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        current_sha256: str = "",
+        peer_current_sha256: str | None = None,
+    ) -> None:
         super().__init__(message, current_sha256=current_sha256)
+        if peer_current_sha256 is not None:
+            self.extra["peer_current_sha256"] = peer_current_sha256
 
 
 class CollectionNameTakenError(LoomServerError):

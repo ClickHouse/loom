@@ -1745,8 +1745,28 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_curator_draft_candidate.py` checks the gate and that its constant
      names the migration file; the mixed-version gate does not check this rule.
 
-105. **Namespace invitations** (`loom.namespace_invites`, migration
-     `140_namespace_invites.sql`): N-1 serves none of `grants.invite`,
+105. **An allowed pair of definitions** (`conflicts.resolve`,
+     `memory.definitions.disputes`, migration `140_conflict_allowlist_hashes.sql`): for
+     two definitions of one name that an admin allowed, N stores the content hash of each
+     in `loom.conflict_allowlist.content_sha256_a` and `content_sha256_b`, and its dispute
+     read serves the name as `allowed` while both hashes are the definitions' own. N-1
+     reads no hash: its dispute read serves the name as `suspected`, and its
+     `conflicts.resolve` answers `resolved: false` to an `allow` of two rows that no
+     conflict marks. So N's `allow` of two definitions answers 503 `OVERLOADED` until
+     every live replica of every deployment on the store runs migration 140, and while the
+     fleet cannot be read: a decision is never recorded while a replica would serve its
+     dispute as open. The columns are `String DEFAULT ''`, and both builds name their
+     columns when they allow a pair while resolving a conflict, so such a pair, also one
+     written over a decision about the same two keys, holds no hash and allows no
+     dispute. On an `allow` that resolves a conflict, N-1 records the request's
+     `resolved_by` as the pair's `allowed_by`, where N records the token's actor and
+     names `resolved_by` in `ignored_args`. After a rollback N-1 serves no dispute as
+     `allowed`, and the stored decisions apply again once N serves; nothing is turned off
+     first. `tests/unit/test_conflicts_resolve_scope.py` checks the gate and the constant
+     against the migration's file name, `tests/unit/test_definition_disputes.py` the read
+     of a pair without hashes, and the mixed-version gate does not check this rule.
+106. **Namespace invitations** (`loom.namespace_invites`, migration
+     `141_namespace_invites.sql`): N-1 serves none of `grants.invite`,
      `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
      answers one routed to it as an unknown operation. N's dashboard sends a person's
      add to `grants.invite` and lists a namespace's open invitations through

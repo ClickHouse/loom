@@ -59,7 +59,7 @@ def _head(key: str, value: Any, **over: Any) -> MemoryRow:
 
 def _claim(key: str, value: Any, **over: Any) -> Claim | None:
     head = _head(key, value, **over)
-    return disputes._claim(head, NOW)
+    return disputes.head_claim(head, NOW)
 
 
 def _claims(*pairs: tuple[str, Any]) -> list[Claim]:
@@ -91,8 +91,10 @@ def _located(head: MemoryRow) -> dict[str, Any]:
 def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A namespace's heads by key. The locate answers from them unless `located` holds
     the rows it read (a head rewritten between the two statements); `asked` is each head
-    read's keys and `order` the calls in the order they ran."""
+    read's keys and `order` the calls in the order they ran. `allowlist` holds the
+    namespace's live allowed pairs and `excepted` the keys each exception read named."""
     state: dict[str, Any] = {"heads": {}, "located": None, "asked": [], "order": [], "limit": 0}
+    state.update(allowlist=[], excepted=[])
 
     async def locate(
         org: str, ns: str, *, scope: Any, limit: int, names_max: int
@@ -126,7 +128,20 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["order"].append("barrier")
         return False
 
+    async def exceptions(org: str, ns: str, keys: list[str]) -> list[dict[str, Any]]:
+        assert (org, ns) == ("o", "n")
+        assert core_ch.sequential_reads_var.get(), "the exceptions read sequentially"
+        if len(keys) < 2:  # as the store: no pair, no statement
+            return []
+        state["order"].append("exceptions")
+        state["excepted"].append(list(keys))
+        held = set(keys)
+        return [
+            r for r in state["allowlist"] if r["memory_key_a"] in held and r["memory_key_b"] in held
+        ]
+
     monkeypatch.setattr(disputes, "definition_claims", locate)
+    monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes.pg_validation, "admit", admit)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
@@ -605,7 +620,7 @@ async def test_another_task_runs_before_each_disputes_pairs_are_checked(
     monkeypatch.setattr(
         disputes,
         "dispute_state",
-        lambda claims, *, checks: seen.append(turns[0]) or state(claims, checks=checks),
+        lambda claims, **how: seen.append(turns[0]) or state(claims, **how),
     )
     task = asyncio.create_task(other())
     try:
@@ -615,6 +630,141 @@ async def test_another_task_runs_before_each_disputes_pairs_are_checked(
         await task
     assert [d.state for d in out.disputes] == ["alternatives", "suspected"]
     assert len(seen) == 2 and seen == sorted(set(seen)), "a turn before each dispute"
+
+
+# ---- a recorded decision that two definitions both apply
+
+
+def _allowed(key_a: str, value_a: Any, key_b: str, value_b: Any, **over: Any) -> dict[str, Any]:
+    """The allowlist row of a decision made on `value_a` under `key_a` and `value_b`
+    under `key_b`."""
+    row = {
+        "memory_key_a": key_a,
+        "memory_key_b": key_b,
+        "content_sha256_a": served_content_sha256(value_a),
+        "content_sha256_b": served_content_sha256(value_b),
+        "allowed_at": datetime(2026, 9, 20),
+        "allowed_by": "human:ana",
+        "reason": "finance counts a longer window",
+    }
+    return {**row, **over}
+
+
+def test_an_allowed_pair_counts_only_for_the_claims_it_names() -> None:
+    """Fails when an exception for one pair settles another, or when a pair that is
+    both separated and allowed stops reading as alternatives."""
+    claims = _claims(("definition/0", THIRTY), ("definition/1", NINETY), ("definition/2", WEEK))
+    pair = domain.pair_of
+    first = {pair("definition/1", "definition/0")}
+    assert domain.dispute_state(claims[:2], checks=9, allowed=first) == ("allowed", 1)
+    # The third claim differs from both, and no exception names it.
+    assert domain.dispute_state(claims, checks=9, allowed=first) == ("suspected", 2)
+    every = {pair(a.memory_key, b.memory_key) for a in claims for b in claims if a != b}
+    assert domain.dispute_state(claims, checks=9, allowed=every) == ("allowed", 3)
+    assert domain.dispute_state(claims, checks=2, allowed=every) == ("suspected", 2)
+    # Scope separates the first two; the exception covers the pairs it does not.
+    scoped = _claims(("definition/0", FINANCE), ("definition/1", GROWTH), ("definition/2", WEEK))
+    rest = {pair("definition/0", "definition/2"), pair("definition/1", "definition/2")}
+    assert domain.dispute_state(scoped, checks=9, allowed=rest) == ("allowed", 3)
+    assert domain.dispute_state(scoped[:2], checks=9, allowed=every) == ("alternatives", 1)
+
+
+def test_an_exception_holds_while_both_hashes_are_the_claims() -> None:
+    """Fails when an exception recorded on another text, on one side or both, or one
+    without a hash, still allows its pair."""
+    by_key = {c.memory_key: c for c in _claims(("definition/a", THIRTY), ("definition/b", NINETY))}
+
+    def held(**over: Any) -> bool:
+        row = _allowed("definition/a", THIRTY, "definition/b", NINETY, **over)
+        return domain.holds(domain.PairException(**row), by_key)
+
+    assert held()
+    assert not held(content_sha256_a=served_content_sha256(WEEK))
+    assert not held(content_sha256_b=served_content_sha256(WEEK))
+    assert not held(content_sha256_a="", content_sha256_b="")
+    assert not held(content_sha256_b="")
+    assert not held(memory_key_b="definition/gone")
+    # The hashes are compared in key order: one swapped is another text on each side.
+    swapped = {"content_sha256_a": served_content_sha256(NINETY)}
+    assert not held(**swapped, content_sha256_b=served_content_sha256(THIRTY))
+
+
+async def test_an_allowed_pair_reads_allowed_until_either_text_changes(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a current exception leaves its dispute suspected, when an edit to
+    either definition leaves it allowed, or when the exception is not served."""
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    namespace["allowlist"] = [_allowed("definition/a", THIRTY, "definition/b", NINETY)]
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "allowed"
+    (served,) = dispute.exceptions
+    assert served.model_dump() == {
+        "memory_key_a": "definition/a",
+        "memory_key_b": "definition/b",
+        "allowed_at": datetime(2026, 9, 20),
+        "allowed_by": "human:ana",
+        "reason": "finance counts a longer window",
+        "current": True,
+    }
+    assert namespace["order"] == ["barrier", "locate", "heads", "exceptions"]
+    assert namespace["excepted"] == [["definition/a", "definition/b"]]
+
+    for key, value in (("definition/a", THIRTY), ("definition/b", NINETY)):
+        _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+        _put(namespace, (key, {**value, "body": "Signed in during the last 60 days."}))
+        (dispute,) = (await _read()).disputes
+        assert dispute.state == "suspected", key
+        assert [e.current for e in dispute.exceptions] == [False], key
+
+
+async def test_another_claim_under_the_name_leaves_the_dispute_suspected(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when an exception for two of three differing definitions settles the name."""
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY), ("definition/c", WEEK))
+    namespace["allowlist"] = [_allowed("definition/a", THIRTY, "definition/b", NINETY)]
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "suspected"
+    assert [e.current for e in dispute.exceptions] == [True]
+
+
+async def test_a_pair_allowed_without_hashes_is_no_exception(namespace: dict[str, Any]) -> None:
+    """Fails when a pair allowed while resolving a conflict, which holds no hash, allows
+    a definition dispute or is served as a decision about it."""
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    blank = {"content_sha256_a": "", "content_sha256_b": ""}
+    namespace["allowlist"] = [_allowed("definition/a", THIRTY, "definition/b", NINETY, **blank)]
+    (dispute,) = (await _read()).disputes
+    assert (dispute.state, dispute.exceptions) == ("suspected", [])
+
+
+async def test_an_exception_is_served_on_the_dispute_that_holds_both_keys(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when an exception that joins keys of two disputes is served on either, or
+    when the read asks for pairs with no dispute to serve."""
+    assert (await _read()).disputes == [] and namespace["excepted"] == []
+    _put(
+        namespace,
+        ("definition/a", THIRTY),
+        ("definition/b", NINETY),
+        ("definition/y", {"term": "Churn", "body": "Left."}),
+        ("definition/z", {"term": "churn", "body": "Gone."}),
+    )
+    namespace["allowlist"] = [
+        _allowed("definition/a", THIRTY, "definition/y", {"term": "Churn", "body": "Left."}),
+        _allowed("definition/y", {"term": "Churn", "body": "Left."}, "definition/z", None)
+        | {"content_sha256_b": served_content_sha256({"term": "churn", "body": "Gone."})},
+    ]
+    out = await _read()
+    assert [(d.names, d.state, len(d.exceptions)) for d in out.disputes] == [
+        (["active user"], "suspected", 0),
+        (["churn"], "allowed", 1),
+    ]
+    assert namespace["excepted"] == [
+        ["definition/a", "definition/b", "definition/y", "definition/z"]
+    ]
 
 
 # ---- the filter and the order
@@ -734,7 +884,7 @@ async def test_a_claims_hash_is_the_one_promotion_checks(
 async def test_the_read_waits_at_the_authority_barrier(namespace: dict[str, Any]) -> None:
     _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
     await _read()
-    assert namespace["order"] == ["barrier", "locate", "heads"]
+    assert namespace["order"] == ["barrier", "locate", "heads", "exceptions"]
     assert not core_ch.sequential_reads_var.get()
 
 
@@ -752,9 +902,9 @@ async def test_another_task_runs_before_each_head_is_claimed(
             await asyncio.sleep(0)
 
     seen: list[int] = []
-    claim = disputes._claim
+    claim = disputes.head_claim
     monkeypatch.setattr(
-        disputes, "_claim", lambda head, now: seen.append(turns[0]) or claim(head, now)
+        disputes, "head_claim", lambda head, now: seen.append(turns[0]) or claim(head, now)
     )
     task = asyncio.create_task(other())
     try:
@@ -767,7 +917,7 @@ async def test_another_task_runs_before_each_head_is_claimed(
 
 
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store functions themselves, on a recording client: two reads and no write."""
+    """The store functions themselves, on a recording client: three reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
     ch.on("written_term", [_located(h) for h in heads])
@@ -775,12 +925,22 @@ async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.Mon
         "memory_key IN",
         [{**h.model_dump(), "value": json.dumps(h.value)} for h in heads],
     )
+    ch.on("loom.conflict_allowlist", [])
     ch.install(monkeypatch)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     out = await _read()
     assert len(out.disputes) == 1
-    assert [s.kind for s in ch.calls] == ["query_all", "query_all"]
+    # The locate, the heads and the allowed pairs of the dispute's keys.
+    assert [s.kind for s in ch.calls] == ["query_all", "query_all", "query_all"]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
+    allowed = ch.calls[-1]
+    assert "FROM loom.conflict_allowlist FINAL" in allowed.sql
+    assert allowed.params == {
+        "org": "o",
+        "ns": "n",
+        "keys": ["definition/a", "definition/b"],
+        "pairs": 1,
+    }
 
 
 def test_the_help_row_and_the_sdk_docstrings_keep_the_whole_summary() -> None:

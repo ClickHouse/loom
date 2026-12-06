@@ -666,8 +666,9 @@ async def _own_class_only(
 def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The index's definition of the touched function `row`, with its extent, or None when
     the extent is not known. `functions_for_paths` gives one row per definition: where both
-    tiers hold it, the compiler row carries the parser's extent, and its `tier_ids` when
-    the two ids differ (`symbol_rank._prefer_scip`). A row only the compiler tier holds (a
+    tiers hold it, the compiler row carries `tier_ids` and the parser's start, and its end
+    too when the compiler spans one line (`symbol_rank._prefer_scip`); a compiler line
+    outside the parser's span leaves the parser row. A row only the compiler tier holds (a
     file the parser does not read, a function a macro expands to) spans its first line
     alone, so its extent is not known. Of several rows of the name (C++ overloads) the one
     whose extent holds the touched line."""
@@ -689,10 +690,10 @@ def _definition_row(row: dict[str, Any], fn_rows: list[dict[str, Any]]) -> dict[
 
 
 def _parsed(f: dict[str, Any]) -> bool:
-    """Whether the parser read the definition row `f`: its own row, one the compiler row
-    carries its id on, or a compiler row it gave its extent to."""
+    """Whether the parser read the definition row `f`: its own row, a compiler row joined
+    to it (`tier_ids`), or a compiler row it gave its extent to."""
     lines = int(f.get("end_line") or 0) - int(f.get("start_line") or 0)
-    return str(f.get("tier")) != "scip" or len(f.get("tier_ids") or []) > 1 or lines > 0
+    return str(f.get("tier")) != "scip" or bool(f.get("tier_ids")) or lines > 0
 
 
 def _lines(f: dict[str, Any]) -> int:

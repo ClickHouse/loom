@@ -237,6 +237,10 @@ class KnowledgeSourceEntry(BaseModel):
     managed_by: str = ""
     # The documents an assigned source keeps, at most; 0 for every other source.
     max_documents: int = 0
+    # The start of the `source_uri` of every copy an assigned source keeps,
+    # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
+    # the SHA-256 hex of a document id a copy's address; '' for every other source.
+    uri_prefix: str = ""
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -602,6 +606,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     managed_by: str = ""
     # The documents an assigned source keeps, at most; 0 for every other source.
     max_documents: int = 0
+    # The start of the `source_uri` of every copy an assigned source keeps,
+    # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
+    # the SHA-256 hex of a document id a copy's address; '' for every other source.
+    uri_prefix: str = ""
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None

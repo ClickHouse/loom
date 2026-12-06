@@ -1371,7 +1371,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`conflicts.list` shows are decided or changed. A locked memory "
         "is never tombstoned (423). Needs the namespace's admin; an agent "
         "of a workload trust also settles its own namespace. Where a user "
-        "owns the facts, ask which one stands first."
+        "owns the facts, ask which one stands first. One other call, for "
+        "an admin only: `allow` with a `peer_id` the memory does not list "
+        "in `conflict_with` records that two definitions of one name both "
+        "apply, on their content hashes (`approved_sha256`, "
+        "`peer_approved_sha256`) and a `reason`, and changes no memory."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
