@@ -103,8 +103,8 @@
      inverse scale to `--canvas-scale` and `.graph-svg text` multiplies. */
   --canvas-label-min: 12px;
 
-  /* Surfaces — the ClickHouse site's layout, as Loom's docs site draws it
-     (`docs/theme.css`): the page is Click UI's background darkened with black,
+  /* Surfaces — as Loom's docs pages draw them (`docs/theme.css`), after the ClickHouse
+     site's near-black page: the page is Click UI's background darkened with black,
      so panes, cards and dialogs on Click UI's own background stand off it; the
      muted background for hover, selected and header rows, the stroke colour for
      the deepest fill (skeletons, tracks). */
@@ -134,7 +134,8 @@
   --color-accent: var(--click-button-basic-color-primary-background-default);
   --color-accent-soft: color-mix(in srgb, var(--click-button-basic-color-primary-background-default) 5%, transparent);
   --color-on-accent: var(--click-button-basic-color-primary-text-default);
-  --color-nav-selected: color-mix(in srgb, var(--color-accent) 9%, var(--color-bg));
+  /* Translucent, so it tints the rail on the page and the phone's More sheet on its dialog alike. */
+  --color-nav-selected: color-mix(in srgb, var(--color-accent) 9%, transparent);
 
   /* Semantic — Click UI's opaque badge text colours, which read as text on the
      page and tint as `bg-x/15`. Info is the solid info badge colour. */
@@ -237,11 +238,8 @@ body {
     height: 100dvh;
   }
 
-  /* The rail sits on the page, set off by its stroke; the header takes the docs site's header colour. */
-  .workspace-rail {
-    background: var(--color-bg);
-  }
-
+  /* The rail has no fill of its own: it sits on the page, set off by its stroke. The header
+     takes the docs pages' header colour. */
   .workspace-rail-brand,
   .workspace-header,
   .workspace-mobile-nav {
