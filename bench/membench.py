@@ -662,16 +662,23 @@ def compare_command(a: argparse.Namespace) -> int:
     def _labels(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {}
         for r in rows:
-            if r.get("error"):
-                continue
             reps = [x for x in str(r.get("repeat_labels") or "").split("|") if x]
             out[str(r["qid"])] = reps or ["CORRECT" if r.get("correct") else "WRONG"]
         return out
+
+    def _broken(rows: list[dict[str, Any]]) -> dict[str, str]:
+        return {
+            str(r["qid"]): "execution_error" if r.get("error") else "zero_evidence"
+            for r in rows
+            if r.get("error") or r.get("evidence_sessions") == 0
+        }
 
     g = gate_from_args(
         a,
         _labels(rows_a),
         _labels(rows_b),
+        broken_a=_broken(rows_a),
+        broken_b=_broken(rows_b),
         clusters={str(r["qid"]): str(r.get("qtype", "")) for r in rows_b},
     )
     print("\n".join(g.lines()))

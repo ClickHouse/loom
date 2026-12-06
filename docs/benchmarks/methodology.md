@@ -143,6 +143,111 @@ items cut sampling noise.
 
 ### The verdict
 
+Run health is checked before the paired verdict. `withheld` means the comparison
+cannot publish accuracy, delta, confidence bounds or a calibrated headline. Its
+JSON contains health counts and reasons instead of numeric comparison fields.
+An empty comparison or a pair with no usable items is also withheld.
+
+#### Run health
+
+The gate checks the union of item keys before pairing. A missing result or an
+empty label list is unfinished and always withholds the comparison. Callers can
+pass `expected` keys to detect items absent from both arms. Result files without
+that inventory cannot establish that both arms completed the planned sample.
+
+Broken items include unfinished items, items whose repeats all errored, and
+items identified by harness failure receipts. One judged repeat still outvotes
+errored repeats; label disagreement remains a repeat-stability diagnostic, not
+a broken run. An ordinary wrong answer or a valid abstention is not a failure
+receipt.
+
+| Harness                   | Receipt used by the comparison                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| Conversation QA           | `ingest_errors` on question rows, copied from the conversation build's `errors`; errored labels |
+| Long-memory QA            | `judge_rationale` beginning with `item error:`; missing judge output and errored labels         |
+| Multiple-choice memory QA | `error`; zero `evidence_sessions`, the number of mapped evidence sessions evaluated             |
+| Frozen route replay       | `search.abstain_code = capture_error`; errored verdicts                                         |
+| Relied-on retrieval sweep | `Row.error` from the search request                                                             |
+
+Zero evidence **recalled** is not zero evidence **evaluated**. Neither zero
+build tokens on a reused namespace nor zero annotated evidence on an adversarial
+question establishes a broken run. Harnesses without a recorded evaluation count
+cannot infer it from accuracy, recall or token counts. Conversation CSVs without
+per-question ingest receipts cannot attribute a summary's ingest failures to
+individual questions.
+
+An item unusable in either arm leaves both accuracy denominators. `excluded`
+counts distinct excluded item keys, not the sum of the arms' error counts.
+Each arm reports `expected`, `unfinished`, `broken`, `broken_share` and reason
+counts. Its broken share uses the expected item count **before** exclusions.
+
+`--gate-failure-limit` states the maximum broken-item share, from 0 to 1. Its
+provisional default is **0.05 (5%) per arm**. A share exactly at the limit is
+allowed; a share above it withholds the comparison. The parameter never permits
+unfinished items or an empty usable pair. Omitting the display flag does not
+disable health validation.
+
+#### Failure-limit evidence
+
+The default is an engineering policy informed by stored failures, not a
+statistically calibrated guarantee of an unbiased comparison:
+
+| Stored output                                                                                                                                                                               | Recorded failures                                                                    | Interpretation                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Glossary curation](../../bench/results/glossary_dashboard_curation.jsonl)                                                                                                                  | 3/142 requests per arm (2.11%); 6/142 distinct pairs excluded (4.23%)                | HTTP errors, with one successful repeat for every affected question. Grouping the two repeats gives 0/71 questions with both attempts failed in each arm.                |
+| [Parser downstream](../../bench/results/docparse_downstream.json)                                                                                                                           | Text-layer failed ingests affect 17/212 queries (8.02%); 5/54 documents fail (9.26%) | Query and document denominators differ. One failed document has no query. These are parser-capability failures, not evidence of a transient infrastructure failure rate. |
+| [Conversation QA](../../bench/results/locomo_qa.summary.json), [long-memory QA](../../bench/results/longmemeval_s.csv), [multiple-choice QA](../../bench/results/membench_observation.json) | No recorded failures in the inspected outputs                                        | These establish examples with no recorded errors, not a failure-rate distribution.                                                                                       |
+
+Five percent allows the sparse request failures in the glossary example when
+each request is the comparison unit, while withholding a comparison with the
+parser example's affected-query share. It caps broken items at one in twenty
+per arm. The observations bracket the choice but do not uniquely determine it:
+other limits between 2.11% and 8.02% would separate those two request/query-level
+examples. The exact 5% value is a provisional policy choice for review.
+
+Do not pool these harnesses or substitute request failure rates for item rates
+after majority voting. The parser data illustrates the effect of failed ingest
+on a denominator; it does not change that harness's scoring contract. Likewise,
+agent turn-budget exhaustion is an intended task outcome in the agent benchmark,
+not an infrastructure-error sample for setting this limit.
+
+The per-arm limit does not bound selection bias. Disjoint failures can exclude
+up to 10% of the pairs when each arm loses 5%; the reported `excluded` count
+shows that union. Failures concentrated on difficult questions can bias even a
+smaller exclusion. More independent runs with known expected inventories and
+item-level failure receipts are needed to refine the limit, especially for the
+judged harnesses that consume the shared gate.
+
+Recompute the nonzero observations without provider calls:
+
+```bash
+.venv/bin/python - <<'PY'
+import json
+from collections import defaultdict
+from pathlib import Path
+
+root = Path("bench/results")
+arms = defaultdict(list)
+for line in (root / "glossary_dashboard_curation.jsonl").read_text().splitlines():
+    row = json.loads(line)
+    if "arm" in row:
+        arms[row["arm"]].append(row)
+for arm, rows in sorted(arms.items()):
+    failures = sum(bool(row.get("error")) for row in rows)
+    questions = defaultdict(list)
+    for row in rows:
+        questions[row["question"]].append(row)
+    failed_items = sum(all(row.get("error") for row in rs) for rs in questions.values())
+    print(arm, "failed requests", failures, "/", len(rows), "failed items", failed_items, "/", len(questions))
+data = json.loads((root / "docparse_downstream.json").read_text())
+for arm, states in sorted(data["states"].items()):
+    failed = sum(states.get(q["file"]) not in ("ready", "partial") for q in data["queries"])
+    print(arm, "queries with failed ingest", failed, "/", len(data["queries"]))
+PY
+```
+
+#### Statistical verdict
+
 `paired_gate` runs the bootstrap over the arms' majority labels:
 
 | Verdict      | Condition                                                                                                                                                        |
