@@ -16,6 +16,16 @@ from server.core.hashing import query_text
 
 DEFINITION_KEY_PREFIX = "definition/"
 DEFINITION_DRAFT_KINDS = ("knowledge_gap", "query_history")
+# A curator's drafted answer to a question several people asked: a review candidate
+# that cites one shared document. Its text is unreviewed until a person accepts it.
+CURATOR_DRAFT_KIND = "curator_draft"
+# The migration that adds `loom.learnings_queue.evidence`, the first build that keeps a
+# draft from everyone but the namespace's administrators
+# (tests/unit/test_curator_draft_candidate.py ties it to the file).
+CURATOR_DRAFT_MIGRATION = 139
+# The review candidates only a namespace administrator reads; every visibility filter,
+# the erasure fence and the redaction scrub take this tuple.
+PRIVATE_CANDIDATE_KINDS = (*DEFINITION_DRAFT_KINDS, CURATOR_DRAFT_KIND)
 
 
 def fold_name(name: str) -> str:

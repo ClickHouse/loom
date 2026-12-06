@@ -190,8 +190,8 @@ describe("NamespaceSettingsDialog curator mode", () => {
     ).toEqual([
       "the namespace's guide;",
       "the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters.",
-      "Title of provider. An operator of this deployment can change this.",
-      "Title of guide. A namespace admin can change this.",
+      "Title of provider. Needed for model opinions. An operator of this deployment can change this.",
+      "Title of guide. Needed for model opinions. A namespace admin can change this.",
     ]);
     expect(note()).toHaveTextContent(
       "The curator's model calls may spend up to $1.25 in 24 hours, its share of this namespace's $5.00 daily cost cap.",

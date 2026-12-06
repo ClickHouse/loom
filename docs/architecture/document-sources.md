@@ -137,7 +137,9 @@ An agent that runs beside an account host has no person to own a source and no
 credential Loom may hold: the host's tool channel adds the credential to each call. So a
 namespace administrator assigns the source instead, with
 `knowledge.source.worker_assign`: the row names the worker subject whose own token syncs
-the source (`worker_subject`, an agent's subject `sa:<trust>:<agent>`), the reader that
+the source (`worker_subject`: an agent's subject `sa:<trust>:<agent>`, or a service
+account's that is no agent's, for
+[a shared namespace](#where-an-assigned-source-lives)), the reader that
 subject runs (`reader`), the host's id of the connection (`ref`) with its `generation`,
 the digest of the reader profile the administrator approved (`profile_digest`), and the
 documents: 1 to 1,000 ids (`selection: selected`) or one container the worker lists on
@@ -160,7 +162,10 @@ audience is the namespace's, the assignment fixes it where it is made:
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
 | The caller is not the namespace's administrator                                | 403, the op's role refusal                                                     |
 | The caller is the worker subject                                               | 403 `SOURCE_WORKER_SELF_ASSIGNED`                                              |
-| `worker_subject` is not an agent's subject, or the namespace is not its own    | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| An agent's `worker_subject`, and the namespace is not that agent's own         | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| Any other `worker_subject`, and the namespace is an agent's own                | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
+| Any other `worker_subject`, and the namespace takes no shared source           | 422 `PERSONAL_NAMESPACE` or `NAMESPACE_INACTIVE`, as for `add`                 |
+| No `worker_subject`                                                            | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
 | The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                           |
 | A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
 | No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
@@ -173,14 +178,46 @@ audience is the namespace's, the assignment fixes it where it is made:
 | Another `generation`, `profile_digest`, `selection`, items, bound or pause     | one version row, same `source_id`; `changed: true`; the copies stay            |
 | Another `worker_subject`, `reader` or `ref`                                    | 409 `SOURCE_REPLACED`: remove the source, then assign the new one              |
 
-The namespace's own is the directory row the agent's trust made: active, tagged for the
-trust and owned by the agent. A share is a live grant the agent made to another subject:
-the admin grant the agent's namespace starts with is none, and a grant an administrator
-made on the namespace is that administrator's decision and refuses nothing. The other
-way round, `grants.share_agent` answers 409 `NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the
-namespace holds an active assignment, and both run under the namespace's source lease,
-so neither lands beside the other. An assigned source counts against the namespace's
-source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+An assigned source counts against the namespace's source quota
+(`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
+
+### Where an assigned source lives
+
+The worker subject's kind decides the namespace, and the subject's form decides the
+kind: `sa:<trust>:<agent>` is an agent's subject, and any other subject is not.
+
+| Worker subject                                             | Namespace                | Who reads the copies                                            | What its claim reads                 |
+| ---------------------------------------------------------- | ------------------------ | --------------------------------------------------------------- | ------------------------------------ |
+| An agent's                                                 | That agent's own, only   | The agent, and whoever an administrator granted the namespace   | The agent's own namespace            |
+| Any other: a service account that runs a worker for a team | A shared namespace, only | Every reader of the namespace, as for a source `add` registered | The org's rows that name the subject |
+
+**An agent's own namespace** is the directory row the agent's trust made: active, tagged
+for the trust and owned by the agent. A share is a live grant the agent made to another
+subject: the admin grant the agent's namespace starts with is none, and a grant an
+administrator made on the namespace is that administrator's decision and refuses
+nothing. The other way round, `grants.share_agent` answers 409
+`NAMESPACE_HOLDS_ASSIGNED_SOURCE` while the namespace holds an active assignment, and
+both run under the namespace's source lease, so neither lands beside the other.
+
+**A shared namespace** is one no workload trust made for an agent, which takes a shared
+source. Its directory row carries no trust's tag, the mark a trust sets on each agent's
+namespace and no caller can set; a released agent's namespace keeps the tag and is
+refused too. It passes the checks of `knowledge.source.add`: never a person's own place,
+never an inactive namespace. A namespace with no directory row is shared. The share rule
+does not apply: the namespace's readers are the audience, whoever granted them. So a
+source whose upstream not every reader of the namespace may read is not assigned to a
+shared namespace: it stays a source a person owns.
+
+The assignment does not prove what a subject string names. Only a service account
+calling as itself is answered a turn ([who is answered](#a-worker-subjects-turn)), so a
+source that names a person is stored, shown, and never synced. A source assigned in a
+shared namespace to a service account whose token does not hold the writer role there is
+stored and shown as well, and no turn of it starts: its row keeps the `sync.status` and
+`sync.last_synced_at` of its last turn, both empty when it ran none, and a copy it holds
+is served until the [copy age bound](#copies-of-a-connection-nobody-verified) passes. No
+row names a subject that is no agent's in an agent's namespace: the assignment refuses
+it, and a trust never makes an agent's namespace over a name that holds an active source,
+which counts as a namespace in use.
 
 Only the subject that assigned a source changes it, an org administrator included: the
 source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
@@ -200,13 +237,31 @@ ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one do
 and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
 Loom runs no reader and holds no credential: the worker lists and fetches.
 
-**Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
-commit needs the writer role on the source's namespace and then the assignment. The
+**Who is answered.** A claim is answered by assignment, and across the org only where
+the caller's token holds the writer role on the source's namespace; a commit needs the
+writer role on the source's namespace and then the assignment. The
 caller is a worker subject when its verified token is a service account's own token,
-carries no impersonation and no read narrowing, and belongs to the body's `org`. A claim reads
-only the caller's home namespace, with one bounded statement over the registry on the
-sorting key prefix `(org, namespace)` and one over the sync states of that namespace,
-and keeps the active rows whose `worker_subject` is the caller. A caller that is no
+carries no impersonation and no read narrowing, and belongs to the body's `org`. An
+agent's claim reads only the agent's own namespace, with one bounded statement over the
+registry on the sorting key prefix `(org, namespace)` and one over the sync states of
+that namespace, and keeps the active rows whose `worker_subject` is the caller: a row
+that names the agent in another namespace is never offered. A subject that is no
+agent's has no namespace of its own, so its claim reads the org: one statement over the
+registry on the sorting key prefix `org` that answers only the active rows whose
+`worker_subject` is the caller, by namespace and name, 2,000 at most and without their
+items, and one statement over the sync states of those rows. Neither is repeated per
+namespace. Before a turn starts, that claim reads the due source's whole row and offers
+it only at the version the first read answered and while it still names the caller. It
+starts no turn its caller could not commit: a due source in a namespace where the
+caller's token does not hold the writer role is passed over before its row is read, with
+no lease taken, and the claim goes on to the caller's next due source. The gate that
+admits a commit decides the role, from the caller's grants read once a claim and not
+once a source, and grants that cannot be read refuse the claim with 503. An agent's
+claim is not checked so: it reads the agent's own namespace, where the agent holds its
+role. An agent whose grant on its own namespace an administrator revoked or lowered to
+viewer is still offered its sources, and the transport refuses its commits. A
+worker subject is offered at most 2,000 sources: a team with more runs another worker
+under another subject. A caller that is no
 worker subject, or one with no source, is answered `status: none` exactly as a worker
 with nothing due, so the answer never says whether a source exists. A commit names its
 namespace, so the transport first requires the writer role there and refuses a caller
@@ -377,9 +432,11 @@ draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per secon
 namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
 burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
-names no namespace, so its handler draws the poll's buckets on the caller's home
-namespace before it reads anything; the other three are drawn by the transport, as for
-any op that names a namespace.
+names no namespace, so its handler draws the poll's buckets before it reads anything.
+An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
+a subject that is no agent's draws it on a slot per subject, `source-worker:<subject>`,
+a name no namespace can have, so one worker's polls spend no other's. The other three
+ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -537,9 +594,11 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
   defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
   pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
-  fleet that sends under those rates is never refused by the org. Every read of a
-  `claim` names its caller's home namespace; it still reads the whole index granule
-  those rows are in, which the org's other sources share.
+  fleet that sends under those rates is never refused by the org. Every read of an
+  agent's `claim` names its caller's home namespace; it still reads the whole index
+  granule those rows are in, which the org's other sources share. The `claim` of a
+  subject that is no agent's reads the org's registry rows once and draws the
+  namespace tier on a slot of its own per subject.
 - **Sources that expire together are retired a page of the queue a pass.** The scan
   queues what it reaches in its 15 seconds, each expiry under its namespace's source
   lease, and the queue then retires 40 entries. An entry queued behind the queue's
@@ -1034,7 +1093,16 @@ same code for any cause. The exceptions are these:
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
-   owner, and its listing age, to its owner as a code (fresh or stale).
+   owner, and its listing state, to its owner as a code, which
+   `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check
+   holds a current listing for the source), `stale` (it holds none, so it admits nobody
+   to the copies) or `unknown` (the state could not be read). `stale` is defined by its
+   effect and is one code for any cause: no complete listing inside the stale bound, no
+   single live mirror, or the owner's connection not confirmed for the request.
+   `unknown` depends on no row of the mirror, since every failed read answers it alike.
+   Without it a failed read would answer `stale`, which claims that a sync brings the
+   listing back, or `fresh`, which fails open. The code goes to the owner while their
+   standing on the source holds, and to no other reader.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
@@ -1607,8 +1675,8 @@ timing exclusion. A listing that does not finish goes on from its cursor in the 
 pass, and until it completes the source's listing row keeps its older start, so a large
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
-admin only (its connected owner sees fresh or stale). A stopped sync hides every
-mirrored document once the stale bound passes.
+admin only (its connected owner reads the listing state as a code, exception 3). A
+stopped sync hides every mirrored document once the stale bound passes.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a copy
@@ -1746,7 +1814,10 @@ requests. That design has to answer what this page found:
   it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
   as "a connected account", not its items, `config` or `created_by`; its error text
   carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
-  the codes for who reads the source's copies. `knowledge.source.worker_assign` assigns
+  the codes for who reads the source's copies. `inspect` answers a connected source's
+  owner its listing state in `permission_evidence` (exception 3), read from the plan the
+  request already prepared, after the titles; every other source and caller gets `""`,
+  which confirms nothing. `knowledge.source.worker_assign` assigns
   a source to a worker subject
   ([assigned sources](#a-source-a-worker-syncs-for-an-agent)). Python and TypeScript
   SDKs are regenerated.
@@ -1755,7 +1826,8 @@ requests. That design has to answer what this page found:
   `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
-  of each mirrored source (for a platform admin; a connected owner sees fresh or stale).
+  of each mirrored source (for a platform admin; a connected owner reads the listing
+  state as a code with `loom call knowledge.source.inspect`).
 - **Dashboard.** The Library's Sources section: paste many links, a preview of what each
   resolves to and which could not be read, Check, Add, edit items, who reads a source's
   copies in the words of its `access_rule` (Add waits for a check that states one), and
@@ -1763,10 +1835,16 @@ requests. That design has to answer what this page found:
   the destination among the place in view and the collections the person writes, says
   who can see the pick from `grants.list` on it and on each collection above it, sends
   every call to the pick, and reads that audience again before Add, adding nothing when
-  it changed or could not be read. It calls `collection.list`, `grants.list`,
-  `knowledge.source.list` and `knowledge.source.add` only, and each is authorized on the
-  place it names. Settings → Connected
-  accounts: connect, see, disconnect. The repository card keeps its own sources.
+  it changed or could not be read. A person's own Library, which holds no source, opens
+  the dialog with no pick, after one `knowledge.source.list` on that place for whether
+  the deployment adds sources. The dialog's New collection sends `collection.create` and
+  picks what it answers; the first `grants.list` and `knowledge.source.list` on that
+  collection are read again while they are refused or name no grant. It calls
+  `collection.list`, `collection.create`, `grants.list`, `knowledge.source.list` and
+  `knowledge.source.add` only, and each is authorized on the place it names. Settings → Connected
+  accounts: connect, see, disconnect. The repository card keeps its own sources. A
+  connected source's details word its listing state in a Permissions row, to its owner
+  alone; any other reader is told the owner sees it.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
   with `links` on the caller's connected source for that store, or `add` one; with no
@@ -2076,6 +2154,10 @@ The redirect URI to register with each store is
   ([a worker subject's turn](#a-worker-subjects-turn)).
 - No copy of an assigned source is retired on the evidence of a listing that was
   partial, failed or empty.
+- An agent's token claims no source outside the agent's own namespace, and a subject
+  that is no agent's is assigned no source inside one
+  ([where an assigned source lives](#where-an-assigned-source-lives)). A claim that
+  reads the org answers only rows that name the caller's own subject.
 
 ## Source entry points
 
@@ -2258,6 +2340,9 @@ Each implementing pull request lists its own; these pin the model:
       person's marked request, finding its spend and work only as the fold and the mask
       allow.
     - A mirrored source's document counts shown to nobody but a platform admin.
+    - A connected source's listing state answered to its owner in standing and to no
+      other reader, `unknown` and never `fresh` from a plan that was unread or failed,
+      and read with no statement beyond the plan's.
     - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
       not naming it, nor a namespace document's address read in the same marked
       request.
@@ -2340,6 +2425,16 @@ Each implementing pull request lists its own; these pin the model:
   and a disconnect stop the person's sources and retire their mirrored documents;
   `namespace.delete` and `collection.delete` retire the namespace's sources and clear
   their credentials.
+- Unit and integration: `tests/unit/test_assigned_source.py`,
+  `tests/unit/test_source_worker_ops.py`, `tests/integration/test_source_worker_turn_ch.py`
+  and `tests/integration/test_cross_principal_leakage.py`: a subject that is no agent's
+  is assigned a source only outside agents' namespaces and an agent's subject only in
+  its own; a service account claims its sources in two namespaces with one registry
+  read and one state read, and never another subject's; it is offered no source in a
+  namespace its token cannot write, takes no lease there and is offered its next due
+  source; a person named as worker subject claims nothing; a reader of the shared
+  namespace finds the copy, and a principal of another namespace or org sees neither
+  the source nor the copy.
 - Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
   one org import, expire together, are retired by the queue and import again with no
   request refused by an org bucket; an org whose write bucket is empty does not refuse

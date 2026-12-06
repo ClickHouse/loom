@@ -44,5 +44,7 @@ export function checksWords(c: Pick<SuiteChecks, "state" | "passed" | "failed" |
 export function ChecksCell({ checks, unread }: { checks: SuiteChecks | null | undefined; unread: boolean }) {
   if (!checks) return unread ? <span className="text-xs text-text-muted">Checks unavailable</span> : null;
   const { text, state } = checksWords(checks);
-  return <Badge text={text} state={state} size="sm" ellipsisContent={false} />;
+  // A required suite holds an accept until its checks are satisfied.
+  const words = checks.required ? `${text} · required` : text;
+  return <Badge text={words} state={state} size="sm" ellipsisContent={false} />;
 }

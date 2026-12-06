@@ -941,7 +941,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
         "Each proposal lists the state of its regression suite's checks "
-        "(`checks`), when a suite covers its key. "
+        "(`checks`), when a suite covers its key; `checks.required` = an "
+        "accept needs them satisfied. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -976,7 +977,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
         "the text that was read (memory.get_by_id to accept; that or "
         "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it. Each "
+        "a human administrator who did not propose a row accepts it, and a "
+        "required regression suite refuses an accept whose checks are not "
+        "satisfied for that content. Each "
         "result has a `code` and the `memory_id` judged; each decision is a "
         "new version with an audit row."
     ),
@@ -1314,15 +1317,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "rejected). The queue holds memories "
         "several writers back (promoted to shared), conversation-seeded facts "
         "(promoted to a namespace memory row), and rules a bot stated about itself "
-        "(source_kind=assistant_turn, promoted to knowledge). Use when the user "
-        "wants to review the promotion queue or find a decided candidate's id."
+        "(source_kind=assistant_turn, promoted to knowledge). A curator's drafted "
+        "answer (source_kind=curator_draft) is listed to namespace admins only, with "
+        "the content_sha256 a review accepts it by and the document it cites. Use when "
+        "the user wants to review the promotion queue or find a decided candidate's id."
     ),
     "learnings.review": (
         "Approve or reject a pending learning. Approving promotes a candidate "
         "several writers back to scope=shared, a conversation-seeded fact to a "
         "namespace memory row, and a bot's rule to the namespace's knowledge, "
         "where that bot's reads find it for every user; rejecting keeps the "
-        "candidate as rejected."
+        "candidate as rejected. A curator's draft is promoted only by a human admin "
+        "who passes approved_sha256, the content_sha256 learnings.list served, and "
+        "becomes a namespace fact; once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
@@ -1645,8 +1652,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pack (files, callers, tests). Neither: a repo orientation map."
     ),
     "code.review_brief": (
-        "A merged PR's review brief, built once at merge and read as a "
-        "point. `verdict` answers first: gaps (`verdict_causes` names each) "
+        "A merged PR's review brief, built at merge (and again on a read of "
+        "one stored at an older payload version) and read as a point. "
+        "`verdict` answers first: gaps (`verdict_causes` names each) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
@@ -1657,7 +1665,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "callers and fan-in; the registrations, factories, constructors and "
         "one-line definitions the PR adds that nothing else calls are counts "
         "in `collapsed`), "
-        "tests (coverage_claim per function and setting, its strongest tier "
+        "tests (first a run_first row: the first five tests code.test_gate "
+        "lists for the diff, must_run ones first, one per test with its why and "
+        "evidence, and `left_out` / `must_run_left_out` counting the test "
+        "files under none of them (code.test_gate lists up to 200 and counts "
+        "the leads it cuts), and `cut: true` when the gate did not read the "
+        "whole change, read a source file the index holds at another "
+        "revision, the drift read failed or the brief had no diff (it then "
+        "cannot tell deleted tests), its list and counts then of what it "
+        "read; a brief with no run_first row says nothing of them; then "
+        "coverage_claim per function and setting, its strongest tier "
         "and that tier's test paths — verdict uncovered | covered | "
         "partly_covered | unknown — "
         "plus the test file this change belongs in), settings (facts of "
@@ -2056,7 +2073,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
-        "scores they returned, abstain/risk and latency (needs telemetry on)."
+        "scores they returned, abstain/risk and latency; an empty answer says "
+        "why in `empty_reason`."
     ),
     "memory.ask": (
         "A question answered from the caller's memories: a grounded answer "
@@ -2083,8 +2101,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory "
-        "each (LLM); `dry_run` to preview."
+        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Costs one model call per cluster, also under `dry_run`, which writes no memory "
+        "and records no consolidation run. A merging call asks the model again, so its "
+        "merges can differ from the preview."
     ),
     "memory.agents_list": "The agent names that have written into this namespace.",
     "memory.resolve_orphan_duplicates": (

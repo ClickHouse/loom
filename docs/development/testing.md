@@ -129,6 +129,7 @@ arguments, locals, environment values and memory bytes are not collected.
 The integration suite runs against a live server, the way CI's `integration` job does:
 
 ```bash
+uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
 bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
@@ -158,6 +159,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `knowledge.inspect`, that the server has one configured, so give the server the same
   settings. CI starts the reference extractor before each part's server
   (`.github/workflows/ci.yml`; [running it](../../extractor/README.md)).
+- `tests/integration/test_assigned_source_turn.py` imports the source worker package and
+  fails at collection without it, so that a missing install is never a skip; a collection
+  error ends the session before any test runs. The first command above installs the
+  package beside the server, as CI's job does, and editable, so that the test runs the
+  code under `source_worker/` as it is. `uv sync` removes the install: run the command
+  again after one.
 - `tests/integration/test_pg_authority.py` needs a server of the Postgres authority:
   start Postgres with `dev/ci_start_postgres.sh`, run `make migrate`, and set
   `LOOM_STORAGE_AUTHORITY=postgres` and

@@ -420,7 +420,11 @@ The rules that let the two builds serve side by side are in
 
 ## Rollback
 
-Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
+Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. A rollback to a
+build that does not know a curator's drafted answers is not supported while a
+`curator_draft` row is in `loom.learnings_queue`: set `curator_mode` to `off` in every
+namespace and delete those rows first
+([drafted answers](../architecture/curator.md#rolling-back)). Before rolling
 back to a build without assistant-turn learnings, turn `memory_extract_agent_learnings`
 off and delete the rows of `loom.learnings_supporters` and the `assistant_turn` rows of
 `loom.learnings_queue`
@@ -438,7 +442,12 @@ erasure that build runs leaves the namespace's suites; run the erasure again onc
 newer build serves (rule 86). The same holds for the result sets recorded for a suite's
 cases, when the rollback is to a build without `knowledge.suites.submit_results`
 (rule 91), and for the draft cases filed for a suite, when the rollback is to a build
-without `knowledge.suites.add_draft` (rule 86). A namespace erasure
+without `knowledge.suites.add_draft` (rule 86). A build that does not check a required
+suite accepts proposals on its keys unchecked; nothing is turned off before the
+rollback, and the stored requirement applies again once the newer build serves
+(rule 102). A publish that build serves writes no `knowledge.suites.requirement` audit
+row: a key, a prefix or a case it removes from a required suite shows only in the
+counts of its `knowledge.suites.publish` row. A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
 procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,

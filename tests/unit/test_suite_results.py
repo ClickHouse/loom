@@ -44,6 +44,7 @@ OPS = ("knowledge.suites.submit_results", "knowledge.suites.results")
 HEAD = {
     "suite": "billing",
     "revision": 5,
+    "required": 0,
     "memory_keys": [KEY],
     "memory_key_prefixes": ["billing/plans/"],
     "case_ids": ["card-number", "old-window", "refund-window"],
@@ -329,6 +330,7 @@ def test_a_key_no_suite_covers_reads_not_covered(ch: RecordingCH) -> None:
         "covered": False,
         "suite": "",
         "revision": 0,
+        "required": False,
         "state": "",
         "passed": 0,
         "failed": 0,

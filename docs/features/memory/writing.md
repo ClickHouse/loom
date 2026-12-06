@@ -397,17 +397,18 @@ blocker removes it. `advice_reasons` is never empty: its entries, each a `code` 
 acceptance, then what informs. A client shows the server's `title`, also for a code it
 does not know.
 
-| Code               | Title                         | When                                                      | Effect           |
-| ------------------ | ----------------------------- | --------------------------------------------------------- | ---------------- |
-| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                       | advises `accept` |
-| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                       | advises `reject` |
-| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                              | blocks `accept`  |
-| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                   | blocks `accept`  |
-| `usage_unread`     | Usage counters unread         | the usage counters could not be read                      | blocks `accept`  |
-| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                   | blocks `accept`  |
-| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                    | none             |
-| `untested`         | No graded run relied on it    | no graded pass or fail                                    | none             |
-| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0 | none             |
+| Code               | Title                         | When                                                           | Effect           |
+| ------------------ | ----------------------------- | -------------------------------------------------------------- | ---------------- |
+| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
+| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
+| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
+| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
+| `usage_unread`     | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
+| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
+| `checks_required`  | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
+| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
+| `untested`         | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
@@ -424,9 +425,20 @@ Each listed proposal whose key a [regression suite](../regression-suites.md) cov
 carries `checks`: the suite, its current revision, the state of the row's stored content
 (`satisfied`, `failed`, `missing` or `outdated`) and the deciding result set's cases by
 outcome, as [`knowledge.suites.results`](../regression-suites.md#read-the-results-of-a-proposal)
-answers them for that key and hash. `checks` is null for a key no suite covers, for a
+answers them for that key and hash. `checks.required` says whether the suite requires
+them. `checks` is null for a key no suite covers, for a
 token narrowed below the namespace, and when the checks could not be read, which the
 answer's `degraded` names as `checks_unread`.
+
+Where the covering suite is
+[required](../regression-suites.md#require-passing-results), an acceptance needs the
+checks `satisfied` for the exact text the proposal stores, at the suite's current
+revision. A key that lacks them answers `checks_required` and stays pending; the other
+keys of the call are decided. The check is the last of an acceptance's refusals, a
+rejection reads no checks, and an acceptance whose checks cannot be read fails with a
+5xx and decides nothing. It holds an acceptance and nothing else: a direct write to the
+key, a definition draft approved in the review queue and a promotion are not checked.
+Neither is a proposal under a key outside the suite's selection.
 
 `memory.proposal_decide` requires an administrator. Acceptance also requires an
 authenticated human whose subject, including linked aliases, differs from the proposer.
@@ -461,6 +473,16 @@ not know the code or the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
 
+Some candidates of that queue are private: only an administrator of the namespace lists
+them, and everyone else gets neither the row nor a count of it. They are the definition
+drafts (`source_kind` `knowledge_gap` and `query_history`,
+[definition drafts](../../architecture/definition-drafts.md)) and a curator's drafted
+answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted-answers)).
+A drafted answer is not a proposal: `memory.proposals` does not list it and no read
+serves it. A person who administers the namespace accepts it with `learnings.review`
+and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
+becomes a fact with that reviewer as its `actor`.
+
 ### Deciding proposals from a script
 
 A decision is three calls: list the proposals, read each chosen text whole, decide with
@@ -468,10 +490,10 @@ the hashes of those reads. Every surface reaches the same three operations.
 
 | Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           | Dashboard                                        |
 | -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- | ------------------------------------------------ |
-| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
-| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
-| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
-| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom proposals list`                | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom proposals show <key>`          | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom proposals accept`, `reject`    | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
+| Read each key's outcome    | `results[].code`                  | Each key's line, and the exit status | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
 
 An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
 read the whole text. A rejection sends that hash or the one `memory.proposals` listed
@@ -527,6 +549,46 @@ $ loom call memory.proposal_decide memory_keys:='["deploy_window"]' decision=acc
 
 The answers are cut to the fields the route reads. `loom call` exits 0 for every answered
 call, so a script reads `results[].code` for each key.
+
+`loom proposals` is the same route as one command, for a person at a terminal or a
+scheduled job:
+
+```console
+$ loom proposals list --namespace platform-team
+deploy_window  process:release-bot  3d  2 pass, 0 fail  <listed hash>
+1 pending
+$ loom proposals show deploy_window --namespace platform-team
+deploy_window
+  proposer        process:release-bot
+  proposed        2027-01-12 09:00:00.000 (3d ago)
+  graded runs     2 pass, 0 fail
+  content_sha256  <hash of the read>
+
+Deploys run on Tuesday mornings before ten
+$ loom proposals accept deploy_window --namespace platform-team \
+    --sha256 <hash of the read> --apply
+accept: 1 of 1 decided
+  active: deploy_window
+```
+
+`list` prints each pending proposal's key, proposer, age, graded runs and listed hash,
+and takes `--key` (repeatable), `--order`, `--limit` and `--json`. `show` prints each
+pending proposal under the key whole, with the `content_sha256` that `memory.get_by_id`
+answered for that read: the command computes no hash. `accept` and `reject` send the key
+with the hash given in `--sha256` and fill none from a read, so a key with no hash is
+not sent. Without `--apply` a decision prints the keys and hashes it would send, or with
+`--json` the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
+input) decides a batch: JSON lines, each an object with `key` and `sha256`, sent in file
+order as one call. The server refuses a file with more keys than
+`memory.proposal_decide` takes, and decides none of them. The file is read whole first,
+and a line that is not such an object, or a key named twice, sends nothing. `reject`
+takes `--reason`.
+
+A decision prints one line per key, the status of a decided key or the `code` and
+`reason` of one left pending, and `--json` prints `decided` and `results`. The command
+exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
+proposal holds the key `show` names or when the server refuses the call, and 2 when a
+key has no hash or the batch file cannot be read.
 
 ```python
 from loom import Agent
@@ -589,6 +651,7 @@ a `code` with its `reason` sentence. A client shows a code it does not know by i
 | `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
 | `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
 | `value_refused`    | An earlier deletion refuses the row's text   | `the value is refused by an earlier deletion; delete the proposal`                  |
+| `checks_required`  | A required suite's checks are not satisfied  | `suite <suite> (revision <n>) is required: <what its results say>`                  |
 
 A decision never writes text an earlier deletion refuses: neither an acceptance nor a
 rejection. The key of such a proposal answers `value_refused` and stays pending, the
@@ -616,8 +679,9 @@ text, a rejection sent with the hash of another text, two pending proposals of o
 with one text and with two, a text that gains a zero-width space after the plan, an
 acceptance by the proposer and one by a service account (refused whole with 403
 `AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
-list and from its full read, and a proposal written with no token on a server that
-requires none. Three decisions are corrected with ordinary writes: the writer deletes an
+list and from its full read, a proposal written with no token on a server that
+requires none, and an acceptance of a key a required suite covers with no results for
+its text. Three decisions are corrected with ordinary writes: the writer deletes an
 accepted fact and a proposal whose value is refused (`memory.delete`), and proposes a
 rejected key again.
 
