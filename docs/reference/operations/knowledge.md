@@ -24,6 +24,8 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `description` | `str` | `''` | Stored (with the title) in each chunk's context, so both search legs carry doc-level context. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and on every chunk; search and list filter on them. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it. |
+| `source_link` | `str \| None` | `None` | An https link to where the document came from, with a host and no user name, at most 2,048 characters: stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | When the document's source last changed: ISO 8601 with an offset, from 1970 up to 2100, stored in UTC in `metadata` as `source_modified_at`. |
 | `original_bytes_b64` | `str \| None` | `None` | Original file bytes (base64), preserved alongside extracted text so users can download exactly what they uploaded. |
 | `original_filename` | `str` | `''` | Name of the uploaded file; empty keeps the prior document's name when its blob carries over. |
 | `blob_content_type` | `str` | `''` | Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over. |
@@ -294,6 +296,8 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and every chunk. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and every chunk. |
+| `source_link` | `str \| None` | `None` | As `knowledge.add`'s: an https link to where the document came from, stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | As `knowledge.add`'s: when the document's source last changed, ISO 8601 with an offset, stored in UTC in `metadata` as `source_modified_at`. |
 | `expected_revision` | `int \| None` | `None` | Publish only if the source's live revision is this one (0: no live document); unset publishes over whatever is live. |
 | `allow_partial` | `bool` | `False` | Publish an extraction that lost part of the source (coverage incomplete), marked `partial`; off fails it instead. |
 | `options` | `KnowledgeIngestOptions` | *(computed)* | Overrides for what the file cannot say about itself. |
@@ -832,6 +836,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
 | `max_documents` | `int` | The documents an assigned source keeps, at most; 0 for every other source. |
+| `uri_prefix` | `str` | The start of the `source_uri` of every copy an assigned source keeps, `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with the SHA-256 hex of a document id a copy's address; '' for every other source. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 
 ## `knowledge.source.list`
@@ -1583,6 +1588,8 @@ Same fields as knowledge.add.
 | `description` | `str` | `''` | Stored (with the title) in each chunk's context, so both search legs carry doc-level context. |
 | `tags` | `list[str]` | *(computed)* | Labels stored on the document and on every chunk; search and list filter on them. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Free-form JSON stored with the document and on every chunk; `knowledge.get` returns it. |
+| `source_link` | `str \| None` | `None` | An https link to where the document came from, with a host and no user name, at most 2,048 characters: stored in `metadata` as `source_link` and never fetched. |
+| `source_modified_at` | `str \| None` | `None` | When the document's source last changed: ISO 8601 with an offset, from 1970 up to 2100, stored in UTC in `metadata` as `source_modified_at`. |
 | `original_bytes_b64` | `str \| None` | `None` | Original file bytes (base64), preserved alongside extracted text so users can download exactly what they uploaded. |
 | `original_filename` | `str` | `''` | Name of the uploaded file; empty keeps the prior document's name when its blob carries over. |
 | `blob_content_type` | `str` | `''` | Media type of `original_bytes_b64`; empty keeps the prior blob's type when it carries over. |

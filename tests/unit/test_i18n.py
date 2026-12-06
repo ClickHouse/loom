@@ -598,8 +598,55 @@ def test_async_check_still_rejects_a_missing_anchor(
     assert "which has no such anchor" in capsys.readouterr().out
 
 
+@pytest.fixture
+def stale_page(update_repository: None, capsys: pytest.CaptureFixture[str]) -> pathlib.Path:
+    """The Japanese `docs/a.md`, translated before its English page gained a link to
+    `docs/b.md` ahead of the two links whose text is that file's name."""
+    ja = t.LANGUAGES[1]
+    (t.ROOT / "README.md").unlink()  # it has no language line for `check` to compare
+    english = t.ROOT / "docs/a.md"
+    english.write_text("# Start\n\nSee [b.md](b.md) and [b.md](b.md).\n")
+    text, line = t.prepare("docs/a.md", ja)
+    body = "\n".join(t.english_requests(text)).replace("# Start", "# 開始")
+    page = t.ROOT / t.target_path(ja.code, "docs/a.md")
+    page.parent.mkdir(parents=True)
+    page.write_text(t.render("docs/a.md", ja, body, line, t.DEFAULT_MODEL))
+    assert t.check(skip_stale=True) == 0, capsys.readouterr().out
+    english.write_text(
+        "# Start\n\nRead [the other page](b.md).\n\nSee [b.md](b.md) and [b.md](b.md).\n"
+    )
+    return page
+
+
+def test_a_stale_page_passes_check_after_its_english_page_gains_a_link_to_a_file_it_names(
+    stale_page: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert t.check(skip_stale=True) == 0, capsys.readouterr().out
+
+
+def test_the_same_page_stamped_with_the_current_english_page_fails_check(
+    stale_page: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = stale_page.read_text()
+    stamp = t.STAMP.match(text)
+    assert stamp
+    stale_page.write_text(text.replace(stamp[2], t.blob("docs/a.md"), 1))
+    assert t.check(skip_stale=True) == 1
+    assert "protected source strings ('link'," in capsys.readouterr().out
+
+
+def test_a_stale_page_still_fails_check_on_a_link_to_a_file_that_does_not_exist(
+    stale_page: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with stale_page.open("a") as stream:
+        stream.write("[c](c.md)\n")
+    assert t.check(skip_stale=True) == 1
+    assert "links to c.md, which does not exist" in capsys.readouterr().out
+
+
 def test_the_committed_translations_pass_check() -> None:
-    """Fresh or not, every committed page keeps its links, anchors and translated labels."""
+    """Every committed page keeps its stamp, banner, links and anchors; a page stamped with
+    the current English page keeps its translated labels too."""
     assert t.check(skip_stale=True) == 0
 
 

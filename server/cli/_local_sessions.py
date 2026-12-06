@@ -22,7 +22,6 @@ from server.cli._transcript_exports import (
     normalize_turn_timestamps,
     parse_epoch_ts,
     parse_iso_ts,
-    sanitize_display_title,
 )
 
 SessionSource = Literal["claude-code", "codex"]
@@ -78,18 +77,6 @@ class LocalSession:
 
     file: SessionFile
     turns: tuple[ExportTurn, ...]
-
-
-@dataclass(frozen=True)
-class ProjectSummary:
-    """Aggregated `--discover` summary for one project + source."""
-
-    source: SessionSource
-    project: str
-    session_count: int
-    total_bytes: int
-    earliest: datetime | None
-    latest: datetime | None
 
 
 def _parse_ts(raw: Any) -> datetime | None:
@@ -425,61 +412,6 @@ def _walk_jsonl(root: Path) -> Iterator[Path]:
             yield from _walk_jsonl(entry)
         elif entry.suffix == ".jsonl" and entry.is_file():
             yield entry
-
-
-def summarize_projects(files: list[SessionFile]) -> list[ProjectSummary]:
-    """Group discovered session files by `(source, project)` for `--discover`."""
-    buckets: dict[tuple[SessionSource, str], list[SessionFile]] = {}
-    for f in files:
-        buckets.setdefault((f.source, f.project), []).append(f)
-
-    floor = datetime.min.replace(tzinfo=UTC)
-    summaries: list[ProjectSummary] = []
-    for (source, project), group in sorted(
-        buckets.items(),
-        key=lambda kv: (max(f.ended_at or floor for f in kv[1]), kv[0][1]),
-        reverse=True,
-    ):
-        starts = [f.started_at for f in group if f.started_at is not None]
-        ends = [f.ended_at for f in group if f.ended_at is not None]
-        summaries.append(
-            ProjectSummary(
-                source=source,
-                project=project,
-                session_count=len(group),
-                total_bytes=sum(f.size_bytes for f in group),
-                earliest=min(starts) if starts else None,
-                latest=max(ends) if ends else None,
-            )
-        )
-    return summaries
-
-
-def format_size(num_bytes: int) -> str:
-    """Human-readable byte size for `--discover` output."""
-    if num_bytes < 1024:
-        return f"{num_bytes} B"
-    if num_bytes < 1024 * 1024:
-        return f"{num_bytes / 1024:.1f} KB"
-    return f"{num_bytes / (1024 * 1024):.1f} MB"
-
-
-def format_discovery_table(summaries: list[ProjectSummary]) -> str:
-    """Format `--discover` project summaries as a terminal-safe table."""
-    if not summaries:
-        return "No Claude Code or Codex sessions found on this machine."
-    total = sum(s.session_count for s in summaries)
-    lines = [f"Discovered {total} session file(s) across {len(summaries)} project(s):"]
-    for s in summaries:
-        earliest = s.earliest.strftime("%Y-%m-%d") if s.earliest else "unknown"
-        latest = s.latest.strftime("%Y-%m-%d") if s.latest else "unknown"
-        date_range = earliest if earliest == latest else f"{earliest}..{latest}"
-        lines.append(
-            f"  {s.source:<11}  {sanitize_display_title(s.project)}  "
-            f"({s.session_count} session(s), {date_range}, {format_size(s.total_bytes)})"
-        )
-    lines.append("Import one with --project <folder name or full path>.")
-    return "\n".join(lines)
 
 
 def _matches_project(f: SessionFile, needle: str) -> bool:

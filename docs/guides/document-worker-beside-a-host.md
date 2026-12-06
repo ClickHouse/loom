@@ -7,7 +7,7 @@ run the job and read the status. It also says how old a copy can be and what eac
 asks of whom.
 
 The worker is `run_once` in the `loom-source-worker` package
-([source worker](../../source_worker/README.md#two-ways-to-run-the-package)). The host's
+([source worker](../../source_worker/README.md#three-ways-to-run-the-package)). The host's
 job calls it with two functions of its tool channel. The worker holds no credential,
 opens no listener, starts no model turn and raises no notice: what needs a person is in
 the summary it returns. The contract of the two functions and the trust of a host

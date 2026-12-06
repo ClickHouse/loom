@@ -22,6 +22,12 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli._paths import write_private
+from server.cli._transcript_exports import redact_secrets, sanitize_display_title
+from server.cli._transcripts import (
+    discover_sessions,
+    format_bytes,
+    parse_jsonl_session,
+)
 
 if TYPE_CHECKING:
     from server.cli._local_sessions import SessionFile
@@ -777,10 +783,12 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Read a chat history file or local sessions and POST each turn to the server.
 
     Sources:
-      - --discover / --project: local Claude Code (`~/.claude/projects/`) and
-        Codex (`~/.codex/sessions/`) sessions, through `conversation.import`.
+      - --discover: list local Claude Code (`~/.claude/projects/`) and Codex
+        (`~/.codex/sessions/`) sessions by project, writing nothing.
+      - --project: import those sessions through `conversation.import`.
       - .zip: Claude or ChatGPT account data export archive, through
         `conversation.import`.
+      - .jsonl: Claude Code or Codex session transcript.
       - .json: an array of {role, content} objects.
       - .md (default): markdown with `# user` / `# assistant` H1 headers;
         content is everything between two headers.
@@ -796,13 +804,22 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 4
-        from server.cli._local_sessions import (
-            find_local_sessions,
-            format_discovery_table,
-            summarize_projects,
-        )
-
-        print(format_discovery_table(summarize_projects(find_local_sessions())))
+        summaries = discover_sessions()
+        if not summaries:
+            print("No Claude Code or Codex sessions found.")
+            return 0
+        for s in summaries:
+            srcs = ", ".join(s.sources)
+            span = (
+                s.earliest_date
+                if s.earliest_date == s.latest_date
+                else f"{s.earliest_date}..{s.latest_date}"
+            )
+            print(
+                f"{sanitize_display_title(s.project)}  [{srcs}]  {s.session_count} session(s)  "
+                f"{span}  {format_bytes(s.total_bytes)}"
+            )
+        print("Import a project's sessions with --project <path>.")
         return 0
 
     if getattr(args, "project", None) and getattr(args, "file", None):
@@ -851,10 +868,17 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 4
-    raw = src.read_text(encoding="utf-8")
 
     turns: list[dict[str, str]] = []
-    if src.suffix.lower() == ".json":
+    suffix = src.suffix.lower()
+    if suffix == ".jsonl":
+        session = parse_jsonl_session(src)
+        if session is not None:
+            turns = [
+                {"role": t.role, "content": redact_secrets(t.content, token)} for t in session.turns
+            ]
+    elif suffix == ".json":
+        raw = src.read_text(encoding="utf-8")
         try:
             parsed = _json.loads(raw)
         except _json.JSONDecodeError as e:
@@ -872,6 +896,7 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
                 return 4
             turns.append({"role": str(item["role"]), "content": str(item["content"])})
     else:
+        raw = src.read_text(encoding="utf-8")
         # Markdown H1-split, permissive on case + leading whitespace.
         header_re = re.compile(r"^\s*#\s*(user|assistant|system|tool)\s*$", re.IGNORECASE)
         current_role: str | None = None
@@ -895,9 +920,14 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
 
     turns = [t for t in turns if t["content"].strip()]
     if not turns:
+        expected = (
+            "Expected a Claude Code or Codex JSONL session file."
+            if suffix == ".jsonl"
+            else "Expected JSON array of {role, content} or markdown with "
+            "`# user` / `# assistant` headers."
+        )
         print(
-            f"ERROR: no valid turns parsed from {src}. Expected JSON array "
-            f"of {{role, content}} or markdown with `# user` / `# assistant` headers.",
+            f"ERROR: no valid turns parsed from {src}. {expected}",
             file=sys.stderr,
         )
         return 5
@@ -1092,8 +1122,9 @@ def _add_shell_client_parsers(sub: Any) -> None:
     p_ingest.add_argument(
         "--file",
         default=None,
-        help="Path to the transcript file: markdown (`# user` / `# assistant`), "
-        "JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+        help="Path to the transcript file: Claude Code or Codex .jsonl, markdown "
+        "(`# user` / `# assistant`), JSON array of {role, content} objects, or a "
+        "Claude/ChatGPT export .zip.",
     )
     p_ingest.add_argument(
         "--discover",

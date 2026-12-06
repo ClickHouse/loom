@@ -19,6 +19,7 @@ import server.code.app.review_brief as h
 from server.code.api.models_review import CodeReviewBriefInput, CodeReviewBriefOutput
 from server.code.app.index import commit_coverage, review_brief_build, review_brief_sources
 from server.code.app.index import review_brief as rb
+from server.code.domain.extract.extractor_stamp import stage_stamps
 from server.settings import settings
 from tests.unit.test_code_review_brief_sections import (
     DIFF,
@@ -241,6 +242,11 @@ class _LedgerlessRepo:
         self.reads: list[tuple[int, str]] = []
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
         self.stored: dict[str, Any] | None = None
+        self.symbol_stamp = stage_stamps()["symbol"]
+
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        # the rows are the running parser's unless a test says otherwise
+        return {"extractor_stamp_symbol": {"value": self.symbol_stamp}}
 
     async def review_brief(
         self, org: str, ns: str, *, pr_number: int = 0, merge_sha: str = ""
@@ -288,6 +294,9 @@ MIRROR_FACTS = {
 
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from server.code.app.symbol import impact
+
+    impact._SYMBOL_STAGE_CACHE.clear()  # each test reads the stage state it sets
     state: dict[str, Any] = {
         "repo": _LedgerlessRepo(),
         "mirror": [],
@@ -1214,3 +1223,70 @@ def test_sdk_body_is_unchanged_unless_store_is_false() -> None:
         "sections": [],
         "store": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_waits_while_placement_is_held_back(demo: dict[str, Any]) -> None:
+    """While `code.impact` places no line in the namespace (its rows are not the running
+    parser's), a read of an older brief serves it with no build and no marker; the first
+    read once placement runs builds it and stores it in its place."""
+    from server.code.app.symbol import impact
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    builds = len(demo["mirror"])
+    impact._SYMBOL_STAGE_CACHE.clear()
+    repo.symbol_stamp = "an older parser"
+    for _ in (1, 2):
+        out, notes = await _read()
+        assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+        assert notes == [f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})"]
+        assert repo.inserted == [] and len(demo["mirror"]) == builds
+    impact._SYMBOL_STAGE_CACHE.clear()
+    repo.symbol_stamp = stage_stamps()["symbol"]
+    out, _ = await _read()
+    assert "brief:v2" not in out.verdict_causes
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_with_re_extraction_off_builds_and_stores(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `code_extractor_rechunk_enabled` off the rows never change, so an older parser's
+    rows hold nothing back: the read builds the brief and stores it."""
+    from server.code.app.symbol import impact
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    impact._SYMBOL_STAGE_CACHE.clear()
+    repo.symbol_stamp = "an older parser"
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", False)
+    out, _ = await _read()
+    assert "brief:v2" not in out.verdict_causes
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_waits_while_the_stage_state_cannot_be_read(
+    demo: dict[str, Any],
+) -> None:
+    """An unreadable stage state holds placement back too: the stored brief is served with
+    the read's note and no build or marker."""
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    builds = len(demo["mirror"])
+
+    async def _down(org: str, ns: str) -> dict[str, Any]:
+        raise TimeoutError("state read timed out")
+
+    repo.all_state = _down
+    out, notes = await _read()
+    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+    assert notes == [
+        "code_index: symbol_stage_unread (TimeoutError)",
+        f"code.review_brief: stale_brief_served ({h.PLACEMENT_PENDING})",
+    ]
+    assert repo.inserted == [] and len(demo["mirror"]) == builds

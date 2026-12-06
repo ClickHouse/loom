@@ -416,11 +416,9 @@ async def handle_memory_resolve_orphan_duplicates(
 
     Scans for active-head rows stuck at status='duplicate' whose canonical is
     gone (duplicate_of empty, or pointing at a memory that's no longer a live
-    active head), then re-emits each with status='active' — carrying every
-    column forward via the RMT version-re-emit path (conflicts_repo.
-    mark_active_by_ids → memory_repo.write_versions_by_ids). Reused rather than
-    a bespoke writer because the need is identical to the conflicts 'contract'/
-    'allow' status flip: re-emit the same rows active, nothing else changes.
+    active head), then re-emits each with status='active', carrying every
+    column forward (conflicts_repo.mark_active_by_ids →
+    memory_repo.write_versions_by_ids).
 
     `dry_run=True` returns the candidates without writing. Idempotent: a
     re-activated row is no longer status='duplicate', so a re-run finds nothing.

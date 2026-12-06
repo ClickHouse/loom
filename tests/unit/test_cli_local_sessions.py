@@ -20,9 +20,7 @@ from server.cli._local_sessions import (
     extraction_windows,
     filter_sessions,
     find_local_sessions,
-    format_discovery_table,
     load_session,
-    summarize_projects,
     window_messages,
 )
 
@@ -87,6 +85,9 @@ def _claude_fixture(base: Path, *, secret: str = "") -> Path:
             },
         },
     ]
+    # Each row names the one before it, as Claude Code writes them.
+    for prev, row in zip([None, *rows], rows, strict=False):
+        row["parentUuid"] = prev["uuid"] if prev else None
     _write_jsonl(session_file, rows)
     return session_file
 
@@ -139,10 +140,8 @@ def test_discover_lists_projects_without_writing(
     assert cli_main() == 0
 
     out = capsys.readouterr().out
-    assert "claude-code" in out and "codex" in out
-    assert "/tmp/my-app" in out and "/tmp/codex-repo" in out
-    assert "(1 session(s), 2026-10-01," in out
-    assert "[1]" not in out
+    assert "/tmp/my-app  [claude]  1 session(s)  2026-10-01" in out
+    assert "/tmp/codex-repo  [codex]  1 session(s)  2026-10-02" in out
     assert c_file.read_bytes() == c_before
     assert x_file.read_bytes() == x_before
 
@@ -173,7 +172,9 @@ def test_a_last_line_longer_than_the_tail_read_ends_at_the_file_time(tmp_path: P
     assert f.ended_at == datetime.fromtimestamp(_OLD_MTIME, tz=UTC)
 
 
-def test_discover_sanitizes_control_chars(tmp_path: Path) -> None:
+def test_discover_sanitizes_control_chars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     _write_jsonl(
         tmp_path / ".codex" / "sessions" / "2026" / "10" / "03" / "s.jsonl",
         [
@@ -185,10 +186,14 @@ def test_discover_sanitizes_control_chars(tmp_path: Path) -> None:
             },
         ],
     )
-    table = format_discovery_table(summarize_projects(_find(tmp_path)))
-    assert "\x1b" not in table
-    assert "\\x1b" in table
-    assert "\\nfake" in table
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["loom", "ingest-transcript", "--discover"])
+    assert cli_main() == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "\\x1b" in out
+    assert "\\nfake" in out
+    assert "--project <path>" in out
 
 
 def test_project_matches_a_folder_name_or_full_path_exactly(tmp_path: Path) -> None:

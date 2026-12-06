@@ -6,7 +6,6 @@ import fcntl
 import json
 import logging
 import os
-import re
 import socket
 import ssl
 import stat
@@ -30,10 +29,11 @@ from cryptography.hazmat.primitives.serialization import (
     load_pem_private_key,
     load_pem_public_key,
 )
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import Field, SecretStr
 from starlette.applications import Starlette
 
-from ._syntax import MAX_TOKEN_CHARS, https_origin, visible_ascii
+from ._startup import StartupError, Strict, read_file, read_token, tls_roots, unique_pairs
+from ._syntax import https_origin, visible_ascii
 from .credential_store import VaultCredentialStore
 from .direct_backend import ApprovedProfile, DirectBackend
 from .enrollment import ENROLLMENT_CONCURRENT, EnrollmentService
@@ -57,25 +57,16 @@ _SOCKET = Path("/run/loom-source-worker/socket/worker.sock")
 _CONFIG_BYTES = 2 * 1024 * 1024
 _MAX_ADMITTED_WIRE_BYTES = 16 * 1024 * 1024
 _BACKLOG = 64
-_CERTIFICATE = rb"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----"
 
 
-class StartupError(Exception):
-    """A startup refusal whose message contains no configuration values."""
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, strict=True)
-
-
-class _Vault(_Strict):
+class _Vault(Strict):
     origin: str
     mount: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,62}$")]
     timeout_seconds: Annotated[float, Field(gt=0, le=10, allow_inf_nan=False)] = 3
     custom_ca: bool = False
 
 
-class _Settings(_Strict):
+class _Settings(Strict):
     transport: Literal["tls_proxy_unix"]
     worker_id: UUID
     issuer: Annotated[str, Field(min_length=1, max_length=255)]
@@ -83,15 +74,6 @@ class _Settings(_Strict):
     read_limits: ReadLimits
     enrollment: bool = False
     profiles: Annotated[tuple[ApprovedProfile, ...], Field(min_length=1, max_length=4096)]
-
-
-def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for name, value in pairs:
-        if name in result:
-            raise ValueError("duplicate configuration field")
-        result[name] = value
-    return result
 
 
 def _known_fields(value: Any, model: Any) -> None:
@@ -109,7 +91,7 @@ def _parse_settings(raw: bytes) -> _Settings:
     try:
         if not 0 < len(raw) <= _CONFIG_BYTES:
             raise ValueError("configuration size")
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs)
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
         if not isinstance(document, dict):
             raise ValueError("configuration object")
         profiles = document.get("profiles")
@@ -149,34 +131,9 @@ def _parse_settings(raw: bytes) -> _Settings:
         raise StartupError("invalid worker configuration") from None
 
 
-def _read_file(path: Path, maximum: int, *, secret: bool = False) -> bytes:
-    with open(path, "rb", opener=_open_nonblocking) as source:
-        info = os.fstat(source.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_size > maximum
-            or (
-                secret
-                and (
-                    info.st_uid not in {0, os.geteuid()}
-                    or stat.S_IMODE(info.st_mode) not in {0o400, 0o440}
-                )
-            )
-        ):
-            raise OSError("invalid worker file")
-        value = source.read(maximum + 1)
-    if not 0 < len(value) <= maximum:
-        raise OSError("invalid worker file size")
-    return value
-
-
-def _open_nonblocking(path: str, flags: int) -> int:
-    return os.open(path, flags | os.O_NONBLOCK | os.O_CLOEXEC)
-
-
 def _read_verifier(path: Path) -> Ed25519PublicKey:
     try:
-        pem = _read_file(path, 4096).replace(b"\r\n", b"\n").removesuffix(b"\n")
+        pem = read_file(path, 4096).replace(b"\r\n", b"\n").removesuffix(b"\n")
         key = load_pem_public_key(pem)
         if not isinstance(key, Ed25519PublicKey) or pem != key.public_bytes(
             Encoding.PEM, PublicFormat.SubjectPublicKeyInfo
@@ -189,7 +146,7 @@ def _read_verifier(path: Path) -> Ed25519PublicKey:
 
 def _read_enrollment_key(path: Path) -> Ed25519PrivateKey:
     try:
-        pem = _read_file(path, 4096, secret=True).replace(b"\r\n", b"\n").removesuffix(b"\n")
+        pem = read_file(path, 4096, secret=True).replace(b"\r\n", b"\n").removesuffix(b"\n")
         key = load_pem_private_key(pem, password=None)
         if not isinstance(key, Ed25519PrivateKey) or pem != key.private_bytes(
             Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
@@ -202,24 +159,14 @@ def _read_enrollment_key(path: Path) -> Ed25519PrivateKey:
 
 def _read_vault_token(path: Path) -> SecretStr:
     try:
-        token = (
-            _read_file(path, MAX_TOKEN_CHARS + 1, secret=True).removesuffix(b"\n").decode("ascii")
-        )
-        if not visible_ascii(token, MAX_TOKEN_CHARS):
-            raise ValueError("invalid token format")
-        return SecretStr(token)
-    except (OSError, ValueError):
+        return SecretStr(read_token(path))
+    except OSError:
         raise OSError("invalid Vault token file") from None
 
 
 def _vault_tls(path: Path) -> ssl.SSLContext:
     try:
-        pem = _read_file(path, 65_536)
-        if not re.fullmatch(rb"\s*(?:" + _CERTIFICATE + rb"\s*)+", pem):
-            raise ValueError("invalid CA encoding")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_verify_locations(cadata=pem.decode("ascii"))
-        return context
+        return tls_roots(path)
     except (OSError, ValueError):
         raise StartupError("invalid Vault CA file") from None
 
@@ -333,7 +280,7 @@ def main() -> None:
         if len(sys.argv) != 1:
             raise StartupError("no arguments are accepted")
         try:
-            raw = _read_file(_CONFIG, _CONFIG_BYTES)
+            raw = read_file(_CONFIG, _CONFIG_BYTES)
         except OSError:
             raise StartupError("invalid worker configuration file") from None
         settings = _parse_settings(raw)

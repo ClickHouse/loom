@@ -80,7 +80,6 @@ from server.knowledge.api.models_source_worker import (
 )
 from server.knowledge.app import source_retirements, writes
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.mcp_worker_live import display_link
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
 from server.knowledge.domain import source_worker_observations as observations
@@ -96,6 +95,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.source_fields import display_link
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
