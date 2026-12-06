@@ -790,7 +790,7 @@ async def _parse_post_image(
     `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay starts
     no parse once `code_pr_overlay_parse_window_s` have passed since it began. A file over
     `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the note counts
-    it when a brief would place its added lines (`_placed_paths`)."""
+    it when a brief would place its added lines (`diff.new_side_paths`)."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -862,13 +862,6 @@ async def _parse_post_image(
     _note_left_out(ov, timed_out, failed, len(calls_failed), over_cap_paths)
 
 
-def _placed_paths(diff: str) -> set[str]:
-    """The changed files whose added lines a brief places (`impact._new_side`)."""
-    from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
-
-    return set(new_side_paths(_parse_unified_diff_full(diff)[2]))
-
-
 async def _capped_read(
     read: Callable[[str], Awaitable[bytes | None]], path: str, over_cap: set[str]
 ) -> bytes | None:
@@ -897,8 +890,12 @@ def _note_left_out(
     the same content: an overlay with only those is cached with this note, and `degraded`
     does not list them. A file not reached keeps the overlay out of the cache
     (`load_pr_overlay`)."""
+    from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
+
     parts = []
-    oversized = len(over_cap & _placed_paths(ov.diff)) if over_cap else 0
+    # the unparsed files whose added lines a brief places (`impact._new_side`)
+    placed = new_side_paths(_parse_unified_diff_full(ov.diff)[2]) if over_cap else []
+    oversized = len(over_cap.intersection(placed))
     if oversized:
         parts.append(f"{oversized} changed file(s) over code_ingest_max_file_bytes, not parsed")
     if timed_out:
