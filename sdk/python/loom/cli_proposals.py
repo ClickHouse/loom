@@ -22,10 +22,12 @@ each line of `--from FILE` (`-` reads standard input): JSON lines, each an objec
 `key` and `sha256`. No key is sent without a hash, and no hash is filled from a read:
 `accept` takes the hash `show` printed, `reject` that hash or the one `list` printed.
 The file is read whole first: a line that is not such an object, or a key named twice,
-sends nothing. A batch is sent in file order, in calls of at most 500 keys.
+sends nothing. A batch is one call, its keys in file order: the server refuses a file
+with more keys than the operation takes, and decides none of them.
 
 Without `--apply` nothing is sent: the command prints each key it would decide and the
-hash it would send. A rejection cannot be undone.
+hash it would send, or with `--json` the operation's arguments. A rejection cannot be
+undone.
 
 A decision prints one line per key: the status of a key it decided, and for a key left
 pending its code and the server's reason. `--json` prints the operation's answer. The
@@ -57,9 +59,6 @@ from loom.cli_skill import _text
 LIST_OP = "memory.proposals"
 GET_OP = "memory.get_by_id"
 DECIDE_OP = "memory.proposal_decide"
-# The most keys one `memory.proposal_decide` takes in `memory_keys`.
-# tests/unit/test_cli_proposals.py holds it to the server's input model.
-MAX_KEYS_PER_CALL = 500
 
 
 def add_parser(sub: Any) -> None:
@@ -117,7 +116,11 @@ def add_parser(sub: Any) -> None:
         if name == "reject":
             decide.add_argument("--reason", metavar="TEXT", help="why, stored with the rejection")
         add_apply_flags(decide, sends=f"{name} the proposals")
-        decide.add_argument("--json", action="store_true", help="print the operation's answer")
+        decide.add_argument(
+            "--json",
+            action="store_true",
+            help="print the operation's answer, or without --apply its arguments",
+        )
         _session_options(decide)
 
 
@@ -235,7 +238,9 @@ def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
         raise ValueError("--from takes its keys and hashes from the file: name no KEY or --sha256")
     text = sys.stdin.read() if args.batch == "-" else Path(args.batch).read_text(encoding="utf-8")
     named: dict[str, str] = {}
-    for number, line in enumerate(text.splitlines(), start=1):
+    # A line ends at a line feed only: JSON takes the other characters `str.splitlines`
+    # breaks at unescaped inside a key.
+    for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
         try:
@@ -254,25 +259,11 @@ def _named(args: argparse.Namespace) -> list[tuple[str, str]]:
 
 
 async def _send(
-    args: argparse.Namespace,
-    base_url: str | None,
-    named: list[tuple[str, str]],
-    results: list[dict[str, Any]],
-) -> None:
-    """Send the decision for `named` in calls of at most `MAX_KEYS_PER_CALL` keys, in
-    order, adding each call's results to `results` as it is answered."""
+    args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
+) -> dict[str, Any]:
     async with _session(args, base_url) as agent:
-        for start in range(0, len(named), MAX_KEYS_PER_CALL):
-            chunk = named[start : start + MAX_KEYS_PER_CALL]
-            body: dict[str, Any] = {
-                "memory_keys": [key for key, _ in chunk],
-                "decision": args.action,
-                "approved_sha256": dict(chunk),
-            }
-            if getattr(args, "reason", None):
-                body["reason"] = args.reason
-            answer = await agent.call(DECIDE_OP, body)
-            results += [r for r in answer.get("results") or [] if isinstance(r, dict)]
+        answer: dict[str, Any] = await agent.call(DECIDE_OP, body)
+        return answer
 
 
 def _decide(args: argparse.Namespace, base_url: str | None) -> int:
@@ -282,26 +273,28 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
     except (ValueError, OSError) as e:
         print(f"loom proposals {args.action}: {e}", file=sys.stderr)
         return 2
+    # One call for every key named, in the order given.
+    body: dict[str, Any] = {
+        "memory_keys": [key for key, _ in named],
+        "decision": args.action,
+        "approved_sha256": dict(named),
+    }
+    if getattr(args, "reason", None):
+        body["reason"] = args.reason
     if args.dry_run:
-        would = [f"would {args.action} {_line(key)}  {_line(sha256)}" for key, sha256 in named]
-        print("\n".join([*would, APPLY_HINT]))
-        return 0
-    results: list[dict[str, Any]] = []
-
-    def answered() -> str:
         if args.json:
-            decided = sum(bool(r.get("decided")) for r in results)
-            return json.dumps({"decided": decided, "results": results}, indent=2)
-        return render_decided(args.action, named, results)
-
-    try:
-        asyncio.run(_send(args, base_url, named, results))
-    except BaseException:
-        # A call failed: what the calls before it decided is printed before the error.
-        if results:
-            print(answered())
-        raise
-    print(answered())
+            # The hint goes to stderr, so stdout holds the JSON alone.
+            print(json.dumps(body, indent=2))
+            print(APPLY_HINT, file=sys.stderr)
+        else:
+            would = [f"would {args.action} {_line(key)}  {_line(sha256)}" for key, sha256 in named]
+            print("\n".join([*would, APPLY_HINT]))
+        return 0
+    answer = asyncio.run(_send(args, base_url, body))
+    results = [r for r in answer.get("results") or [] if isinstance(r, dict)]
+    print(
+        json.dumps(answer, indent=2) if args.json else render_decided(args.action, named, results)
+    )
     decided = {r.get("memory_key") for r in results if r.get("decided")}
     return 0 if decided.issuperset(key for key, _ in named) else 1
 

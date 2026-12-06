@@ -4,11 +4,12 @@ proposals, `show` prints one key's proposals whole with the hash of that read, a
 with the hash given for it.
 
 These tests fail when a key is sent without a hash, when a run without `--apply`
-decides, when a key left undecided exits 0 or loses its code, when a batch sends a key
-its file does not name, a call above the operation's cap or the keys out of file order,
-when a batch with a malformed line sends its good lines, when `show` prints the listed
-hash in place of the hash of the full read, and when the listing prints a hash for a
-row the server lists none for.
+decides or prints anything but JSON on stdout under `--json`, when a key left undecided
+exits 0 or loses its code, when a batch sends a key its file does not name, more than
+one call or the keys out of file order, when a batch with a malformed line sends its
+good lines, when a line is cut inside a key, when `show` prints the listed hash in
+place of the hash of the full read, and when the listing prints a hash for a row the
+server lists none for.
 """
 
 from __future__ import annotations
@@ -23,9 +24,10 @@ import httpx
 import pytest
 from annotated_types import MaxLen
 from loom import cli, cli_proposals
+from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
-from server.memory.api.models_crud import MemoryGetByIdInput
+from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetByIdOutput
 from server.memory.api.models_proposals import (
     MemoryProposal,
     MemoryProposalDecideInput,
@@ -37,7 +39,6 @@ from server.memory.api.models_proposals import (
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
-ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 LISTED = "a1" * 32
 READ = "b2" * 32
@@ -59,8 +60,9 @@ def _proposal(key: str, **more: Any) -> dict[str, Any]:
 class _Server:
     """A deployment's three proposal operations. It lists `pending`, serves a row whole
     by id from `rows`, and decides every key sent with a hash except those in
-    `undecided`, which map to the code and reason it answers. Each body is read through
-    the operation's input model and kept."""
+    `undecided`, which map to the code and reason it answers. Each body is kept and
+    read through the operation's input model, and each answer is its output model's. A
+    decision the input model refuses is answered 422 with the model's errors."""
 
     def __init__(
         self,
@@ -94,9 +96,18 @@ class _Server:
             return httpx.Response(200, json=answer.model_dump(mode="json"))
         if op == "memory.get_by_id":
             read = MemoryGetByIdInput.model_validate(body)
-            return httpx.Response(200, json=self.rows.get(read.memory_id, {"found": False}))
+            row = MemoryGetByIdOutput(**self.rows.get(read.memory_id, {"found": False}))
+            return httpx.Response(200, json=row.model_dump(mode="json"))
         assert op == "memory.proposal_decide", op
-        decision = MemoryProposalDecideInput.model_validate(body)
+        try:
+            decision = MemoryProposalDecideInput.model_validate(body)
+        except ValidationError as e:
+            refused = {
+                "code": "VALIDATION_FAILED",
+                "message": "Input validation failed",
+                "errors": json.loads(e.json(include_url=False)),
+            }
+            return httpx.Response(422, json={"detail": refused})
         results = []
         for key in decision.memory_keys:
             code, reason = self.undecided.get(key, ("", ""))
@@ -123,18 +134,8 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]
     return code, printed.out, printed.err
 
 
-def test_the_command_is_in_both_command_lists_and_the_cap_is_the_operations() -> None:
+def test_the_command_is_in_both_command_lists() -> None:
     assert "proposals" in cli.COMMANDS and "proposals" in SDK_COMMANDS
-    (cap,) = (
-        m.max_length
-        for m in MemoryProposalDecideInput.model_fields["memory_keys"].metadata
-        if isinstance(m, MaxLen)
-    )
-    assert cli_proposals.MAX_KEYS_PER_CALL == cap
-    # The help and the feature page state the same number.
-    page = (ROOT / "docs/features/memory/writing.md").read_text(encoding="utf-8")
-    assert f"calls of at most {cap} keys" in cli_proposals.__doc__
-    assert f"calls of at most {cap} keys" in page
 
 
 @pytest.mark.parametrize("decision", ["accept", "reject"])
@@ -190,10 +191,23 @@ def test_a_decision_without_apply_prints_what_it_would_send_and_sends_nothing(
     code, out, err = _run(capsys, "reject", "deploy_window", "--sha256", READ, *flags)
     assert (code, err) == (0, "")
     assert out.split("\n") == [f"would reject deploy_window  {READ}", HINT, ""]
+    # `--json` leaves the operation's arguments alone on stdout: the hint is on stderr.
+    named = ("deploy_window", "--sha256", READ, "--reason", "Out of date.")
+    code, out, err = _run(capsys, "reject", *named, "--json", *flags)
+    assert (code, err) == (0, HINT + "\n")
+    assert json.loads(out) == {
+        "memory_keys": ["deploy_window"],
+        "decision": "reject",
+        "approved_sha256": {"deploy_window": READ},
+        "reason": "Out of date.",
+    }
     assert server.calls == []
+    # Naming both flags is refused, for a command line that lacks nothing else.
+    both = ("--namespace", "team", "--sha256", READ, "--apply", "--dry-run")
     with pytest.raises(SystemExit) as refused:
-        cli.main(["proposals", "reject", "k", "--sha256", READ, "--apply", "--dry-run"])
+        cli.main(["proposals", "reject", "k", *both])
     assert refused.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
 
 
 def test_an_undecided_key_exits_1_and_prints_its_code(
@@ -220,12 +234,16 @@ def test_an_undecided_key_exits_1_and_prints_its_code(
     # `--json` prints the operation's answer, and the exit status is the same.
     code, out, err = _run(capsys, "accept", "--from", str(batch), "--apply", "--json")
     assert (code, err) == (1, "")
-    answer = json.loads(out)
-    assert answer["decided"] == 1
-    assert [(r["memory_key"], r["decided"], r["code"]) for r in answer["results"]] == [
-        ("deploy_window", True, ""),
-        ("standup\ntime", False, "changed"),
-    ]
+    left = MemoryProposalDecision(
+        memory_key="standup\ntime",
+        decided=False,
+        status="proposed",
+        reason=changed[1],
+        code=changed[0],
+    )
+    done = MemoryProposalDecision(memory_key="deploy_window", decided=True, status="active")
+    answer = MemoryProposalDecideOutput(decided=1, results=[done, left])
+    assert json.loads(out) == answer.model_dump(mode="json")
     assert len(server.sent("memory.proposal_decide")) == 2
 
 
@@ -252,45 +270,53 @@ def test_a_batch_file_sends_the_named_keys_only(
     assert (body["decision"], body["reason"]) == ("reject", "Out of date.")
 
 
-def test_a_batch_is_sent_in_file_order_in_calls_no_larger_than_the_cap(
+def test_a_batch_is_one_call_which_the_server_refuses_whole_above_the_operations_cap(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cap = cli_proposals.MAX_KEYS_PER_CALL
-    keys = [f"key-{n:04d}" for n in range(cap + 3)]
-    server = _wired(monkeypatch, tmp_path, _Server(undecided={keys[-1]: ("not_found", "")}))
-    batch = tmp_path / "batch.jsonl"
-    batch.write_text("".join(json.dumps({"key": k, "sha256": READ}) + "\n" for k in keys))
-    code, out, _ = _run(capsys, "reject", "--from", str(batch), "--apply")
-    first, second = server.sent("memory.proposal_decide")
-    assert first["memory_keys"] == keys[:cap] and second["memory_keys"] == keys[cap:]
-    assert list(first["approved_sha256"]) == keys[:cap]
-    assert list(second["approved_sha256"]) == keys[cap:]
-    # The key the second call left undecided decides the exit status of the whole batch.
-    assert code == 1 and out.startswith(f"reject: {cap + 2} of {cap + 3} decided\n")
-    assert out.rstrip("\n").split("\n")[-1] == f"  not_found: {keys[-1]}"
-
-
-def test_a_call_that_fails_leaves_the_earlier_calls_answers_on_the_terminal(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    cap = cli_proposals.MAX_KEYS_PER_CALL
+    (cap,) = (
+        m.max_length
+        for m in MemoryProposalDecideInput.model_fields["memory_keys"].metadata
+        if isinstance(m, MaxLen)
+    )
     keys = [f"key-{n:04d}" for n in range(cap + 1)]
-    server = _Server()
-
-    def second_call_refused(request: httpx.Request) -> httpx.Response:
-        if len(server.calls) == 1:
-            server.refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "needs admin"}}
-        return server(request)
-
-    _wired(monkeypatch, tmp_path, second_call_refused)
+    server = _wired(monkeypatch, tmp_path, _Server())
     batch = tmp_path / "batch.jsonl"
     batch.write_text("".join(json.dumps({"key": k, "sha256": READ}) + "\n" for k in keys))
     code, out, err = _run(capsys, "reject", "--from", str(batch), "--apply")
-    # The first call's keys were decided: their lines are printed before the refusal.
-    assert code == 1 and err.startswith("loom proposals: ")
-    lines = out.rstrip("\n").split("\n")
-    assert lines[0] == f"reject: {cap} of {cap + 1} decided"
-    assert lines[1:] == [f"  rejected: {k}" for k in keys[:cap]]
+    # The one call names every key of the file, so the refusal leaves none decided.
+    [body] = server.sent("memory.proposal_decide")
+    assert body["memory_keys"] == keys
+    assert (code, out) == (1, "")
+    assert err.startswith("loom proposals: ") and "\n  memory_keys: " in err
+    # A file the operation takes is one call too, its keys in file order.
+    batch.write_text("".join(json.dumps({"key": k, "sha256": READ}) + "\n" for k in keys[:cap]))
+    code, out, err = _run(capsys, "reject", "--from", str(batch), "--apply")
+    assert (code, err) == (0, "") and out.startswith(f"reject: {cap} of {cap} decided\n")
+    _, body = server.sent("memory.proposal_decide")
+    assert body["memory_keys"] == keys[:cap] and list(body["approved_sha256"]) == keys[:cap]
+
+
+def test_a_batch_line_ends_at_a_line_feed_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # JSON takes these three unescaped inside a string, and `str.splitlines` ends a
+    # line at each of them.
+    keys = ["deploy\u2028window", "standup\u2029time", "pager\x85rota"]
+    server = _wired(monkeypatch, tmp_path, _Server())
+    lines = [json.dumps({"key": key, "sha256": READ}, ensure_ascii=False) for key in keys]
+    # A line that ends in a carriage return and a line feed is the same line.
+    monkeypatch.setattr("sys.stdin", io.StringIO("\r\n".join(lines) + "\r\n"))
+    code, out, err = _run(capsys, "accept", "--from", "-", "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "accept: 3 of 3 decided",
+        "  active: deploy\\u2028window",
+        "  active: standup\\u2029time",
+        "  active: pager\\x85rota",
+        "",
+    ]
+    [body] = server.sent("memory.proposal_decide")
+    assert body["memory_keys"] == keys and body["approved_sha256"] == dict.fromkeys(keys, READ)
 
 
 def test_list_prints_no_hash_for_a_sensitive_row(

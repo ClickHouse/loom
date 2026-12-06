@@ -554,11 +554,13 @@ and takes `--key` (repeatable), `--order`, `--limit` and `--json`. `show` prints
 pending proposal under the key whole, with the `content_sha256` that `memory.get_by_id`
 answered for that read: the command computes no hash. `accept` and `reject` send the key
 with the hash given in `--sha256` and fill none from a read, so a key with no hash is
-not sent. Without `--apply` a decision prints the keys and hashes it would send and
-sends nothing. `--from <file>` (`-` for standard input) decides a batch: JSON lines,
-each an object with `key` and `sha256`, sent in file order in calls of at most 500 keys.
-The file is read whole first, and a line that is not such an object, or a key named
-twice, sends nothing. `reject` takes `--reason`.
+not sent. Without `--apply` a decision prints the keys and hashes it would send, or with
+`--json` the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
+input) decides a batch: JSON lines, each an object with `key` and `sha256`, sent in file
+order as one call. The server refuses a file with more keys than
+`memory.proposal_decide` takes, and decides none of them. The file is read whole first,
+and a line that is not such an object, or a key named twice, sends nothing. `reject`
+takes `--reason`.
 
 A decision prints one line per key, the status of a decided key or the `code` and
 `reason` of one left pending, and `--json` prints `decided` and `results`. The command
