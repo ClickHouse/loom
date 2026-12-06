@@ -267,9 +267,10 @@ def _mailbox(email: str) -> str:
     return f"{box}@{idna.encode(host).decode('ascii')}"
 
 
-async def _may_mail(org: str, inviter: str, email: str) -> bool:
+async def _may_mail(org: str, maker: str, email: str) -> bool:
     """Whether this invitation may be emailed: the server sends mail, and neither the org,
-    the inviter nor the mailbox is past its limit."""
+    the maker (keyed by subject, not by the name the mail shows) nor the mailbox is past
+    its limit."""
     if not invite_mail.can_send():
         return False
     mailbox = _mailbox(email)
@@ -278,7 +279,7 @@ async def _may_mail(org: str, inviter: str, email: str) -> bool:
     if await _mail_by_address.blocked(mailbox) or await _mail_by_org.blocked(org):
         return False
     return (
-        await _mail_by_inviter.allow(f"{org}/{inviter}")
+        await _mail_by_inviter.allow(f"{org}/{maker}")
         and await _mail_by_org.allow(org)
         and await _mail_by_address.allow(mailbox)
     )

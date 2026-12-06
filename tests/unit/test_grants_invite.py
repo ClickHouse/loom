@@ -1073,6 +1073,20 @@ async def test_a_send_past_the_timeout_is_reported_not_sent(
         held.set()
 
 
+@pytest.mark.asyncio
+async def test_a_send_runs_on_the_mails_own_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stalled relay keeps a send's thread past the timeout: not one of the threads every
+    other `asyncio.to_thread` caller shares."""
+    ran_on: list[str] = []
+    monkeypatch.setattr(
+        invite_mail, "_send", lambda msg: ran_on.append(threading.current_thread().name)
+    )
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    args = {"inviter": "ann", "namespace": "ns", "role": "writer", "url": "u", "expires_at": 0}
+    assert await invite_mail.send_invite("m@example.com", **args) is True
+    assert [n.startswith("loom-invite-mail") for n in ran_on] == [True]
+
+
 def test_a_mail_server_url_a_send_cannot_connect_to_is_refused_at_load() -> None:
     from pydantic import ValidationError
 

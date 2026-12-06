@@ -99,8 +99,9 @@ export function OpenInvitations({
       setClosed((ids) => new Set(ids).add(row.invite_id));
       onClosed(row.invite_id);
       if (!out.cancelled) {
-        // Accepted or expired between the read and the click: the person may be in.
-        toast(`The invitation to ${row.email} was already used or had expired`, "info");
+        // Accepted, cancelled elsewhere or expired between the read and the click: the
+        // person may be in.
+        toast(`The invitation to ${row.email} was already used, cancelled or expired`, "info");
         onJoined();
       }
     } catch (e) {

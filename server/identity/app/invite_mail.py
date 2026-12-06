@@ -8,6 +8,7 @@ import asyncio
 import logging
 import smtplib
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
@@ -72,6 +73,13 @@ def _send(msg: EmailMessage) -> None:
         client.send_message(msg)
 
 
+# Sends run on threads of their own: one past the timeout keeps its thread until each socket
+# step times out, so a stalled relay holds these, not the threads every other
+# `asyncio.to_thread` caller (name resolution among them) shares.
+_THREADS = 4  # not a setting: a bound on blocked threads; the mail limits bound the rate
+_EXECUTOR = ThreadPoolExecutor(max_workers=_THREADS, thread_name_prefix="loom-invite-mail")
+
+
 async def send_invite(
     to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
 ) -> bool:
@@ -84,7 +92,8 @@ async def send_invite(
         )
         # The whole exchange, not each step: the invite answers only after it. A send past
         # it may still arrive, beside the link the inviter is shown.
-        await asyncio.wait_for(asyncio.to_thread(_send, msg), settings.smtp_timeout_seconds)
+        sent = asyncio.get_running_loop().run_in_executor(_EXECUTOR, _send, msg)
+        await asyncio.wait_for(sent, settings.smtp_timeout_seconds)
     except Exception as e:  # noqa: BLE001 — a failed email leaves the link to copy
         # Not the address: the audit row leaves it out, and no erasure reaches the log.
         log.warning("invite mail: not sent: %s", type(e).__name__)

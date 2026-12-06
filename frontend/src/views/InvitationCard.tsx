@@ -49,6 +49,9 @@ export function InvitationCard() {
   const shownError = error?.secret === link.secret ? error.text : null;
   // A link to another org is accepted only signed in there: the server refuses it here.
   const elsewhere = Boolean(identity && identity.org !== link.org);
+  // Printed before the server reads the link, so a value that holds whitespace (a sentence
+  // a link made up, though the server may register such a name) is not: the link still opens.
+  const [namespace, org] = [link.namespace, link.org].map((v) => (/\s/.test(v) ? null : v));
   const close = () => {
     drop(link.secret);
     setLink(null);
@@ -86,8 +89,8 @@ export function InvitationCard() {
   return (
     <section aria-label="Invitation" className="mb-4 max-w-2xl space-y-3 rounded-xl border border-border p-4">
       <p className="text-sm">
-        You're invited to <code className="code-inline">{link.namespace}</code>
-        {elsewhere ? ` in ${link.org}. Sign in to ${link.org} to accept it.` : "."}
+        You're invited to {namespace ? <code className="code-inline">{namespace}</code> : "a namespace"}
+        {elsewhere ? ` in ${org ?? "another org"}. Sign in to ${org ?? "that org"} to accept it.` : "."}
         {elsewhere ? "" : " Accepting gives the account you're signed in as the role the invitation names."}
       </p>
       {shownError && <Alert state="danger" size="small" text={shownError} />}

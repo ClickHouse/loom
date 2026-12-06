@@ -109,7 +109,10 @@ describe("OpenInvitations", () => {
     expect(await screen.findByText(/by user 42,/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel the invitation to pat@example.com" }));
     await waitFor(() => expect(onJoined).toHaveBeenCalledTimes(1));
-    expect(toast).toHaveBeenCalledWith("The invitation to pat@example.com was already used or had expired", "info");
+    expect(toast).toHaveBeenCalledWith(
+      "The invitation to pat@example.com was already used, cancelled or expired",
+      "info",
+    );
   });
 
   it("says a failed read failed, not that there are none, and reads again on Retry", async () => {

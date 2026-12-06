@@ -55,17 +55,7 @@ describe("takeInviteLink", () => {
     });
   });
 
-  it.each([
-    ["namespace", "org=dev&namespace=Call%20the%20help%20desk"],
-    ["org", "org=Call%20the%20help%20desk&namespace=alerts"],
-  ])("drops a link whose %s is a sentence, not a name", (_, rest) => {
-    history.replaceState(null, "", `/spaces#invite=s3cret&${rest}`);
-    expect(takeInviteLink()).toBeNull();
-    expect(window.location.hash).toBe("");
-    expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
-  });
-
-  it.each(["team_alpha", "TeamAlpha", "proj.v2"])(
+  it.each(["team_alpha", "TeamAlpha", "proj.v2", "data team"])(
     "keeps a link to %s, a name the server registers though the create dialog refuses it",
     (namespace) => {
       history.replaceState(null, "", `/spaces#invite=s3cret&org=dev&namespace=${namespace}`);
@@ -73,16 +63,6 @@ describe("takeInviteLink", () => {
       expect(keptInviteLink()).toEqual({ secret: "s3cret", org: "dev", namespace });
     },
   );
-
-  it("does not offer a kept link whose org or namespace is a sentence", () => {
-    for (const [org, namespace] of [
-      ["Call the help desk", "alerts"],
-      ["dev", "Call the help desk"],
-    ]) {
-      sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
-      expect(keptInviteLink()).toBeNull();
-    }
-  });
 
   it("leaves any other fragment alone", () => {
     history.replaceState(null, "", "/spaces#token=x");
@@ -98,6 +78,16 @@ function opened(): void {
 }
 
 describe("InvitationCard", () => {
+  it.each([
+    ["namespace", "dev", "Call the help desk", "You're invited to a namespace."],
+    ["org", "Call the help desk", "alerts", "in another org. Sign in to that org to accept it."],
+  ])("opens a link whose %s is a sentence without printing it", (_, org, namespace, said) => {
+    sessionStorage.setItem(INVITE_LINK, JSON.stringify({ secret: "s3cret", org, namespace }));
+    render(<InvitationCard />);
+    expect(screen.getByRole("region", { name: "Invitation" })).toHaveTextContent(said);
+    expect(screen.queryByText(/help desk/)).toBeNull();
+  });
+
   it("accepts as the signed-in person and switches to the namespace", async () => {
     vi.mocked(acceptInvite).mockResolvedValue({ namespace: "alerts", role: "writer" });
     await sharedMine("dev");

@@ -14,12 +14,6 @@ export interface InviteLink {
 // Where session storage refuses the link, the page holds it until it reloads.
 let held: InviteLink | null = null;
 
-// The card prints the link's namespace and org before the server has read it, so a link
-// is kept only when they read as names, not sentences: no whitespace, and a namespace of
-// at most the 128 characters the server takes. The server registers names the create
-// dialog refuses (`team_alpha`), so no stricter pattern applies.
-const named = (org: string, namespace: string) => /^\S+$/.test(org) && /^\S{1,128}$/.test(namespace);
-
 /** Take an invitation link out of the address into this tab's session, and return it. */
 export function takeInviteLink(): InviteLink | null {
   const { hash, pathname, search } = window.location;
@@ -27,7 +21,7 @@ export function takeInviteLink(): InviteLink | null {
   history.replaceState(history.state, "", pathname + search);
   const p = new URLSearchParams(hash.slice(1));
   const [secret, org, namespace] = [p.get("invite"), p.get("org"), p.get("namespace")];
-  if (!secret || !org || !namespace || !named(org, namespace)) return null;
+  if (!secret || !org || !namespace) return null;
   const link = { secret, org, namespace };
   try {
     sessionStorage.setItem(INVITE_LINK, JSON.stringify(link));
@@ -43,13 +37,7 @@ export function keptInviteLink(): InviteLink | null {
   if (held) return held;
   try {
     const v = JSON.parse(sessionStorage.getItem(INVITE_LINK) ?? "null") as Partial<InviteLink> | null;
-    if (
-      v &&
-      typeof v.secret === "string" &&
-      typeof v.org === "string" &&
-      typeof v.namespace === "string" &&
-      named(v.org, v.namespace)
-    ) {
+    if (v && typeof v.secret === "string" && typeof v.org === "string" && typeof v.namespace === "string") {
       return { secret: v.secret, org: v.org, namespace: v.namespace };
     }
   } catch {
