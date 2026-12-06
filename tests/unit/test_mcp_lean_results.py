@@ -297,6 +297,23 @@ def test_loom_search_hits_drop_the_metadata_the_model_never_acts_on() -> None:
     assert lean_search_result(PAYLOAD, {"explain": True}, "alice") is PAYLOAD
 
 
+def test_a_loom_search_hit_names_its_writer_only_when_it_has_one() -> None:
+    """A row no user wrote carries the placeholder `-`, which names nobody: the lean hit
+    leaves it out, keeps a named writer, and `explain=true` returns the row as served."""
+    from server.transport.lean_results import lean_search_result
+
+    def hit(user_id: str) -> dict[str, object]:
+        p = copy.deepcopy(PAYLOAD)
+        p["memory"]["results"][0]["user_id"] = user_id
+        return p
+
+    assert "user_id" not in lean_search_result(hit("-"), {}, "alice")["memory"]["results"][0]
+    named = lean_search_result(hit("ana"), {}, "alice")["memory"]["results"][0]
+    assert named["user_id"] == "ana"
+    served = hit("-")
+    assert lean_search_result(served, {"explain": True}, "alice") is served
+
+
 def test_lean_mcp_preserves_the_exact_guidance_of_each_served_item() -> None:
     memory = guidance_for_row({"status": "conflicted"}).model_dump()
     document = guidance_for_row(
