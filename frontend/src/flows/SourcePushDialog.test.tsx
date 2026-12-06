@@ -121,6 +121,28 @@ describe("SourcePushDialog", () => {
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
   });
 
+  it("shows when a notification last started a sync, and none yet before the first", async () => {
+    const user = userEvent.setup();
+    const delivered = "2026-01-01T09:30:00+00:00";
+    // An older server answers without the field: that reads as none yet.
+    vi.mocked(api.sourcePushStatus)
+      .mockResolvedValueOnce({ ...pending, status: "active" })
+      .mockResolvedValueOnce({ ...pending, status: "active", last_delivery_at: delivered });
+    vi.mocked(api.configureSourcePush).mockResolvedValue({ ...disabled, last_delivery_at: "" });
+    render(<SourcePushDialog {...source} kind="notion" onClose={() => {}} />);
+    const label = "Last notification that started a sync";
+    expect(await screen.findByText(label)).toBeInTheDocument();
+    expect(screen.getByText("none yet")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(new Date(delivered).toLocaleString())).toBeInTheDocument();
+    expect(screen.queryByText("none yet")).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A setup that is off names no notification.
+    await user.click(screen.getByRole("button", { name: "Disable push" }));
+    expect(await screen.findByText("Disabled")).toBeInTheDocument();
+    expect(screen.queryByText(label)).toBeNull();
+  });
+
   it("moves focus to Refresh after disabling push", async () => {
     const user = userEvent.setup();
     vi.mocked(api.sourcePushStatus).mockResolvedValue({ ...pending, status: "active" });
