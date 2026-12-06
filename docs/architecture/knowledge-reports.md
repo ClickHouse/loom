@@ -37,9 +37,12 @@ sends none takes the row's at submit. A row with no stored hash gives the
 report none, and its revision alone says whether it changed. That includes a legacy
 document at revision 0, which reads as changed once it has revision 1. A reader of such a
 document cannot name the revision they read: a `target_version` of `0` states none, as an
-empty `target_sha256` does. Their `target_doc_id` still binds the report to what they
+empty `target_sha256` does. Their `target_doc_id` still binds the report to the text they
 read: a first filing made after the document's first numbered revision answers 409
-(below), since every write that numbers a revision gives the document a new `doc_id`. A
+(below), since every write that numbers a revision gives the document a new `doc_id`. It
+does not bind the title: `knowledge.update_metadata` without `reindex` keeps the `doc_id`
+and revision 0, so a filing made after such a title edit is not refused and takes the
+edited row's hash. A
 memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
