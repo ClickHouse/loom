@@ -16,6 +16,7 @@ export type ClientId =
   | "vscode"
   | "cline"
   | "windsurf"
+  | "devin"
   | "zed"
   | "gemini"
   | "opencode";
@@ -33,6 +34,7 @@ export const CLIENTS: MCPClient[] = [
   { id: "vscode", label: "VS Code" },
   { id: "cline", label: "Cline" },
   { id: "windsurf", label: "Windsurf" },
+  { id: "devin", label: "Devin" },
   { id: "zed", label: "Zed" },
   { id: "gemini", label: "Gemini CLI" },
   { id: "opencode", label: "OpenCode" },

@@ -114,6 +114,7 @@ async def test_the_default_token_follows_live_grants_and_drops_org_wide_roles(
         "vscode",
         "cline",
         "windsurf",
+        "devin",
         "zed",
         "gemini",
         "opencode",
