@@ -91,8 +91,10 @@ from server.workers.status import set_worker_identity
 # (each resource's copy state is under `WORKER_COPIES`).
 _LISTED = "worker_listed_at"
 # On a resource's entry: when the store last refused the worker's text for its stored
-# copy. The older copy stays; it is read again at its refresh interval from then, not on
-# every turn, and a snapshot's is not read again for its metadata alone.
+# copy, or the worker answered a read for its metadata `unsupported`. The older copy stays;
+# it is read again at its refresh interval from then, not on every turn, and a snapshot's
+# is not read again for its metadata alone. A read for the metadata that times out waits
+# half the stale window instead (`retry_at`), as a resource without a copy does.
 _REFUSED_AT = "refused_at"
 
 
@@ -213,8 +215,9 @@ class _Copy:
             # the entry, leaves it.
             refused = None
         if not self.named and refused is None:
-            return True
-        # The text was last read when it was last copied, or refused since.
+            retry = _at(self.entry.get("retry_at"))  # a read for the metadata timed out
+            return retry is None or now >= retry
+        # The text was last asked for when it was last copied, or refused since.
         read = max((t for t in (refused, copied) if t), default=None)
         return interval is not None and (read is None or now - read >= timedelta(seconds=interval))
 
@@ -391,7 +394,9 @@ class _Turn:
         if isinstance(answer, WorkerReading):
             if await self._write(copy, answer):
                 copy.entry["copied_at"] = asked.isoformat()
-                copy.entry.pop(_REFUSED_AT, None)  # the stored text is the worker's now
+                # The stored text is the worker's now.
+                copy.entry.pop(_REFUSED_AT, None)
+                copy.entry.pop("retry_at", None)
             elif not copy.stored:
                 self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
@@ -475,10 +480,13 @@ class _Turn:
             result.complete = False
             result.note = reason
             if copy.stored and content and not copy.named:
-                # The read for the keys alone went unanswered: the copy goes back to its
-                # access checks, and a refresh copy waits its interval, as when the store
-                # refuses the text.
-                copy.entry[_REFUSED_AT] = asked.isoformat()
+                # The read for the keys went unanswered: the copy goes back to its access
+                # checks. `unsupported` is the resource's answer, kept as a store refusal
+                # is; a timeout may be the worker's, so the read is tried again later.
+                if reason == "unsupported":
+                    copy.entry[_REFUSED_AT] = asked.isoformat()
+                else:
+                    copy.entry["retry_at"] = (asked + _stale() / 2).isoformat()
             if not copy.stored:
                 self._retry_later(copy, asked, resource_word=False)
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):

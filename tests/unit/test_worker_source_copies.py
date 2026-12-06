@@ -473,8 +473,9 @@ async def test_a_copy_whose_read_for_its_keys_goes_unanswered_returns_to_access_
     world, reason
 ) -> None:
     """Fails when a stored snapshot copy without the keys, whose full read the worker
-    answers with a timeout or unsupported, is read in full again on every turn instead
-    of having its access checked, or when it is retired for it."""
+    answers with a timeout or unsupported, is read in full again on the next turn instead
+    of having its access checked, when it is retired for it, or when a timeout keeps it
+    from being read for the keys again once half the stale window has passed."""
     world.stored, world.unnamed = {_uri("doc:one")}, {_uri("doc:one")}
     world.src = _source(ids=("doc:one",))
     old = datetime.now(UTC) - timedelta(seconds=2000)
@@ -487,12 +488,26 @@ async def test_a_copy_whose_read_for_its_keys_goes_unanswered_returns_to_access_
     result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
     assert world.worker.calls == [("copy", "doc:one")] and not world.retired
     kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
-    assert source_sync_worker._REFUSED_AT in kept
+    held = source_sync_worker._REFUSED_AT if reason == "unsupported" else "retry_at"
+    assert held in kept
 
     del world.worker.refusals["doc:one"]
     world.worker.calls.clear()
-    await world.turn({WORKER_COPIES: result.kind_state[WORKER_COPIES]})
+    result, _ = await world.turn({WORKER_COPIES: result.kind_state[WORKER_COPIES]})
     assert world.worker.calls == [("check", "doc:one")] and not world.retired
+
+    # Once the wait has passed, a timed-out read for the keys is tried again; a resource
+    # that answered unsupported is not read again for them alone.
+    entries = result.kind_state[WORKER_COPIES]
+    if reason == "timeout":
+        entries[resource_digest("doc:one")]["retry_at"] = old.isoformat()
+    world.worker.calls.clear()
+    result, _ = await world.turn({WORKER_COPIES: entries})
+    expected = [("copy", "doc:one")] if reason == "timeout" else []
+    assert world.worker.calls == expected
+    if reason == "timeout":
+        kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+        assert "retry_at" not in kept and source_sync_worker._REFUSED_AT not in kept
 
 
 @pytest.mark.asyncio
