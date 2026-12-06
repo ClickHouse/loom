@@ -1399,6 +1399,12 @@ def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None
     after = quoted.replace("retries = 3", "retries = 5")
     got = _place_header(tmp_path / "q", path, quoted, after, _rows(path, quoted))
     assert got == (None, ["src.app.conf::Conf"])
+    # below the last line of a string spread over lines the code above is not known
+    spread = before.replace('"""Run settings."""', '"""Run\n    settings."""')
+    (tmp_path / "s").mkdir()
+    after = spread.replace("retries = 3", "retries = 5")
+    got = _place_header(tmp_path / "s", path, spread, after, _rows(path, spread))
+    assert got == ([(4, 4, "removed"), (4, 4, "added")], [])
     # a docstring below a generic class head
     generic = before.replace("class Conf:", "class Conf[T](Base):")
     (tmp_path / "g").mkdir()
@@ -1454,6 +1460,16 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
         names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
         assert (*names, unmapped) == want, case
+    # the class of one name in two files, whose rows share an id: each is a seed
+    other = "src/ui/other.h"
+    after = WIDGET_H.replace("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n")
+    (tmp_path / "two").mkdir()
+    *_, diff = _commits(tmp_path / "two", path, WIDGET_H, after)
+    diff += diff.replace(path, other)
+    _, _, changes = _parse_unified_diff_full(diff)
+    rows = [*_rows(path, WIDGET_H), *_rows(other, WIDGET_H)]
+    seeds, _, unmapped = touched_by_diff(rows, changes, new_side={path: [], other: []})
+    assert (sorted(r["path"] for r in seeds), unmapped) == ([other, path], False)
 
 
 @pytest.mark.parametrize(

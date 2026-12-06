@@ -55,6 +55,7 @@ from server.code.app.symbol.test_links import (
     touched_of,
 )
 from server.code.app.ttl_cache import TtlCache
+from server.code.domain.extract.extractor_stamp import stage_stamps
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
@@ -171,15 +172,15 @@ async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
     `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
     hit = _SYMBOL_STAGE_CACHE.get((org, ns))
     if hit is None:
+        ttl: float | None = None
         try:
-            from server.code.domain.extract.extractor_stamp import stage_stamps
-
             with shared_work():
                 state = await repo.all_state(org, ns)
-            recorded = state_value(state, "extractor_stamp_symbol")
-            hit, ttl = (bool(recorded) and recorded == stage_stamps()["symbol"], ""), None
         except Exception as e:  # noqa: BLE001 — state unreadable: place no line
             hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
+        else:
+            recorded = state_value(state, "extractor_stamp_symbol")
+            hit = (bool(recorded) and recorded == stage_stamps()["symbol"], "")
         _SYMBOL_STAGE_CACHE.put((org, ns), hit, ttl_s=ttl)
     if hit[1]:
         degradations.partial("code_index", "symbol_stage_unread", hit[1])

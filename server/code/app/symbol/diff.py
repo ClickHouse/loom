@@ -860,7 +860,8 @@ def place_lines(
         signatures or {},
     )
     out: dict[str, list[tuple[int, int, Side]]] = {}
-    placed: dict[str, dict[str, Any]] = {}
+    # by (path, symbol_id): an id names no file, so two files' rows of one name share it
+    placed: dict[tuple[str, str], dict[str, Any]] = {}
     for p, hunks in changes.items():
         if not hunks or not is_graphed_path(p) or is_test_path(p):
             continue
@@ -934,7 +935,7 @@ def place_lines(
                 else []
             )
             if rows:
-                placed.update((str(r["symbol_id"]), r) for r in rows)
+                placed.update(((str(r["path"]), str(r["symbol_id"])), r) for r in rows)
             else:
                 missed.append(item.lines)
         if missed:

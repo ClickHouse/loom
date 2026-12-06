@@ -4,7 +4,6 @@ code.impact pages its radius per hop and reports the true per-hop counts."""
 
 from __future__ import annotations
 
-import time
 from typing import Any
 from unittest.mock import patch
 
@@ -467,9 +466,15 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
         raise RuntimeError("state read failed")
 
     async def causes(
-        diff: str, filler: int = 0, stamp: str = "", structs: int = 0, unread: bool = False
+        diff: str,
+        filler: int = 0,
+        stamp: str = "",
+        structs: int = 0,
+        unread: bool = False,
+        cached: bool = False,
     ) -> list[str]:
-        impact._SYMBOL_STAGE_CACHE.clear()
+        if not cached:
+            impact._SYMBOL_STAGE_CACHE.clear()
         repo = _ClassRepo(filler, stamp, structs)
         if unread:
             repo.all_state = unreadable  # type: ignore[method-assign]
@@ -484,9 +489,13 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(member, structs=2000) == ["unmapped_changes"]
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
     assert await causes(member, unread=True) == ["unmapped_changes"]
-    # an unreadable state is kept briefly, so one transient error does not hold placement
-    expiry = [at for at, _ in impact._SYMBOL_STAGE_CACHE._items.values()]
-    assert expiry and max(expiry) - time.monotonic() <= impact.PROBE_ERROR_TTL_S
+    # an unreadable state's answer is kept `PROBE_ERROR_TTL_S`, the state read again after
+    # it; a readable one is kept for the cache's own TTL
+    monkeypatch.setattr(impact, "PROBE_ERROR_TTL_S", 0.0)
+    assert await causes(member, unread=True) == ["unmapped_changes"]
+    assert await causes(member, cached=True) == []
+    assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
+    assert await causes(member, cached=True) == ["unmapped_changes"]
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:
