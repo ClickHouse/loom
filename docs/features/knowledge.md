@@ -751,13 +751,13 @@ word it in a **Permissions** row.
 When a source's copies cannot be read, the cause is answered by its own field, to the
 callers entitled to it:
 
-| What is wrong                          | Where it is answered                                 | Who sees it                           |
-| -------------------------------------- | ---------------------------------------------------- | ------------------------------------- |
-| The account is disconnected            | `connection.list`: the kind's `connected` is `false` | The account's owner                   |
-| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`        | Any reader                            |
-| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`   | Any reader                            |
-| The provider refused                   | `sync.status` and `sync.error` of the source         | Whoever is shown the source's details |
-| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`    | The source's owner                    |
+| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                   |
+| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                            |
+| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                            |
+| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details |
+| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | The source's owner                    |
 
 ### Syncing a source
 

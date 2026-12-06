@@ -143,11 +143,8 @@ def test_a_shared_source_answers_no_evidence_state(
     control_plane_url: str, plain_source: Any
 ) -> None:
     org, ns = plain_source
-    # One call on the fixture's own org, under any rate limit.
-    seen = httpx.post(
-        f"{control_plane_url}/v1/knowledge.source.inspect",
-        json={"org": org, "namespace": ns, "name": NAME},
-        timeout=30.0,
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": NAME}
     )
     assert seen.status_code == 200, seen.text
     answer = seen.json()

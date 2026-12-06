@@ -231,7 +231,12 @@ async def test_the_owner_reads_fresh_then_stale_as_the_listing_ages(owned):
     ["admin", "writer", None],
     ids=["an-admin-of-the-collection", "another-writer", "a-token"],
 )
-async def test_a_reader_who_is_not_the_owner_gets_no_evidence_state(owned, subject):
+async def test_a_reader_who_is_not_the_owner_gets_no_evidence_state(owned, subject, monkeypatch):
+    if subject == "admin":
+        # An administrator by the token's role and by the collection's grant.
+        admin = replace(source_access.current_auth(), roles=(Role.ADMIN,))
+        monkeypatch.setattr(source_access, "current_auth", lambda: admin)
+        monkeypatch.setattr(app.authz, "row_in_scope", AsyncMock(return_value=True))
     if subject:
         owned.caller.return_value = ("acme", subject)
     else:
