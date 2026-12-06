@@ -395,28 +395,36 @@ uncovered one answers `gaps`.
   index. In C++ that is a member line, one shaped as a declaration: a member, a static
   constant, a method prototype or one of its parameter lines, a constructor. Any other
   line stays a change: a brace, a class head or its base clause, an access specifier, a
-  `using` or `friend` declaration, a namespace or preprocessor line, a macro call, a
-  statement (`return x;`, a line of a method the parser did not read), a line that
-  holds one of those words after a member, `/*`, `*/`, a raw string's opener or a quote
-  no literal closes. They shape a scope, may expand to anything, or belong to a function
-  nobody parsed. In Python a line of a class body outside its methods (an attribute, a
-  docstring) is placed, but a `class` or `def` head, a decorator, a compound
-  statement's head (`if`, `try`, `for`, `with` and the rest) and a line with an odd
-  count of `"""` or `'''`, which opens or closes a string around lines the diff leaves.
+  `using` or `friend` declaration, a namespace or preprocessor line, a template head's
+  lines, a macro call, a statement (`return x;`), a line holding `virtual`, `override`
+  or `final` (they change which function a call through a base reaches, an override no
+  claim on the class covers), a line that holds one of those words after a member,
+  `/*`, `*/`, a raw string's opener or a quote no literal closes. In Python an
+  attribute (`retries = 3`, `name: str`) or a docstring line of a class body outside
+  its methods is placed. Any other line stays a change: a `class` or `def` head, a
+  decorator, a compound statement's head, a `return` line, a line with an odd count of
+  `"""` or `'''` (it opens or closes a string around lines the diff leaves), and a
+  line below one that leaves a bracket open or ends with `,`, such as a decorator's
+  argument, which belongs to the method below it.
 - A C++ prototype is placed also on the function it declares, when the diff's files
   outside tests hold one definition of it: in a class body the function whose
-  qualified name is the class's and the prototype's, at file scope the function of its
-  name in the same file or a file of the same stem (`widget.h` and `widget.cpp`), or a
-  registration function by the index's registration rule (`registerWidgets`), which is
-  often declared beside the call that runs it. Two definitions of the name under
-  different qualified names leave it a change, and so does a file-scope line whose
-  parentheses start with a literal (`static const std::regex re("a+");`), a constant
-  built by a constructor. A registration statement inside a registration function's
-  body is that function's line already.
-- The rules read the changed line, the line above it and the index's rows. A line of a
-  method the parser did not read as one (a head spelled with a macro it cannot expand)
-  sits in the class body by the rows, so a declaration in its body reads as a member
-  line and is placed on the class that holds the method.
+  qualified name is the class's and the prototype's; at file scope a free function of
+  its name (not a method of a class the diff's files hold) in the same file or a file
+  of the same stem (`widget.h` and `widget.cpp`), or a registration function by the
+  index's registration rule (`registerWidgets`), which is often declared beside the
+  call that runs it. Two definitions of the name under different qualified names leave
+  it a change, and so does a file-scope line whose parentheses start with a literal
+  (`static const std::regex re("a+");`), a constant built by a constructor. A
+  registration statement inside a registration function's body is that function's
+  line already.
+- The rules read the changed line, the line above it and the index's rows, and they
+  are as good as those rows. A line of a method the parser did not read as one (a head
+  spelled with a macro it cannot expand) sits in the class body by the rows, so a
+  declaration in its body (`size_t n = rows.size();`) reads as a member line and is
+  placed on the class that holds the method: a claim on the class then decides it. The
+  index serves a C++ `struct` as no definition the brief reads, so a struct's body is
+  file scope to these rules: its members stay changes, a prototype in it is placed
+  only as a file-scope one is, and a struct's method counts as a free function there.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.

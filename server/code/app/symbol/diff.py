@@ -798,9 +798,9 @@ def place_lines(
         text = _removed_lines(hunks)
         added = dict(_added_lines(hunks))
         keys = sorted(text)
-        cont_old, unseen_old = _run_context(hunks, removed=True)
+        cont_old, unseen_old, above_old = _run_context(hunks, removed=True)
         inert_old = inert_lines(text, p, continued=cont_old, unseen=unseen_old)
-        cont_new, unseen_new = _run_context(hunks, removed=False)
+        cont_new, unseen_new, above_new = _run_context(hunks, removed=False)
         inert_new = inert_lines(added, p, continued=cont_new, unseen=unseen_new)
         missed: list[tuple[int, int, Side]] = []
         by_lines: list[Hunk] = []
@@ -838,13 +838,13 @@ def place_lines(
                 for m in _added(hunk, seeds, inert_new)
             ]
         context = {
-            "removed": (text, cont_old, unseen_old),
-            "added": (added, cont_new, unseen_new),
+            "removed": (text, cont_old, unseen_old, above_old),
+            "added": (added, cont_new, unseen_new, above_new),
         }
         for m, holder, placeable in loose:
-            lines_of, cont, unseen = context.get(m[2], ({}, frozenset(), frozenset()))
+            lines_of, cont, unseen, above = context.get(m[2], ({}, frozenset(), frozenset(), {}))
             rows = (
-                _place_member(m[0], holder, p, functions, lines_of, cont, unseen)
+                _place_member(m[0], holder, p, functions, (lines_of, above), cont, unseen)
                 if placeable and m[0] == m[1]
                 else []
             )
@@ -862,12 +862,13 @@ def _place_member(
     holder: dict[str, Any] | None,
     path: str,
     functions: _Functions,
-    lines: dict[int, str],
+    side: tuple[dict[int, str], dict[int, str]],
     continued: frozenset[int],
     unseen: frozenset[int],
 ) -> list[dict[str, Any]]:
-    """The definition rows changed line `n` of one side (`lines`) outside every function
-    is placed on, none when it stays a change in no definition. A line a macro or a
+    """The definition rows changed line `n` of one side outside every function is placed
+    on, none when it stays a change in no definition. `side` is the side's changed lines
+    and, by the first line of each run, the context line above the run. A line a macro or a
     statement continues (`_CONTINUES`: the line above it on its side, or the context line
     above its run, `continued`), or that starts a run the hunk shows no line above
     (`unseen`), is never placed: it may be a macro's body or another line's end.
@@ -879,21 +880,24 @@ def _place_member(
     placed on the function of its name in the diff's files that sits in the same file or
     one of the same stem (`widget.h` and `widget.cpp`), or that is a registration
     function (`is_registration_caller`, often declared beside the call that runs it):
-    only when they name one definition. A test file's definitions are never one: a test
-    does not define what the code under test declares. In Python a class body is one
-    scope its indentation keeps, and a line of it outside every method (an attribute, a
-    docstring) is placed on the class, but not one that shapes a scope or may open a
-    string (`cpp_members.member_line`); a module line is placed on nothing, as a shell
-    line is: a shell script has no class and no prototype."""
+    only when they name one definition, and not a method of a class the diff's files
+    hold: a prototype outside a class declares no method. A test file's definitions are
+    never one: a test does not define what the code under test declares. In Python a
+    class body is one scope its indentation keeps, and an attribute or docstring line of
+    it outside every method is placed on the class (`_python_member_line`); a module line
+    is placed on nothing, as a shell line is: a shell script has no class and no
+    prototype."""
     lang = lang_for_path(path)
+    lines, above = side
     t = lines.get(n)
     if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
         return []
-    if lines.get(n - 1, "").rstrip().endswith(_CONTINUES):
+    prev = lines.get(n - 1, above.get(n, ""))
+    if prev.rstrip().endswith(_CONTINUES):
         return []
     is_class = holder is not None and str(holder.get("kind")) == "class"
     if lang == "python":
-        return [holder] if holder is not None and is_class and member_line(t, python=True) else []
+        return [holder] if holder is not None and is_class and _python_member_line(t, prev) else []
     if holder is not None and is_class:
         owner = _parts(str(holder["qualified_name"]))
         if not member_line(t, owner=owner[-1]):
@@ -910,6 +914,34 @@ def _place_member(
     )
 
 
+# A Python attribute (`retries = 3`, `name: str`, `limit: int = 4`), whose name is no
+# keyword (`try:  # why`, `else: x = 1`), and a line that starts with a string, as a
+# docstring does.
+_PY_ATTRIBUTE = re.compile(
+    r"\s*(?!(?:if|elif|else|try|except|finally|for|while|with|match|case|async|def|class"
+    r"|return|yield|raise|lambda|del|assert|global|nonlocal|pass|import|from|await)\b)"
+    r"[A-Za-z_]\w*\s*(?::[^=]|=(?!=))"
+)
+_PY_STRING = re.compile(r"\s*[rRbBuUfF]{0,2}[\"']")
+
+
+def _python_member_line(text: str, prev: str) -> bool:
+    """Whether a changed line of a Python class body, outside every method, is an
+    attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`,
+    `_PY_STRING`), with an even count of each triple quote (an odd one opens or closes a
+    string around unchanged lines), below a line (`prev`) that leaves no bracket open
+    and does not end with `,`: a line inside a decorator's or a call's arguments is the
+    definition's below it, or an expression's, not a member. A `def`, `class` or
+    compound statement head, a decorator and a `return` line are not shaped as either."""
+    if text.count('"""') % 2 or text.count("'''") % 2:
+        return False
+    if _PY_ATTRIBUTE.match(text) is None and _PY_STRING.match(text) is None:
+        return False
+    p = prev.split("#", 1)[0].rstrip()
+    opened = sum(p.count(c) for c in "([{") - sum(p.count(c) for c in ")]}")
+    return opened <= 0 and not p.endswith((",", "(", "[", "{"))
+
+
 def _parts(qualified: str) -> list[str]:
     """A qualified name's `::` parts, its parameters dropped."""
     return qualified.split("(", 1)[0].strip().split("::")
@@ -921,6 +953,9 @@ class _Functions:
 
     def __init__(self, definitions: list[dict[str, Any]]) -> None:
         self.by_name: dict[str, list[dict[str, Any]]] = {}
+        self.classes = {
+            str(r["qualified_name"]) for r in definitions if str(r.get("kind")) == "class"
+        }
         for r in definitions:
             if str(r.get("kind")) != "class" and not is_test_path(str(r["path"])):
                 self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
@@ -932,13 +967,18 @@ class _Functions:
         *,
         whole: bool = True,
     ) -> list[dict[str, Any]]:
-        """The rows whose qualified name is `parts` (with `whole`) or ends with its one
-        part, in files `path_ok` accepts, when they share one qualified name (overloads
-        are one subject of a claim), else none."""
+        """The rows whose qualified name is `parts` (with `whole`), or else ends with its
+        one part and names no class of the definitions above it (a free function's), in
+        files `path_ok` accepts, when they share one qualified name (overloads are one
+        subject of a claim), else none."""
         rows = [
             r
             for r in self.by_name.get(parts[-1], [])
-            if (not whole or _parts(str(r["qualified_name"])) == parts)
+            if (
+                _parts(str(r["qualified_name"])) == parts
+                if whole
+                else "::".join(_parts(str(r["qualified_name"]))[:-1]) not in self.classes
+            )
             and (path_ok is None or path_ok(str(r["path"])))
         ]
         return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
@@ -949,12 +989,15 @@ def _stem(path: str) -> str:
     return path.rsplit("/", 1)[-1].split(".", 1)[0]
 
 
-def _run_context(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], frozenset[int]]:
-    """(continued, unseen): the first line of each run of `hunks` on one side whose line
-    above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`), and of each run,
+def _run_context(
+    hunks: list[Hunk], *, removed: bool
+) -> tuple[frozenset[int], frozenset[int], dict[int, str]]:
+    """(continued, unseen, above): the first line of each run of `hunks` on one side whose
+    line above, as the hunk shows it, ends with `\\` or `??/` (`_CONTINUES`), of each run,
     other than one at the top of the file, the hunk shows no line above (a diff with no
-    context)."""
+    context), and by the first line of each run the line above it the hunk shows."""
     continued, unseen = set(), set()
+    above: dict[int, str] = {}
     for h in hunks:
         for b in h.blocks:
             first = b.after + 1 if removed else b.new
@@ -962,9 +1005,11 @@ def _run_context(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], f
                 continue
             if b.above is None:
                 unseen.add(first)
-            elif b.above.rstrip().endswith(_CONTINUES):
+                continue
+            above[first] = b.above
+            if b.above.rstrip().endswith(_CONTINUES):
                 continued.add(first)
-    return frozenset(continued), frozenset(unseen)
+    return frozenset(continued), frozenset(unseen), above
 
 
 def _changed(

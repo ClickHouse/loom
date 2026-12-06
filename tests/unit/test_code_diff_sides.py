@@ -856,6 +856,13 @@ def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
         ("class Widget\n", "class Widget\n    : public Base\n"),
         ("    int w = 0;\n", "    int w = 0;\n    FRIEND_TEST(WidgetTest, Resize);\n"),
         ("    int w = 0;\n", "    int w = 0;\n    check(w);\n"),
+        # a prototype made virtual, which changes which function a call through a base
+        # reaches, and a template head's parameter lines
+        ("    void resize(int w);\n", "    virtual void resize(int w);\n"),
+        (
+            "    int width() const;\n",
+            "    template <\n        typename T,\n        typename U = int>\n    int width() const;\n",
+        ),
         ("    int w = 0;\n", '    int w = 0;\n    const char * help = R"(\n'),
         ("    int w = 0;\n", '    int w = 0;\n    std::string s = "a" "b;\n'),
     ],
@@ -904,6 +911,32 @@ def test_a_prototype_is_placed_on_the_function_of_its_class_outside_tests(
     changed = WIDGET_H.replace("resize(int w);", "resize(int w, int h);")
     unmapped, placed = _place_header(tmp_path, path, WIDGET_H, changed, [*_widget_rows(), *others])
     assert (unmapped, placed) == (None, ["ui::Widget", "ui::Widget::resize"])
+
+
+def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> None:
+    """A free prototype whose only definition of its name in the diff's files is a method
+    of a class they hold declares that method no more than any other: it stays a change."""
+    path = "src/ui/widget.h"
+    method = _rows("src/ui/widget.cpp", "namespace ui\n{\nvoid Widget::draw(int s)\n{\n}\n}\n")
+    rows = [*_rows(path, WIDGET_H), *method]
+    before = WIDGET_H.replace("int area(", "void draw(int scale = 1);\nint area(")
+    after = before.replace("scale = 1", "scale = 2")
+    unmapped, placed = _place_header(tmp_path, path, before, after, [*rows, *_rows(path, before)])
+    assert (unmapped, placed) == ([(16, 16, "removed"), (16, 16, "added")], [])
+
+
+def test_a_line_inside_a_python_decorator_stays_unmapped(tmp_path: Path) -> None:
+    """A line of a decorator's arguments spread over lines sits above the method's `def`,
+    where the method's row starts, so the rows put it in the class body: it is the
+    method's, not a member of the class, and stays a change."""
+    path = "src/app/conf.py"
+    before = (
+        'class Conf:\n    retries = 3\n\n    @validator(\n        "name",\n'
+        '        mode="before",\n    )\n    def check(cls, v):\n        return v\n'
+    )
+    after = before.replace('"before"', '"after"')
+    unmapped, placed = _place_header(tmp_path, path, before, after, _rows(path, before))
+    assert (unmapped, placed) == ([(6, 6, "removed"), (6, 6, "added")], [])
 
 
 def test_a_line_between_two_inline_methods_is_placed_on_their_class(tmp_path: Path) -> None:

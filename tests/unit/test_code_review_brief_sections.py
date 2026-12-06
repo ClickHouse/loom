@@ -1998,6 +1998,13 @@ async def test_a_member_line_of_a_class_body_is_claimed_on_the_class(
         # below a member, lines of the class body that declare no member: a macro call,
         # which may expand to any member or none, and members spelled after other scope text
         _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    check(table);\n"),
+        # a prototype made virtual below a member: calls through a base reach the
+        # overrides, which no claim on the class covers
+        _file_diff(
+            _SHIFT,
+            "@@ -17,2 +28,2 @@\n     int base = 1;\n-    int k(int step) const;\n"
+            "+    virtual int k(int step) const;\n",
+        ),
         _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    int x; private:\n"),
         _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    int a; }; struct N {\n"),
         # whole-line comments outside C++: one the compiler reads (a Go build constraint,
