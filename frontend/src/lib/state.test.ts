@@ -55,6 +55,15 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails if a reload of an open suite lands on the list, or the suite's name rides into
+  // another page's address.
+  it("Regression suites lives at /admin/suites and keeps its open suite", () => {
+    setLocation("/admin/suites?suite=finance&tab=proposals");
+    expect(pathnameView()).toBe("admin:suites");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals");
+  });
+
   it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");

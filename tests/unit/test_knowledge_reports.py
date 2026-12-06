@@ -283,14 +283,15 @@ async def test_writes_wait_while_the_fleet_is_unread(monkeypatch: pytest.MonkeyP
     assert not await _EVERY_REPLICA()
 
 
-def test_a_serving_replica_at_schema_version_122_holds_report_writes(
+def test_a_serving_replica_at_schema_version_134_holds_report_writes(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.core import ch
 
-    # Migration 122 adds read receipts; a replica there has no report erasure step.
+    # Migration 134 is the newest before the reports table; a replica there has no report
+    # erasure step.
     at = reports_app.REPORTS_MIGRATION
-    fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (122, at)])
+    fleet = _Fleet([{"deployment": 0, "schema_version": v} for v in (134, at)])
     monkeypatch.setattr(ch, "get_client", lambda: fleet)
     monkeypatch.setattr(reports_app, "every_replica_stores_reports", _EVERY_REPLICA)
     _as(monkeypatch, "alice")

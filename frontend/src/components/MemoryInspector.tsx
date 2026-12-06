@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
@@ -25,12 +25,14 @@ import {
   memoryEvidence,
   recordMemoryOutcome,
   redactMemoryVersion,
+  reviseMemoryById,
   shareMemory,
   unlockMemory,
   unshareMemory,
   type MemoryBacklinkEdge,
   type MemoryEvidenceItem,
 } from "../api/memoryLifecycle";
+import type { StewardTarget } from "../api/stewardship";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
@@ -56,6 +58,7 @@ import { openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { SkillsLink } from "./SkillsLink";
 import { DiffView } from "./DiffView";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
@@ -75,8 +78,16 @@ import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
+import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
+import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
 import { MenuTrigger } from "./ui/Menu";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
+
+// Who answers for the memory opens on a click: its chunk loads on the first open, here and
+// on the Review queue's Stewardship tab.
+const StewardshipDialog = lazy(() =>
+  import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
+);
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "links";
 const SECTIONS_KEY = "loom_inspector_sections_v1";
@@ -190,6 +201,8 @@ export function MemoryInspector({
   // The Lock or Mark-as-wrong dialog, over the drawer.
   const [reasonDialog, setReasonDialog] = useState<"lock" | "reject" | null>(null);
   const [redacting, setRedacting] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
+  // The earlier version being brought back, confirmed in a dialog over the drawer.
+  const [bringingBack, setBringingBack] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
   const [conflictCount, setConflictCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
@@ -199,6 +212,11 @@ export function MemoryInspector({
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
+  // Who answers for the memory, read and assigned in a dialog over the drawer. It holds the
+  // row it was opened on, not a flag: the first render after a move to another key still
+  // holds the row left, and a dialog addressed by the drawer's key would read the new key
+  // under that row's agent.
+  const [stewardOf, setStewardOf] = useState<StewardTarget | null>(null);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -257,7 +275,13 @@ export function MemoryInspector({
   const searchByTag = useStore((s) => s.searchByTag);
   const openConversationThread = useStore((s) => s.openConversationThread);
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
-  const dialogOver = copyOpen || sourceThread !== null || reasonDialog !== null || redacting !== null;
+  const dialogOver =
+    copyOpen ||
+    stewardOf !== null ||
+    sourceThread !== null ||
+    reasonDialog !== null ||
+    redacting !== null ||
+    bringingBack !== null;
   // An entity popover's memory link swaps the drawer in place; the focus goes to the
   // drawer, as on any open, since the chip that had it is about to go.
   const inspectInPlace = (key: string) => {
@@ -324,6 +348,8 @@ export function MemoryInspector({
     setRenaming(false);
     setReasonDialog(null);
     setRedacting(null);
+    setBringingBack(null);
+    setStewardOf(null);
     setRestoring(false);
     setDetail(null);
     setHistory(null);
@@ -489,11 +515,20 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // A steward answers for a memory the namespace shares, never one user's or session's row
+  // and never a sensitive one: the server would answer those as not found or refuse them.
+  const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
+    ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
+    : detail?.sensitivity === "high"
+      ? "A sensitive memory takes no steward."
+      : why("stewardship.get");
   const tagsWhyId = useId();
   const menuId = useId();
   // Both lock modes refuse a delete; read_only also refuses a value or expiry change. No
   // lock gates tags (server/memory/domain/lock.py).
   const valueLocked = detail?.lock_mode === "read_only";
+  // Bringing a version back revises the row by its id, which that lock refuses as an edit.
+  const bringBackReason = valueLocked ? RESTORE_LOCKED : why("memory.update_by_id");
   // A read_only lock that lands while an edit or a rename is open closes it, and says so:
   // both would answer 423.
   const formOpen = editing || renaming;
@@ -516,6 +551,9 @@ export function MemoryInspector({
   useEffect(() => {
     if (redactReason) setRedacting(null);
   }, [redactReason]);
+  useEffect(() => {
+    if (bringBackReason) setBringingBack(null);
+  }, [bringBackReason]);
   useEffect(() => {
     setReasonDialog((d) => ((d === "lock" && lockReason) || (d === "reject" && rejectReason) ? null : d));
   }, [lockReason, rejectReason]);
@@ -619,14 +657,10 @@ export function MemoryInspector({
     }
   };
 
-  // A past version's value is scrubbed in place, with the reason (for a leaked secret or
-  // personal data): `memory.redact`, through RedactVersionDialog.
-  const redact = async (h: MemoryHistoryEntry, label: string, reason: string) => {
-    if (!h.memory_id || !h.version_text) throw new Error(`${label} has no exact version to redact.`);
-    const r = await redactMemoryVersion(identity.org, h.memory_id, h.version_text, reason);
-    if (r.refused_head) throw new Error(`${label} is a live version; edit or delete the memory instead.`);
-    if (!r.redacted) throw new Error(`${label} is no longer recorded.`);
-    toast(`Redacted ${label}`, "ok");
+  // A write changed the versions: the list is read again, unless the drawer moved off the
+  // memory this closure was made for.
+  const rereadHistory = () => {
+    if (!showing()) return;
     const mine = inspection.current;
     loadHistory(memoryKey)
       .then((rows) => {
@@ -635,23 +669,73 @@ export function MemoryInspector({
       .catch(() => {});
   };
 
+  // A past version's value is scrubbed in place, with the reason (for a leaked secret or
+  // personal data): `memory.redact`, through RedactVersionDialog.
+  const redact = async (h: MemoryHistoryEntry, label: string, reason: string) => {
+    if (!h.memory_id || !h.version_text) throw new Error(`${label} has no exact version to redact.`);
+    const r = await redactMemoryVersion(identity.org, h.memory_id, h.version_text, reason);
+    if (r.refused_head) throw new Error(`${label} is a live version; edit or delete the memory instead.`);
+    if (!r.redacted) throw new Error(`${label} is no longer recorded.`);
+    toast(`Redacted ${label}`, "ok");
+    rereadHistory();
+  };
+
+  // An earlier version's value comes back as a new version over the head the drawer shows
+  // (`memory.update_by_id`): the row keeps its tags, pin, files and expiry, and the head's
+  // hash goes with the write, so a value the drawer never showed is not written over.
+  const bringBack = async (h: MemoryHistoryEntry, label: string) => {
+    if (!detail?.memory_id || !detail.content_sha256) return;
+    let unwritten = false;
+    try {
+      const r = await reviseMemoryById(identity.org, detail.memory_id, h.value, {
+        ifMatchSha256: detail.content_sha256,
+        charLimit: detail.char_limit,
+      });
+      if (r.updated) toast(`Restored ${label} as a new version`, "ok");
+      else unwritten = true;
+    } catch (e) {
+      const refusal = restoreRefusal(e);
+      // A refusal that leaves the row as shown stays in the confirmation, as a failure does.
+      if (refusal && !refusal.stale) throw new Error(refusal.line);
+      if (refusal) toastWithId(refusal.line, "info", e);
+      else if (isPublicationPending(e)) toastCommitted(e);
+      else throw e;
+    }
+    // The row is no longer what the drawer shows: read it and its versions again.
+    rereadHistory();
+    const row = await reread();
+    if (!unwritten) return;
+    // Nothing written: the id reaches no one live row the caller can write. The row was
+    // deleted since, or a second namespace the caller writes holds the id too (a restored
+    // copy keeps the ids). An edit writes by the key, which that case takes once the row
+    // carries no pin: memory.set refuses a changed value over a pinned row.
+    if (!row) toast("Nothing was restored", "info");
+    else if (!row.found) toast("This memory is no longer live", "info");
+    else if (row.pinned)
+      toast(`Nothing was restored. Unpin this memory, then use Edit to save the text of ${label}.`, "info");
+    else toast(`Nothing was restored. Use Edit to save the text of ${label} instead.`, "info");
+  };
+
   // A write changes the row: read it again, unless the drawer moved off the key this
-  // closure was made for; a failed re-read leaves the drawer as it was.
+  // closure was made for; a failed re-read leaves the drawer as it was. Answers the row it
+  // read, or null when it read none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
-  const reread = async () => {
+  const reread = async (): Promise<MemoryDetail | null> => {
     onChanged();
-    if (!showing()) return;
+    if (!showing()) return null;
     try {
       const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
-      if (!showing()) return;
+      if (!showing()) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
       if (!row.found) {
         setEditing(false);
         setRenaming(false);
       }
+      return row;
     } catch (e) {
       if (showing()) toastError("Couldn't read the memory again", e, { read: true });
+      return null;
     }
   };
 
@@ -941,6 +1025,12 @@ export function MemoryInspector({
           reason: verifyReason,
           onSelect: onVerify,
         },
+        {
+          label: "Stewardship…",
+          icon: "user",
+          reason: stewardReason,
+          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
+        },
         { label: "Copy to…", icon: "folder-open", reason: copyReason, onSelect: handOff(() => setCopyOpen(true)) },
         detail.lock_mode
           ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
@@ -1094,6 +1184,13 @@ export function MemoryInspector({
                   </Title>
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
+                    {/* A procedure an agent saved is a memory; the ones packaged as folders
+                        are skills, listed on their own page. */}
+                    {detail.memory_type === "procedural" && (
+                      <dd className="col-start-2 text-xs text-text-muted">
+                        A procedure saved as a memory. <SkillsLink>See the skills this server holds</SkillsLink>
+                      </dd>
+                    )}
                     {detail.char_limit != null && (
                       <Row label="Char limit" value={`${detail.char_limit.toLocaleString()} chars`} mono />
                     )}
@@ -1450,6 +1547,24 @@ export function MemoryInspector({
                                   prevLabel={`${label} (${writtenAt})`}
                                   nextLabel={`v${history.length} (current)`}
                                 />
+                                {/* A scrubbed value has nothing to bring back, and the text the
+                                    row holds now is already current. */}
+                                {!h.redacted_at &&
+                                  h.value != null &&
+                                  detail?.memory_id &&
+                                  detail.content_sha256 &&
+                                  h.content_sha256 !== detail.content_sha256 && (
+                                    <Unavailable reason={bringBackReason}>
+                                      <Button
+                                        type="secondary"
+                                        htmlType="button"
+                                        className="mt-2 mr-2"
+                                        onClick={() => setBringingBack({ entry: h, label })}
+                                      >
+                                        Restore this version
+                                      </Button>
+                                    </Unavailable>
+                                  )}
                                 {!detail?.lock_mode && !h.redacted_at && h.memory_id && h.version_text && (
                                   <Unavailable reason={redactReason}>
                                     <Button
@@ -1588,12 +1703,32 @@ export function MemoryInspector({
             </footer>
           )}
           <CopyToNamespaceDialog open={copyOpen} onOpenChange={setCopyOpen} source={identity} memoryKey={memoryKey} />
+          {stewardOf && (
+            <Suspense fallback={null}>
+              <StewardshipDialog
+                org={identity.org}
+                namespace={identity.namespace}
+                target={stewardOf}
+                onClose={() => setStewardOf(null)}
+                onChanged={onChanged}
+              />
+            </Suspense>
+          )}
           {redacting && (
             <RedactVersionDialog
               memoryKey={memoryKey}
               label={redacting.label}
               onSubmit={(reason) => redact(redacting.entry, redacting.label, reason)}
               onClose={() => setRedacting(null)}
+            />
+          )}
+          {bringingBack && (
+            <RestoreVersionDialog
+              title={`Restore ${bringingBack.label}`}
+              description={`This text becomes the current value of ${memoryKey}. A new version is written with it; nothing is deleted.`}
+              text={formatValue(bringingBack.entry.value)}
+              onSubmit={() => bringBack(bringingBack.entry, bringingBack.label)}
+              onClose={() => setBringingBack(null)}
             />
           )}
           {reasonDialog === "lock" && detail && (

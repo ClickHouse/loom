@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  accessRuleWords,
+  copiesExpired,
   detailsHidden,
   credentialLabel,
   emptySourceForm,
@@ -14,6 +16,7 @@ import {
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
+  notImported,
   syncBadge,
   syncCounts,
   toggleInclude,
@@ -81,6 +84,72 @@ describe("syncBadge", () => {
       tone: "warn",
     });
     expect(syncBadge(sync({ status: "no_transcript" }))).toMatchObject({ text: "no_transcript", tone: "warn" });
+  });
+
+  // An assigned source's statuses: each says who acts next, and calls an MCP server
+  // "the connection".
+  it.each([
+    ["importing", "", "Importing", "muted", "First import in progress."],
+    ["needs_reconnect", "", "Needs reconnecting", "warn", "Reconnect the account where it was connected."],
+    ["blocked", "server_off", "Blocked", "warn", "The connection was turned off for this agent."],
+    [
+      "blocked",
+      "mapping_changed",
+      "Blocked",
+      "warn",
+      "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
+    ],
+    ["blocked", "tool_not_allowed", "Blocked", "warn", "This connection is not allowed for this agent."],
+    ["blocked", "quota_gone", "Blocked", "warn", "Not synced. Reason: quota_gone."],
+    ["revoked", "", "Access withdrawn", "danger", "Access was withdrawn at the provider."],
+  ] as const)("shows an assigned source that is %s (%s) as %s", (status, reason, text, tone, tip) => {
+    expect(syncBadge(sync({ status, reason }), "worker")).toEqual({ text, tone, tip });
+    expect(tip).not.toMatch(/server/i);
+  });
+
+  it("says an assigned source's failure is retried, and when", () => {
+    const failed = sync({ status: "failed", reason: "upstream_unavailable", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(failed, "worker")).toEqual({
+      text: "Sync failed",
+      tone: "danger",
+      tip: "Retried by itself, next at Mar 1, 2026, 12:30 UTC.",
+    });
+    expect(syncBadge(sync({ status: "failed", reason: "timeout" }), "worker").tip).toBe("Retried by itself.");
+  });
+
+  it("keeps a source at one of Loom's limits synced, and counts what was not imported", () => {
+    const capped = sync({ status: "ok", unconverted: 3, unconverted_reasons: { over_cap: 2, over_budget: 1 } });
+    expect(notImported(capped, 2000)).toEqual([
+      "2 documents not imported: the source is at its limit of 2000.",
+      "1 document not imported: the namespace's document budget is spent.",
+    ]);
+    expect(syncBadge(capped, "worker", 2000)).toEqual({
+      text: "Synced with a note",
+      tone: "warn",
+      tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the namespace's document budget is spent.",
+    });
+    expect(notImported(sync({ status: "ok", unconverted_reasons: { too_large: 4 } }), 2000)).toEqual([]);
+  });
+
+  it("says an assigned source's copies were removed until a turn ends after it", () => {
+    const created = "2026-03-01 09:00:00";
+    const gone = sync({
+      status: "needs_reconnect",
+      last_synced_at: "2026-03-02T09:00:00+00:00",
+      verified_at: "2026-03-02T09:00:00+00:00",
+      copies_expired_at: "2026-03-09T09:20:00+00:00",
+    });
+    expect(copiesExpired(gone, created)).toBe(
+      "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
+    );
+    // Never verified: counted from the source's creation. A short bound reads in hours.
+    expect(copiesExpired({ ...gone, verified_at: "", last_synced_at: "" }, created)).toContain("for 8 days.");
+    expect(copiesExpired({ ...gone, copies_expired_at: "2026-03-02T10:05:00+00:00" }, created)).toContain(
+      "for 1 hour.",
+    );
+    // A turn that ended after the removal imported again; a source never expired says nothing.
+    expect(copiesExpired({ ...gone, last_synced_at: "2026-03-09T09:40:00+00:00" }, created)).toBe("");
+    expect(copiesExpired(sync({ status: "ok", verified_at: "2026-03-02T09:00:00+00:00" }), created)).toBe("");
   });
 });
 
@@ -371,5 +440,97 @@ describe("detailsHidden", () => {
     expect(detailsHidden({ credential_mode: "later-mode", items: [] })).toBe(true);
     expect(detailsHidden({ credential_mode: "crawl", items: [{ type: "folder", id: "f" }] })).toBe(false);
     expect(detailsHidden({ credential_mode: "shared", items: [] })).toBe(false);
+  });
+});
+
+describe("accessRuleWords", () => {
+  const NOUNS = ["collection", "namespace", "repository"] as const;
+  const TOKEN =
+    "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone.";
+
+  it("words each policy, reason and limit for each noun", () => {
+    for (const noun of NOUNS) {
+      const policy = (reader_policy: string, reason = "") => accessRuleWords({ reader_policy, reason }, noun);
+      expect(policy("collection_wide")).toMatchObject({
+        stated: true,
+        policy: `Everyone who can see this ${noun} can read the copies. The provider's permissions are not checked.`,
+        token: "",
+      });
+      expect(policy("source_permission_checked")).toMatchObject({
+        stated: true,
+        policy: `Someone reads a copy only if they can see this ${noun} and the provider's permissions, as Loom last listed them, also admit them.`,
+        token: TOKEN,
+      });
+      expect(policy("owner_only")).toMatchObject({
+        stated: true,
+        policy: `Only the source's owner reads the copies, whoever can see this ${noun}.`,
+        token: TOKEN,
+      });
+      expect(policy("unavailable", "auth_off")).toMatchObject({
+        stated: true,
+        policy: "Nobody can read the copies while sign-in is off on this deployment.",
+        token: "",
+      });
+      expect(policy("unavailable", "mirrored_sources_off")).toMatchObject({
+        stated: true,
+        policy: "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+        token: "",
+      });
+      for (const reason of ["", "a_later_reason", "toString"]) {
+        expect(policy("unavailable", reason)).toMatchObject({
+          stated: true,
+          policy: "Nobody can read the copies on this deployment for now.",
+          token: "",
+        });
+      }
+      // A collection is never called a namespace, nor a namespace a collection.
+      for (const code of ["collection_wide", "source_permission_checked", "owner_only"]) {
+        for (const other of NOUNS.filter((n) => n !== noun)) expect(policy(code).policy).not.toContain(other);
+      }
+    }
+    const limits = ["groups_not_expanded", "selected_groups_only", "link_shares_not_read", "a_later_limit", "toString"];
+    expect(accessRuleWords({ reader_policy: "source_permission_checked", limits }, "collection").limits).toEqual([
+      "A file shared only with a group is shown to no one through that group.",
+      "Only the groups this source selects, and the groups inside them, count.",
+      "A file shared only by link is shown to no one through the link.",
+      // Two limits it does not know share one line.
+      "This server names a limit this dashboard does not know.",
+    ]);
+  });
+
+  it("never words a missing, unstated or unknown policy as a known one", () => {
+    for (const rule of [undefined, null, { reader_policy: "not_stated" }]) {
+      expect(accessRuleWords(rule, "collection")).toEqual({
+        stated: false,
+        policy: "This server does not say who can read the copies.",
+        limits: [],
+        token: "",
+        copy: "",
+        later: "",
+      });
+    }
+    for (const code of ["", "a_later_policy", "Collection_wide", "toString", "__proto__"]) {
+      expect(accessRuleWords({ reader_policy: code, reason: "auth_off" }, "collection")).toMatchObject({
+        stated: false,
+        policy: "This server states a rule this dashboard does not know.",
+        token: "",
+      });
+    }
+  });
+
+  it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
+    const words = (stores_copy?: boolean | null, later_matches?: boolean | null) =>
+      accessRuleWords({ reader_policy: "collection_wide", stores_copy, later_matches }, "namespace");
+    expect(words(true, true)).toMatchObject({
+      copy: "Loom keeps a copy of each document.",
+      later: "Documents that match later are imported too.",
+    });
+    expect(words(false, false)).toMatchObject({
+      copy: "Read from the provider when asked; no copy is kept.",
+      later: "Only the files selected are imported.",
+    });
+    expect(words(null, null)).toMatchObject({ copy: "", later: "" });
+    expect(words()).toMatchObject({ copy: "", later: "" });
+    expect(words(true, null)).toMatchObject({ copy: "Loom keeps a copy of each document.", later: "" });
   });
 });

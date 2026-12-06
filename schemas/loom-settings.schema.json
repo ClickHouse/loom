@@ -2680,6 +2680,24 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "curator_cadence_seconds": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due."
+        },
+        "curator_cap_share": {
+          "default": 0.25,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "type": "number",
+          "description": "The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests."
+        },
+        "curator_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass."
+        },
         "dashboard_redirect_url": {
           "default": "",
           "type": "string",
@@ -3106,6 +3124,15 @@
           "minimum": 1,
           "type": "integer",
           "description": "Namespaces replayed concurrently per pass; batches inside one namespace stay serial in session-date order. At least 1: none would hang the pass."
+        },
+        "extraction_queue_prompt_cache_ttl": {
+          "default": "1h",
+          "enum": [
+            "1h",
+            "5m"
+          ],
+          "type": "string",
+          "description": "Cache lifetime a replay asks for its system prompt, on the `anthropic` provider only: `1h` (a write costs 2x input) when the same prompt recurs 5 to 60 minutes apart, else `5m` (1.25x)."
         },
         "facts_traverse_hub_share": {
           "default": 0.01,
@@ -3798,7 +3825,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off."
+          "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
@@ -3816,7 +3843,7 @@
           "default": 40,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass."
+          "description": "Documents one pass fetches, writes, retires or mines for decisions across the namespace sources; the rest wait for the next pass. Also the documents the turns a sync request starts may fetch, write or retire in one sync interval, all of them together."
         },
         "knowledge_source_sync_enabled": {
           "default": false,
@@ -3853,10 +3880,29 @@
           "type": "integer",
           "description": "Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline."
         },
+        "knowledge_source_sync_request_gap_seconds": {
+          "default": 120,
+          "minimum": 15,
+          "type": "integer",
+          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed."
+        },
         "knowledge_source_worker_copies_enabled": {
           "default": false,
           "type": "boolean",
           "description": "Serve owner-only `snapshot` and `selected_refresh` worker sources from a private copy in the collection's mirror. Turn it on only once every replica runs a build that has it."
+        },
+        "knowledge_source_worker_copy_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads."
+        },
+        "knowledge_source_worker_copy_max_age_seconds": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it."
         },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,
@@ -3883,6 +3929,18 @@
           "default": "",
           "type": "string",
           "description": "Path to the operator's source worker routes file. Empty disables the worker directory. Ignored, with a startup warning, unless LOOM_STORAGE_AUTHORITY is postgres."
+        },
+        "knowledge_source_worker_team_reads_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "Let a writer share a live worker source with the collection, and its members link their own accounts to it and read it; off, every team read is refused at its next check. Turn it on only once every replica runs a build that has it."
+        },
+        "knowledge_source_worker_turn_concurrency": {
+          "default": 1,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker."
         },
         "knowledge_sources_max_per_namespace": {
           "default": 8,
@@ -4171,7 +4229,7 @@
           "default": 60,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds between passes of the always-on sweep that closes the runs of idle MCP sessions."
+          "description": "Seconds between passes of the always-on sweep that closes idle runs: an MCP session's, and a run its client opened and never completed."
         },
         "mcp_skills_enabled": {
           "default": true,
@@ -5173,7 +5231,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page."
+          "description": "A listing reads at most this many proposals before `only` / `limit` — the graded counts are read for all of them; a namespace holding more on trial than this is a queue nobody is deciding, not a page. A decision whose keys hold more pending proposals than this is refused with a 422."
         },
         "memory_quality_actor_names": {
           "default": "",
@@ -5246,7 +5304,7 @@
             "expire"
           ],
           "type": "string",
-          "description": "What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything an MCP session's implicit run wrote when the transport closes it."
+          "description": "What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything a run wrote when the server closes it: an MCP session's implicit run, and a run closed as idle."
         },
         "memory_scratchpad_max_chars": {
           "default": 2000,
@@ -5689,7 +5747,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Most shared definitions a namespace holds; a promotion past it is refused (docs/concepts/identities-and-namespaces.md)."
+          "description": "Most shared definitions a namespace holds; a promotion past it is refused. Also how many definitions memory.definitions.disputes compares, the first by key (docs/concepts/identities-and-namespaces.md)."
         },
         "memory_structured_answer_excerpt_limit": {
           "default": 4096,
@@ -5931,10 +5989,10 @@
         "namespace_autoregister_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = token subject (none on a name already in use), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
+          "description": "A principal's first write into a namespace with no loom.namespaces row inserts one: owner = token subject (none on a name already in use or from a token of another org), `kind = 'bench'` under a bench prefix, `retention_days = 0` (never a TTL). No ALTER."
         },
         "namespace_autoregister_skip_prefixes": {
-          "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.",
+          "default": "namespace.,code.,admin.,ops.,grants.,policy.,blacklist.,erasure.,stewardship.",
           "type": "string",
           "description": "Op-name prefixes the auto-register hook ignores: ops on a namespace rather than into it, the code plane (registers `kind = 'code'` itself), and the operator planes."
         },
@@ -6119,7 +6177,7 @@
         "oidc_platform_admin_group": {
           "default": "",
           "type": "string",
-          "description": "An IdP group whose members sign in as platform_admin (an exact `groups` entry in the verified ID token); a refresh keeps the role while listed, never adds it. Empty = none."
+          "description": "IdP group (exact `groups` entry, verified ID token) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none."
         },
         "openai_base_url": {
           "default": "https://api.openai.com/v1",
@@ -6475,7 +6533,7 @@
         "platform_admins": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated login handles and emails promoted to platform_admin (org-wide visibility). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
+          "description": "Comma-separated login handles and emails promoted to platform_admin: a person listed reads, writes and administers every standard namespace of every org (not restricted namespaces, nor repository writes) with no grant there, and passes the platform-admin routes (the cell automation routes take only a cell's key-proof bot). A handle matches a password account's subject; an email matches only an IdP-verified (OIDC) email, never the unverified self-signup address. Empty names nobody here; `oidc_platform_admin_group` also confers the role."
         },
         "policy_cache_ttl_seconds": {
           "default": 30,
@@ -6603,7 +6661,7 @@
         "read_receipts_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Read receipts in loom.read_receipts: one row per memory row or document chunk a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
+          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
         },
         "readiness_check_timeout_s": {
           "default": 2.0,
@@ -6797,6 +6855,12 @@
           "default": "",
           "type": "string",
           "description": "Where the router forwards the shared host until a first cell registers, which copies it into its row; \"\" = 503 there and no first cell registers."
+        },
+        "run_idle_close_seconds": {
+          "default": 14400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
         },
         "runtime_dir": {
           "default": "",

@@ -196,6 +196,12 @@ async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
         return await ledger_steps.scrub_usage_labels_by_user(org, spellings, namespaces)
 
 
+async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
+    """The user as a steward and as the principal that assigned or reviewed, under every
+    spelling the directory ties to them. The items stay, unassigned."""
+    return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked
     (which moves the watermark) and then deleted; then the user's id off the
@@ -266,9 +272,9 @@ async def erased_scope(
 
 
 async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
-    """The last Loom step, before the backends and the census: writes the named
-    namespaces' live mirrors `deleted`, so the name registered again gets a new one; a
-    scope of only mirrors forgets none."""
+    """After every Loom step that erases a mirror's rows, before the backends and the
+    census: writes the named namespaces' live mirrors `deleted`, so the name registered
+    again gets a new one; a scope of only mirrors forgets none."""
     found = await _mirrors_of(org, namespace, live_only=True)
     await knowledge_mirrors.forget_mirrors(org, found)
     return len(found)
@@ -328,6 +334,9 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_namespace),
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_namespace),
     ("namespace_guides.delete", ledger_steps.delete_namespace_guides_by_namespace),
+    ("stewardship.delete", ledger_steps.delete_stewardship_by_namespace),
+    ("skills.delete", ledger_steps.delete_skills_by_namespace),
+    ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_namespace),
     ("curation.tombstone", ledger_steps.tombstone_curation_by_namespace),
@@ -422,6 +431,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The user as a principal (`user:<user_id>`): what a grant, a group or the
     # tree still says about them.
     ("grants.revoke", _step_revoke_grants_by_user),
+    # An assignment made after the step can name the user again: the census counts that
+    # row, and a resumed saga runs the step again.
+    ("stewardship.scrub", _step_scrub_stewardship_by_user),
     ("groups.remove_member", _step_remove_from_groups_by_user),
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),
@@ -478,4 +490,6 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
+    # Last: a rule saved while the saga ran is deleted by it.
+    ("copy_rules.delete", ledger_steps.delete_copy_rules_by_namespace),
 )

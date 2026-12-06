@@ -3,6 +3,7 @@ handler over a fake graph (no ClickHouse)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
@@ -90,8 +91,16 @@ def _touched(sid: str, path: str, name: str = "f") -> dict[str, Any]:
     return {"symbol_id": sid, "qualified_name": name, "path": path, "start_line": 1}
 
 
-def _node(name: str, path: str, hop: int, roots: list[str], **extra: Any) -> dict[str, Any]:
-    return {"qualified_name": name, "path": path, "hop": hop, "roots": roots, **extra}
+def _node(
+    name: str, path: str, hop: int, roots: list[str], *, direct: bool | None = None, **extra: Any
+) -> dict[str, Any]:
+    """A node of the walk. At one hop it is `direct` unless told otherwise, as a test that
+    calls a touched definition is."""
+    node = {"qualified_name": name, "path": path, "hop": hop, "roots": roots, **extra}
+    direct = hop == 1 if direct is None else direct
+    if direct:
+        node["direct"] = True
+    return node
 
 
 def test_build_gate_orders_by_evidence_and_dedupes() -> None:
@@ -142,6 +151,379 @@ def test_build_gate_orders_by_evidence_and_dedupes() -> None:
     assert g.tests[4]["src_path"] == "src/alpha.py" and "confidence" not in g.tests[4]
     assert g.tests_total == 5 and g.untested == [] and g.unlinked == []
     assert g.obligations is True
+
+
+def test_each_row_says_whether_its_test_is_tied_to_the_change_or_to_its_file() -> None:
+    """A changed test, a measured one, a direct one-hop use and the file named after the
+    module are the tests to run, and come first; a longer chain, a stem partner and every
+    test-map row (a co-change, a name, a run alone) are not."""
+    inp = tg.GateInputs(
+        changed_paths=["src/alpha.py", "tests/unit/test_changed.py"],
+        touched=[_touched("s1", "src/alpha.py", "alpha")],
+        impacted={
+            "t1": _node("test_direct", "tests/unit/test_direct.py", 1, ["s1"]),
+            "t2": _node("test_far", "tests/unit/test_far.py", 2, ["s1"]),
+            "t3": _node("test_ran_far", "tests/unit/test_ran.py", 2, ["s1"]),
+        },
+        test_map=[
+            {"test_path": "tests/unit/test_alpha_extra.py", "src_path": "src/alpha.py"},
+            {
+                "test_path": "tests/unit/test_router.py",
+                "src_path": "src/alpha.py",
+                "methods": ["content_reference"],
+            },
+            {
+                "test_path": "tests/unit/test_cochanged.py",
+                "src_path": "src/alpha.py",
+                "methods": ["pr_cooccurrence"],
+            },
+            {
+                "test_path": "tests/unit/test_ran_once.py",
+                "src_path": "src/alpha.py",
+                "methods": ["coverage"],
+            },
+        ],
+        named={"tests/unit/test_alpha.py": "src/alpha.py"},
+        coverage=[{"test_path": "tests/unit/test_ran.py", "roots": ["s1"], "confidence": 0.5}],
+    )
+    g = tg.build_gate(inp)
+    assert [(r["test_path"], r["why"], r["must_run"]) for r in g.tests] == [
+        ("tests/unit/test_changed.py", "changed_test", True),
+        ("tests/unit/test_ran.py", "coverage", True),
+        ("tests/unit/test_alpha.py", "stem_partner", True),
+        ("tests/unit/test_direct.py", "static_call", True),
+        ("tests/unit/test_cochanged.py", "test_map", False),
+        ("tests/unit/test_far.py", "static_call", False),
+        ("tests/unit/test_alpha_extra.py", "stem_partner", False),
+        ("tests/unit/test_router.py", "test_map", False),
+        ("tests/unit/test_ran_once.py", "test_map", False),
+    ]
+    # a measured row a longer chain also reaches keeps its flag
+    assert g.tests[1]["hop"] == 2
+    assert g.must_run_total == 4 and g.tests_total == 9
+    # the count is over every row, not the ones `limit` keeps
+    cut = tg.build_gate(replace(inp, limit=2))
+    assert cut.must_run_total == 4 and [r["must_run"] for r in cut.tests] == [True, True]
+    # a neighbour fills a short list and is about the file
+    few = tg.build_gate(
+        replace(
+            inp,
+            changed_paths=["src/alpha.py"],
+            impacted={},
+            test_map=[],
+            named={},
+            coverage=[],
+            neighbors=[{"path": "tests/unit/test_near.py", "callees": 2}],
+        )
+    )
+    assert [(r["why"], r["must_run"]) for r in few.tests] == [("file_neighbor", False)]
+
+
+def test_a_one_hop_row_whose_test_uses_no_touched_definition_is_a_lead() -> None:
+    """A test double that overrides the change and a call of the function a touched nested
+    function is defined in are one hop away and not `direct`: they come after the direct
+    use and say `must_run: false`, beside a measured file the walk reaches the same way."""
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/alpha.py"],
+            touched=[_touched("s1", "src/alpha.py", "alpha")],
+            impacted={
+                "t1": _node("FakeAlpha.run", "tests/unit/test_double.py", 1, ["s1"], direct=False),
+                "t2": _node(
+                    "test_outer",
+                    "tests/unit/test_outer.py",
+                    1,
+                    ["s1"],
+                    direct=False,
+                    via="enclosing",
+                ),
+                "t3": _node("test_d", "tests/unit/test_direct.py", 1, ["s1"]),
+                "t4": _node("FakeRan.run", "tests/unit/test_ran.py", 1, ["s1"], direct=False),
+            },
+            test_map=[],
+            coverage=[{"test_path": "tests/unit/test_ran.py", "roots": ["s1"], "confidence": 0.5}],
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in g.tests] == [
+        ("tests/unit/test_ran.py", True),
+        ("tests/unit/test_direct.py", True),
+        ("tests/unit/test_double.py", False),
+        ("tests/unit/test_outer.py", False),
+    ]
+    assert g.must_run_total == 2
+
+
+def test_a_file_row_is_built_from_its_surest_test() -> None:
+    """A fake that overrides the change and a call of an enclosing function stand in the
+    walk's order before a direct use in the same file: the row is the direct use's and says
+    `must_run`. A file whose tests are all leads is ranked by its nearest one, so a second
+    lead in a file never pushes it behind files with one."""
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/alpha.py"],
+            touched=[_touched("s1", "src/alpha.py", "alpha")],
+            impacted={
+                "f": _node("Fake.run", "tests/unit/test_w.py", 1, ["s1"], direct=False),
+                "e": _node(
+                    "test_outer",
+                    "tests/unit/test_w.py",
+                    1,
+                    ["s1"],
+                    direct=False,
+                    via="enclosing",
+                ),
+                "d": _node("test_direct", "tests/unit/test_w.py", 1, ["s1"]),
+                "b1": _node("Fake.run", "tests/unit/test_b.py", 1, ["s1"], direct=False),
+                "b2": _node("test_far", "tests/unit/test_b.py", 2, ["s1"]),
+                **{
+                    f"o{i}": _node("Fake.run", f"tests/unit/test_o{i}.py", 1, ["s1"], direct=False)
+                    for i in range(5)
+                },
+            },
+            test_map=[],
+        )
+    )
+    row = g.tests[0]
+    assert row["test_path"] == "tests/unit/test_w.py" and row["must_run"] is True
+    assert row["evidence"] == "test_direct reaches the change in 1 hop(s)" and "via" not in row
+    assert row["callers"] == 3
+    # the file with two leads ranks first among them, on its nearest test and its callers
+    assert g.tests[1]["test_path"] == "tests/unit/test_b.py" and g.tests[1]["hop"] == 1
+    assert g.tests_unnamed == 2
+
+
+def test_a_test_that_calls_a_helper_using_the_change_says_must_run() -> None:
+    """A fixture under a test directory that builds the changed class is a helper: the tests
+    that take it say `must_run`, and its own row, which no recipe runs, is a lead. A helper
+    no indexed test calls cannot be told from a test and says `must_run`; a changed helper is
+    a changed test."""
+    fixture = tg.GateInputs(
+        changed_paths=["src/repo.py"],
+        touched=[_touched("s1", "src/repo.py", "Repo.__init__")],
+        impacted={
+            "h": _node("repo", "tests/conftest.py", 1, ["s1"], via="fixture"),
+            "u1": _node("test_open", "tests/unit/test_open.py", 2, ["s1"], callees=["h"]),
+            "u2": _node("test_close", "tests/unit/test_close.py", 2, ["s1"], callees=["h"]),
+            "f": _node("test_far", "tests/unit/test_far.py", 2, ["s1"]),
+        },
+        test_map=[],
+    )
+    g = tg.build_gate(fixture)
+    assert [(r["test_path"], r["must_run"]) for r in g.tests] == [
+        ("tests/unit/test_close.py", True),
+        ("tests/unit/test_open.py", True),
+        ("tests/conftest.py", False),
+        ("tests/unit/test_far.py", False),
+    ]
+    assert g.must_run_total == 2
+    uncalled = replace(fixture, impacted={"h": fixture.impacted["h"]})
+    assert [(r["test_path"], r["must_run"]) for r in tg.build_gate(uncalled).tests] == [
+        ("tests/conftest.py", True)
+    ]
+    changed = tg.build_gate(replace(uncalled, changed_paths=["src/repo.py", "tests/conftest.py"]))
+    assert (changed.tests[0]["test_path"], changed.tests[0]["why"]) == (
+        "tests/conftest.py",
+        "changed_test",
+    )
+    # a source function that uses the change is no helper: a test calling it is a lead
+    source = replace(
+        fixture,
+        impacted={
+            "p": _node("open_repo", "src/open.py", 1, ["s1"]),
+            "u": _node("test_open", "tests/unit/test_open.py", 2, ["s1"], callees=["p"]),
+        },
+    )
+    assert [(r["test_path"], r["must_run"]) for r in tg.build_gate(source).tests] == [
+        ("tests/unit/test_open.py", False)
+    ]
+
+
+def _layered(touched: list[dict[str, Any]]) -> tg.GateInputs:
+    return tg.GateInputs(changed_paths=["src/repo.py"], touched=touched, impacted={}, test_map=[])
+
+
+def test_a_row_names_its_test_that_uses_the_change_and_the_helper_limits_hold() -> None:
+    """A file's row names the test that runs the change through a helper, not the helper. A
+    fixture built on a fixture is a helper when the walk reaches its tests (depth 3), and
+    reads as a test when they sit past the last hop (depth 2): its file, one `conftest.py`
+    or another, says `must_run`. A test another test calls reads as a helper."""
+    s1 = [_touched("s1", "src/repo.py", "Repo.__init__")]
+    same_file = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/repo.py"],
+            touched=s1,
+            impacted={
+                "h": _node("tests.test_foo::_make", "tests/unit/test_foo.py", 1, ["s1"]),
+                "t": _node(
+                    "tests.test_foo::test_a", "tests/unit/test_foo.py", 2, ["s1"], callees=["h"]
+                ),
+            },
+            test_map=[],
+        )
+    )
+    [row] = same_file.tests
+    assert row["must_run"] is True and row["hop"] == 2
+    assert row["evidence"].startswith("tests.test_foo::test_a ")
+    layered = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/repo.py"],
+            touched=s1,
+            impacted={
+                "r": _node("repo", "tests/conftest.py", 1, ["s1"], via="fixture"),
+                "c": _node("client", "tests/conftest.py", 2, ["s1"], callees=["r"]),
+            },
+            test_map=[],
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in layered.tests] == [("tests/conftest.py", True)]
+    two_files = tg.build_gate(
+        replace(
+            _layered(s1),
+            impacted={
+                "r": _node("repo", "tests/conftest.py", 1, ["s1"], via="fixture"),
+                "c": _node("client", "tests/unit/conftest.py", 2, ["s1"], callees=["r"]),
+            },
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in two_files.tests] == [
+        ("tests/unit/conftest.py", True),
+        ("tests/conftest.py", False),
+    ]
+    deep = tg.build_gate(
+        replace(
+            _layered(s1),
+            impacted={
+                "r": _node("repo", "tests/conftest.py", 1, ["s1"], via="fixture"),
+                "c": _node("client", "tests/conftest.py", 2, ["s1"], callees=["r"]),
+                "i": _node("test_flow", "tests/integration/test_flow.py", 3, ["s1"], callees=["c"]),
+            },
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in deep.tests] == [
+        ("tests/integration/test_flow.py", True),
+        ("tests/conftest.py", False),
+    ]
+    # a fixture that uses the change only through a source function passes nothing on
+    source = tg.build_gate(
+        replace(
+            _layered(s1),
+            impacted={
+                "m": _node("make_client", "src/app.py", 1, ["s1"]),
+                "c": _node("client", "tests/conftest.py", 2, ["s1"], callees=["m"]),
+                "i": _node("test_flow", "tests/integration/test_flow.py", 3, ["s1"], callees=["c"]),
+            },
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in source.tests] == [
+        ("tests/conftest.py", False),
+        ("tests/integration/test_flow.py", False),
+    ]
+    called = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/repo.py"],
+            touched=s1,
+            impacted={
+                "a": _node("test_roundtrip", "tests/unit/test_a.py", 1, ["s1"]),
+                "b": _node("test_large", "tests/unit/test_b.py", 1, ["s1"], callees=["a"]),
+            },
+            test_map=[],
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in called.tests] == [
+        ("tests/unit/test_b.py", True),
+        ("tests/unit/test_a.py", False),
+    ]
+
+
+def test_a_row_names_the_end_of_its_call_chain() -> None:
+    """A row's `via` is what its chain of calls ends at, not what the node's first edge
+    reached: a test that builds a subclass reaches the touched constructor, and a test that
+    also uses the change itself reaches no enclosing function."""
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/alpha.py"],
+            touched=[_touched("s1", "src/alpha.py", "alpha")],
+            impacted={
+                "b": _node(
+                    "test_builds_sub",
+                    "tests/unit/test_sub.py",
+                    2,
+                    ["s1"],
+                    call_hop=2,
+                    call_via="constructor",
+                ),
+                "e": _node(
+                    "test_both",
+                    "tests/unit/test_both.py",
+                    1,
+                    ["s1"],
+                    call_hop=1,
+                    call_via="enclosing",
+                    via="enclosing",
+                ),
+            },
+            test_map=[],
+        )
+    )
+    rows = {r["test_path"]: r for r in g.tests}
+    assert rows["tests/unit/test_sub.py"]["via"] == "constructor"
+    assert "via" not in rows["tests/unit/test_both.py"]
+    assert rows["tests/unit/test_both.py"]["must_run"] is True
+
+
+def test_a_direct_caller_in_any_test_file_says_must_run() -> None:
+    """A direct caller in a test file no name rule or run recipe knows, such as a Cargo
+    integration test, a Java `IT` class or a Ruby spec, says `must_run`."""
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/lib.rs"],
+            touched=[_touched("s1", "src/lib.rs", "parse")],
+            impacted={
+                "r": _node("api::parses", "tests/api.rs", 1, ["s1"]),
+                "j": _node("WidgetIT.parses", "src/test/java/a/common/WidgetIT.java", 1, ["s1"]),
+                "b": _node("parses", "spec/helpers/users_helper_spec.rb", 1, ["s1"]),
+            },
+            test_map=[],
+        )
+    )
+    assert [(r["test_path"], r["must_run"]) for r in g.tests] == [
+        ("spec/helpers/users_helper_spec.rb", True),
+        ("src/test/java/a/common/WidgetIT.java", True),
+        ("tests/api.rs", True),
+    ]
+
+
+def test_the_cut_of_leads_never_drops_a_row_that_says_must_run() -> None:
+    """Six co-changed test files beside a direct chain and the module's own test file
+    reached only through another definition: four co-changes are named as leads, and the
+    chain and the named file, which say `must_run`, are kept first."""
+    cochanged = [
+        {
+            "test_path": f"tests/unit/test_co_{i}.py",
+            "src_path": "src/alpha.py",
+            "methods": ["pr_cooccurrence"],
+        }
+        for i in range(6)
+    ]
+    g = tg.build_gate(
+        tg.GateInputs(
+            changed_paths=["src/alpha.py"],
+            touched=[_touched("s1", "src/alpha.py", "alpha")],
+            impacted={
+                "t1": _node("test_far", "tests/unit/test_alpha.py", 2, ["s1"]),
+                "t2": _node("test_d", "tests/unit/test_direct.py", 1, ["s1"]),
+            },
+            test_map=cochanged,
+            named={"tests/unit/test_alpha.py": "src/alpha.py"},
+        )
+    )
+    rows = [(r["test_path"], r["must_run"]) for r in g.tests]
+    assert rows == [
+        ("tests/unit/test_alpha.py", True),
+        ("tests/unit/test_direct.py", True),
+        *[(f"tests/unit/test_co_{i}.py", False) for i in range(4)],
+    ]
+    assert (g.must_run_total, g.tests_unnamed) == (2, 2)
 
 
 def test_coverage_rows_put_a_chain_linked_file_first_then_the_more_specific() -> None:
@@ -369,13 +751,24 @@ def test_the_leads_beside_a_row_that_is_not_one_are_cut_to_four() -> None:
     named = _leads(impacted=far, neighbors=ones, named={"tests/test_a.py": "src/a.py"})
     assert (len(named.tests), named.tests_unnamed) == (5, 6)
     assert named.tests[0]["named_for"] == "src/a.py"
-    # The named file reached in two calls is a lead like the others: it is first of four.
+    # The named file reached in two calls is no lead: it is first, beside four leads.
     far_named = _leads(impacted=far, named={"tests/test_f07.py": "src/a.py"})
     assert [r["test_path"] for r in far_named.tests] == [
         "tests/test_f07.py",
-        *[f"tests/test_f0{i}.py" for i in range(3)],
+        *[f"tests/test_f0{i}.py" for i in range(4)],
     ]
-    assert (far_named.tests[0]["why"], far_named.tests_unnamed) == ("static_call", 6)
+    assert (far_named.tests[0]["why"], far_named.tests_unnamed) == ("static_call", 5)
+    assert [r["must_run"] for r in far_named.tests] == [True, False, False, False, False]
+    # Beside it, neighbours only fill the list to four, as beside any row that is no lead
+    distinct = [{"path": f"tests/test_n{i}.py", "callees": 9 - i} for i in range(6)]
+    beside = _leads(
+        impacted=_chains([2]), named={"tests/test_f00.py": "src/a.py"}, neighbors=distinct
+    )
+    assert [(r["test_path"], r["why"]) for r in beside.tests] == [
+        ("tests/test_f00.py", "static_call"),
+        *[(f"tests/test_n{i}.py", "file_neighbor") for i in range(3)],
+    ]
+    assert (beside.must_run_total, beside.tests_unnamed) == (1, 0)
     # A map row is named before neighbours of one strength, which name none.
     mapped = {"test_path": "tests/test_history.py", "src_path": "src/a.py", "confidence": 0.3}
     filled = _leads(test_map=[mapped], neighbors=ones)
@@ -845,6 +1238,7 @@ async def test_the_gate_names_the_test_file_named_after_the_edited_module(intel)
         ("tests/test_views.py", "static_call", ""),
     ]
     assert out.tests[0]["run"] == "pytest tests/test_widget.py"
+    assert [t["must_run"] for t in out.tests] == [True, True] and out.must_run_total == 2
     # a name is about the file: the method is linked by the call chain alone
     assert out.unlinked == [] and out.tests_unnamed == 0
     # two files carry the name and neither shares more directories with the module
@@ -1112,6 +1506,10 @@ async def test_a_definition_asked_by_name_has_the_links_of_a_diff_that_edits_it(
     assert empty.tests == [] and empty.states == {}
 
 
+def _row(repo: Any, sid: str) -> dict[str, Any]:
+    return next(dict(s) for s in repo.symbols if s["symbol_id"] == sid)
+
+
 async def test_a_node_keeps_the_chain_of_calls_that_links_it_to_a_definition(intel) -> None:
     """Every node of the walk is a link; `call_hop` and `call_via` are on the ones a chain
     of calls alone links, with what the chain ends at."""
@@ -1131,37 +1529,70 @@ async def test_a_node_keeps_the_chain_of_calls_that_links_it_to_a_definition(int
             test("tB", "mR", "Both::render", "overrides"),
             test("tC", "mR", "Calls::render", "overrides"),
             test("tC", "mR", "Calls::render"),
+            test("tR", "mR", "test_reads_render", "reads"),
+            test("tW", "mR", "test_writes_render", "writes"),
+            test("tF", "mR", "test_takes_render", "fixture_use"),
             _edge("fP", "mR", "pkg.w::page", "pkg/w.py"),
         ],
         "tO": [test("t4", "tO", "test_fake")],
         "fP": [test("tB", "fP", "Both::render")],
+        "tF": [test("tU", "tF", "test_uses_fixture", "fixture_use")],
     }
 
-    async def chains(sid: str) -> dict[str, tuple[int, int | None, str | None]]:
-        row = next(dict(s) for s in repo.symbols if s["symbol_id"] == sid)
-        _, _, links = await definition_links(repo, "o", "n", [row], depth=2)
+    async def chains(sid: str) -> dict[str, tuple[int, int | None, str | None, bool]]:
+        _, _, links = await definition_links(repo, "o", "n", [_row(repo, sid)], depth=2)
         return {
-            k: (n["hop"], n.get("call_hop"), n.get("call_via")) for k, n in links.impacted.items()
+            k: (n["hop"], n.get("call_hop"), n.get("call_via"), bool(n.get("direct")))
+            for k, n in links.impacted.items()
         }
 
     # a constructor: the test that builds the class, and the one that builds a subclass,
     # which itself is no call
     assert await chains("mI") == {
-        "t1": (1, 1, "constructor"),
-        "cS": (1, None, None),
-        "t3": (2, 2, "constructor"),
+        "t1": (1, 1, "constructor", True),
+        "cS": (1, None, None, False),
+        "t3": (2, 2, "constructor", False),
     }
     # a nested function: the chain ends at the function it is defined in
-    assert await chains("fN") == {"t2": (1, 1, "enclosing")}
+    assert await chains("fN") == {"t2": (1, 1, "enclosing", False)}
     # an override carries no chain, and neither does a caller of the override; a node an
-    # override reached first keeps the chain a later hop finds, and a call at the same hop
+    # override reached first keeps the chain a later hop finds, and a call at the same hop.
+    # `direct` is on a node whose own edge uses a touched definition: a call or a read of
+    # it, not an override of it nor a call of the override
     assert await chains("mR") == {
-        "tO": (1, None, None),
-        "tB": (1, 2, ""),
-        "tC": (1, 1, ""),
-        "fP": (1, 1, ""),
-        "t4": (2, None, None),
+        "tO": (1, None, None, False),
+        "tB": (1, 2, "", False),
+        "tC": (1, 1, "", True),
+        "tR": (1, None, None, True),
+        "tW": (1, None, None, True),
+        "tF": (1, 1, "fixture", True),
+        "fP": (1, 1, "", True),
+        "t4": (2, None, None, False),
+        "tU": (2, 2, "fixture", False),
     }
+    # `callees` names the reached nodes a node calls or takes as a fixture, at every hop,
+    # and none it overrides or calls itself
+    repo.callers["tU"] = [
+        test("tV", "tU", "test_deep", "fixture_use"),
+        test("tU", "tU", "test_uses_fixture"),
+    ]
+    _, _, links = await definition_links(repo, "o", "n", [_row(repo, "mR")], depth=3)
+    callees = {k: n["callees"] for k, n in links.impacted.items() if "callees" in n}
+    assert callees == {"tB": ["fP"], "t4": ["tO"], "tU": ["tF"], "tV": ["tU"]}
+    # a test that calls the enclosing function first and a touched definition itself next
+    # uses the change: it is `direct` and drops the `enclosing` via its first edge gave it
+    repo.callers["fH"].append(test("tE", "fH", "test_both"))
+    repo.callers["mR"] = [test("tE", "mR", "test_both")]
+    rows = [_row(repo, sid) for sid in ("fN", "mR")]
+    edges = repo.edges_for_symbols
+
+    async def enclosing_first(org, ns, ids, **kw):
+        return list(reversed(await edges(org, ns, ids, **kw)))
+
+    repo.edges_for_symbols = enclosing_first
+    _, _, links = await definition_links(repo, "o", "n", rows, depth=1)
+    node = links.impacted["tE"]
+    assert node.get("direct") is True and "via" not in node and node["call_via"] == ""
 
 
 async def test_edit_context_names_the_gates_tests_and_state_for_a_definition(intel) -> None:

@@ -62,7 +62,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
 | `weight` | `int` | `1` | Event count each usage, evidence or harm event for `memories_used` carries (1–100). |
 | `duration_ms` | `int` | `0` | Wall-clock override; 0 = computed from started_at. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except `session_run`, which only the server writes (one sent is dropped). |
+| `metadata` | `dict[str, Any]` | *(computed)* | Key/values merged into the run's stored metadata; keys given here win, except `session_run`, which only the server writes (one sent is dropped), and `retain`, which the close sets to the retain mode it applied. |
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 

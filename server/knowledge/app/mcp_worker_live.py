@@ -25,7 +25,9 @@ RetainPublication = Callable[
 ]
 
 
-def _display_link(uri: str | None) -> str | None:
+def display_link(uri: str | None) -> str | None:
+    """`uri` when it is a link a reader may be shown: https, a host, no user name, and
+    no backslash, space or control character; else None."""
     if not uri or "\\" in uri or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in uri):
         return None
     try:
@@ -75,7 +77,7 @@ async def read_selected_live(
                     source_id=scope.source_id,
                     resource_id=scope.resource_id,
                     uri=resource_uri(str(scope.source_id), scope.resource_id),
-                    source_link=_display_link(read.document.source_link),
+                    source_link=display_link(read.document.source_link),
                     fetched_at=read.fetched_at,
                     title=read.document.title,
                     text=read.document.text,

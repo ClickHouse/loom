@@ -266,6 +266,8 @@ class MappedReader:
             since = None
         if cursor is None:
             newest = None
+        # A call that goes on from a cursor names only the rest of its listing.
+        resumed = cursor is not None
         # A listing that resumes keeps the time it began at.
         if cursor is not None and started is not None:
             began = _time(started)
@@ -301,10 +303,12 @@ class MappedReader:
             self._listed.update((item.id, item) for item in items)
             cursor = following
             if cursor is not None:
-                yield Page(items, [], _encode(since, cursor, newest, _stamp(began)), False)
+                checkpoint = _encode(since, cursor, newest, _stamp(began))
+                yield Page(items, [], checkpoint, False, more=True)
                 continue
-            # A listing filtered by time names only what changed, so it is never complete.
-            complete = listing.complete and since is None
+            # A listing filtered by time names only what changed, and one that resumed
+            # only its last pages: neither is complete.
+            complete = listing.complete and since is None and not resumed
             if listing.changed_since and newest is not None:
                 try:
                     since = _stamp(min(_time(newest), began) - _SINCE_MARGIN)

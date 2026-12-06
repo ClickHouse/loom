@@ -49,6 +49,7 @@ from server.code.app.index.review_brief import (
     failed_section,
     failure_cause,
     history_verdict,
+    old_blobs,
     parse_diff,
     paths_verdict,
     refused,
@@ -61,6 +62,7 @@ from server.code.app.index.review_brief import (
     wiring_kind,
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
+from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
 from server.code.domain.index.test_gate import is_test_path
 from server.observability import degradations
@@ -139,7 +141,7 @@ async def build_brief(
         claimed_rows,
         key=lambda r: (-int(r.get("callers_hop1") or 0), str(r.get("qualified_name") or "")),
     )
-    # A claim and a record are read by name: overloads and C++ registrations share one
+    # A claim is about a name: overloads and C++ registrations share one.
     names = list(dict.fromkeys(str(r["qualified_name"]) for r in ranked))
     stems = source_stems(paths)
     setting_names = [n for n, _ in facts.settings][:MAX_SETTINGS]
@@ -149,7 +151,8 @@ async def build_brief(
 
     tests_t = _tests_section(call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems)
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
-    history_t = _history_section(call, inp, names[:MAX_HISTORY_SYMBOLS])
+    defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
+    history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
     blame_t = _blame_section(call, inp, ranges)
     qa_t = _tracker_section(inp, touched, tracker_rows)
     risk_t = _risk_section(inp, paths, repo, now=now)
@@ -161,7 +164,7 @@ async def build_brief(
         len(facts.settings), MAX_COVERAGE_SETTINGS
     )
     _cut(sections["tests"], NOT_CLAIMED, len(names) + len(facts.settings) - claimed)
-    _cut(sections["history"], NOT_READ, len(names) - MAX_HISTORY_SYMBOLS)
+    _cut(sections["history"], NOT_READ, len(defs) - MAX_HISTORY_SYMBOLS)
     _cut(sections["settings"], NOT_READ, len(facts.settings) - MAX_SETTINGS)
     sections["do_not_flag"] = section(
         NOT_BUILT,
@@ -877,15 +880,41 @@ async def _settings_section(
     return out
 
 
-async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> dict[str, Any]:
-    if not names:
+# Copied: the brief's modules import no server.code.api
+# (test_review_brief_builder_imports_no_handler_or_operation).
+# not a setting: CodeSymbolHistoryInput.name's max_length
+HISTORY_NAME_MAX = 300
+
+
+def _history_name(name: str, path: str) -> str:
+    """`path:name` when that form parses back to them and fits the op's name bound, else the
+    bare name."""
+    form = f"{path}:{name}"
+    carried = len(form) <= HISTORY_NAME_MAX and _parse_file_symbol(form) == (path, name)
+    return form if carried else name
+
+
+async def _history_section(
+    call: CallOp, inp: BriefInputs, defs: list[tuple[str, str]]
+) -> dict[str, Any]:
+    """The regression record of each touched definition, `defs` as (qualified name, path).
+    Read by name only, a name many files define (a C++ registration's) resolves to one of
+    their records, so it is read as `path:name` (`_history_name`). A record whose
+    `symbol.path` is another file is `unknown`."""
+    if not defs:
         return section(EMPTY, verdict="no_symbols", epistemic="lower_bound")
     results = await asyncio.gather(
         *(
             call(
-                "code.symbol_history", {"org": inp.org, "namespace": inp.ns, "name": n, "limit": 5}
+                "code.symbol_history",
+                {
+                    "org": inp.org,
+                    "namespace": inp.ns,
+                    "name": _history_name(name, path),
+                    "limit": 5,
+                },
             )
-            for n in names
+            for name, path in defs
         ),
         return_exceptions=True,
     )
@@ -893,7 +922,7 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
-    for name, res in zip(names, results, strict=True):
+    for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):
                 left += 1
@@ -901,10 +930,14 @@ async def _history_section(call: CallOp, inp: BriefInputs, names: list[str]) -> 
                 degradations.partial("code.review_brief", "symbol_history_failed", res)
                 causes.append(failure_cause("symbol_history", res))
             continue
+        resolved = str((res.get("symbol") or {}).get("path") or "")
+        if resolved and resolved != path:
+            res = {"verdict": "unknown"}
         s = dict(res.get("summary") or {})
         rows.append(
             {
                 "qualified_name": name,
+                "path": path,
                 "verdict": str(res.get("verdict") or "unknown"),
                 "prs_total": int(s.get("prs_total") or 0),
                 "fix_prs": int(s.get("fix_prs") or 0),
@@ -1265,6 +1298,14 @@ async def _indexed_head(repo: Any, org: str, ns: str) -> str:
         return ""
 
 
+def _drift_paths(paths: list[str], prefixes: tuple[str, ...]) -> set[str]:
+    """The changed paths inside the indexed `prefixes`, tests aside: those a drift read
+    checks."""
+    return {
+        p for p in paths if p and (not prefixes or p.startswith(prefixes)) and not is_test_path(p)
+    }
+
+
 async def _drift(
     git_dir: str, side: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
 ) -> tuple[tuple[str, ...], str]:
@@ -1275,8 +1316,7 @@ async def _drift(
     section reads a source file among them as unread; no line is translated."""
     from server.code.app.index import gitrepo
 
-    src = {p for p in paths if p and (not prefixes or p.startswith(prefixes))}
-    src = {p for p in src if not is_test_path(p)}
+    src = _drift_paths(paths, prefixes)
     if not src or side == rows_at:
         return (), ""
     if not rows_at:
@@ -1299,6 +1339,52 @@ async def _drift(
         logger.info("review_brief: drift read %s..%s failed: %s", side[:12], rows_at[:12], e)
         return (), failure_cause("git_diff", e)
     return tuple(sorted(src & set(gitrepo.nul_fields(names)))), ""
+
+
+async def _drift_of_sent(
+    git_dir: str, diff: str, rows_at: str, paths: list[str], prefixes: tuple[str, ...]
+) -> tuple[tuple[str, ...], str]:
+    """`_drift` for a diff the caller sent, whose old side may be no commit the mirror
+    holds: a changed source file is drifted when the blob its `index` line names is not
+    the file at its path at `rows_at` (one `git ls-tree`), the path its lines are placed
+    on. A file that arrives at its path (one the diff adds, or a rename's or a copy's
+    new path) is drifted only when `rows_at` holds another file there: with none, no row
+    holds its lines. A file git names with no `index` line and no hunk (a rename, a copy
+    or a mode change that changes no line) has no line to place and is not drifted, nor
+    is any file of a post-image sent with no diff. A file with hunks and no `index`
+    line, as in a diff not made by git, cannot be placed and is drifted."""
+    from server.code.app.index import gitrepo
+
+    src = _drift_paths(paths, prefixes)
+    if not src or not diff.strip():
+        return (), ""
+    if not rows_at:
+        return (), "git_head:unread"
+    blobs = old_blobs(diff)
+    try:
+        listed = await gitrepo.run(
+            git_dir, "--literal-pathspecs", "ls-tree", "-z", rows_at, "--", *sorted(src)
+        )
+    except Exception as e:  # noqa: BLE001 — the symbols section names it
+        degradations.partial("git_mirror", "drift_unread", e)
+        logger.info("review_brief: sent drift read at %s failed: %s", rows_at[:12], e)
+        return (), failure_cause("git_ls_tree", e)
+    at_rows = {}
+    for entry in gitrepo.nul_fields(listed):
+        meta, _, path = entry.partition("\t")
+        at_rows[path] = meta.split(" ")[-1]
+
+    def drifted(path: str) -> bool:
+        if path not in blobs:
+            return True
+        blob, arrives = blobs[path]
+        if not blob:
+            return False
+        if arrives:
+            return path in at_rows and not at_rows[path].startswith(blob)
+        return not at_rows.get(path, "").startswith(blob)
+
+    return tuple(sorted(p for p in src if drifted(p))), ""
 
 
 async def _ledger_author(repo: Any, org: str, ns: str, pr_number: int) -> str:
@@ -1348,11 +1434,13 @@ async def build_for_open(
     overlay on the impact read. Stored under the head as the row's `merge_sha` key, so a
     pushed head is a miss and a rebuild; the payload says `overlay: true`, `head_sha`,
     `base_sha`, and its `merge_sha` is ''. A `diff` the caller sent replaces the
-    mirror's, and git is not read."""
+    mirror's: git reads no diff, and its drift is read off the blobs it names, since the
+    base the caller names may be no commit the mirror holds."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
 
+        sent = diff is not None
         if diff is None:
             diff = ""
             try:
@@ -1362,12 +1450,11 @@ async def build_for_open(
                 if changed_paths:
                     degradations.partial("git_mirror", "diff_unread", e)
         head = await _indexed_head(repo, org, ns)
-        drifted, drift_failed = await _drift(
-            git_dir,
-            base_sha,
-            head,
-            [*(changed_paths or []), *parse_diff(diff).paths],
-            path_prefixes,
+        paths = [*(changed_paths or []), *parse_diff(diff).paths]
+        drifted, drift_failed = await (
+            _drift_of_sent(git_dir, diff, head, paths, path_prefixes)
+            if sent
+            else _drift(git_dir, base_sha, head, paths, path_prefixes)
         )
         inp = BriefInputs(
             org=org,

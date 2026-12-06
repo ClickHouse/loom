@@ -5,14 +5,20 @@ whether a name a path would register as new already holds data or grants."""
 
 from __future__ import annotations
 
+import logging
+
+from server.auth.directory import ClassificationUnavailable
 from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
+from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient
 from server.erasure.app import ledger_reads
 from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
 from server.identity.store import namespace_census
 from server.tracker.domain.namespaces import tracker_namespace
+
+log = logging.getLogger(__name__)
 
 
 def configured_restricted_pairs() -> set[tuple[str, str]]:
@@ -38,6 +44,22 @@ class IdentityDirectory:
 
     def code_entry(self, org: str, namespace: str) -> RepoConfig | None:
         return repos.config_entry(org, namespace)
+
+    async def is_repository(self, org: str, namespace: str) -> bool:
+        if self.code_entry(org, namespace) is not None:
+            return True
+        from server.code.app.index import repo_registry
+
+        try:
+            return await repo_registry.registered(org, namespace)
+        except Exception as e:  # an unread registry is an outage: a 503 unless a grant admits
+            log.warning(
+                "repository registry read failed for %s/%s: %s",
+                log_value(org),
+                log_value(namespace),
+                log_value(e),
+            )
+            raise ClassificationUnavailable("the repository registry could not be read") from e
 
     def restricted_code_namespaces(self, org: str) -> set[str]:
         return {

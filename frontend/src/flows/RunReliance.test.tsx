@@ -44,6 +44,10 @@ const CUT_NOTE =
   "This list is cut: it keeps every reported item, the items read most recently, and the newest revisions of each.";
 const EMPTY =
   "No read is on record for this run, and the agent reported no memory it relied on. A read is listed when its request names this run, as the coding-agent plugins and the SDK's run scope do.";
+const SESSION_NOTE =
+  "This run was opened in an MCP session. The list also holds the reads that session made while the run was open, which Loom recorded under the session's run.";
+// An MCP session's run id, as a run opened in that session stores it in its metadata.
+const SESSION_RUN = `mcp-${"5e".repeat(20)}`;
 
 async function table(): Promise<HTMLElement> {
   return screen.findByRole("table", { name: "What this run read" });
@@ -198,6 +202,38 @@ describe("RunReliance", () => {
     expect(screen.getByText(REPORT_NOTE)).toBeInTheDocument();
     expect(screen.getByText(CUT_NOTE)).toBeInTheDocument();
     expect(screen.getByText(STANDING)).toBeInTheDocument();
+  });
+
+  it("a run that names its MCP session's run says the session's reads are listed too", async () => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" metadata={{ session_run: SESSION_RUN }} />);
+    await table();
+    const line = screen.getByText(SESSION_NOTE);
+    // Under what the list covers: the standing line reads first.
+    expect(screen.getByText(STANDING).compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a run with nothing listed that names its MCP session's run still says so", async () => {
+    getRunReliance.mockResolvedValue(answer([]));
+    render(<RunReliance identity={identity} runId="r1" metadata={{ session_run: SESSION_RUN }} />);
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(screen.getByText(SESSION_NOTE)).toBeInTheDocument();
+  });
+
+  // The server lists a session's reads only for a stored value of the session-run form.
+  it.each([
+    ["no metadata", undefined],
+    ["no such key", { pr: 7 }],
+    ["another run's id", { session_run: "r2" }],
+    ["upper case", { session_run: SESSION_RUN.toUpperCase() }],
+    ["one digit more", { session_run: `${SESSION_RUN}0` }],
+    ["a number", { session_run: 7 }],
+  ])("a run that names no session's run (%s) is not said to list a session's reads", async (_, metadata) => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" metadata={metadata} />);
+    await table();
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.queryByText(SESSION_NOTE)).toBeNull();
   });
 
   it("a run with nothing read or reported says what would fill the list", async () => {

@@ -1,6 +1,7 @@
 """knowledge.list / get / outline: reads of a namespace's documents (a list also reads
-several), and `document_chunks`, a document's served chunks in order (knowledge.synthesize
-and `loom decisions extract` read through it)."""
+several), `document_chunks`, a document's served chunks in order (knowledge.synthesize
+and `loom decisions extract` read through it), and `document_heads`, the stored hash of
+each live document (stewardship reads a document target's head through it)."""
 
 from __future__ import annotations
 
@@ -44,7 +45,7 @@ from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
-    from server.knowledge.store.documents import DocumentListRow, DocumentRow
+    from server.knowledge.store.documents import DocumentHead, DocumentListRow, DocumentRow
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
@@ -55,6 +56,19 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     from server.knowledge.store import documents as documents_repo
 
     return await documents_repo.current_document_tally(org, namespace)
+
+
+async def document_heads(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, DocumentHead]:
+    """Each live document's row version, stored `content_sha256` and user, read where
+    its last write is and without its title or text; a source with no live document is
+    absent."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.store import documents as documents_repo
+
+    with own_write_reads():
+        return await documents_repo.document_heads(org, namespace, source_uris)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -505,6 +519,7 @@ def _get_output(
         format=row.format or None,
         parser=row.parser or None,
         coverage=json.loads(row.coverage) if row.coverage else None,
+        content_sha256=row.content_sha256 or None,
     )
 
 

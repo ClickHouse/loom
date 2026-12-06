@@ -56,6 +56,7 @@ UNPROJECTED: dict[str, str] = {
     "ProcedureListInput": "SDK-only",
     "ProjectionFailureListInput": "an ops list read whole",
     "SearchTraceLogInput": "a diagnostic list read whole",
+    "SkillListInput": "four short fields per skill; a page is read whole",
 }
 
 PROJECTED = {

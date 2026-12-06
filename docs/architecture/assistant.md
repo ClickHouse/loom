@@ -96,11 +96,28 @@ uncertain stream is never replayed automatically. There is no fallback provider.
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
-bounded initial context before the first model request. Named code questions use a
-symbol lookup; conceptual code questions use code search; Loom usage questions use
-help search; counts use the analysis catalog; other questions use memory and document
-search. Additional calls are adaptive, with a shared total bound and normalized
-query deduplication. The model need not select its initial context.
+bounded initial context before the first model request. Questions about what waits
+for a decision read `namespace.worklist`, and that rule is checked before the count
+rule; one that also asks for a count or a trend reads the analysis catalog after the
+worklist, because the SQL tools are offered only with the catalog and the worklist
+counts conflicts, proposals and stale verifications alone. Named code questions use a
+symbol lookup;
+conceptual code questions use code search; Loom usage questions use help search;
+counts use the analysis catalog; other questions use memory and document search.
+Additional calls are adaptive, with a shared total bound and normalized query
+deduplication. The model need not select its initial context.
+
+Every assistant call of `namespace.worklist` lists five rows of each kind with the
+kind's total, so a full answer stays under the default bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) and still says how many wait. The
+worklist tool is offered on every question, so one the rule misses can still read it.
+The op has no citation form: a row carries a key and a version and no value, so the
+instructions have the model name it by key and version in plain words, and a memory
+citation written from a row refuses completion. What an answer says from the op counts
+as uncited support, and an answer with no listed row is a miss. The worklist holds
+decisions that wait, not the curator's findings, so for an admin the instructions end the
+answer with one fixed sentence: "Facts reported as harmful or out of date are on the
+Review queue's Curator tab." The answer reads nothing for it.
 
 ## Loom's documentation
 

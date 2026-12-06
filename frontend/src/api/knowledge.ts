@@ -211,17 +211,33 @@ export interface KnowledgeDocument {
   doc_id?: string | null;
   /** The document's revision: 0 for one that has no revision number. */
   revision?: number | null;
+  /** For a file Loom extracted: how much of it the text holds. */
+  coverage?: KnowledgeCoverage | null;
+  /** The hash the server stores for the title and the text; a review sends it back. Absent
+   *  from a server that serves none, and null for a document stored without one. */
+  content_sha256?: string | null;
+}
+
+/** What an extraction read of a file: `extracted` of `total` units, the units that failed
+ *  and what the text cannot serve. */
+export interface KnowledgeCoverage {
+  unit?: string;
+  total?: number;
+  extracted?: number;
+  failed?: unknown[];
+  lost?: string[];
 }
 
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
+  opts: RequestOpts = {},
 ): Promise<KnowledgeDocument> {
-  return post<KnowledgeDocument>("/v1/knowledge.get", {
-    org: id.org,
-    namespace: id.namespace,
-    source_uri: sourceUri,
-  });
+  return post<KnowledgeDocument>(
+    "/v1/knowledge.get",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    opts.signal,
+  );
 }
 
 // The characters of a quote one knowledge.citations.check citation takes (its `quote`
@@ -319,6 +335,19 @@ export async function addKnowledge(
   return post<KnowledgeAddResponse>(path, body);
 }
 
+/** Where the copy a passage reads came from, for a document a source's worker uploaded. */
+export interface SyncedFrom {
+  /** The source's name in the passage's namespace. */
+  name: string;
+  title: string;
+  /** The https link to the document at the host; "" for none. */
+  link: string;
+  document_id: string;
+  /** When the source was last checked, ISO UTC; "" when no check has completed. */
+  synced_at: string;
+  uploaded_by: string;
+}
+
 /** A passage `knowledge.search` found: its document, where it sits (`locator`, read for
  *  its `format`), the revision it was read from, and the text. */
 export interface KnowledgeHit {
@@ -335,6 +364,8 @@ export interface KnowledgeHit {
   keys_matched?: string[];
   /** The namespace the passage is in, on a search of several. */
   namespace?: string;
+  /** Set for a passage of an imported copy; a server older than the field sends none. */
+  synced_from?: SyncedFrom | null;
 }
 
 /** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
@@ -463,7 +494,7 @@ export interface KnowledgeIngestStatus {
   error_message: string;
   format: string;
   /** How much of the file made it into the document (`lost`: capabilities it could not serve). */
-  coverage: { unit?: string; total?: number; extracted?: number; failed?: unknown[]; lost?: string[] } | null;
+  coverage: KnowledgeCoverage | null;
   warnings: string[];
   chunks: number;
   revision: number;

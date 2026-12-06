@@ -111,14 +111,16 @@ async def test_a_full_listing_yields_every_recorded_id_across_pages(
     cursor = _listing_text(replay, "list_first")["next_cursor"]
     assert placed(mapping.listing.arguments, replay.calls[1][1])["cursor"] == cursor
     assert [page.complete for page in pages] == [False, True]
+    assert [page.more for page in pages] == [True, False]
     assert [page.gone for page in pages] == [[], []]
 
-    # A turn that stops at its page bound is not complete; the next turn resumes it.
+    # A turn that stops at its page bound says more is left. The next turn resumes it,
+    # ends the listing and is not complete: it named only the rest.
     bounded = _mapping(lambda raw: raw["limits"].update(max_pages_per_turn=1))
     (only,) = await _pages(_reader(bounded, replay))
-    assert not only.complete
+    assert only.more and not only.complete
     (rest,) = await _pages(_reader(bounded, replay), only.checkpoint)
-    assert rest.complete
+    assert not rest.more and not rest.complete
     assert [item.id for item in only.items + rest.items] == list(expected)
     assert rest.checkpoint == pages[-1].checkpoint
 

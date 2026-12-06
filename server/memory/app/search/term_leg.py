@@ -23,7 +23,7 @@ from server.memory.app.definitions import source_reasons
 from server.memory.app.read_receipts import note_memory
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import EVIDENCE_LIFT_EPS
-from server.memory.app.sensitivity_level import ON_LOOP_CHARS
+from server.memory.app.sensitivity_level import DEFINITION_WORK_CHARS, ON_LOOP_CHARS
 from server.memory.app.spans import cosine
 from server.memory.domain.definition_check import SharedDefinition, copy_lapse, lost_names
 from server.memory.domain.definitions import (
@@ -163,7 +163,7 @@ class _Candidate:
 class _Work:
     """Bound synchronous normalization and matching before calling domain helpers."""
 
-    left: int = 16 * ON_LOOP_CHARS
+    left: int = DEFINITION_WORK_CHARS
 
     def charge(self, units: int) -> None:
         if units > self.left:
