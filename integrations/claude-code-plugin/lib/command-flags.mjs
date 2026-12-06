@@ -106,8 +106,9 @@ export const OTHER_COMMAND = new Set(
     "cProfile profile pdb trace timeit runpy",
   ),
 );
-// A program that acts outside the checkout, moves or writes the files its
-// operands name, or runs what a file of recipes names.
+// A program that acts outside the checkout (a release tool and a database
+// client do), moves or writes the files its operands name, or runs what a
+// file of recipes names.
 export const OUTSIDE = new Set(
   wordList(
     "git gh hg svn rm rmdir mv cp ln install dd shred truncate chmod chown chgrp touch mkdir mktemp unlink link tee",
@@ -116,7 +117,10 @@ export const OUTSIDE = new Set(
     "docker docker-compose podman kubectl helm terraform pulumi ansible ansible-playbook aws gcloud az",
     "vercel netlify heroku fly flyctl firebase serverless systemctl service launchctl curl wget",
     "pip pip3 npm pnpm yarn conda brew apt apt-get twine cargo gem composer go dnf yum",
-    "psql mysql sqlite3 mongosh redis-cli dropdb createdb pg_dump pg_restore prisma dbt alembic django-admin",
+    "semantic-release release-it release-please standard-version np lerna changeset goreleaser",
+    "bumpversion bump2version cz flit maturin vsce",
+    "psql mysql sqlite3 mongosh redis-cli clickhouse clickhouse-client clickhouse-local",
+    "dropdb createdb pg_dump pg_restore prisma dbt alembic django-admin",
     "make just rake tox nox invoke ninja gradle mvn bazel",
   ),
 );
@@ -174,7 +178,8 @@ const MAX_LINES = 2;
 // A pair is handed from this many sessions that converged on it.
 const MIN_CONVERGED = 3;
 // A pair counts sessions until this many ran its program: the most among
-// which `MIN_CONVERGED` are a tenth.
+// which `MIN_CONVERGED` are a tenth, so the sessions that converged on a pair
+// the row hands are a tenth or more of those that ran its program.
 const MAX_RAN = 30;
 const MAX_VALUE = 4096;
 
@@ -489,10 +494,8 @@ export function sessionCounts(state) {
 }
 
 /** Whether the counts of `pair` hand it: `MIN_CONVERGED` sessions or more
- *  converged, more of them than had the flag on their first run, and at least
- *  a tenth of the sessions that ran the program. */
-const enough = (pair) =>
-  pair.converged >= MIN_CONVERGED && pair.converged > pair.first && pair.converged * 10 >= pair.ran;
+ *  converged, and more of them than had the flag on their first run. */
+const enough = (pair) => pair.converged >= MIN_CONVERGED && pair.converged > pair.first;
 
 /** The pairs of a row a prompt is handed: the row names the flag's word and
  *  the counts are `enough`. At most `MAX_LINES`, the ones with the most
@@ -519,9 +522,11 @@ export function handed(pairs) {
  * enter again. A pair the row does not hold enters it with the session that
  * converged on it, so its counts start there. A row of `MAX_PAIRS` gives
  * such a pair the place of a pair that one session converged on, or that
- * counts no more and is not `enough`: the one whose program the most
- * sessions ran. A pair that lost its place enters again like any other. The
- * row takes no new pair where it has no such pair.
+ * counts no more and is not handed: the one whose program the most sessions
+ * ran. A pair the row names by its hash at `MAX_RAN` is such a one, whatever
+ * its counts: no session matches its flag to the hash again. A pair that
+ * lost its place enters again like any other. The row takes no new pair
+ * where it has no such pair.
  */
 export function revised(counts, pairs) {
   const told = handed(pairs);
@@ -542,7 +547,7 @@ export function revised(counts, pairs) {
   });
   const held = (program, flag) =>
     pairs.some((pair) => pair.program === program && [flag, hidden(program, flag)].includes(pair.flag));
-  const spent = (pair) => pair.converged === 1 || (pair.ran >= MAX_RAN && !enough(pair));
+  const spent = (pair) => pair.converged === 1 || (pair.ran >= MAX_RAN && !handed(next).includes(pair));
   // The place a full row gives a new pair, -1 for none.
   const place = () =>
     next.reduce(

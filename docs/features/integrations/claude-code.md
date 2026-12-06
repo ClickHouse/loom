@@ -1999,8 +1999,9 @@ In a call that is read:
   runs one: `cProfile`, `profile`, `pdb`, `trace`, `timeit` and `runpy`. An interpreter
   that is not on this list is a program, and a flag after its script is counted as its
   own;
-- a program of this list is never counted. It acts outside the checkout, moves or
-  writes the files its operands name, or runs what a file of recipes names: `git`, `gh`,
+- a program of this list is never counted. It acts outside the checkout, as a release
+  tool and a database client do, moves or writes the files its operands name, or runs
+  what a file of recipes names: `git`, `gh`,
   `hg`, `svn`, `rm`, `rmdir`, `mv`, `cp`, `ln`, `install`, `dd`, `shred`, `truncate`,
   `chmod`, `chown`, `chgrp`, `touch`, `mkdir`, `mktemp`, `unlink`, `link`, `tee`, `tar`,
   `unzip`, `zip`, `gzip`, `gunzip`, `bzip2`, `xz`, `zstd`, `cpio`, `patch`, `kill`,
@@ -2010,10 +2011,13 @@ In a call that is read:
   `ansible`, `ansible-playbook`, `aws`, `gcloud`, `az`, `vercel`, `netlify`, `heroku`,
   `fly`, `flyctl`, `firebase`, `serverless`, `systemctl`, `service`, `launchctl`, `curl`,
   `wget`, `pip`, `pip3`, `npm`, `pnpm`, `yarn`, `conda`, `brew`, `apt`, `apt-get`,
-  `twine`, `cargo`, `gem`, `composer`, `go`, `dnf`, `yum`, `psql`, `mysql`, `sqlite3`,
-  `mongosh`, `redis-cli`, `dropdb`, `createdb`, `pg_dump`, `pg_restore`, `prisma`,
-  `dbt`, `alembic`, `django-admin`, `make`, `just`, `rake`, `tox`, `nox`, `invoke`,
-  `ninja`, `gradle`, `mvn` and `bazel`;
+  `twine`, `cargo`, `gem`, `composer`, `go`, `dnf`, `yum`, `semantic-release`,
+  `release-it`, `release-please`, `standard-version`, `np`, `lerna`, `changeset`,
+  `goreleaser`, `bumpversion`, `bump2version`, `cz`, `flit`, `maturin`, `vsce`, `psql`,
+  `mysql`, `sqlite3`, `mongosh`, `redis-cli`, `clickhouse`, `clickhouse-client`,
+  `clickhouse-local`, `dropdb`, `createdb`, `pg_dump`, `pg_restore`, `prisma`, `dbt`,
+  `alembic`, `django-admin`, `make`, `just`, `rake`, `tox`, `nox`, `invoke`, `ninja`,
+  `gradle`, `mvn` and `bazel`;
 - the programs the plugin reads as writing no file are left out by their names,
   whatever their arguments: `cat`, `grep`, `ls`, `sed`, `find` and the others of that
   list.
@@ -2178,10 +2182,10 @@ Command conventions in this repository (counted in earlier sessions, from the fi
 
 - the lines go to a Claude Code session on a POSIX host, with or without the test
   report;
-- a pair is handed when three sessions or more converged on it, more converged on it
-  than had the flag on their first run, and they are a tenth or more of the sessions
-  that ran the program. Those counts start at the first session that converged on the
-  pair, and the line says so;
+- a pair is handed when three sessions or more converged on it, and more converged on it
+  than had the flag on their first run. A pair counts 30 sessions at most, so those
+  that converged are a tenth or more of the sessions that ran the program. Those counts
+  start at the first session that converged on the pair, and the line says so;
 - a prompt gets two lines at most, for the pairs with the most converged sessions;
 - the line gives the counts and no instruction;
 - the row is read with one `memory.get`, sent beside the prompt's search and never

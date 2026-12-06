@@ -205,6 +205,11 @@ test("a refused program is never a run", () => {
     "vercel --prod",
     "dropdb --if-exists app",
     "psql --quiet app",
+    "clickhouse-client --multiquery",
+    "clickhouse local --pretty",
+    // A release tool: one more flag can turn its trial run into a release.
+    "semantic-release --no-ci",
+    "np --any-branch",
     "hg push --new-branch",
     "shred --zero disk.img",
     "make --always-make deploy",
@@ -694,10 +699,10 @@ test("three sessions that converged hand the line, and two do not", () => {
   assert.deepEqual(handed(three), three);
 });
 
-test("a pair is handed only where more sessions converged than started with the flag, and a tenth of those that ran the program", () => {
+test("a pair is handed only where three sessions converged, and more than started with the flag", () => {
+  // Three of the thirty sessions a pair counts at most are a tenth of them.
   assert.deepEqual(handed([pair(3, 2, 30)]), [pair(3, 2, 30)]);
   assert.deepEqual(handed([pair(3, 3, 30)]), []);
-  assert.deepEqual(handed([pair(3, 0, 31)]), []);
   assert.deepEqual(handed([pair(2, 0, 2)]), []);
   // A session that started with the flag counts against a pair the row holds.
   assert.deepEqual(revised(session(...STARTS), [pair(2, 2, 20)]), [pair(2, 3, 21)]);
@@ -759,9 +764,15 @@ test("a full row gives a new pair the place of the pair one session converged on
     i === 2 ? { ...held, first: 4, ran: 30 } : i === 6 ? { ...held, converged: 1 } : held,
   );
   assert.deepEqual(revised(session(...ADDS), spent), [...spent.slice(0, 2), pair(1, 0, 1), ...spent.slice(3)]);
-  // Not the place of one that counts no more and that its counts hand.
+  // Not the place of one that counts no more and that the row hands.
   const enough = kept.map((held, i) => (i === 2 ? { ...held, converged: 3, ran: 30 } : held));
   assert.equal(revised(session(...ADDS), enough), null);
+  // But the place of one whose counts would hand it and that the row names by its hash,
+  // behind two pairs of more converged sessions: no session matches its flag again.
+  const third = kept.map((held, i) => (i < 2 ? { ...held, converged: 5 - i } : held));
+  third[2] = { ...third[2], flag: hash("tool2", "--pretty"), converged: 3, ran: 30 };
+  assert.deepEqual(handed(third), third.slice(0, 2));
+  assert.deepEqual(revised(session(...ADDS), third), [...third.slice(0, 2), pair(1, 0, 1), ...third.slice(3)]);
   // A pair that lost its place is in no later read of the row: it enters again as any other does.
   const without = revised(session(...ADDS), spent);
   const back = session("tool2 x.py", "tool2 --pretty x.py", "tool2 --pretty x.py");
