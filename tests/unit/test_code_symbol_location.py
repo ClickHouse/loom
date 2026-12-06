@@ -769,5 +769,6 @@ def test_a_decorated_methods_tiers_joined_by_one_id_own_the_method():
             _ts(_fn("m", "findAll", "scip", 10, 30, "c")),
         ]
     )
-    (found,) = _at(rows, 20, _TS)
-    assert (found["symbol_id"], found["tier"], found["tier_ids"]) == ("m", "scip", ["m"])
+    for line in (9, 20):  # the decorator's line and the body's
+        (found,) = _at(rows, line, _TS)
+        assert _shape([found]) == [(f"{_TS}::findAll", "scip", 9, 30, ["m"])]

@@ -203,9 +203,9 @@ def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse two-tier symbol rows: for each (qualified_name, symbol_id)
-    keep the scip row when both tiers have one (compiler beats parser). The kept row
-    carries `tier_ids`, the id both tiers share, when the compiler's line sits inside the
-    parser's span (`_starts_inside`), as every row that joins two tiers does.
+    keep the scip row with the parser's extent and `tier_ids`, the id both tiers share,
+    when the compiler's line sits inside the parser's span, and the parser row otherwise
+    (`_shared_id_join`).
 
     Second pass: the two tiers can name ONE definition differently — scip
     scopes file-local symbols as `DB::$anonymous_namespace_<path>::f` where
@@ -233,14 +233,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # extent. Keep the compiler identity, keep the parser extent —
             # otherwise a grep hit inside a long class reports the class as
             # spanning only its own declaration line.
-            if _starts_inside(r, best[key]):
-                r.setdefault("tier_ids", [str(r["symbol_id"])])
-            _carry_extent(r, best[key])
-            best[key] = r
+            best[key] = _shared_id_join(r, best[key])
         elif str(r["tier"]) != "scip" and str(best[key]["tier"]) == "scip":
-            if _starts_inside(best[key], r):
-                best[key].setdefault("tier_ids", [str(r["symbol_id"])])
-            _carry_extent(best[key], r)
+            best[key] = _shared_id_join(best[key], r)
     out = [best[k] for k in order]
     scip_rows = [r for r in out if str(r.get("tier")) == "scip"]
     if not scip_rows or len(scip_rows) == len(out):
@@ -273,22 +268,23 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in out if id(r) not in drop]
 
 
-def _carry_extent(keep: dict[str, Any], other: dict[str, Any]) -> None:
-    """Copy `other`'s span onto `keep` when keep's span is a single line and
-    other's is a real extent starting at the same definition line."""
-    k_start, k_end = int(keep.get("start_line") or 0), int(keep.get("end_line") or 0)
-    o_start, o_end = int(other.get("start_line") or 0), int(other.get("end_line") or 0)
-    if k_end <= k_start and o_end > o_start and (k_start == o_start or o_start <= k_start <= o_end):
-        keep["start_line"], keep["end_line"] = o_start, o_end
-
-
-def _starts_inside(compiler: dict[str, Any], parser: dict[str, Any]) -> bool:
-    """Whether a shared-id join is one definition read by both tiers (`tier_ids`): the
-    compiler's first line inside the parser's span, which may start earlier (a decorator
-    above a TypeScript method). A compiler line outside it (lines added above the
-    definition since the compiler ran) is a row the parser did not read there."""
-    start = int(compiler.get("start_line") or 0)
-    return int(parser.get("start_line") or 0) <= start <= int(parser.get("end_line") or 0)
+def _shared_id_join(compiler: dict[str, Any], parser: dict[str, Any]) -> dict[str, Any]:
+    """The one row of a definition both tiers name by one id, when the compiler's first
+    line sits inside the parser's span: the compiler row with `tier_ids` and the parser's
+    start, which may be earlier (a decorator above a method). A one-line compiler row (a
+    class, or a function it saw only declared) takes the parser's end too; one with its
+    own extent keeps its end. A compiler line outside the parser's span (lines added above
+    the definition since the compiler ran) describes an older file, so the parser row, of
+    the same id, stands."""
+    c_start, c_end = int(compiler.get("start_line") or 0), int(compiler.get("end_line") or 0)
+    p_start, p_end = int(parser.get("start_line") or 0), int(parser.get("end_line") or 0)
+    if not p_start <= c_start <= p_end:
+        return parser
+    compiler["start_line"] = p_start
+    if c_end <= c_start:
+        compiler["end_line"] = p_end
+    compiler.setdefault("tier_ids", [str(compiler["symbol_id"])])
+    return compiler
 
 
 def _bare(row: dict[str, Any]) -> str:
