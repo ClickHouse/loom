@@ -248,6 +248,10 @@ HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native a
 
 HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
 
+#### `AS_OF_AMBIGUOUS`
+
+HTTP 422, raised as `server.core.errors.AsOfAmbiguousError`. 422 — a read of the past names its record time twice: `known_as_of` with `as_of_basis="knowledge_time"`, or `version` with `known_as_of` or `as_of`. Category `input`, retryable: no.
+
 #### `AUTH_INSUFFICIENT`
 
 HTTP 403, raised as `server.core.errors.AuthInsufficientError`. A public 403 that remains catchable as ``PermissionError`` internally. Category `auth`, retryable: no; when the check could not run, `dependency` and yes ([the error envelope](#the-error-envelope-over-http)). What to do: [common errors](#common-errors-and-what-to-do).
@@ -599,6 +603,10 @@ Raised in `server/memory/app/profile.py`.
 #### `KEY_HOLDS_FACT`
 
 Raised in `server/memory/app/write.py`.
+
+#### `KNOWN_AS_OF_IN_FUTURE`
+
+HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field. Category `input`, retryable: no.
 
 #### `LOCKED`
 
