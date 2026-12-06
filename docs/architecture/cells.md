@@ -1441,8 +1441,8 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   a cache lifetime nor a request deadline. Requests do use it: cell administration
   (`cell_admin_auth._live_cell`), SCIM's provisioning requirement
   (`scim_people.requires_provisioning`; a sign-in a process admits on a cached `recording`
-  writes a code and refresh family, which the last SCIM check reads), and a new org's
-  first request, which a `recording` process records only while the directory answers
+  can leave a refresh family, which the last SCIM check reads), and a new org's first
+  request, which a `recording` process records only while the directory answers
   `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live
   server process to read `enforced` before the last SCIM check and `attach/serving`; a
   workers child serves no request and writes no instance row, so attach does not judge it.

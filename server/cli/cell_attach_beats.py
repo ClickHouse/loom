@@ -315,8 +315,9 @@ def prune_window_refusals() -> list[Refusal]:
 
 class Watch:
     """The processes seen during step 4's rescan, read every `T' / 2` from the rescan's
-    start (`since`), so a process with `LOOM_CELL` unset that ran during it is refused at
-    the end even once the leader swept its rows."""
+    start (`since`), so a process that ran during it with `LOOM_CELL` unset or another
+    cell, or stopped during it before reporting one, is refused at the end even once the
+    leader swept its rows."""
 
     def __init__(
         self, ch: Any, since: str, name: str, clock: Callable[[], float] = time.monotonic
