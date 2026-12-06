@@ -1214,3 +1214,34 @@ def test_sdk_body_is_unchanged_unless_store_is_false() -> None:
         "sections": [],
         "store": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_held_back_for_a_re_extraction_marks_no_row(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the namespace's rows are re-extracted, impact names `placement_pending` and the
+    rebuild is not stored: the stale brief is served and its row left unmarked, so a read
+    after the re-extraction builds and stores it."""
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+    real = h.call_code_op
+    pending = True
+
+    async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await real(op, body)
+        if op == "code.impact" and pending:
+            out["causes"] = [*out["causes"], "unmapped_changes", "placement_pending"]
+        return out
+
+    monkeypatch.setattr(h, "call_code_op", _call)
+    for builds in (1, 2):
+        out, notes = await _read()
+        assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
+        assert notes[0] == "code.review_brief: stale_brief_served (rows re-extracting)"
+        assert repo.inserted == [] and len(demo["mirror"]) == builds
+    pending = False
+    out, notes = await _read()
+    assert "brief:v2" not in out.verdict_causes
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION

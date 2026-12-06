@@ -595,9 +595,9 @@ def refused(exc: BaseException) -> bool:
 
 
 def failed_reads(sections: dict[str, dict[str, Any]]) -> list[str]:
-    """`<section>:<read>` for each read of the brief's sections that raised (a section's
-    `failed`). A brief with any is served and not stored, so the next read builds it
-    again."""
+    """`<section>:<read>` for each read of the brief's sections that raised or that a
+    later build may make (a section's `failed`). A brief with any is served and not
+    stored, so the next read builds it again."""
     return [
         f"{name}:{c}" for name, sec in sections.items() for c in (sec or {}).get("failed") or []
     ]
@@ -726,11 +726,11 @@ def brief_verdict(
     - `unsettled`, when what the brief is of was not read in full: no changed path
       (`paths:no_paths`), an unread diff (`paths:diff_unread`), a symbols read that
       could not answer (`symbols:<verdict>`, with `symbols:<op>:<error>` when it raised)
-      or was cut (`symbols:not_read:<n>`), a changed source line in no function it
-      holds (`symbols:unmapped_changes`), a changed source file whose new side was not
-      read to place the lines the diff adds (`symbols:new_side_unread`), whose lines are
-      mapped onto rows of another commit (`symbols:drifted:<n>`) or that has no row
-      (`symbols:ungraphed:<n>`), a changed file whose row records an index error
+      or was cut (`symbols:not_read:<n>`), a changed source line in no function and
+      placed on no definition (`symbols:unmapped_changes`), a changed source file whose
+      new side was not read to place the lines the diff adds (`symbols:new_side_unread`),
+      whose lines are mapped onto rows of another commit (`symbols:drifted:<n>`) or that
+      has no row (`symbols:ungraphed:<n>`), a changed file whose row records an index error
       (`symbols:index_error:<n>`), an open PR's overlay that was off
       (`overlay:<reason>`) or partial (`overlay:partial`), a brief stored at an older
       payload `version`, built by rules that have changed since (`brief:v<n>`);
