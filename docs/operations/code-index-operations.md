@@ -477,7 +477,7 @@ index does.
 
 | Language   | `scip_producer` | Worker flag                                                   | Host needs                                                                                                          |
 | ---------- | --------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| C / C++    | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 21, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
+| C / C++    | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 22, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
 | TypeScript | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
 | Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
 | Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
@@ -493,7 +493,7 @@ tree: the named producer (C/C++ when the entry names none) in `scip_checkout_dir
 other one in `<scip_checkout_dir>.<producer>`.
 
 All the workers are enabled by default, and the Docker image carries every indexer:
-scip-python, scip-typescript, scip-go, and for C/C++ clang 21, lld, CMake, ninja and
+scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja and
 scip-clang. Upstream builds scip-clang for x86_64 Linux only, so the arm64 image has
 the rest of the C/C++ toolchain but no scip-clang: point `LOOM_CODE_SCIP_CLANG_PATH` at
 your own build, or the C/C++ tier records `scip-clang missing` as a skip. Each worker
@@ -530,17 +530,19 @@ smaller reads within the default ClickHouse HTTP form-field limit. A symbol key
 larger than one field is reconstructed from bounded parameters; names and identifiers
 remain exact.
 
-The C/C++ harness runs the repository's CMake configure (compile database only, no
-build) on the first run in a tree, or when its `CMakeCache.txt` is missing, was made in
-another directory, or names a compiler the host no longer has. It runs the configure
-again on the existing cache before a full index and for a delta whose window adds a
-`.cpp`, `.cc` or `.cxx` file or adds, changes or deletes a `CMakeLists.txt` or `.cmake`
-file, because the compile database lists only the translation units of the tree it was
-configured on. A reconfigure that fails fails the run with CMake's last lines, and the
-entry's `clang` record (`clang_full` for a full index) reads failing with kind `cmake`
-(`disk` when the disk is full). A failed delta moves no watermark, so its window, with
-the translation units it adds, is retried every pass; a full index is retried 6 hours
-later, as any failed full run is.
+The C/C++ harness runs the repository's CMake configure (compile database only, no build)
+on the first run in a tree, or when its `CMakeCache.txt` is missing, was made in another
+directory, or names a compiler other than the one it picks: the first of `clang-22`,
+`clang-21`, `clang-18` and `clang` on the workers' `PATH`
+(`/usr/bin:/bin:/usr/local/bin`), so a host that installs a clang earlier in that list
+configures each tree again once. It runs the configure again on the existing cache before
+a full index and for a delta whose window adds a `.cpp`, `.cc` or `.cxx` file or adds,
+changes or deletes a `CMakeLists.txt` or `.cmake` file, because the compile database lists
+only the translation units of the tree it was configured on. A reconfigure that fails
+fails the run with CMake's last lines, and the entry's `clang` record (`clang_full` for a
+full index) reads failing with kind `cmake` (`disk` when the disk is full). A failed delta
+moves no watermark, so its window, with the translation units it adds, is retried every
+pass; a full index is retried 6 hours later, as any failed full run is.
 
 A large C++ tree is the heavy case: a ClickHouse-sized checkout with its submodules
 and build tree is about 30 GB beside the mirror, and scip-clang holds a translation

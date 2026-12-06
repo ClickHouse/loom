@@ -102,8 +102,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "The plugin's Stop hook (`loom-validate-gate`) runs that call",
             "Nothing runs that call for you here. Fix the key a finding names (same key,\n"
-            "`memory.set`; a conflict between two rows is resolved by the owner in the\n"
-            "dashboard's Review queue, since `conflicts.resolve` is not on MCP), or say\n"
+            "`memory.set`; a conflict between two rows is settled by the namespace's\n"
+            "admin, with `conflicts.resolve` or in the dashboard's Review queue), or say\n"
             "in your report why you left it.",
             until="running `/loom-optimize`, not by rewriting rows by hand.",
         ),

@@ -9487,6 +9487,11 @@ fn code_symbol() {
         "code.symbol:edit_targets"
     );
     assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.symbol:at_commit"
+    );
+    assert_eq!(
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
@@ -9600,6 +9605,11 @@ fn code_edit_context() {
         encoded["edit_targets"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.edit_context:edit_targets"
+    );
+    assert_eq!(
+        encoded["at_commit"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.edit_context:at_commit"
     );
     assert_eq!(
         encoded["read_sources"],

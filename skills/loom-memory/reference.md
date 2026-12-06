@@ -108,8 +108,8 @@ namespace you wrote to and act on findings that name your keys (a
 task leaves the namespace healthier than it found it, or says why it did not.
 
 Nothing runs that call for you here. Fix the key a finding names (same key,
-`memory.set`; a conflict between two rows is resolved by the owner in the
-dashboard's Review queue, since `conflicts.resolve` is not on MCP), or say
+`memory.set`; a conflict between two rows is settled by the namespace's
+admin, with `conflicts.resolve` or in the dashboard's Review queue), or say
 in your report why you left it.
 
 ## The gate: verify before you claim, and say so when you cannot

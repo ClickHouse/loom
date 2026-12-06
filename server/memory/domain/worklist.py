@@ -24,7 +24,7 @@ KINDS: tuple[Kind, ...] = (
         kind="conflict",
         reason=(
             "The row contradicts another live row of the namespace; both stay marked as "
-            "conflicted until a person settles the pair."
+            "conflicted until the pair is settled."
         ),
         settle_op="conflicts.resolve",
         settle_role="admin",
