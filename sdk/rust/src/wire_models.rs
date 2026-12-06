@@ -935,7 +935,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         "conversation.import",
         true,
         false,
-        &["agent", "namespace", "org", "user_id"],
+        &["agent", "namespace", "org", "run_id", "user_id"],
         &[],
     ),
     (

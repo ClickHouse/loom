@@ -205,11 +205,13 @@ async def _store_turn_embedding(
                     user_id=msg_row.user_id,
                     embedding_model=embedded.model,
                 )
-            should_store = existing.current == 0
+            should_store = (
+                existing.current == 0 and existing.key_current == 0 and existing.key_foreign == 0
+            )
             if should_store and existing.version_ts is not None:
-                next_ver = to_naive_utc(existing.version_ts) + timedelta(milliseconds=1)
-                if to_naive_utc(msg_row.ts) < next_ver:
-                    msg_row = msg_row.model_copy(update={"ts": next_ver})
+                ver = to_naive_utc(existing.version_ts)
+                if to_naive_utc(msg_row.ts) < ver:
+                    msg_row = msg_row.model_copy(update={"ts": ver})
         if should_store:
             await _store_embedding(msg_row, embedded)
         # A save can finish while embedding runs. Copy its saved state onto
@@ -266,7 +268,7 @@ async def _replay_import_turn(
             user_id=stored.user_id,
             embedding_model=get_embedder().model_name,
         )
-    if emb.current > 0:
+    if emb.current > 0 or emb.key_current > 0 or emb.key_foreign > 0:
         return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
 
     embedded = await _embed_turn(
@@ -286,6 +288,8 @@ async def _replay_import_turn(
         content=stored.content,
         user_id=stored.user_id,
         run_id=stored.run_id,
+        is_saved=stored.saved_at is not None,
+        saved_at=stored.saved_at,
         ts=stored_ts,
     )
     out = await _store_turn_embedding(
@@ -619,7 +623,7 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
             user_id=user_id,
             embedding_model=get_embedder().model_name,
         )
-    if emb.foreign:
+    if emb.foreign or emb.key_foreign:
         return _save_refused(input, "owner_mismatch")
     if emb.current == 0:
         # A save interrupted between its two writes, a failed embed's placeholder, or

@@ -332,6 +332,10 @@ class StoredEmbedding(BaseModel):
     foreign: int
     # Include retired versions: a repair must replace them even on a slower clock.
     version_ts: datetime | None = None
+    # Replacement-key-wide (any agent) counts for loom.conversation_embeddings,
+    # whose ORDER BY (org, namespace, embedding_model, thread_id, msg_id) omits agent.
+    key_current: int = 0
+    key_foreign: int = 0
 
 
 async def embedding_state(
@@ -356,6 +360,10 @@ async def embedding_state(
                            AND embedding_dim > 0) AS current,
                    countIf(live AND (NOT is_saved OR user_id != {uid:String})) AS unsaved,
                    countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND embedding_dim > 0) AS key_current,
+                   countIf(tombstoned_at IS NULL
+                           AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
                    maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
@@ -378,6 +386,8 @@ async def embedding_state(
         unsaved=int(row["unsaved"]),
         foreign=int(row["foreign"]),
         version_ts=row.get("version_ts"),
+        key_current=int(row.get("key_current") or 0),
+        key_foreign=int(row.get("key_foreign") or 0),
     )
 
 

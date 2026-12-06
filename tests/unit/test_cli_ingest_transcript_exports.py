@@ -298,6 +298,8 @@ def test_recording_disabled_stops_without_storing(
 async def test_conversation_import_honors_ts_source_class_and_retention(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from contextlib import asynccontextmanager
+
     from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
@@ -323,8 +325,6 @@ async def test_conversation_import_honors_ts_source_class_and_retention(
 
     async def fake_retention(org: str, ns: str) -> int:
         return 30
-
-    from contextlib import asynccontextmanager
 
     @asynccontextmanager
     async def fake_lock(*a: Any, **k: Any) -> Any:
@@ -461,6 +461,7 @@ def test_export_only_flags_rejected_for_non_zip(
 
 @pytest.mark.asyncio
 async def test_retention_lookup_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+
     from server.identity.app import registration
     from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
@@ -506,6 +507,8 @@ def test_chatgpt_missing_current_node_picks_latest_single_branch(
 
 @pytest.mark.asyncio
 async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
     from server.knowledge.api.models_conversations import ConversationImportInput
     from server.knowledge.app import conversations as h
     from server.knowledge.store import conversations as conversation_repo
@@ -523,8 +526,6 @@ async def test_future_ts_is_clamped_to_now(monkeypatch: pytest.MonkeyPatch) -> N
 
     async def fake_retention(org: str, ns: str) -> int:
         return 30
-
-    from contextlib import asynccontextmanager
 
     @asynccontextmanager
     async def fake_lock(*a: Any, **k: Any) -> Any:
@@ -981,8 +982,8 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
     )
     assert stored_embs["m-cancel"][1].dim == 2
 
-    # Replay repairing a dim=0 failure placeholder strictly advances ts past version_ts
-    # even when the placeholder sits at the last millisecond of a month.
+    # Replay repairing a dim=0 failure placeholder keeps ts >= version_ts
+    # without crossing a toYYYYMM(ts) partition boundary at month-end.
     month_end_ts = datetime.now(UTC).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None
     ) - timedelta(milliseconds=1)
@@ -1006,7 +1007,11 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         out_fail = await h.handle_conversation_import(req.model_copy(update={"msg_id": mid}))
         assert out_fail.stored is True and out_fail.reason == "duplicate"
         assert stored_embs[mid][1].dim == 2
-        assert stored_embs[mid][2] > p_ts
+        assert stored_embs[mid][2] >= p_ts
+    assert (stored_embs["m-month"][2].year, stored_embs["m-month"][2].month) == (
+        month_end_ts.year,
+        month_end_ts.month,
+    )
 
     # A concurrent dim=0 placeholder written while _embed_turn is in flight still loses
     # to the subsequent _store_turn_embedding write because version_ts is checked inside the lock.
@@ -1045,7 +1050,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         guard_existing_vector=True,
     )
     assert stored_embs["m-race"][1].dim == 2
-    assert stored_embs["m-race"][2] > late_ts
+    assert stored_embs["m-race"][2] >= late_ts
 
     # Sensitivity check on stored content blocks embedding on replay.
     stored_msgs["m-sens"] = {
@@ -1191,3 +1196,175 @@ def test_damaged_zip_member_reports_invalid_export_error(
     err = capsys.readouterr().err
     assert code == 4
     assert "invalid zip archive" in err
+
+
+def test_chatgpt_missing_current_node_ranks_undated_leaf_by_ancestry() -> None:
+    """When current_node is missing, an undated leaf on a newer branch beats an older
+    abandoned branch whose leaf has an earlier timestamp."""
+    from server.cli import _transcript_exports as _exports
+
+    conv = {
+        "id": "conv-undated-leaf",
+        "title": "Branch test",
+        "create_time": 1700000000,
+        "mapping": {
+            "root": {"id": "root", "parent": None, "children": ["old_u", "new_u"], "message": None},
+            "old_u": {
+                "id": "old_u",
+                "parent": "root",
+                "children": ["old_a"],
+                "message": {
+                    "id": "old_u",
+                    "author": {"role": "user"},
+                    "create_time": 1700000010,
+                    "content": {"parts": ["old prompt"]},
+                },
+            },
+            "old_a": {
+                "id": "old_a",
+                "parent": "old_u",
+                "children": [],
+                "message": {
+                    "id": "old_a",
+                    "author": {"role": "assistant"},
+                    "create_time": 1700000020,
+                    "content": {"parts": ["old reply"]},
+                },
+            },
+            "new_u": {
+                "id": "new_u",
+                "parent": "root",
+                "children": ["new_a"],
+                "message": {
+                    "id": "new_u",
+                    "author": {"role": "user"},
+                    "create_time": 1700000500,
+                    "content": {"parts": ["new prompt"]},
+                },
+            },
+            "new_a": {
+                "id": "new_a",
+                "parent": "new_u",
+                "children": ["new_end"],
+                "message": {
+                    "id": "new_a",
+                    "author": {"role": "assistant"},
+                    "create_time": 1700000600,
+                    "content": {"parts": ["new reply"]},
+                },
+            },
+            "new_end": {
+                "id": "new_end",
+                "parent": "new_a",
+                "children": [],
+                "message": None,
+            },
+        },
+    }
+    parsed = _exports._parse_chatgpt_conversation(conv, 0)
+    assert parsed is not None
+    assert [t.content for t in parsed.turns] == ["new prompt", "new reply"]
+
+
+def test_normalize_turn_timestamps_floors_at_1900_and_zip_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leading undated turns before 1900-01-01 never underflow into 1899, and
+    oversized or unsupported-compression zips raise ValueError."""
+    from server.cli import _transcript_exports as _exports
+
+    t0 = _exports.ExportTurn(role="user", content="first", msg_id="m0", ts=None)
+    t1 = _exports.ExportTurn(
+        role="assistant",
+        content="second",
+        msg_id="m1",
+        ts=datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC),
+    )
+    norm = _exports._normalize_turn_timestamps([t0, t1], conv_ts=None)
+    assert norm[0].ts == datetime(1900, 1, 1, 0, 0, 0, tzinfo=UTC)
+    assert norm[1].ts == datetime(1900, 1, 1, 0, 0, 0, 1000, tzinfo=UTC)
+
+    src = tmp_path / "big.zip"
+    with zipfile.ZipFile(src, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("conversations.json", b'[{"uuid": "c1", "chat_messages": []}]')
+    monkeypatch.setattr(_exports, "_MAX_EXPORT_JSON_BYTES", 8)
+    with pytest.raises(ValueError, match="exceeds maximum supported size"):
+        read_export_zip(src)
+
+
+@pytest.mark.asyncio
+async def test_cross_agent_import_does_not_overwrite_foreign_saved_embedding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Importing the same (org, namespace, thread_id, msg_id) under another agent must
+    not overwrite another user's live saved embedding on the shared replacement key."""
+    from contextlib import asynccontextmanager
+
+    from server.knowledge.api.models_conversations import ConversationImportInput
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding
+
+    stored_embs: list[tuple[str, str]] = []
+
+    @asynccontextmanager
+    async def noop_lock(*_a: Any, **_kw: Any) -> Any:
+        yield
+
+    async def fake_exists(*_a: Any, **_kw: Any) -> bool:
+        return bool(_kw.get("live_only"))
+
+    async def fake_emb_state(*_a: Any, **k: Any) -> StoredEmbedding:
+        uid = k.get("user_id")
+        return StoredEmbedding(
+            current=0,
+            unsaved=0,
+            foreign=0,
+            key_current=1,
+            key_foreign=1 if uid != "alice" else 0,
+            version_ts=datetime.now(UTC).replace(tzinfo=None),
+        )
+
+    async def fake_store_emb(msg_row: Any, embedded: Any) -> None:
+        stored_embs.append((msg_row.agent, msg_row.user_id))
+
+    async def fake_saved_owner(*_a: Any, **_kw: Any) -> str | None:
+        return None
+
+    async def fake_retention(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    async def fake_enabled(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_append(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_embed(*_a: Any, **_kw: Any) -> Any:
+        return h.EmbeddedTurn("hello", [0.1, 0.2], 2, "fake-model", "")
+
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
+    monkeypatch.setattr(conversation_repo, "append", fake_append)
+    monkeypatch.setattr(conversation_repo, "saved_message_owner", fake_saved_owner)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    monkeypatch.setattr(h, "reads_high", lambda _t: False)
+    monkeypatch.setattr(h, "_embed_turn", fake_embed)
+    monkeypatch.setattr(h, "_store_embedding", fake_store_emb)
+
+    req = ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="other-agent",
+        thread_id="t1",
+        msg_id="m1",
+        role="user",
+        content="hello",
+        user_id="bob",
+        ts=datetime.now(UTC) - timedelta(minutes=1),
+    )
+    out = await h.handle_conversation_import(req)
+    assert out.stored is True
+    assert stored_embs == []

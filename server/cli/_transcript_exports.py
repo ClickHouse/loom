@@ -120,6 +120,10 @@ def _fallback_msg_id(conv_id: str, idx: int, role: str, content: str) -> str:
     return digest[:32]
 
 
+_MIN_CH_TS = datetime(1900, 1, 1, tzinfo=UTC)
+_MAX_EXPORT_JSON_BYTES = 512 * 1024 * 1024
+
+
 def _floor_ms(dt: datetime) -> datetime:
     """Truncate a datetime to ClickHouse DateTime64(3) millisecond precision."""
     return dt.replace(microsecond=(dt.microsecond // 1000) * 1000)
@@ -152,6 +156,8 @@ def _normalize_turn_timestamps(
         elif prev_ts is not None and ts <= prev_ts:
             ts = prev_ts + one_ms
         if ts is not None:
+            if ts < _MIN_CH_TS:
+                ts = _MIN_CH_TS
             prev_ts = ts
         raw_ts.append(ts)
 
@@ -215,17 +221,42 @@ def _parse_claude_conversation(conv: dict[str, Any], index: int) -> ExportConver
     )
 
 
-def _node_create_time(node: dict[str, Any]) -> float:
+def _node_create_time(node: dict[str, Any]) -> float | None:
     msg = node.get("message")
     if not isinstance(msg, dict):
-        return 0.0
+        return None
     parsed = _parse_epoch_ts(msg.get("create_time"))
-    return parsed.timestamp() if parsed is not None else 0.0
+    return parsed.timestamp() if parsed is not None else None
 
 
 def _has_mapped_child(node: dict[str, Any], mapping: dict[str, Any]) -> bool:
     children = node.get("children")
     return isinstance(children, list) and any(isinstance(c, str) and c in mapping for c in children)
+
+
+def _branch_score(nid: str, mapping: dict[str, Any]) -> tuple[bool, float, bool, int, str]:
+    """Rank a candidate leaf by the latest timestamp and message presence in its ancestry."""
+    best_ts: float | None = None
+    has_msg = False
+    depth = 0
+    seen: set[str] = set()
+    cur: str | None = nid
+    while cur is not None and cur not in seen and cur in mapping:
+        seen.add(cur)
+        node = mapping[cur]
+        if not isinstance(node, dict):
+            break
+        ts = _node_create_time(node)
+        if ts is not None and (best_ts is None or ts > best_ts):
+            best_ts = ts
+        if not has_msg:
+            msg = node.get("message")
+            if isinstance(msg, dict) and _chatgpt_msg_text(msg):
+                has_msg = True
+        depth += 1
+        parent = node.get("parent")
+        cur = parent if isinstance(parent, str) else None
+    return (best_ts is not None, best_ts if best_ts is not None else 0.0, has_msg, depth, nid)
 
 
 def _chatgpt_active_nodes(
@@ -237,22 +268,19 @@ def _chatgpt_active_nodes(
     if target is None:
         # Pick the latest leaf node (or latest node with a message) so we still walk one branch.
         leaves = [
-            (nid, n)
+            nid
             for nid, n in mapping.items()
             if isinstance(n, dict) and not _has_mapped_child(n, mapping)
         ]
-        candidates = leaves or [(nid, n) for nid, n in mapping.items() if isinstance(n, dict)]
+        candidates = leaves or [nid for nid, n in mapping.items() if isinstance(n, dict)]
         if candidates:
-            target = max(
-                candidates,
-                key=lambda pair: (_node_create_time(pair[1]), pair[0]),
-            )[0]
+            target = max(candidates, key=lambda nid: _branch_score(nid, mapping))
     if target is None:
         return []
     chain: list[tuple[str, dict[str, Any]]] = []
     seen: set[str] = set()
     cur: str | None = target
-    while cur and cur not in seen and cur in mapping:
+    while cur is not None and cur not in seen and cur in mapping:
         seen.add(cur)
         node = mapping[cur]
         if not isinstance(node, dict):
@@ -343,19 +371,41 @@ def detect_export_format(records: list[Any]) -> str:
     raise ValueError("unrecognized export format: expected Claude or ChatGPT conversations.json")
 
 
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member: str, max_bytes: int) -> bytes:
+    buf = bytearray()
+    with zf.open(member, "r") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            if len(buf) + len(chunk) > max_bytes:
+                raise ValueError(
+                    f"export {member} exceeds maximum supported size of {max_bytes} bytes"
+                )
+            buf.extend(chunk)
+    return bytes(buf)
+
+
 def read_export_zip(path: Path) -> tuple[str, list[ExportConversation]]:
     """Read a Claude or ChatGPT `.zip` export without modifying the archive."""
     try:
         zf_ctx = zipfile.ZipFile(path, "r")
-    except zipfile.BadZipFile as e:
+    except (zipfile.BadZipFile, zipfile.LargeZipFile) as e:
         raise ValueError(f"invalid zip archive {path}: {e}") from e
     with zf_ctx as zf:
         member = _find_conversations_json(zf)
         if not member:
             raise ValueError(f"no conversations.json found in {path}")
         try:
-            raw_bytes = zf.read(member)
-        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as e:
+            raw_bytes = _read_zip_member_bounded(zf, member, _MAX_EXPORT_JSON_BYTES)
+        except (
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            zlib.error,
+            EOFError,
+            RuntimeError,
+            NotImplementedError,
+        ) as e:
             raise ValueError(f"invalid zip archive {path}: {e}") from e
         try:
             records = json.loads(raw_bytes.decode("utf-8-sig"))
