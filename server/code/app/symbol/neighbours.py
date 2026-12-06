@@ -64,7 +64,12 @@ async def documented_in_for(
     `to_symbol_id`; distinct sections in the read's confidence order, at most five.
     Returns [] for a namespace without documents, at the cost of that one read."""
     ids = list(
-        dict.fromkeys(str(r.get("symbol_id") or "") for r in rows[:20] if r.get("symbol_id"))
+        dict.fromkeys(
+            str(sid)
+            for r in rows[:20]
+            if r.get("symbol_id")
+            for sid in r.get("tier_ids") or [r["symbol_id"]]  # a joined row's parser id too
+        )
     )
     if not ids:
         return []

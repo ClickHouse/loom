@@ -287,7 +287,7 @@ async def uses_brief(
     from server.code.app import fan_in as code_fan_in
     from server.code.app.symbol.resolve import walk_ids
 
-    # every id a walk from the row seeds: a twin's both tiers, an overload's lent compiler ids
+    # every id a walk from the row seeds: a joined row's both tiers (`tier_ids`)
     ids = list(dict.fromkeys(sid for r in rows if r.get("symbol_id") for sid in walk_ids(r)))
     stats: dict[str, dict[str, Any]] = {}
     try:
