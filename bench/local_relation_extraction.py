@@ -59,12 +59,28 @@ their types: each one is a wrong edge in the graph. Coverage
 is the share of notes the arm answered; a note it skipped scores as no
 candidates, and an arm whose model cannot be loaded is reported unavailable.
 
+A spans, chat or loom-stated arm binds a relation's endpoints to the entities
+its model's answer lists. A relation of a declared type that names a span of the
+note the answer lists as no entity is dropped, because an endpoint with no
+stated type cannot be checked against the relation's signature, and counted
+under `untyped_endpoint_relations`.
+
 The corpus (`bench/fixtures/service_notes.jsonl`) holds plain statements,
 inverted word order, several relations in one note, negated dependencies,
 ambiguous names, and notes that state only relations outside the declared
 set. A note that denies a relation labels it under `denied`, with its
 wording under `negation`. `--write-fixture` regenerates it from the templates
 below.
+
+`--check-retire` writes each note with two or more relations through
+`memory.set` on `--loom-url`, revises it to a value without its first relation
+(`memory.update_by_id`), deletes it (`memory.delete`) and erases its namespace
+(`erasure.request`). It reads `facts.list` and `facts.traverse` from the dropped
+relation's head after each step, and again `--settle-s` after the revision; the
+read after the delete waits as long. It reports one verdict per note and step,
+each walk node's hop, and `revise_walk_hop`, the hop at which the settled walk
+after the revision still reaches the dropped relation's tail. A write the server
+refuses with a 5xx is sent up to three times.
 
 `--rescore FILE` recomputes, with no model and no server, what the raw output a
 run file stores decides: the quality fields of a chat arm from its replies and of
@@ -73,6 +89,13 @@ verdicts of a `--check-retire` file from its reads. Every measured field is kept
 An arm the file holds no such output of is copied unchanged and named;
 loom-stated is one, as its triples were read against the span model's typed
 entities, which the file does not hold. `--out` writes the result.
+
+Cost: no hosted provider is called, so a run costs machine time only. The
+default arms and `--rescore` need no model and no server and take seconds. A
+span arm downloads its model (0.9 GB base, 2 GB large) and a chat arm needs a
+local model server (about 2 GB for a 3B model). On 8 CPUs the 240 notes take
+about 2 minutes (base), 5 (large), 33 (chat) and 14 (loom-stated), loom-extract
+about an hour for 60 notes, and `--check-retire` under 10 minutes.
 
     PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
         --arms writer,rules,spans,chat --chat-base-url http://localhost:11434/v1 \
@@ -768,7 +791,9 @@ def parse_chat_reply(text: str, reply: str) -> Extraction:
         head, tail = by_surface.get(names[0]), by_surface.get(names[1])
         if head is None or tail is None or raw.get("type") not in RELATION_SIGNATURE:
             unbound = [n for n in names if n not in by_surface]
-            # A tuple compares: a `type` that is no string names no declared relation.
+            # Counted when the relation is declared and each unbound endpoint is a span
+            # of the note. The tuple is searched by equality, so a `type` that is not a
+            # string is no declared relation and cannot raise here.
             if unbound and raw.get("type") in RELATION_TYPES:
                 untyped += all(n and n in lowered for n in unbound)
             continue
@@ -959,7 +984,7 @@ class LoomExtractArm:
             keep=self._keep,
         )
 
-    def erasing(self) -> Any:
+    def erasing(self) -> contextlib.AbstractContextManager[None]:
         """A block that erases, when it exits, the namespaces registered inside it: after
         the last note, after an error and after an interrupt. `--keep-namespaces` keeps
         them, registered so that the idle collector leaves them."""
@@ -1489,6 +1514,9 @@ def rescore(report: dict[str, Any], notes: list[Note]) -> tuple[dict[str, Any], 
             arms.append(arm)
             copied.append(f"{arm.get('arm')}: {e}")
     return {**report, "arms": arms}, copied
+
+
+# --------------------------------------------------------------------------- report
 
 
 def _cell(value: Any) -> str:
