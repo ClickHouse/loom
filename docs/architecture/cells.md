@@ -1434,14 +1434,17 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   than `X`: the trigger functions are `VOLATILE`, and the message's xid is assigned after
   the mode commit.
 - **The heartbeats** again: a process with `LOOM_CELL` unset or another cell, without the
-  keys, unmarked, or with no router where it serves, refuses at once. No write depends on a
-  process's cached mode (a request records a new org through `tenancy._RECORD`, which reads
-  the mode `FOR SHARE`), so the mode commit waits out neither a cache lifetime nor a request
-  deadline. Answers do use it: cell administration (`cell_admin_auth._live_cell`), SCIM's
-  provisioning requirement (`scim_people.requires_provisioning`), and a new org's first
-  request, which a `recording` process records only while the directory answers
-  `attaching` (`tenancy.ensure_held`). Step 4's final checks therefore wait for every
-  process to read `enforced` before the last SCIM check and `attach/serving`.
+  keys, unmarked, or with no router where it serves, refuses at once. No tenancy row
+  depends on a process's cached mode (a request records a new org through
+  `tenancy._RECORD`, which reads the mode `FOR SHARE`), so the mode commit waits out neither
+  a cache lifetime nor a request deadline. Requests do use it: cell administration
+  (`cell_admin_auth._live_cell`), SCIM's provisioning requirement
+  (`scim_people.requires_provisioning`; a sign-in it admits writes a code and refresh
+  family, which the last SCIM check reads), and a new org's first request, which a
+  `recording` process records only while the directory answers `attaching`
+  (`tenancy.ensure_held`). Step 4's final checks therefore wait for every live server
+  process to read `enforced` before the last SCIM check and `attach/serving`; a workers
+  child serves no request and writes no instance row, so attach does not judge it.
 - **Step 4**: wait, within `--wait`, while any backend of the cell's database but the
   polling one has an xid older than `X`, or any but an autovacuum a snapshot older than `X`
   (compared through `age()`, exactly `< X` and wraparound-safe); past `--wait` attach
@@ -1456,7 +1459,7 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   floor of their own (the largest of what `--wait` left, `instances.boot_allowance_s()`,
   and one mode refresh plus one beat): the heartbeats, read through the rescan every half
   of the time the leader keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any
-  process that ran with `LOOM_CELL` unset during it; every live process reporting
+  process that ran with `LOOM_CELL` unset during it; every live server process reporting
   `enforced` after its next mode refresh (`LOOM_TENANCY_MODE_CACHE_S`), where one still
   reporting `recording` at the end of the floor, or `partial` at once, refuses;
   `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to the one
