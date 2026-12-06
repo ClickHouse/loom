@@ -169,10 +169,11 @@ async def test_a_credential_file_is_sent_only_to_its_profiles_origin(tmp_path: P
         "https://elsewhere.example/page",
         "page",
         "/\\x",
-        # What the HTTP client refuses to parse: a control character, and a path over
-        # its bound on a URL.
+        # What the HTTP client refuses to build a request for: a control character, a
+        # path over its bound on a URL, and a lone surrogate, which has no UTF-8 form.
         "/pages/a\nb",
         "/" + "p" * 70_000,
+        "/pages/\ud800",
     )
     for path in refused:
         with pytest.raises(ReaderError, match="^protocol$"):

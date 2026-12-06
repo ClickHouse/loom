@@ -76,7 +76,9 @@ class Upstream:
             raise ReaderError("timeout")
         try:
             request = self._client.build_request("GET", path, headers=headers, timeout=left)
-        except httpx.InvalidURL:  # a control character, or a path over the client's bound
+        except (httpx.InvalidURL, UnicodeError):
+            # `InvalidURL`: a control character, or a path over the client's bound.
+            # `UnicodeError`: a lone surrogate, which has no UTF-8 form.
             raise ReaderError("protocol") from None
         if str(request.url.copy_with(raw_path=b"/")).removesuffix("/") != self.origin:
             raise ReaderError("protocol")
