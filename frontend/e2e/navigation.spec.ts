@@ -63,4 +63,27 @@ test.describe("375 px", () => {
     });
     expect(fills.tab).toBe(fills.want);
   });
+
+  test("the More sheet's current tile stands off the tiles around it", async ({ page }) => {
+    await open(page, "/skills");
+    await page.locator(".workspace-mobile-nav").getByRole("button", { name: "More" }).click();
+    const ratio = await page.getByRole("dialog").evaluate((sheet) => {
+      // Each tile's fill as the sheet shows it: a canvas draws it over the sheet's background.
+      const ctx = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+      const luminance = (tile: Element) => {
+        for (const fill of [getComputedStyle(sheet).backgroundColor, getComputedStyle(tile).backgroundColor]) {
+          ctx.fillStyle = fill;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const lin = [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((c) =>
+          c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4,
+        );
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+      };
+      const current = luminance(sheet.querySelector("a[aria-current='page']") as Element);
+      const rest = luminance(sheet.querySelector("nav a:not([aria-current])") as Element);
+      return (Math.max(current, rest) + 0.05) / (Math.min(current, rest) + 0.05);
+    });
+    expect(ratio).toBeGreaterThanOrEqual(1.1);
+  });
 });

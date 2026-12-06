@@ -238,8 +238,8 @@ body {
     height: 100dvh;
   }
 
-  /* The rail has no fill of its own: it sits on the page, set off by its stroke. The header
-     takes the docs pages' header colour. */
+  /* The header, the rail's brand cell and the phone's bottom bar take the docs pages' header
+     colour; the rail has no fill and shows the page, set off by its stroke. */
   .workspace-rail-brand,
   .workspace-header,
   .workspace-mobile-nav {
@@ -1982,7 +1982,7 @@ textarea[aria-invalid="true"]:focus-visible {
 }
 
 /* The assistant panel (layout/AssistantPanel.tsx). Click UI has no docked side panel; it
-   is drawn on the page's surface and stroke tokens. One element in every mode: beside
+   is drawn on Loom's surface and stroke tokens. One element in every mode: beside
    <main> (push), over the page at the right edge, full height (overlay), full screen on a
    phone (sheet), the window over the page anchored at the right, 24 px of the scrim left
    of it (expanded). Its layer sits above the page and below the inspector's overlay (z-20). */
