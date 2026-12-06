@@ -42,11 +42,11 @@ def _path_of(name: str) -> tuple[str, str, int] | None:
 async def names_at_head(
     at: at_commit.AtCommit, names: list[str]
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """(each of `names` as the head reads it, a moved `path:symbol` anchored as
-    `./path:symbol`, '' for a name of a file the head no longer holds, which resolves
-    nothing; a row {name, at_head, changed_since_at} for each one
-    that differs at the head). A name's path is the file's repository path: one the
-    commit does not hold at that path is refused."""
+    """(each of `names` as the head reads it, a `path:symbol` of a renamed file anchored
+    as `./path:symbol`, '' for a name of a file the head no longer holds, which resolves
+    nothing; a row {name, at_head, changed_since_at} for each one that differs at the
+    head). A name's path is the file's repository path: one the commit does not hold at
+    that path is refused."""
     spelled = {name: parts for name in names if (parts := _path_of(name))}
     if not at.past or not spelled:
         return list(names), []
@@ -58,7 +58,7 @@ async def names_at_head(
         except gitrepo.GitError as e:
             raise at_commit.retry(_OP, f"git did not read the files at {at.sha[:12]}") from e
         if paths - held:
-            missing = sorted(paths - held)[0]
+            missing = min(paths - held)
             raise ValidationError(
                 f"{_OP}: at_commit {at.sha[:12]} holds no file at {missing}; with at_commit "
                 "a name gives the file's full repository path"
@@ -76,12 +76,14 @@ async def names_at_head(
             )
         )
         # a refused or failed file cancels the other files' diffs, which kill their git;
-        # the request answers the first one's refusal or retry
+        # the request answers a refusal before a retry, so one input gets one answer
         try:
             async with asyncio.TaskGroup() as group:
                 reads = [group.create_task(_hunks(at, path, since[path][1])) for path in lined]
         except ExceptionGroup as e:
-            raise e.exceptions[0] from None
+            refused = [x for x in e.exceptions if isinstance(x, ValidationError)]
+            first = (refused or e.exceptions)[0]
+            raise first from first.__cause__
     hunks_by_path = {path: read.result() for path, read in zip(lined, reads, strict=True)}
     out: list[str] = []
     moved: list[dict[str, Any]] = []
@@ -101,8 +103,8 @@ async def names_at_head(
         if line:
             line, changed = placed(hunks_by_path[path], line)
         at_head = f"{head_path}:{local or line}"
-        # a symbol's name anchored: the head path is the file's own, not a suffix to place
-        out.append(f"./{at_head}" if local else at_head)
+        # a renamed file's symbol anchored: the head path is the file's own, not a suffix
+        out.append(f"./{at_head}" if local and head_path != path else at_head)
         if at_head != spelled_at or changed:
             moved.append({"name": name, "at_head": at_head, "changed_since_at": changed})
     return out, moved

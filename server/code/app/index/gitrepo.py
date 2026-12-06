@@ -19,7 +19,7 @@ import re
 import signal
 import struct
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -343,17 +343,16 @@ async def run(git_dir: str, *args: str, timeout_s: float | None = None) -> str:
     return await _git(git_dir, *args, timeout_s=timeout_s)
 
 
-async def run_bounded(
+async def _read_until(
     git_dir: str,
-    *args: str,
-    max_bytes: int,
+    args: tuple[str, ...],
+    take: Callable[[bytes], bool],
+    *,
     timeout_s: float | None = None,
-    check: bool = False,
-) -> tuple[str, bool]:
-    """A read-only git command whose stdout is read up to `max_bytes` and then cut:
-    (text, truncated). A diff of a huge merge must not hold the request or the process's
-    memory hostage. A non-zero exit with nothing read is a GitError; with `check`, so is
-    one after output (what was read may be partial). A cut stream is not."""
+) -> tuple[bool, int | None, bytes]:
+    """Run a read-only git command and hand each piece of its stdout to `take`, which
+    says whether to stop: (stopped, the exit code, stderr). A stopped command is killed;
+    either way it is reaped. A timeout is a GitError."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -365,38 +364,56 @@ async def run_bounded(
         env=auth_env(),
     )
     assert proc.stdout is not None
-    chunks: list[bytes] = []
-    got = 0
-    truncated = False
+    stopped = False
     try:
         async with asyncio.timeout(settings.code_git_timeout_s if timeout_s is None else timeout_s):
-            while True:
-                piece = await proc.stdout.read(65536)
-                if not piece:
-                    break
-                chunks.append(piece)
-                got += len(piece)
-                if got > max_bytes:
-                    truncated = True
-                    break
+            while not stopped and (piece := await proc.stdout.read(65536)):
+                stopped = take(piece)
     except TimeoutError:
         await _kill(proc)
         raise GitError(f"git {args[0] if args else ''} timed out") from None
     except BaseException:
         await _kill(proc)
         raise
-    if truncated:
-        proc.kill()
+    if stopped:
+        proc.kill()  # the reap below drains what git still wrote
     err = b""
     try:
         _out, err = await communicate_or_kill(proc, timeout_s=10.0)
     except TimeoutError:
         pass  # killed and reaped; what was read stands
-    if not truncated and proc.returncode not in (0, None) and (got == 0 or check):
-        msg = err.decode("utf-8", "replace").strip()[:500]
-        raise GitError(msg or f"git exited {proc.returncode}")
-    text = b"".join(chunks)[:max_bytes].decode("utf-8", "replace")
-    return text, truncated
+    return stopped, proc.returncode, err
+
+
+def _git_error(returncode: int | None, err: bytes) -> GitError:
+    msg = err.decode("utf-8", "replace").strip()[:500]
+    return GitError(msg or f"git exited {returncode}")
+
+
+async def run_bounded(
+    git_dir: str,
+    *args: str,
+    max_bytes: int,
+    timeout_s: float | None = None,
+    check: bool = False,
+) -> tuple[str, bool]:
+    """A read-only git command whose stdout is read up to `max_bytes` and then cut:
+    (text, truncated). A diff of a huge merge must not hold the request or the process's
+    memory hostage. A non-zero exit with nothing read is a GitError; with `check`, so is
+    one after output (what was read may be partial). A cut stream is not."""
+    chunks: list[bytes] = []
+    got = 0
+
+    def take(piece: bytes) -> bool:
+        nonlocal got
+        chunks.append(piece)
+        got += len(piece)
+        return got > max_bytes
+
+    truncated, returncode, err = await _read_until(git_dir, args, take, timeout_s=timeout_s)
+    if not truncated and returncode not in (0, None) and (got == 0 or check):
+        raise _git_error(returncode, err)
+    return b"".join(chunks)[:max_bytes].decode("utf-8", "replace"), truncated
 
 
 async def grep_paths(
@@ -1048,11 +1065,16 @@ async def file_hunk_headers(
     between two commits, renamed or not, as text (`--text`: a file git would call binary
     still gets its hunks), without a diff driver or text conversion. Only the headers are
     kept, so a large rewrite holds no more than its headers."""
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        *UNQUOTED_PATHS,
-        "--git-dir",
-        git_dir,
+    headers: list[str] = []
+    line_start = b""
+
+    def take(piece: bytes) -> bool:
+        nonlocal line_start
+        found, line_start = hunk_header_lines(line_start, piece)
+        headers.extend(found)
+        return len(headers) > max_headers
+
+    args = (
         "diff",
         "-U0",
         "--text",
@@ -1062,38 +1084,12 @@ async def file_hunk_headers(
         "--end-of-options",
         f"{_rev(base_sha)}:{path}",
         f"{_rev(head_sha)}:{head_path}",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=auth_env(),
     )
-    assert proc.stdout is not None
-    headers: list[str] = []
-    line_start = b""
-    cut = False
-    try:
-        async with asyncio.timeout(settings.code_git_timeout_s):
-            while not cut and (piece := await proc.stdout.read(65536)):
-                found, line_start = hunk_header_lines(line_start, piece)
-                headers += found
-                cut = len(headers) > max_headers
-    except TimeoutError:
-        await _kill(proc)
-        raise GitError("git diff timed out") from None
-    except BaseException:
-        await _kill(proc)
-        raise
-    if cut:
-        proc.kill()  # the reap below drains what git still wrote
-    err = b""
-    try:
-        _out, err = await communicate_or_kill(proc, timeout_s=10.0)
-    except TimeoutError:
-        pass  # killed and reaped
+    cut, returncode, err = await _read_until(git_dir, args, take)
     if cut:
         return headers[:max_headers], True
-    if proc.returncode != 0:
-        msg = err.decode("utf-8", "replace").strip()[:500]
-        raise GitError(msg or f"git exited {proc.returncode}")
+    if returncode != 0:
+        raise _git_error(returncode, err)
     return headers, False
 
 

@@ -33,21 +33,28 @@ def _lines(n: int, tag: str) -> str:
     return "".join(f"{tag}{i}\n" for i in range(1, n + 1))
 
 
-@pytest.fixture
-def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """A commit, then a head that adds two lines at the top of `app/jobs.cc` and rewrites
-    its old line 5, renames `lib/old.cc` to `lib/new.cc` with one line added above line 3,
-    deletes `gone.cc` and adds `later.cc`; `steady.cc` is the same at both."""
+def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty repository at `tmp_path/w`, read without the machine's git config."""
     empty = tmp_path / "gitconfig"
     empty.write_text("")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     wt = tmp_path / "w"
-    (wt / "app").mkdir(parents=True)
-    (wt / "lib").mkdir()
+    wt.mkdir()
     _git(wt, "init", "-q", "-b", "main")
     _git(wt, "config", "user.email", "t@example.invalid")
     _git(wt, "config", "user.name", "t")
+    return wt
+
+
+@pytest.fixture
+def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """A commit, then a head that adds two lines at the top of `app/jobs.cc` and rewrites
+    its old line 5, renames `lib/old.cc` to `lib/new.cc` with one line added above line 3,
+    deletes `gone.cc` and adds `later.cc`; `steady.cc` is the same at both."""
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "app").mkdir()
+    (wt / "lib").mkdir()
     jobs = _lines(10, "j")
     (wt / "app/jobs.cc").write_text(jobs)
     (wt / "lib/old.cc").write_text(_lines(20, "o"))
@@ -364,15 +371,7 @@ def test_only_the_hunk_headers_of_a_long_changed_line_are_kept(
     leave the headers whole and add none."""
     from server.code.app.index import gitrepo
 
-    empty = tmp_path / "gitconfig"
-    empty.write_text("")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    wt = tmp_path / "w"
-    wt.mkdir()
-    _git(wt, "init", "-q", "-b", "main")
-    _git(wt, "config", "user.email", "t@example.invalid")
-    _git(wt, "config", "user.name", "t")
+    wt = _repo(tmp_path, monkeypatch)
     long = "x" * 300_000
     (wt / "f.txt").write_text(f"a\n{long}\nb\nc\n")
     _git(wt, "add", ".")
@@ -414,15 +413,7 @@ def test_a_file_git_would_call_binary_still_places_its_lines(
     from server.code.app.index import gitrepo
     from server.code.domain.lines_since import Placed, hunks, placed
 
-    empty = tmp_path / "gitconfig"
-    empty.write_text("")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    wt = tmp_path / "w"
-    wt.mkdir()
-    _git(wt, "init", "-q", "-b", "main")
-    _git(wt, "config", "user.email", "t@example.invalid")
-    _git(wt, "config", "user.name", "t")
+    wt = _repo(tmp_path, monkeypatch)
     (wt / ".gitattributes").write_text("gen.txt -diff\n")
     (wt / "nul.bin").write_bytes(b"a\x00\nb\nc\n")
     (wt / "gen.txt").write_text("a\nb\nc\n")
@@ -439,3 +430,35 @@ def test_a_file_git_would_call_binary_still_places_its_lines(
             gitrepo.file_hunk_headers(git_dir, old, path, head, path, max_headers=10)
         )
         assert placed(hunks("\n".join(headers)), 3) == Placed(4, False)
+
+
+def test_a_failed_file_diff_stops_the_others_and_a_refusal_wins(mirror, monkeypatch) -> None:
+    from server.code.app.index import gitrepo
+    from server.core.errors import BackendUnavailableError
+
+    stopped = []
+
+    async def diffed(git_dir, base, path, head, head_path, **_kw):
+        if path == "app/jobs.cc":
+            raise gitrepo.GitError("bad object")
+        try:
+            await asyncio.sleep(30)
+        finally:
+            stopped.append(path)
+        return [], False
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", diffed)
+    names = ["app/jobs.cc:3", "lib/old.cc:10"]
+    with pytest.raises(BackendUnavailableError) as raised:
+        asyncio.run(lines_at.names_at_head(_at(mirror), names))
+    assert stopped == ["lib/old.cc"]
+    assert isinstance(raised.value.__cause__, gitrepo.GitError)
+
+    async def cut_or_failed(git_dir, base, path, head, head_path, **_kw):
+        if path == "app/jobs.cc":
+            raise gitrepo.GitError("bad object")
+        return [], True
+
+    monkeypatch.setattr(gitrepo, "file_hunk_headers", cut_or_failed)
+    with pytest.raises(ValidationError, match="too large to place"):
+        asyncio.run(lines_at.names_at_head(_at(mirror), names))
