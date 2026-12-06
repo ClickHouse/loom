@@ -786,8 +786,8 @@ def _needs(d: NsDecision | None, kind: str) -> bool:
     """Whether a namespace's subjects of `kind` need deciding: all of a created one's;
     of a merged one its end users, and its grant subjects when it carries its grants (the
     target keeps its own owner, and a merge carries no attestation or settings); none of a
-    skipped one's. With no decision, a problem
-    above, all, so its proposals stay whole."""
+    skipped one's. With no decision, all: a landing with a problem keeps its proposals
+    whole, and the org-wide user erasures (namespace `''`) name their users in any case."""
     if d is None or d.action == "create":
         return True
     return d.action == "merge" and (kind == "user" or (kind == "grant" and d.grants))
@@ -871,10 +871,14 @@ def plan(
         # planned.
         foreign = {n for n in o.selected if n not in rows or not exported_namespace(rows[n])}
         for name in sorted(foreign):
+            what = (
+                "no export writes this row (a deleted one, a code index's, a mirror's or a "
+                "collection's)"
+                if name in rows
+                else "the manifest names it, but the bundle holds no row for it"
+            )
             o.problem(
-                f"namespace {name!r}: no export writes this row (a deleted one, a code "
-                "index's, a mirror's or a collection's): export again and import the bundle "
-                "the export wrote"
+                f"namespace {name!r}: {what}: export again and import the bundle the export wrote"
             )
         kept = set(o.selected) - foreign
         accounts = {n for n in kept if is_account(rows[n])}

@@ -386,8 +386,9 @@ def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
-    """Each namespace's name and owner, each grant's subject and each end user of the
-    rows, an end user's under its org, whether it wrote rows or only holds a grant: one the
+    """Each namespace's name and owner, each grant's subject, each end user of the rows,
+    an end user's under its org, whether it wrote rows or only holds a grant, and each
+    subject that verified or locked a row or wrote a policy or guide revision: one the
     source revoked outright reaches the bundle, a lapsed revocation and a subject the
     bundle does not bring do not. Case folds beyond ASCII, as the server's check does."""
     from server.cli.instance_export import REVOKED, _revocation_keys
@@ -401,7 +402,7 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
         {"org": "acme", "subject": "Ölaf@x"},
         {"org": "beta", "subject": "user:9"},  # an end user with a grant and no rows
     ]
-    keys = _revocation_keys(rows, grants, {("acme", "U42"), ("acme", "7")})
+    keys = _revocation_keys(rows, grants, {("acme", "U42"), ("acme", "7")}, {("acme", "Vera")})
     assert keys == [
         "acme/user:7",
         "acme/user:u42",
@@ -410,6 +411,7 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
         "bob",
         "owner",
         "team",
+        "vera",
         "ölaf@x",
     ]
     setup = [
@@ -580,6 +582,7 @@ def test_a_row_no_export_writes_refuses_the_plan() -> None:
         signs_in={},
     )
     assert [x.split("'")[1] for x in ghost.problems] == ["ghost"]
+    assert "the bundle holds no row for it" in ghost.problems[0]
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -1302,8 +1305,11 @@ async def test_an_account_brought_for_its_row_brings_no_settings(
 
     tables = {
         "namespace_types": rows("team", "alice", memory_type="fact"),
-        "namespace_policies": rows("team", "alice", policy_id="p"),
-        "namespace_guides": rows("team", "alice", revision=1),
+        "namespace_policies": [
+            *rows("team", policy_id="p", created_by="human:pat"),
+            *rows("alice", policy_id="p", created_by="human:al"),
+        ],
+        "namespace_guides": rows("team", "alice", revision=1, updated_by="human:gus"),
         "sso_links": rows("team", "alice", email="a@x"),
         "blacklist": rows("team", "alice", pattern="x"),
     }
@@ -1314,7 +1320,10 @@ async def test_an_account_brought_for_its_row_brings_no_settings(
 
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     w = BundleWriter(tmp_path / "b")
-    await exp._identity_sections(w, None, ["acme"], {"acme": ["alice", "team"]}, {"acme": ["team"]})
+    writers = await exp._identity_sections(
+        w, None, ["acme"], {"acme": ["alice", "team"]}, {"acme": ["team"]}
+    )
+    assert writers == {("acme", "pat"), ("acme", "gus")}  # of what the bundle carries
     _finish(w, {"source": {"deployment_id": SOURCE}})
     b = Bundle.open(tmp_path / "b")
     got = {t: sorted(r["namespace"] for r in b.records(t)) for t in tables}
@@ -1518,6 +1527,9 @@ def test_who_verified_locked_or_wrote_settings_is_decided(tmp_path: Path) -> Non
         sink.write(row("team", verified_by="human:vera", locked_by="process:sa:ci"))
         sink.write(row("team", verified_by="process:consolidation", locked_by=""))
         sink.write(row("old", verified_by="human:nobody", locked_by=""))
+        sink.write(row("team", verified_by="human:Carol@x.test", locked_by=""))
+    with w.section("revoked") as sink:  # SCIM deactivated her on the source
+        sink.write({"subject": "carol@x.test", "reason": "deactivated by SCIM"})
     with w.section("namespace_policies") as sink:
         sink.write(row("team", created_by="human:pol@x.test"))
     with w.section("namespace_guides") as sink:
@@ -1530,6 +1542,7 @@ def test_who_verified_locked_or_wrote_settings_is_decided(tmp_path: Path) -> Non
     p = imp.build_plan(Bundle.open(tmp_path / "b"), parse_map(rules), {"acme": EMPTY}, {})
     assert p.problems == []
     assert sorted((s.subject, s.action) for s in p.subjects) == [
+        ("Carol@x.test", "drop"),
         ("gus", "drop"),
         ("pol@x.test", "keep"),
         ("sa:ci", "drop"),
@@ -1815,6 +1828,12 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def nothing(*_: Any, **__: Any) -> Any:
         return {}, {}
 
+    loaded: list[Any] = []
+
+    async def load(ch: Any, orgs: list[str]) -> Any:
+        loaded.append(orgs)
+        return {}, {}
+
     async def changed(*_: Any) -> Any:
         raise BundleError("original ab12: its bytes are not the manifest's")
 
@@ -1824,15 +1843,18 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
         accepted.append(kw)
 
     plan = SimpleNamespace(problems=[], digest="d1")
-    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={"orgs": ["a"]}))
+    # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
+    manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}}
+    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest=manifest))
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
     monkeypatch.setattr(_ch, "check_acceptance", accept)
-    for name, fake in (("load_target", nothing), ("check", nothing), ("apply", changed)):
+    for name, fake in (("load_target", load), ("check", nothing), ("apply", changed)):
         monkeypatch.setattr(imp, name, fake)
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
     monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
     stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
     assert instance._cmd_import(stale) == 2 and accepted == []  # `apply` would raise
+    assert loaded == [["a", "b"]]
     said = capsys.readouterr()
     assert not said.out and "--expect-plan 'd0' is not this plan (d1)" in said.err
     args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")

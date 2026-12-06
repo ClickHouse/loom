@@ -161,7 +161,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
         rules = parse_map(yaml.safe_load(args.map.read_text()) if args.map else None)
     except (BundleError, MapError, OSError, yaml.YAMLError) as e:
         raise SystemExit(str(e)) from None
-    target_orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["orgs"]})
+    # The orgs the plan reads: the manifest's namespaces name them.
+    target_orgs = sorted({rules.orgs.get(o, o) for o in bundle.manifest["namespaces"]})
 
     async def _run(ch: Any) -> int:
         # Every read sees the target's latest writes, on whichever replica it lands: what a

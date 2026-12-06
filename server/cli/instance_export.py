@@ -23,6 +23,7 @@ from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter
 from server.core.grant_sql import LIVE_GRANT
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain.trust import subject_of
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
@@ -246,7 +247,9 @@ async def _identity_sections(
     orgs: list[str],
     selected: dict[str, list[str]],
     content: dict[str, list[str]],
-) -> None:
+) -> set[tuple[str, str]]:
+    """The deployment's identity and settings rows of the orgs; returns each (org, subject)
+    that wrote a policy or guide revision the bundle carries."""
     p: dict[str, Any] = {"orgs": orgs}
     in_orgs = "org IN {orgs:Array(String)}"
     # The namespaces of the orgs, kept here: a list of them could pass what one parameter
@@ -263,6 +266,16 @@ async def _identity_sections(
     def with_content(r: Mapping[str, Any]) -> bool:
         return (r["org"], r["namespace"]) in content_pairs
 
+    writers: set[tuple[str, str]] = set()
+
+    def written(by: str) -> Callable[[Mapping[str, Any]], bool]:
+        def keep(r: Mapping[str, Any]) -> bool:
+            if with_content(r) and (who := subject_of(str(r.get(by) or ""))):
+                writers.add((str(r["org"]), who))
+            return with_content(r)
+
+        return keep
+
     await _table(
         w,
         ch,
@@ -278,7 +291,7 @@ async def _identity_sections(
         "namespace_policies",
         f"SELECT * FROM loom.namespace_policies FINAL WHERE {in_orgs} AND tombstoned_at IS NULL",
         p,
-        with_content,
+        written("created_by"),
     )
     await _table(
         w,
@@ -286,7 +299,7 @@ async def _identity_sections(
         "namespace_guides",
         f"SELECT * FROM loom.namespace_guides WHERE {in_orgs}",
         p,
-        with_content,
+        written("updated_by"),
     )
     await _table(
         w,
@@ -334,10 +347,14 @@ async def _identity_sections(
         p,
         lambda r: r["org"] == "*" or r["namespace"] == "*" or with_row(r),
     )
+    return writers
 
 
 def _revocation_keys(
-    rows: Iterable[Any], grants: Iterable[Any], users: Iterable[tuple[str, str]]
+    rows: Iterable[Any],
+    grants: Iterable[Any],
+    users: Iterable[tuple[str, str]],
+    actors: Iterable[tuple[str, str]],
 ) -> list[str]:
     """The keys the source may have revoked a subject the bundle brings under, lower-cased
     as `REVOKED` compares them: each namespace's name (an account's) and owner, each grant's
@@ -349,6 +366,7 @@ def _revocation_keys(
     named |= {(str(r["org"]), str(r["owner_email"])) for r in rows if r.get("owner_email")}
     named |= {(str(g["org"]), str(g["subject"])) for g in grants}
     named |= {(org, f"{USER}{user}") for org, user in users}
+    named |= set(actors)
     return sorted(
         {
             (end_user_revocation_subject(org, s) if s.lower().startswith(USER) else s).lower()
@@ -367,15 +385,17 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 async def _memories(
     w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
-) -> set[tuple[str, str]]:
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
     """Every live head of each namespace, as the snapshot payload's rows plus their org
-    and namespace; returns each (org, user id) of an end user they name."""
+    and namespace; returns each (org, user id) of an end user they name, and each (org,
+    subject) of a verifier or locker."""
     from server.core.naming import is_anonymous_user
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
 
     keep = _SnapshotMemoryRow.model_fields
     users: set[tuple[str, str]] = set()
+    actors: set[tuple[str, str]] = set()
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns in names:
@@ -384,7 +404,10 @@ async def _memories(
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):
                         users.add((org, user))
-    return users
+                    for col in ("verified_by", "locked_by"):
+                        if who := subject_of(str(r.get(col) or "")):
+                            actors.add((org, who))
+    return users, actors
 
 
 async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
@@ -611,14 +634,15 @@ async def export(
     grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
     _write(w, "namespaces", rows)
     _write(w, "grants", grants)
-    await _identity_sections(w, ch, orgs, selected, content)
+    writers = await _identity_sections(w, ch, orgs, selected, content)
     counts: Counts = {}
-    users = await _memories(w, ch, content, counts)
+    users, actors = await _memories(w, ch, content, counts)
     await _documents(w, ch, content, counts)
     await _deletion_refusals(w, ch, content)
     # No grant of a subject the source revoked lands, and an account it revoked lands with
     # no password (`instance_import._grants`, `_land`).
-    _write(w, "revoked", await revocations(ch, _revocation_keys(rows, grants, users)))
+    keys = _revocation_keys(rows, grants, users, actors | writers)
+    _write(w, "revoked", await revocations(ch, keys))
     return w.finish(
         {
             "source": {

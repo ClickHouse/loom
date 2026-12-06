@@ -216,11 +216,13 @@ def build_plan(
             if who := subject_of(str(m.get(col) or "")):
                 add(m, "actor", who)
     for table, (_, by, _) in _CARRIED.items():  # so do the settings' writers (`_carry`)
-        for r in bundle.records(table):
-            if by and (who := subject_of(str(r.get(by) or ""))):
-                add(r, "actor", who)
-    # So do their deletion refusals, which an erased user may have nothing else left of: a
-    # user erasure's reach the whole org, so they are named under no namespace ('').
+        if by:
+            for r in bundle.records(table):
+                if who := subject_of(str(r.get(by) or "")):
+                    add(r, "actor", who)
+    # An end user's deletion refusals follow their decision too, which an erased user may
+    # have nothing else left of: a user erasure's reach the whole org, so they are named
+    # under no namespace ('').
     for r in bundle.records("memory_refusals"):
         org_wide = r["scope_kind"] == "user_id"
         user = str(r["scope_value" if org_wide else "user_id"])
@@ -972,14 +974,12 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
 def _actor(run: _Run, org: str, value: Any) -> str:
     """A source actor (`human:<subject>`, `process:<subject>`) under the subject the plan
     maps, else no one (""): no source subject's act lands as a target subject's. A
-    pipeline's own actor names no subject, and stays as it is."""
-    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
-
-    kind, sep, who = (actor := str(value or "")).partition(":")
-    if not (sep and f"{kind}:" in (HUMAN_PREFIX, PROCESS_PREFIX)) or not subject_of(actor):
+    pipeline's own actor, or text of neither kind, names no subject, and stays as it is."""
+    actor = str(value or "")
+    if not (who := subject_of(actor)):
         return actor
     to = run.subject(org, who)
-    return f"{kind}:{to}" if to else ""
+    return f"{actor.removesuffix(who)}{to}" if to else ""
 
 
 async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
