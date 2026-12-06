@@ -691,9 +691,19 @@ async def me_service_accounts_revoke(
                 },
             )
 
-        # Revoked already (a retry, a second click): its revocation stands as it was.
+        # Revoke the token before recording the account as revoked. Namespace policy
+        # changes check active capture credentials, so this order keeps the policy fence
+        # closed until the token is unusable on every replica.
         now = row["revoked_at"] or naive_utc_now_seconds()
         if not row["revoked_at"]:
+            from server.auth.revocation import revoke
+
+            await revoke(
+                str(row["sa_subject"]),
+                expires_at=row.get("expires_at"),
+                reason=f"service_account.revoke name={name}",
+                revoked_by=subject,
+            )
             with identity_write():
                 await ch.insert(
                     "loom.service_accounts",
@@ -705,16 +715,7 @@ async def me_service_accounts_revoke(
                 )
 
     # The row keeps no jti, so revoke by `sub` (the sa_subject); its children
-    # die with it through `parent_subjects`. Through `revoke`, so this replica
-    # holds it at once, whatever a refresh in flight reads.
-    from server.auth.revocation import revoke
-
-    await revoke(
-        str(row["sa_subject"]),
-        expires_at=row.get("expires_at"),
-        reason=f"service_account.revoke name={name}",
-        revoked_by=subject,
-    )
+    # die with it through `parent_subjects`.
     # The token's own restricted grants die with it.
     grants_revoked = await token_grants.revoke_token_grants(org, str(row["sa_subject"]))
 

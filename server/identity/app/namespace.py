@@ -462,11 +462,19 @@ async def handle_namespace_register(
         now = naive_utc_now_seconds()
         row = registry_row(input, existing, now)
         if row["default_conflict_policy"] != "manual_review":
+            from server.identity.store import service_accounts as service_accounts_repo
             from server.memory.store import conflicts as conflicts_repo
 
-            if await conflicts_repo.has_live_captured_rows(input.org, input.namespace, ch=ch):
+            has_rows = await conflicts_repo.has_live_captured_rows(
+                input.org, input.namespace, ch=ch
+            )
+            has_credentials = await service_accounts_repo.has_live_capture_credentials(
+                input.org, input.namespace, ch=ch
+            )
+            if has_rows or has_credentials:
                 raise ValidationError(
-                    "default_conflict_policy must remain manual_review while captured rows are live"
+                    "default_conflict_policy must remain manual_review while captured rows or "
+                    "capture credentials are live"
                 )
         refuse_curator_mode(row)
         with identity_write():

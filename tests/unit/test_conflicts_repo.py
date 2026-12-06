@@ -101,6 +101,7 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "FROM loom.memory_embeddings FINAL" in sql
     assert "GROUP BY judgement, provenance" in sql
     assert "toUnixTimestamp(e.conflict_checked_at) = 2" in sql
+    assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
     assert "source_trace" not in sql
     assert "m.capture_origin IN ('claude-code', 'codex')" in sql
     assert "AS provenance" in sql

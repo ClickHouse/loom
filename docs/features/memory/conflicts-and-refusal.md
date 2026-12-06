@@ -201,8 +201,9 @@ trusted origin cannot use this policy. The [captured-conflict simulation](./capt
 reports a deterministic workload model and its limits.
 
 Issuing a captured credential requires the namespace's `default_conflict_policy` to be
-`manual_review`, and that policy stays in place while captured rows are live. This keeps a
-rollback build, which does not read `capture_origin`, from automatically retiring those rows.
+`manual_review`, and that policy stays in place while a captured writer credential is active
+or captured rows remain live. This keeps a rollback build, which does not read `capture_origin`,
+from automatically retiring those rows.
 
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).
