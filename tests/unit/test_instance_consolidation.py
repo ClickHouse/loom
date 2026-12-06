@@ -2810,7 +2810,7 @@ async def test_a_landed_link_moves_its_org_grant_watermark(
     w = BundleWriter(tmp_path / "b")
     with w.section("sso_links") as sink:
         sink.write({"email": "a@x", "org": "a", "namespace": "alice", "linked": 1})
-        sink.write({"email": "b@x", "org": "a", "namespace": "bob", "linked": 1})
+        sink.write({"email": "b@x", "org": "b", "namespace": "bob", "linked": 1})
     _finish(w, {"source": {"deployment_id": SOURCE}})
     moved: list[str] = []
 
@@ -2834,7 +2834,7 @@ async def test_a_landed_link_moves_its_org_grant_watermark(
         ch=SimpleNamespace(query_all=query_all, insert=insert),
         by_source={
             ("a", "alice"): NsDecision("a", "alice", "t", "alice", "create", account="sso"),
-            ("a", "bob"): NsDecision("a", "bob", "u", "bob", "create", account="sso"),
+            ("b", "bob"): NsDecision("b", "bob", "u", "bob", "create", account="sso"),
         },
         revoked=set(),
         actor="human:op",
