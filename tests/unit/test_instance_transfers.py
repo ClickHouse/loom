@@ -109,6 +109,11 @@ class _Store:
     async def drop_older_versions(self, transfer_id: str) -> None:
         self.pruned.add(transfer_id)
 
+    async def leftovers(self, limit: int) -> list[dict[str, Any]]:
+        held = {t for t, _seq in self.parts}
+        ended = [r for r in self.rows.values() if r["status"] in ("deleted", "failed")]
+        return [{"id": r["id"], "status": r["status"]} for r in ended if r["id"] in held][:limit]
+
     async def erased_since(self, orgs: list[str], since: Any) -> list[str]:
         return sorted(e for e, at in self.erased.items() if at >= since - timedelta(minutes=5))
 
@@ -131,6 +136,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
         "index_orgs",
         "drop_parts",
         "drop_older_versions",
+        "leftovers",
         "erased_since",
     ):
         monkeypatch.setattr(store, name, getattr(fake, name))
@@ -436,6 +442,26 @@ async def test_a_part_stored_after_a_delete_dropped_the_parts_is_refused(
     assert ledger.rows[t.id]["status"] == "deleted" and t.id in ledger.pruned
 
 
+async def test_a_delete_retried_after_a_failed_drop_drops_what_is_left(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tid = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    dropped = ledger.drop_parts
+
+    async def timeout(transfer_id: str) -> None:
+        raise ConnectionError("the delete timed out waiting for its replicas")
+
+    monkeypatch.setattr(store, "drop_parts", timeout)
+    with pytest.raises(ConnectionError):
+        await h.handle_delete(TransferDeleteInput(transfer_id=tid))
+    assert ledger.rows[tid]["status"] == "deleted" and ledger.parts
+    monkeypatch.setattr(store, "drop_parts", dropped)
+    ledger.pruned.clear()
+    assert (await h.handle_delete(TransferDeleteInput(transfer_id=tid))).status == "deleted"
+    assert ledger.parts == {} and tid in ledger.pruned
+
+
 async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _Store) -> None:
     one = base64.b64encode(b"x").decode()
     t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
@@ -634,6 +660,33 @@ async def test_a_run_an_erasure_ended_keeps_no_part_when_it_then_fails(
     assert t.id in ledger.pruned and await _pass() == 0
 
 
+async def test_a_run_cut_off_after_an_erasure_ended_it_leaves_nothing_after_a_pass(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure's step ends the export while it stores parts, and the run is cut off (a
+    crash, the pass's deadline) before it ends: the next pass drops what it stored."""
+    from server.cli import instance_export
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    stored = ledger.put_part
+
+    async def put_part(tid: str, seq: int, data: bytes, expires_at: Any) -> None:
+        await store.write(store.next_row(ledger.rows[tid], status="deleted"))  # the step
+        await stored(tid, seq, data, expires_at)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(instance_export, "export", export)
+    monkeypatch.setattr(store, "put_part", put_part)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    with pytest.raises(asyncio.CancelledError):
+        await _pass()
+    assert ledger.parts  # what the run stored since the step
+    assert await _pass() == 0
+    assert ledger.parts == {} and t.id in ledger.pruned
+
+
 def test_an_erasure_ends_a_transfer_at_the_version_a_delete_writes() -> None:
     from server.erasure.store import steps_ledgers
 
@@ -773,6 +826,27 @@ async def test_a_rollback_during_a_run_puts_it_back_and_the_queue_moves_on(
     assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
     assert ledger.parts == {}
     assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
+
+
+async def test_an_import_a_rollback_reaches_after_its_plan_goes_back_to_the_queue(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An N-1 replica has no erasure step for an import's map and plan: an import whose plan
+    a rollback reaches names no org and stores no plan."""
+    from server.cli import instance_import
+
+    async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
+        ledger.fleet = h.TRANSFERS_MIGRATION - 1  # a rollback, mid-run
+        return _planned([])
+
+    monkeypatch.setattr(instance_import, "plan_import", plan_import)
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}"))
+    assert await _pass() == 0
+    row = ledger.rows[t.id]
+    assert (row["status"], row["attempts"], row["result"]) == ("queued", 0, "")
+    assert ("t", t.id) not in ledger.orgs
 
 
 async def test_a_run_cut_off_before_a_rollback_goes_back_to_the_queue(ledger: _Store) -> None:

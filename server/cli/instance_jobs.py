@@ -61,6 +61,12 @@ async def run_pass() -> int:
     how many ran (0 or 1)."""
     from server.core import leases
 
+    # A run cut off (a crash, the pass's deadline) after a delete or an erasure ended its
+    # transfer leaves what it stored since: nothing else reaches it.
+    for left in await store.leftovers(_SCAN):
+        if left["status"] == "deleted":
+            await store.drop_older_versions(left["id"])
+        await store.drop_parts(left["id"])
     for row in await store.open_transfers(_SCAN, _idle_before()):
         lease = await leases.take(lease_name(row["id"]), ttl_s=_LEASE_S)
         if lease is None:
@@ -241,6 +247,7 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # checks each value whole (no request waits on the run).
     with sequential_reads(), whole_checks():
         planned = await plan_import(ch, bundle, rules)
+        await _hold_for_rollout()  # a rollback since the run began: it plans again after
         # The plan names the target orgs' subjects too: an erasure of one ends the transfer.
         orgs = sorted({*row["orgs"], *planned.orgs})
         await store.index_orgs(row["id"], orgs, row["expires_at"])

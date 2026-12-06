@@ -105,8 +105,8 @@ async def write(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
 
 async def get(transfer_id: str, *, ch: _CHClient | None = None) -> dict[str, Any] | None:
     """The transfer's latest version. Read with sequential consistency, as every read of a
-    transfer's rows here is: the write it follows (a part, an export queued, a delete) may
-    have landed on another replica."""
+    transfer's rows here is but the worker's scan, which its next pass repeats: the write
+    it follows (a part, an export queued, a delete) may have landed on another replica."""
     ch = ch or _default_client()
     with own_write_reads():
         row: dict[str, Any] | None = await ch.query_one(
@@ -121,11 +121,12 @@ async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, A
     result: a list never reads them."""
     ch = ch or _default_client()
     listed = ", ".join("'' AS " + c if c in ("map_yaml", "result") else c for c in COLUMNS)
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {listed} FROM {LEDGER} FINAL WHERE status != 'deleted' "
-        "ORDER BY created_at DESC LIMIT {limit:UInt32}",
-        params={"limit": limit},
-    )
+    with own_write_reads():  # the dashboard lists right after its own export or upload
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"SELECT {listed} FROM {LEDGER} FINAL WHERE status != 'deleted' "
+            "ORDER BY created_at DESC LIMIT {limit:UInt32}",
+            params={"limit": limit},
+        )
     return rows
 
 
@@ -142,6 +143,22 @@ async def open_transfers(
         "ORDER BY created_at LIMIT {limit:UInt32}",
         params={"limit": limit, "idle": idle_before},
     )
+    return rows
+
+
+async def leftovers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """What a run cut off after its transfer ended left behind: the id and status of each
+    deleted or failed transfer that still holds parts, and of each deleted one that still
+    has an older version."""
+    ch = ch or _default_client()
+    with own_write_reads():
+        rows: list[dict[str, Any]] = await ch.query_all(
+            f"SELECT id, status FROM {LEDGER} FINAL WHERE status IN ('deleted', 'failed') "
+            f"AND (id IN (SELECT transfer_id FROM {PARTS}) OR (status = 'deleted' AND id IN "
+            f"(SELECT id FROM {LEDGER} WHERE version < {{deleted:UInt64}}))) "
+            "LIMIT {limit:UInt32}",
+            params={"deleted": _DELETED_VERSION, "limit": limit},
+        )
     return rows
 
 

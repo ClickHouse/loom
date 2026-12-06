@@ -247,6 +247,19 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
         assert row["version"] == 2**64 - 1
     ids = [exported.id, uploaded.id, planned.id]
     assert await _versions(ch, ids) == {i: [2**64 - 1] for i in ids}  # no older version
+
+    # What a run cut off after the step stored, a part and an older version, goes at the
+    # worker's next pass.
+    deleted = await store.get(uploaded.id)
+    assert deleted is not None
+    await store.put_part(uploaded.id, 0, b"late", deleted["expires_at"])
+    await ch.insert("loom.instance_transfers", [{**deleted, "version": 7, "status": "done"}])
+    assert await store.held_parts(uploaded.id) == [0]
+    assert {"id": uploaded.id, "status": "deleted"} in await store.leftovers(200)
+    with acting_as(None):
+        await instance_jobs.run_pass()
+    assert await store.held_parts(uploaded.id) == []
+    assert await _versions(ch, [uploaded.id]) == {uploaded.id: [2**64 - 1]}
     assert (
         await ch.query_all(
             "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",

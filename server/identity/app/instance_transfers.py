@@ -197,16 +197,15 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
         row = await store.get(inp.transfer_id)
         if row is None:
             raise NotFoundError(f"no transfer {inp.transfer_id!r}")
-        if row["status"] == "deleted":
-            return transfer(row)  # a retried delete
         if row["status"] == "running":
             raise running  # a run cut off, which the worker runs again
-        # Deleted first: a part stored after the drop finds it and drops itself.
-        deleted = store.next_row(row, status="deleted", map_yaml="", result="", error="")
-        await store.write(deleted)
+        if row["status"] != "deleted":  # deleted already: a retry finishes the drops
+            # Deleted first: a part stored after the drop finds it and drops itself.
+            row = store.next_row(row, status="deleted", map_yaml="", result="", error="")
+            await store.write(row)
         await store.drop_older_versions(row["id"])
         await store.drop_parts(row["id"])
-    return transfer(deleted)
+    return transfer(row)
 
 
 async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
