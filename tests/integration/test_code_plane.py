@@ -1974,7 +1974,8 @@ _SETTING_FN_CHANGES = (
     ),
     ("    FunctionAccessCheck access_check;\n\n", ""),
 )
-# the include, the two comment moves and the member: lines in no function the PR changes
+# the include, the two comment moves and the member: lines in no function the PR changes;
+# the moved `///` comments are no change, the include and the member keep the brief open
 _SETTING_FN_OUTSIDE = tuple(_SETTING_FN_CHANGES[i] for i in (0, 1, 3, -1))
 _ROW_POLICY_TEST = """#!/usr/bin/env bash
 # Tags: no-parallel
@@ -2010,9 +2011,9 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
 ) -> None:
     """The brief lists the functions the PR changed at the merge commit, not the ones its
     base's line numbers land on there, and places a line the reversed diff adds on the
-    functions of the merge's parent in the mirror. The include, the comments the PR moves
-    and the member it adds are lines in no function, where only a blank line is no change,
-    so with them the brief cannot settle. On a base that already holds them, its verdict
+    functions of the merge's parent in the mirror. The include and the member the PR adds
+    are lines in no function that change the program, so with them the brief cannot
+    settle; the comments it moves are no change. On a base that already holds them, its verdict
     is the claims': `covered_no_gaps` with the PR's test, which names the function's SQL
     name, and `gaps` without it."""
     import subprocess

@@ -46,7 +46,8 @@ _COMMENT_BODY = re.compile(
 # A line end that continues the line onto the next: a backslash, or the trigraph for one.
 _CONTINUES = ("\\", "??/")
 _EXPRESSION_WORDS = frozenset(
-    "and bitand bitor compl not or xor sizeof alignof new delete const volatile restrict".split()
+    "and bitand bitor compl not or xor sizeof alignof alignas asm operator new delete const "
+    "volatile restrict".split()
 )
 
 
