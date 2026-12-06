@@ -23,6 +23,11 @@ settings load. It does not read a guide the server serves unless its prompt call
 Use one route per client. The plugin, the skills folder and the server carry skills of
 the same names, and a client with two of them lists each shared one twice.
 
+These routes carry the skills built into Loom. A skill a namespace published reaches a
+skills folder another way:
+[`loom skill pull`](../skills.md#pull-a-skill-to-a-folder) writes it there with a lock
+file, and `loom skill status` says when that copy is behind the published revision.
+
 ## The skills
 
 The repository's `skills/` folder holds them, and each release attaches them as zips.

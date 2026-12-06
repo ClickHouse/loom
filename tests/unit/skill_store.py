@@ -6,9 +6,10 @@
     assert [r["revision"] for r in store.rows] == [1]
 
 `install` replaces the repository's statements with reads of `Skills.rows`, and the
-seams of a save, a delete or a decision that reach other stores: the fleet gate, the
-namespace kinds, the namespace's claim, the role gate, the alias directory and the
-audit log. The role gate answers from the token's role claims, as
+seams of a save, a delete, a decision, a listing or a usage report that reach other
+stores: the fleet gate, the namespace kinds, the namespace's claim, the role gate, the
+alias directory, the namespaces the caller took up, the audit log, the request ledger
+and the namespace's retention. The role gate answers from the token's role claims, as
 `tests/unit/test_reviewer_rule.py` does.
 
 A removal a delete starts stays in `Skills.running` until `finish()` applies it, as
@@ -17,7 +18,7 @@ ClickHouse finishes a mutation nobody waits for.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
@@ -27,7 +28,14 @@ import pytest
 from server.auth import aliases, authz
 from server.auth.fanout import Split
 from server.identity.api.models_skills import SkillFile, SkillSaveInput
-from server.identity.app import skill_delete, skill_save, skills
+from server.identity.app import (
+    namespace_membership,
+    skill_delete,
+    skill_save,
+    skill_usage,
+    skills,
+)
+from server.identity.store import skill_fetches
 from server.identity.store import skills as repo
 from server.operations.base import Role
 from tests.unit.principals import NAMESPACE, ORG
@@ -44,6 +52,16 @@ _LIST = (
     "actor",
     "source_class",
     "at",
+)
+_LINE = (
+    "namespace",
+    "name",
+    "seq",
+    "act",
+    "revision",
+    "content_sha256",
+    "description",
+    "listed",
 )
 _SKILL = (
     "seq",
@@ -88,6 +106,8 @@ class Skills:
         # namespace, and what its cap cut.
         self.others: list[str] = []
         self.skipped: list[str] = []
+        # Of the namespaces a listing asks about, the ones the caller has not taken up.
+        self.not_taken_up: list[str] = []
         # What a delete did, in order (`audit`, `insert`, `remove`), the audit rows it
         # wrote, and the removals it started: every one, and those not finished.
         self.events: list[str] = []
@@ -100,6 +120,12 @@ class Skills:
         # read fails.
         self.aliases: dict[str, list[str]] = {}
         self.alias_read_fails = False
+        # The request ledger's answered `skill.get` rows, what its read was asked,
+        # whether it fails, and the days the namespace keeps its ledger (0: forever).
+        self.ledger: list[dict[str, Any]] = []
+        self.ledger_asked: list[dict[str, Any]] = []
+        self.ledger_fails = False
+        self.retention_days = 0
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -128,6 +154,54 @@ class Skills:
             "at": datetime(2030, 1, 1) + timedelta(seconds=seq),
         }
         self.rows.append({**row, **fields})
+
+    def fetched(self, sha: str, ts: datetime, **fields: Any) -> None:
+        """A `skill.get` the ledger holds: it answered the hash `sha` at `ts`."""
+        row = {
+            "org": ORG,
+            "namespace": NAMESPACE,
+            "ts": ts,
+            "content_sha256": sha,
+            "session_id": "-",
+            "subject": "",
+            "consumer": "user",
+            "transport": "mcp",
+        }
+        self.ledger.append({**row, **fields})
+
+    async def fetch_groups(
+        self,
+        org: str,
+        namespace: str,
+        since: datetime,
+        published: Mapping[str, datetime],
+        limit: int,
+        *,
+        ch: Any = None,
+    ) -> list[dict[str, Any]]:
+        """The ledger statement's answer over `ledger`: the rows of a hash of
+        `published` from its time on, grouped, the group read last first."""
+        if self.ledger_fails:
+            raise RuntimeError("the ledger read failed")
+        self.ledger_asked.append({"since": since, "published": dict(published), "limit": limit})
+        names = ("content_sha256", "session_id", "subject", "consumer", "transport")
+        groups: dict[tuple[str, ...], dict[str, Any]] = {}
+        for r in self.ledger:
+            sha = r["content_sha256"]
+            if (r["org"], r["namespace"]) != (org, namespace) or r["ts"] < since:
+                continue
+            if sha not in published or r["ts"] < published[sha]:
+                continue
+            key = tuple(r[name] for name in names)
+            start = {**dict(zip(names, key, strict=True)), "fetches": 0}
+            group = groups.setdefault(key, {**start, "first_at": r["ts"], "last_at": r["ts"]})
+            group["fetches"] += 1
+            group["first_at"] = min(group["first_at"], r["ts"])
+            group["last_at"] = max(group["last_at"], r["ts"])
+        return sorted(groups.values(), key=lambda g: g["last_at"], reverse=True)[:limit]
+
+    async def usage_acts(self, org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        return [{c: r[c] for c in (*_LIST, "op_names")} for r in self._of(org, [namespace])]
 
     def _of(self, org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
         kept = [r for r in self.rows if r["org"] == org and r["namespace"] in namespaces]
@@ -191,6 +265,29 @@ class Skills:
     ) -> list[dict[str, Any]]:
         return [{c: r[c] for c in _LIST} for r in self._of(org, namespaces)]
 
+    async def last_acts_but(
+        self,
+        org: str,
+        namespaces: list[str],
+        skipped: Sequence[str],
+        *,
+        every: Sequence[str],
+        ch: Any = None,
+    ) -> list[dict[str, Any]]:
+        rows = self._of(org, namespaces)
+        top: dict[tuple[str, str], int] = {}
+        for r in rows:
+            if r["act"] not in skipped:
+                skill = (r["namespace"], r["name"])
+                top[skill] = max(top.get(skill, 0), r["seq"])
+        last = [
+            r
+            for r in rows
+            if r["act"] in every
+            or (r["act"] not in skipped and r["seq"] == top[(r["namespace"], r["name"])])
+        ]
+        return [{c: r[c] for c in _LINE} for r in last]
+
     async def skill_acts(
         self, org: str, namespace: str, name: str, *, ch: Any = None
     ) -> list[dict[str, Any]]:
@@ -220,10 +317,12 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     statements = (
         "insert_rows",
         "namespace_acts",
+        "last_acts_but",
         "skill_acts",
         "body",
         "removal_unfinished",
         "remove_below",
+        "usage_acts",
     )
     for name in statements:
         monkeypatch.setattr(repo, name, getattr(store, name))
@@ -249,6 +348,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
             return Split([namespace], [])
         return Split([namespace, *store.others], list(store.skipped))
 
+    async def taken_up(org: str, namespaces: Sequence[str], **_: Any) -> list[str]:
+        return [ns for ns in namespaces if ns not in store.not_taken_up]
+
     async def emit_strict(event_type: str, **row: Any) -> str:
         if store.audit_fails:
             raise RuntimeError("the audit insert failed")
@@ -261,6 +363,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
             raise RuntimeError("the alias read failed")
         return list(store.aliases.get(subject, []))
 
+    async def retention_days(org: str, namespace: str, **_: Any) -> int:
+        return store.retention_days
+
+    monkeypatch.setattr(skill_fetches, "fetch_groups", store.fetch_groups)
+    monkeypatch.setattr(skill_usage, "namespace_retention_days", retention_days)
     monkeypatch.setattr(aliases, "read_aliases", read_aliases)
     monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
@@ -269,6 +376,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(skill_save.leases, "holding", holding)
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
+    monkeypatch.setattr(namespace_membership, "taken_up", taken_up)
     return store
 
 

@@ -3,22 +3,28 @@ caller may ask for, the code of each finding with its `title`, the code a sectio
 answers when it cannot be computed, the thresholds of the pin findings and the startup
 budgets the primer is measured against. A surface prints the title it is sent, so every
 surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
-the codes and bounds of its model step, and the state that says whether the curator runs
-in a namespace follow."""
+the codes and bounds of its model step and of its question walk, and the state that says
+whether the curator runs in a namespace follow, then what the curator needs before it
+runs."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal, get_args
 
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
-# What `curator.status` computes: the sections a pass counts, and the model's opinions on
-# the pending proposals, which a pass stores and never counts.
+# What `curator.status` computes: the sections a pass counts, the model's opinions on the
+# pending proposals, which a pass stores and never counts, and the namespace's daily cost
+# cap with the curator's share of it.
 OPINIONS = "opinions"
-StatusSection = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions"]
+BUDGET = "budget"
+StatusSection = Literal[
+    "proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"
+]
 STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
 # flagged: an accepted fact reported harmful, or relied on by runs graded fail
@@ -61,6 +67,9 @@ FINDING_TITLES: dict[str, str] = {
 
 # A section whose read reached its scan cap: its list would be cut, so it lists nothing.
 TOO_LARGE = "too_large"
+# The budget of a namespace whose cap or spend could not be read: no figure is shown,
+# since a spend of 0 would read as nothing spent.
+UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
 NO_USAGE_LABELS = "no_usage_labels"
@@ -216,6 +225,62 @@ OPINION_CALL_SECONDS = 15
 OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
 
 
+# ---- the question walk of an `assist` pass (`server/memory/app/curator_questions.py`) --
+
+# What the walk found of one repeated question. `draftable` is what is left when no
+# other holds; of the others the first that holds, in this order. The first three end
+# the walk, and every question is counted under the one that did.
+QUESTION_DRAFTABLE = "draftable"
+QUESTION_GAPS_OFF = "gaps_off"
+QUESTION_CAPTURE_OFF = "capture_off"
+QUESTION_MIRRORED_SOURCE = "mirrored_source"
+# The gap is no longer one a draft may rest on, as `knowledge.gaps.draft` decides it,
+# or an erasure reached the namespace's questions after they were grouped.
+QUESTION_GAP_INELIGIBLE = "gap_ineligible"
+QUESTION_ERASURE = "erasure"
+QUESTION_DEFINITION_DRAFT_EXISTS = "definition_draft_exists"
+QUESTION_ALREADY_DRAFTED = "already_drafted"
+QUESTION_DRAFTED_OTHER_WORDING = "drafted_other_wording"
+QUESTION_NO_EVIDENCE = "no_evidence"
+QUESTION_SENSITIVE_PASSAGE = "sensitive_passage"
+
+QUESTION_TITLES: dict[str, str] = {
+    QUESTION_DRAFTABLE: "A shared document could answer it",
+    QUESTION_GAPS_OFF: "Knowledge gaps are off for this deployment",
+    QUESTION_CAPTURE_OFF: "The namespace keeps no query text",
+    QUESTION_MIRRORED_SOURCE: "The namespace mirrors a document source",
+    QUESTION_GAP_INELIGIBLE: "No longer asked by enough people",
+    QUESTION_ERASURE: "An erasure reached the questions after they were grouped",
+    QUESTION_DEFINITION_DRAFT_EXISTS: "A definition draft answers it",
+    QUESTION_ALREADY_DRAFTED: "Drafted before",
+    QUESTION_DRAFTED_OTHER_WORDING: "Drafted before under another wording",
+    QUESTION_NO_EVIDENCE: "No shared document answers it",
+    QUESTION_SENSITIVE_PASSAGE: "Every passage that answers it reads as sensitive",
+}
+
+# The bounds of the walk, the same for every namespace.
+# not a setting: with PASS_METADATA_MAX it bounds the row; a test checks the largest
+QUESTIONS_A_PASS = 20
+# not a setting: the passages one question is decided on
+PASSAGES_A_QUESTION = 4
+# A gap's draft key: this prefix, then a keyed hash of the gap's id
+# (`curator_questions.draft_key`).
+DRAFT_KEY_PREFIX = "curator/gap/"
+
+
+def question_facts(metadata: Mapping[str, object]) -> dict[str, int]:
+    """The repeated questions a pass row's metadata counts, by code, in the order of
+    `QUESTION_TITLES`. A row without them counted none: a `findings` pass's, and an
+    `assist` pass's whose walk did not run. A code this build does not know and a value
+    that is no count read as not there."""
+    questions = metadata.get("questions")
+    counts = questions.get("counts") if isinstance(questions, Mapping) else None
+    if not isinstance(counts, Mapping):
+        return {}
+    # A bool is an int to isinstance, and no count.
+    return {code: counts[code] for code in QUESTION_TITLES if type(counts.get(code)) is int}
+
+
 # ---- whether the curator runs in a namespace (`curator.status`) -----------------------
 
 # What `curator.status` answers in `state`, the first that holds:
@@ -281,3 +346,89 @@ def pass_facts(metadata: Mapping[str, object]) -> tuple[str, str, dict[str, int]
             if type(count) is int
         },
     )
+
+
+# ---- what the curator needs before it runs (`setup` of `curator.status`) ---------------
+
+# What a prerequisite is needed for: a scheduled pass; the model's opinions of a pass in
+# `assist` mode, which need those of a pass as well; or a repeated question such a pass
+# counts as `draftable`.
+NEEDED_PASS = "pass"
+NEEDED_OPINIONS = "opinions"
+NEEDED_DRAFTS = "drafts"
+# Who can change a prerequisite: a role, never a person.
+BY_OPERATOR = "operator"
+BY_ORG_ADMIN = "org_admin"
+BY_NAMESPACE_ADMIN = "namespace_admin"
+
+
+@dataclass(frozen=True, slots=True)
+class Prerequisite:
+    """One thing the curator needs, and who can change it."""
+
+    code: str
+    # What holds when the prerequisite is met, the same words on every surface.
+    title: str
+    needed_for: str
+    changed_by: str
+
+
+# Every prerequisite, in the order the worker reads them. `curator_gates` holds the read
+# of each, which the worker and the model step call, and tests/unit/test_curator_status.py
+# fails when one of the two has an entry the other lacks.
+SETUP: tuple[Prerequisite, ...] = (
+    Prerequisite(
+        "deployment_on", "The curator is turned on for this deployment", NEEDED_PASS, BY_OPERATOR
+    ),
+    Prerequisite(
+        "fleet_ready",
+        "Every replica of the deployment runs a build that has the curator",
+        NEEDED_PASS,
+        BY_OPERATOR,
+    ),
+    Prerequisite("mode", "The namespace's curator mode is on", NEEDED_PASS, BY_NAMESPACE_ADMIN),
+    Prerequisite(
+        "restricted_serve",
+        "The deployment's workers may read a namespace of this classification",
+        NEEDED_PASS,
+        BY_OPERATOR,
+    ),
+    Prerequisite("provider", "The deployment has a model provider", NEEDED_OPINIONS, BY_OPERATOR),
+    Prerequisite(
+        "model_on", "The org's model calls are switched on", NEEDED_OPINIONS, BY_ORG_ADMIN
+    ),
+    Prerequisite(
+        "under_cap",
+        "The curator's share of the namespace's daily cost cap is unspent",
+        NEEDED_OPINIONS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite("guide", "The namespace has a guide", NEEDED_OPINIONS, BY_NAMESPACE_ADMIN),
+    Prerequisite(
+        "gaps_on", "Knowledge gaps are turned on for this deployment", NEEDED_DRAFTS, BY_OPERATOR
+    ),
+    Prerequisite(
+        "capture_on",
+        "The namespace keeps the text of its queries",
+        NEEDED_DRAFTS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite(
+        "shared_documents",
+        "The namespace holds a document written for no one user",
+        NEEDED_DRAFTS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite(
+        "no_mirrored_source",
+        "The namespace mirrors no document source",
+        NEEDED_DRAFTS,
+        BY_NAMESPACE_ADMIN,
+    ),
+)
+
+
+def curator_cap(cap_usd: float, share: float) -> float:
+    """The most the curator's model calls may spend in 24 hours: its share of the
+    namespace's daily cost cap. 0 for a namespace with no cap, whose spend is not capped."""
+    return round(share * cap_usd, 6)

@@ -261,7 +261,7 @@ export interface ProposalPolicy {
 }
 
 /** The curator modes `namespace.register` takes. */
-export type CuratorMode = "off" | "findings";
+export type CuratorMode = "off" | "findings" | "assist";
 
 export interface NamespaceInfo {
   namespace: string;

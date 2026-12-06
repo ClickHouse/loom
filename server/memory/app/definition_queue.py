@@ -11,12 +11,12 @@ from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
-from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
+from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 from server.memory.store import learnings
 
 
 async def persist(row: dict[str, Any]) -> None:
-    if row.get("source_kind") not in DEFINITION_DRAFT_KINDS:
+    if row.get("source_kind") not in PRIVATE_CANDIDATE_KINDS:
         await learnings.insert_row(row)
         return
     async with writing(row) as uncertain:

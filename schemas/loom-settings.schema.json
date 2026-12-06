@@ -3873,7 +3873,7 @@
           "default": 900,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sync passes while there are sources."
+          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long."
         },
         "knowledge_source_sync_max_file_bytes": {
           "default": 67108864,
@@ -3891,7 +3891,7 @@
           "default": 120,
           "minimum": 15,
           "type": "integer",
-          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed."
+          "description": "Seconds after a source's turn finished before a sync request may start its next one; a request made sooner starts when they have passed. A change notification's request also waits out a hold (`knowledge_source_sync_interval_seconds`)."
         },
         "knowledge_source_worker_copies_enabled": {
           "default": false,
@@ -3904,6 +3904,12 @@
           "minimum": 1,
           "type": "integer",
           "description": "Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads."
+        },
+        "knowledge_source_worker_copy_max_age_seconds": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it."
         },
         "knowledge_source_worker_frame_timeout_s": {
           "default": 1.0,

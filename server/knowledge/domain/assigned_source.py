@@ -2,11 +2,12 @@
 registration of `knowledge.source.worker_assign`, kept in the source registry beside the
 sealed worker registration (`mcp_worker_source`). Pure: no I/O.
 
-The row names who syncs (`worker_subject`, an agent's own subject), through which reader
-(`reader`, a name the worker resolves) and which of the host's connections (`ref`, the
-host's own id for it). It holds no endpoint, tool name or credential: the host's tool
-channel adds those, and Loom never sees them. The copies live in the namespace itself, so
-every reader of the namespace reads them.
+The row names who syncs (`worker_subject`: an agent's own subject, or a service
+account's that is no agent's), through which reader (`reader`, a name the worker
+resolves) and which of the host's connections (`ref`, the host's own id for it). It
+holds no endpoint, tool name or credential: the host's tool channel adds those, and Loom
+never sees them. The copies live in the namespace itself, so every reader of the
+namespace reads them.
 """
 
 from __future__ import annotations
@@ -47,10 +48,22 @@ DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
 
 
+# The start of every assigned source's addresses.
+_COPY_ADDRESSES = "source-doc:"
+
+
 def assigned_prefix(source_id: str) -> str:
     """The start of every address one assigned source's copies live at: one key range of
     `loom.documents`, so what the source owns is found by its id, never by its name."""
-    return f"source-doc:{source_id}:"
+    return f"{_COPY_ADDRESSES}{source_id}:"
+
+
+def is_copy_address(source_uri: str) -> bool:
+    """Whether `source_uri` is in the addresses assigned sources' copies live at,
+    whichever source's. A worker's copy is written there and never moved, so a document
+    at any other address is no worker's copy; one a member wrote may be at such an
+    address, so the row's actor still decides."""
+    return source_uri.startswith(_COPY_ADDRESSES)
 
 
 def assigned_uri(source_id: str, document_id: str) -> str:
@@ -118,6 +131,29 @@ def _checked_items(config: AssignedSourceConfig, raw: Any) -> tuple[AssignedItem
     return items
 
 
+def _config(raw_config: dict[str, Any]) -> AssignedSourceConfig:
+    """The assignment a row's parsed `config_json` holds; a ValueError for anything else."""
+    payload = raw_config.get(ASSIGNMENT)
+    if (
+        set(raw_config) != {ASSIGNMENT}
+        or not isinstance(payload, str)
+        or len(payload.encode("utf-8")) > _MAX_CONFIG_BYTES
+    ):
+        raise AssignedSourceRefused("assigned source unavailable")
+    return AssignedSourceConfig.model_validate_json(payload)
+
+
+def assigned_config(config_json: str) -> AssignedSourceConfig:
+    """The config of a stored assignment from its `config_json` column alone, for a read
+    that leaves the items out; AssignedSourceRefused for anything else. It says what the
+    registration asks for, never that the row is a current assignment: only
+    `decode_assigned_source` says that, from the whole row."""
+    try:
+        return _config(json_object(config_json))
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        raise AssignedSourceRefused("assigned source unavailable") from None
+
+
 def decode_assigned_source(
     source: KnowledgeSource,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
@@ -140,16 +176,12 @@ def decode_assigned_source(
         or source.crawl_generation
         or source.crawl_customer_id
         or source.crawl_credential_hash
-        or set(raw_config) != {ASSIGNMENT}
     ):
         raise AssignedSourceRefused("assigned source unavailable")
     try:
         if str(UUID(source.source_id)) != source.source_id or UUID(source.source_id).int == 0:
             raise AssignedSourceRefused("assigned source unavailable")
-        payload = raw_config[ASSIGNMENT]
-        if not isinstance(payload, str) or len(payload.encode("utf-8")) > _MAX_CONFIG_BYTES:
-            raise AssignedSourceRefused("assigned source unavailable")
-        config = AssignedSourceConfig.model_validate_json(payload)
+        config = _config(raw_config)
         items = _checked_items(config, tuple(stored_items(history.items_json)))
         if source.connection_id != config.ref:
             raise AssignedSourceRefused("assigned source unavailable")
@@ -208,8 +240,10 @@ __all__ = [
     "AssignedItem",
     "AssignedSourceConfig",
     "AssignedSourceRefused",
+    "assigned_config",
     "assigned_prefix",
     "assigned_uri",
     "decode_assigned_source",
     "encode_assigned_source",
+    "is_copy_address",
 ]

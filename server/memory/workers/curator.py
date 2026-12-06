@@ -1,10 +1,12 @@
 """The curator's scheduled pass: once a cadence, in each namespace whose mode is not
 `off`, count what `curator.status` reports and record the pass as one run ledger row;
 in `assist` mode, also ask a model whether each pending proposal fits the namespace's
-guide.
+guide, then decide which of the questions people keep asking a shared document could
+answer.
 
 The row says when the pass ran, how it ended and what it counted. A pass changes no
-fact. In `assist` mode its row also holds the model's answers (`curator_opinions`); in
+fact. In `assist` mode its row also holds the model's answers (`curator_opinions`) and
+a count of the repeated questions by what was found of each (`curator_questions`); in
 any other mode it calls no model. A tick does nothing until every live replica has the
 migration that adds the mode. It then takes the namespaces whose newest pass started
 more than the cadence ago, and those set to `assist` whose newest pass ran in another
@@ -20,13 +22,12 @@ from dataclasses import dataclass
 from itertools import groupby
 from typing import Any
 
-from server.auth.directory import ClassificationUnavailable
-from server.auth.machines import fleet_at
-from server.core.ch import get_client, sequential_reads, set_query_tag
+from server.core.ch import sequential_reads, set_query_tag
 from server.core.leases import LeaseBusy, cluster_lease
-from server.identity.app import namespace_classification, restricted_access
+from server.identity.app import restricted_access
 from server.knowledge.app import gaps
-from server.memory.app import curator_opinions, curator_status
+from server.memory.app import curator_gates as gates
+from server.memory.app import curator_opinions, curator_questions, curator_status
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.settings import settings
@@ -81,7 +82,7 @@ async def run_pass() -> dict[str, int]:
 async def _tick() -> dict[str, int]:
     began = time.monotonic()
     done = {"due": 0, "passes": 0, "skipped": 0, "busy": 0, "failed": 0}
-    if not await fleet_at(get_client(), codes.CURATOR_MODE_MIGRATION):
+    if not await gates.fleet_ready():
         return done
     opted = await store.opted_in(limit=_OPTED_IN_CAP + 1)
     if len(opted) > _OPTED_IN_CAP:
@@ -169,24 +170,13 @@ async def _due(opted: list[dict[str, str]], now_s: int) -> list[_Due]:
     return sorted(due, key=lambda d: (d.last_s, d.org, d.namespace))
 
 
-async def _restricted(org: str, namespace: str) -> bool | None:
-    """Whether the namespace is restricted; None when no pass may read it: its
-    classification cannot be read, or it is restricted while restricted namespaces are
-    not served."""
-    try:
-        restricted = await namespace_classification.is_restricted(org, namespace)
-    except ClassificationUnavailable:
-        return None
-    return None if restricted and not settings.restricted_serve else restricted
-
-
 async def _pass(due: _Due) -> bool:
     """One namespace's pass, under its lease: False when it wrote no pass row, because
     the namespace may not be read or is no longer as the selection read it. `LeaseBusy`
     when another holder keeps the lease."""
     org, namespace = due.org, due.namespace
-    restricted = await _restricted(org, namespace)
-    if restricted is None:
+    served = await gates.served(org, namespace)
+    if not served:
         return False
     async with cluster_lease(f"curator:{org}:{namespace}", ttl_s=codes.PASS_SECONDS):
         # As of every write that landed: a pass another replica just closed is seen.
@@ -210,7 +200,7 @@ async def _pass(due: _Due) -> bool:
                 failed=True,
                 metadata=_metadata(codes.OUTCOME_ABANDONED, {}, {}, None, mode=dead_mode),
             )
-        if restricted:
+        if served == gates.RESTRICTED:
             await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
         # A second later than the newest row at the least: a pass never writes onto an id.
         started_s = max(now_s, due.last_s + 1)
@@ -222,25 +212,31 @@ async def _pass(due: _Due) -> bool:
 
 async def _recorded_pass(org: str, namespace: str, mode: str, started_s: int) -> None:
     """Open the pass row, count the sections and close the row with how the pass ended.
-    An `assist` pass that counted every section then runs the model step, and its row
-    says what that step did. A pass stopped by the supervisor or by a lost lease writes
-    nothing more: its row stays `active` and a later tick closes it as abandoned."""
+    An `assist` pass that counted every section then runs the model step and, when that
+    left the mode as it was, the question walk; its row says what each did. A pass
+    stopped by the supervisor or by a lost lease writes nothing more: its row stays
+    `active` and a later tick closes it as abandoned."""
     began = time.monotonic()
     row = await run.open_pass(org, namespace, started_s, _metadata("", {}, {}, None, mode=mode))
     counts: dict[str, int] = {}
     unavailable: dict[str, str] = {}
     # None for a pass with no model step.
     work = curator_opinions.ModelWork() if mode == codes.MODE_ASSIST else None
+    # None for a pass that decided no repeated question.
+    walked: curator_questions.Walk | None = None
     try:
         outcome = await _count(org, namespace, began, counts, unavailable)
         if work is not None and outcome == codes.OUTCOME_OK:
             work = await curator_opinions.run_step(org, namespace, began)
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED
-        # An erasure that reaches the namespace may have deleted what was counted, or
-        # a proposal the model step names.
+        if work is not None and outcome == codes.OUTCOME_OK:
+            walked = await _walk(org, namespace, began)
+            outcome = (walked.ended if walked else "") or outcome
+        # An erasure that reaches the namespace may have deleted what was counted, a
+        # proposal the model step names, or a question the walk decided.
         if await gaps.erasure_since(org, namespace, started_s, set()):
-            outcome, counts, unavailable = codes.OUTCOME_ERASURE, {}, {}
+            outcome, counts, unavailable, walked = codes.OUTCOME_ERASURE, {}, {}, None
             if work is not None:
                 work.opinions, work.unanswered = [], []
     except Exception:
@@ -249,7 +245,20 @@ async def _recorded_pass(org: str, namespace: str, mode: str, started_s: int) ->
         )
         raise
     stored = _metadata(outcome, counts, unavailable, began, mode=mode)
-    await run.close_pass(row, failed=False, metadata=stored | (work.metadata() if work else {}))
+    stored |= (work.metadata() if work else {}) | (walked.metadata() if walked else {})
+    await run.close_pass(row, failed=False, metadata=stored)
+
+
+async def _walk(org: str, namespace: str, began: float) -> curator_questions.Walk | None:
+    """The question walk of an `assist` pass that counted every section and finished
+    its model step. None for a walk that did not run or raised: the failure is noted,
+    the pass keeps its counts and opinions, and its row counts no question."""
+    try:
+        return await curator_questions.walk(org, namespace, began)
+    except Exception as e:  # noqa: BLE001 — a failed walk must not lose the counts and opinions
+        log.warning("curator: question walk failed in %s/%s: %s", org, namespace, type(e).__name__)
+        pass_context.note_failure(e, "questions")
+        return None
 
 
 async def _count(
@@ -262,7 +271,7 @@ async def _count(
         pass_context.check_stop()
         if time.monotonic() - began >= codes.PASS_SECONDS:
             return codes.OUTCOME_TIME_BOUND
-        if await store.pass_mode(org, namespace) == codes.MODE_OFF:
+        if not await gates.mode_on(org, namespace):
             return codes.OUTCOME_MODE_CHANGED
         counted = await curator_status.count_sections(
             org, namespace, sections, codes.PASS_SECTION_LIMIT

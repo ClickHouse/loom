@@ -77,7 +77,13 @@ async def test_a_caller_with_no_role_lists_no_team_row_and_no_count(
     store: Skills, fields: dict[str, Any], _seen: int
 ) -> None:
     answer = await _list(OUTSIDER, **fields)
-    assert answer == {"skills": [], "total": 0, "next_cursor": "", "namespaces_skipped": []}
+    assert answer == {
+        "skills": [],
+        "total": 0,
+        "next_cursor": "",
+        "namespaces_skipped": [],
+        "namespaces_not_listed": [],
+    }
 
 
 @pytest.mark.parametrize(("fields", "seen"), LISTS, ids=LIST_IDS)

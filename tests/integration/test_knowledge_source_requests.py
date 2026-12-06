@@ -1,6 +1,7 @@
 """A sync request's marker in ClickHouse, and the request worker's pass over it: the
 marker `knowledge.source.sync_now` writes, the scan that finds it, the turn one pass of
-the worker starts from it, and a request whose turn died with its leader.
+the worker starts from it, a request whose turn died with its leader, and the turns a
+run of verified change notifications starts.
 
 The server under test runs no workers, so each pass runs here, in the test's process,
 against the same ClickHouse, with a shared-folder store answered by a mock transport.
@@ -10,9 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -91,11 +95,13 @@ async def test_a_marker_row_reads_back_with_every_column(
 
 class _Drive:
     """A shared-folder store holding one native document. With `hold`, its listing
-    never answers: `listing` is set once a turn is waiting on it."""
+    never answers: `listing` is set once a turn is waiting on it. With `edited`, the
+    document was edited before every listing."""
 
     def __init__(self, file_id: str) -> None:
         self.file_id = file_id
         self.hold = False
+        self.edited = False
         self.listing = asyncio.Event()
         self.listings = 0
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
@@ -109,16 +115,18 @@ class _Drive:
             if self.hold:
                 self.listing.set()
                 await asyncio.Event().wait()
+            edit = self.listings if self.edited else 0
             listed = {
                 "id": self.file_id,
                 "name": "Join design",
                 "mimeType": "application/vnd.google-apps.document",
-                "modifiedTime": "2026-01-01T00:00:00.000Z",
+                "modifiedTime": f"2026-01-01T00:{edit // 60:02d}:{edit % 60:02d}.000Z",
                 "webViewLink": f"https://docs.example.com/document/d/{self.file_id}/edit",
             }
             return httpx.Response(200, json={"files": [listed]})
         if path == f"/drive/v3/files/{self.file_id}/export":
-            return httpx.Response(200, text=DESIGN.format(title="Join order"))
+            title = f"Join order {self.listings}" if self.edited else "Join order"
+            return httpx.Response(200, text=DESIGN.format(title=title))
         return httpx.Response(404)
 
 
@@ -230,3 +238,107 @@ async def test_a_request_survives_a_dead_leader(
     later = await run_sync(org=org, namespace=NS, only=name)
     assert (later.changed, later.failed) == (0, 0)
     assert _documents(ch_client, org) == 1 and drive.listings == listings + 1
+
+
+@pytest.mark.asyncio
+async def test_two_hundred_deliveries_in_ten_minutes_start_at_most_six_turns(
+    ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two hundred verified notifications, three seconds apart on the worker's clock,
+    each followed by a pass of the request worker, for a document edited before every
+    turn. Fails when a delivery starts a turn inside the gap since the source's last
+    one, when the deliveries start none, or when a turn costs more than its two marker
+    rows (a row per delivery, or a clear per pass)."""
+    from server.clients import gdrive, gdrive_push
+    from server.knowledge.app import source_requests, source_sync
+    from server.knowledge.store import source_requests as markers
+    from server.settings import settings
+    from tests.integration.test_source_push import _push_app
+
+    org, name = unique_org("ksreq-push"), "decks"
+    drive = _Drive(f"1{uuid.uuid4().hex}")
+    drive.edited = True
+    monkeypatch.setattr(gdrive, "access_token", AsyncMock(return_value="tok"))
+    monkeypatch.setattr(gdrive, "get_client", lambda: drive.client)
+    monkeypatch.setattr(gdrive_push, "member_drives", AsyncMock(return_value=set()))
+    monkeypatch.setattr(gdrive_push, "stop", AsyncMock())
+
+    async def _watch(token: str, **body: Any) -> dict[str, Any]:
+        return {
+            "id": body["channel_id"],
+            "token": body["channel_token"],
+            "resource_id": "resource",
+            "drive_id": body["drive_id"],
+            "expiration": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(gdrive_push, "watch", _watch)
+    # The worker's clock and the turns' wall clock, moved by the test; the event loop
+    # and ClickHouse keep their own.
+    start = datetime.now(UTC).replace(microsecond=0)
+    clock = SimpleNamespace(t=0.0)
+    monkeypatch.setattr(source_requests, "_PROCESS", source_requests._Process())
+    monkeypatch.setattr(source_requests, "time", SimpleNamespace(monotonic=lambda: clock.t))
+    monkeypatch.setattr(
+        source_sync, "_now_iso", lambda: (start + timedelta(seconds=clock.t)).isoformat()
+    )
+    scan, write = markers.page, markers.write
+    written: list[bool] = []
+
+    async def _own(after: tuple[str, str, str]) -> list[tuple[str, str, str]]:
+        return [m for m in await scan(after) if m[0] == org]
+
+    async def _counted(org_: str, ns: str, name_: str, *, pending: bool) -> None:
+        written.append(pending)
+        await write(org_, ns, name_, pending=pending)
+
+    monkeypatch.setattr(markers, "page", _own)
+    monkeypatch.setattr(markers, "write", _counted)
+    gap_s = settings.knowledge_source_sync_request_gap_seconds
+    assert gap_s == 120  # ten minutes hold five gaps: six turns at most
+    async with _push_app(mint_test_token, monkeypatch, org=org, namespace=NS) as admin:
+        await admin.post("namespace.register", owner_email="owner@example.com")
+        await admin.post(
+            "knowledge.source.add",
+            name=name,
+            kind="gdrive",
+            items=[{"type": "folder", "id": FOLDER}],
+            credential=KEY,
+        )
+        setup = await admin.post("knowledge.source.push_configure", name=name)
+        assert setup["status"] == "active" and setup["last_delivery_at"] == ""
+        path = httpx.URL(setup["callback_url"]).raw_path.decode()
+        registration = await admin.post("knowledge.source.push_status", name=name)
+        assert registration["channels"] == 1
+        from server.knowledge.app.source_push import _secrets
+        from server.knowledge.store import source_push as push_store
+
+        source_id = path.split("/")[-2]
+        [channel] = _secrets(await push_store.get(org, NS, source_id))["channels"]
+        proof = {
+            "X-Goog-Channel-ID": channel["id"],
+            "X-Goog-Channel-Token": channel["token"],
+            "X-Goog-Resource-ID": channel["resource_id"],
+            "X-Goog-Resource-State": "change",
+        }
+        turns = 0
+        for delivery in range(200):
+            clock.t = 3.0 * delivery
+            answer = await admin.client.post(path, headers=proof)
+            assert answer.status_code == 200, answer.text
+            result = await source_requests.run_once()
+            assert result.failed == 0, result.errors
+            turns += result.synced
+        clock.t = 600.0
+        turns += (await source_requests.run_once()).synced
+        # One turn per gap, each from one `pending` row and one clear.
+        assert 2 <= turns <= 6 and drive.listings == turns
+        assert len(written) <= 2 * turns and written.count(True) == turns
+        assert _documents(ch_client, org) == 1
+        status = await admin.post("knowledge.source.push_status", name=name)
+        assert datetime.fromisoformat(status["last_delivery_at"]).tzinfo is not None
+        sync = (await admin.post("knowledge.source.inspect", name=name))["sync"]
+        assert sync["last_synced_at"] and sync["status"] == "ok"
+        uri = f"https://docs.example.com/document/d/{drive.file_id}/edit"
+        await admin.post("knowledge.delete", source_uri=uri)
+    await drive.client.aclose()

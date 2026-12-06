@@ -21,6 +21,7 @@ import { PageHeader } from "./ui";
 const VIEW_TITLE: Partial<Record<View, string>> = {
   memories: "Memories",
   recall: "Recall",
+  "copy-rules": "Copy rules",
   profile: "Profile",
   sharing: "Flow",
   sessions: "Conversations",

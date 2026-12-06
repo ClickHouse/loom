@@ -219,6 +219,119 @@ def test_each_row_says_whether_its_test_is_tied_to_the_change_or_to_its_file() -
     assert [(r["why"], r["must_run"]) for r in few.tests] == [("file_neighbor", False)]
 
 
+def _gate_row(path: str, why: str, must_run: bool) -> dict[str, Any]:
+    run, unknown = tg.run_command_for(path)
+    return {
+        "test_path": path,
+        "why": why,
+        "evidence": f"{why} evidence",
+        "run": run,
+        "run_unknown": unknown,
+        "must_run": must_run,
+    }
+
+
+def test_run_first_lists_one_entry_per_test_in_the_gates_order() -> None:
+    """A case's script and its expected output are one test, as are the files of one run
+    command, under the stronger row; the list stops at `RUN_FIRST` and counts the test
+    files it leaves out, the gate's cut leads and the rows it did not return among them."""
+    rows = [
+        _gate_row("tests/cases/a.expected", "changed_test", True),
+        {**_gate_row("tests/cases/a.sh", "changed_test", True), "run": "sh tests/cases/a.sh"},
+        _gate_row("src/x/tests/check_x.cpp", "static_call", True),
+        _gate_row("pkg/store/store_test.go", "coverage", True),
+        _gate_row("pkg/store/load_test.go", "test_map", False),
+        _gate_row("tests/unit/test_b.py", "stem_partner", False),
+        _gate_row("tests/unit/test_c.py", "test_map", False),
+        _gate_row("tests/unit/test_d.py", "test_map", False),
+        _gate_row("tests/unit/test_e.py", "test_map", False),
+    ]
+    out = tg.run_first(rows, tests_total=9, must_run_total=4, tests_unnamed=3)
+    assert [(t["test_path"], t["why"], t["must_run"]) for t in out["tests"]] == [
+        ("tests/cases/a.expected", "changed_test", True),
+        ("src/x/tests/check_x.cpp", "static_call", True),
+        ("pkg/store/store_test.go", "coverage", True),
+        ("tests/unit/test_b.py", "stem_partner", False),
+        ("tests/unit/test_c.py", "test_map", False),
+    ]
+    # the expected output's test is run by its script's command
+    assert out["tests"][0]["test_paths"] == ["tests/cases/a.expected", "tests/cases/a.sh"]
+    assert out["tests"][0]["test_paths_total"] == 2
+    assert out["tests"][0]["run"] == "sh tests/cases/a.sh" and not out["tests"][0]["run_unknown"]
+    assert out["tests"][2]["run"] == "go test ./pkg/store/" and out["tests"][2]["test_paths"] == [
+        "pkg/store/store_test.go",
+        "pkg/store/load_test.go",
+    ]
+    # a test of one file names no `test_paths`
+    assert "test_paths" not in out["tests"][1] and out["tests"][1]["run_unknown"]
+    # 7 of the 9 rows are listed; the 3 cut leads are left out too
+    assert out["left_out"] == 5 and out["must_run_left_out"] == 0
+    # with more must-run tests than the list holds, the rest are counted
+    must = [_gate_row(f"pkg/m{i}/m_test.go", "coverage", True) for i in range(7)]
+    many = tg.run_first(must, tests_total=7, must_run_total=7, tests_unnamed=0)
+    assert many["left_out"] == 2 and many["must_run_left_out"] == 2
+    # a gate cut by its own limit: the rows it did not return are left out too
+    cut = tg.run_first(rows[:2], tests_total=9, must_run_total=4, tests_unnamed=3)
+    assert len(cut["tests"]) == 1 and cut["left_out"] == 10 and cut["must_run_left_out"] == 2
+
+
+def test_run_first_joins_a_command_less_file_to_the_test_of_its_name() -> None:
+    """A command-less row joins the test that runs a file of its name, wherever that file
+    stands, and a row joins the test of its run command before one of its name;
+    command-less files of one name with no test of a command are one test of their own."""
+    order = [
+        _gate_row("tests/cases/a.expected", "changed_test", True),
+        {**_gate_row("tests/cases/b.sh", "coverage", True), "run": "run-cases tests/cases"},
+        {**_gate_row("tests/cases/a.sh", "static_call", True), "run": "run-cases tests/cases"},
+    ]
+    grouped = tg.run_first(order, tests_total=3, must_run_total=3, tests_unnamed=0)["tests"]
+    assert [(t["test_paths"], t["run"], t["why"]) for t in grouped] == [
+        (
+            ["tests/cases/a.expected", "tests/cases/b.sh", "tests/cases/a.sh"],
+            "run-cases tests/cases",
+            "changed_test",
+        )
+    ]
+    pair = [
+        _gate_row("tests/cases/c.in", "test_map", False),
+        _gate_row("tests/cases/c.out", "test_map", False),
+    ]
+    alone = tg.run_first(pair, tests_total=2, must_run_total=0, tests_unnamed=0)["tests"]
+    assert [(t["test_paths"], t["run_unknown"]) for t in alone] == [
+        (["tests/cases/c.in", "tests/cases/c.out"], True)
+    ]
+
+
+def test_run_first_counts_a_row_past_the_gates_tests_whatever_its_command() -> None:
+    """The gate's counts are all the brief has of a row it did not return."""
+    pkg = [_gate_row(f"pkg/a/f{i}_test.go", "changed_test", True) for i in range(3)]
+    past = tg.run_first(pkg, tests_total=5, must_run_total=5, tests_unnamed=0)
+    assert len(past["tests"]) == 1 and past["left_out"] == 2 and past["must_run_left_out"] == 2
+
+
+def test_run_first_names_five_paths_of_a_test_and_counts_all() -> None:
+    many = [_gate_row(f"pkg/b/f{i}_test.go", "coverage", True) for i in range(7)]
+    one_test = tg.run_first(many, tests_total=7, must_run_total=7, tests_unnamed=0)["tests"]
+    assert len(one_test[0]["test_paths"]) == 5 and one_test[0]["test_paths_total"] == 7
+
+
+def test_run_first_keeps_tests_of_one_name_with_different_commands_apart() -> None:
+    pair = [
+        _gate_row("web/a.test.ts", "coverage", True),
+        _gate_row("web/a.spec.ts", "coverage", True),
+    ]
+    assert len(tg.run_first(pair, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
+
+
+def test_run_first_keeps_dotfiles_of_one_directory_apart() -> None:
+    """A dotfile's name is its whole name, so `.env` and `.npmrc` share none."""
+    dots = [
+        {"test_path": "fixtures/.env", "why": "changed_test", "must_run": True, "run": ""},
+        {"test_path": "fixtures/.npmrc", "why": "changed_test", "must_run": True, "run": ""},
+    ]
+    assert len(tg.run_first(dots, tests_total=2, must_run_total=2, tests_unnamed=0)["tests"]) == 2
+
+
 def test_a_one_hop_row_whose_test_uses_no_touched_definition_is_a_lead() -> None:
     """A test double that overrides the change and a call of the function a touched nested
     function is defined in are one hop away and not `direct`: they come after the direct

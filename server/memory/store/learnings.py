@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
+from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 
 
 async def list_by_status(
@@ -46,7 +46,7 @@ async def list_by_status(
         f"""
         SELECT candidate_id, memory_key, memory_type, proposed_value,
                supporter_count, confidence_avg, supporters, rationale,
-               source_kind, source_resource_id, agent,
+               source_kind, source_resource_id, agent, evidence,
                status, proposed_at, decided_at, decided_by, decision_reason
         FROM loom.learnings_queue FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -64,7 +64,7 @@ async def private_candidate_namespaces(where: str, params: dict[str, Any]) -> li
     rows = await _default_client().query_all(
         f"""SELECT DISTINCT namespace FROM loom.learnings_queue FINAL
         WHERE {where} AND source_kind IN {{private_kinds:Array(String)}}""",
-        params={**params, "private_kinds": list(DEFINITION_DRAFT_KINDS)},
+        params={**params, "private_kinds": list(PRIVATE_CANDIDATE_KINDS)},
     )
     return [str(r["namespace"]) for r in rows]
 
@@ -77,7 +77,9 @@ async def quality_by_namespace(
     if private_namespaces is not None:
         where += """ AND (source_kind NOT IN {private_kinds:Array(String)}
             OR namespace IN {draft_admin_ns:Array(String)})"""
-        params.update(private_kinds=list(DEFINITION_DRAFT_KINDS), draft_admin_ns=private_namespaces)
+        params.update(
+            private_kinds=list(PRIVATE_CANDIDATE_KINDS), draft_admin_ns=private_namespaces
+        )
     return await _default_client().query_all(
         f"""
         SELECT namespace,
@@ -107,8 +109,8 @@ async def find_candidate(
     and the candidate side of `memory.lineage`'s provenance chain.
 
     `seeded_from_*` is surfaced so lineage can point at the originating
-    conversation turn; `supporter_count`, `confidence_avg`, `proposed_at` and `agent`
-    so a review's new version carries them forward.
+    conversation turn; `supporter_count`, `confidence_avg`, `proposed_at`, `agent` and
+    `evidence` so a review's new version carries them forward.
     """
     ch = ch or _default_client()
     from server.core.ch import sequential_reads
@@ -120,7 +122,7 @@ async def find_candidate(
                status, supporters, rationale, source_kind, source_resource_id, version,
                seeded_from_thread_id, seeded_from_msg_id,
                supporter_count, confidence_avg, proposed_at,
-               agent
+               agent, evidence
         FROM loom.learnings_queue FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND candidate_id = {cid:UUID}
@@ -170,11 +172,13 @@ async def insert_row(
     *,
     ch: _CHClient | None = None,
 ) -> None:
-    """Insert a queue row; review writes a new row with the decided status."""
+    """Insert a queue row; review writes a new row with the decided status. Every row
+    carries `evidence`: a version written without the column would read as a candidate
+    that cites nothing."""
     ch = ch or _default_client()
     await ch.insert(
         "loom.learnings_queue",
-        [row],
+        [{"evidence": "", **row}],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 
@@ -299,7 +303,7 @@ async def private_candidates_after(org: str, namespace: str, after: str) -> list
             params={
                 "org": org,
                 "ns": namespace,
-                "kinds": list(DEFINITION_DRAFT_KINDS),
+                "kinds": list(PRIVATE_CANDIDATE_KINDS),
                 "after": after,
             },
         )
@@ -309,14 +313,14 @@ async def scrub_private_candidate(org: str, namespace: str, candidate_id: str) -
     """Blank all versions, including the row a previous status copied."""
     await _default_client().execute(
         "ALTER TABLE loom.learnings_queue UPDATE proposed_value = '', "
-        "rationale = '', decision_reason = '' "
+        "rationale = '', decision_reason = '', evidence = '' "
         "WHERE org = {org:String} AND namespace = {ns:String} AND candidate_id = {cid:UUID} "
         "AND source_kind IN {kinds:Array(String)} SETTINGS mutations_sync = 2",
         params={
             "org": org,
             "ns": namespace,
             "cid": candidate_id,
-            "kinds": list(DEFINITION_DRAFT_KINDS),
+            "kinds": list(PRIVATE_CANDIDATE_KINDS),
         },
     )
 

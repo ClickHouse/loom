@@ -26,19 +26,19 @@ Re-registering is a partial update: an omitted field keeps its stored value. `ta
 `null` returns to the server default. The namespace's **Settings** in the [dashboard](dashboard.md) set
 `proposal_policy`, `coverage_sweep` and `curator_mode` too.
 
-| Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                                                          | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `visibility`, `join_policy`, `requires_approval`                | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `default_conflict_policy`                                       | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `conflict_threshold`                                            | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `proposal_policy`                                               | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. No policy accepts one: a human administrator who is not its proposer does. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `retrieval_defaults`                                            | What an unpinned `memory.search` runs with (`search_mode`, `top_k`, `min_similarity`, `floor_mode`, `recency_pool_weight`, …); `{}` clears it. See [search and ask](memory/search-and-ask.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `rerank_endpoint`, `classify_endpoint`                          | Optional reranker (a builtin or a `LOOM_RERANK_ENDPOINTS_JSON` name, never a URL) and classifier URL (https at a public address, or a host `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` names; at a `LOOM_INFERENCE_GATEWAY_HOSTS` host while the gateway is required; at a listed gateway host, https at the default port even while it is not), with their prompt templates. Both fail open, except that a gateway refusal of the call's identity fails the write.                                                                                                                                                                                                                                                                                            |
-| `retention_days`, `warm_days`, `tag_registry`                   | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `conversation_logging_enabled`, `capture_generation_io`         | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep` | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `curator_mode`                                                  | Whether the curator's scheduled pass reads the namespace: `off` (the default), `findings`, which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide and the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
+| Field                                                           | What it controls                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                                                          | `memory`, `code` (one indexed repo and branch; read-only reference data) or `bench` (a throwaway harness namespace the GC erases once idle). Omitted on a fresh row, the name decides: a `LOOM_NAMESPACE_BENCH_PREFIXES` prefix is `bench`, anything else `memory`, as on a first write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `visibility`, `join_policy`, `requires_approval`                | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `default_conflict_policy`                                       | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `conflict_threshold`                                            | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `proposal_policy`                                               | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. No policy accepts one: a human administrator who is not its proposer does. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `retrieval_defaults`                                            | What an unpinned `memory.search` runs with (`search_mode`, `top_k`, `min_similarity`, `floor_mode`, `recency_pool_weight`, …); `{}` clears it. See [search and ask](memory/search-and-ask.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `rerank_endpoint`, `classify_endpoint`                          | Optional reranker (a builtin or a `LOOM_RERANK_ENDPOINTS_JSON` name, never a URL) and classifier URL (https at a public address, or a host `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` names; at a `LOOM_INFERENCE_GATEWAY_HOSTS` host while the gateway is required; at a listed gateway host, https at the default port even while it is not), with their prompt templates. Both fail open, except that a gateway refusal of the call's identity fails the write.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `retention_days`, `warm_days`, `tag_registry`                   | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `conversation_logging_enabled`, `capture_generation_io`         | Consent for storing transcripts, and for sending prompt and completion text to Langfuse. Both opt-in.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `consolidation_enabled`, `daily_cost_cap_usd`, `coverage_sweep` | Background consolidation, the namespace's upstream spend cap, and the extraction coverage sweep.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `curator_mode`                                                  | Whether the curator's scheduled pass reads the namespace: `off` (the default), `findings`, which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide and the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch: `curator.status` lists [what the curator needs](../architecture/curator.md#what-the-curator-needs) in the namespace, whether each is met and who can change it. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
 
 ```python
 from loom import Agent
@@ -141,15 +141,16 @@ halfway leaves the source intact and the target without the row. The learnings q
 A copy rule is a namespace's saved criteria for copying memories into it from another
 namespace of the same org. It is stored in the namespace it writes into, so that
 namespace's viewers see what feeds it and its administrators can delete it. A stored rule
-copies nothing: it records a source, conditions and an owner, and a preview shows what it
-would propose.
+copies nothing: it records a source, conditions and an owner. A preview shows what it
+would propose, and its owner runs it to propose each new match for another administrator
+to decide.
 
-| Operation                 | Role   | Does                                                                                  |
-| ------------------------- | ------ | ------------------------------------------------------------------------------------- |
-| `memory.copy_rule.set`    | writer | Save a rule, or replace your own. The whole rule is sent each time.                   |
-| `memory.copy_rule.list`   | viewer | List the namespace's rules, or the one named by `rule_id`.                            |
-| `memory.copy_rule.delete` | writer | Delete a rule: its owner, or an administrator of the namespace. No memory is deleted. |
-| `memory.copy_rule.run`    | writer | Preview what a rule would propose, memory by memory. No memory is written.            |
+| Operation                 | Role   | Does                                                                                    |
+| ------------------------- | ------ | --------------------------------------------------------------------------------------- |
+| `memory.copy_rule.set`    | writer | Save a rule, or replace your own. The whole rule is sent each time.                     |
+| `memory.copy_rule.list`   | viewer | List the namespace's rules, or the one named by `rule_id`.                              |
+| `memory.copy_rule.delete` | writer | Delete a rule: its owner, or an administrator of the namespace. No memory is deleted.   |
+| `memory.copy_rule.run`    | writer | Preview what a rule would propose, memory by memory. With `dry_run: false`, propose it. |
 
 A rule stores:
 
@@ -231,41 +232,134 @@ match selects a memory for a proposal: it approves nothing in the destination.
 
 #### Preview a rule
 
-`memory.copy_rule.run` evaluates a rule and writes no memory. A writer of the destination
-who can read the source calls it; a caller who cannot read the source is refused with no
-count. A paused rule previews like an enabled one. The answer counts the memories the rule
-selects (`matched`, at most 1000, with `truncated: true` when more match) and lists each
-one that is not already copied with a `status` and a `reason`:
+`memory.copy_rule.run` evaluates a rule and, by default, writes no memory. A writer of the
+destination who can read the source calls it; a caller who cannot read the source is
+refused with no count. A paused rule previews like an enabled one. The answer counts the
+memories the rule selects (`matched`, at most 1000, with `truncated: true` when more
+match) and lists each one that is not already copied with a `status` and a `reason`:
 
-| `status`      | `reason`          | Meaning                                                                                      |
-| ------------- | ----------------- | -------------------------------------------------------------------------------------------- |
-| `would_apply` |                   | A run would propose this memory to the destination.                                          |
-| `noop`        | `pending`         | The destination holds this memory as a proposal nobody has decided yet.                      |
-| `noop`        | `diverged`        | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
-| `refused`     | `collision`       | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
-| `refused`     | `removed`         | Someone deleted the copy from the destination, and the source has not changed since.         |
-| `refused`     | `rejected`        | A reviewer rejected this text in the destination.                                            |
-| `refused`     | `pending_review`  | The source memory is itself a proposal, or a rejected one.                                   |
-| `refused`     | `not_served`      | The source memory is superseded, conflicted, a duplicate, expired or not active.             |
-| `refused`     | `sensitive`       | The source memory is graded `high`.                                                          |
-| `refused`     | `redacted`        | The source memory is redacted.                                                               |
-| `refused`     | `type_not_copied` | The source memory is a `profile` or a `definition`.                                          |
-| `refused`     | `is_a_copy`       | The source memory is itself a copy from another namespace.                                   |
+| `status`      | `reason`           | Meaning                                                                                      |
+| ------------- | ------------------ | -------------------------------------------------------------------------------------------- |
+| `would_apply` |                    | A run would propose this memory to the destination.                                          |
+| `noop`        | `pending`          | The destination holds this memory as a proposal nobody has decided yet.                      |
+| `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
+| `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
+| `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
+| `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
+| `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
+| `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
+| `refused`     | `pending_review`   | The source memory is itself a proposal, or a rejected one.                                   |
+| `refused`     | `not_served`       | The source memory is superseded, conflicted, a duplicate, expired or not active.             |
+| `refused`     | `sensitive`        | The source memory is graded `high`.                                                          |
+| `refused`     | `redacted`         | The source memory is redacted.                                                               |
+| `refused`     | `type_not_copied`  | The source memory is a `profile` or a `definition`.                                          |
+| `refused`     | `is_a_copy`        | The source memory is itself a copy from another namespace.                                   |
 
 A memory the destination already holds an unchanged copy of is counted in `already_copied`
 and not listed. A copy made with `memory.copy_to` counts as the rule's own. The answer
-holds keys, ids and content hashes of source memories, and no memory text.
+holds keys, ids and content hashes of source memories, and no memory text. `pending` is
+the number of the rule's proposals nobody has decided yet.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
 `-`), or a memory outside the caller's read scope. None of them is counted.
 
 ```console
+$ loom copy-rule run runbooks --namespace team-support
 $ loom call memory.copy_rule.run --namespace team-support rule_id=runbooks limit=20
 ```
 
+`loom copy-rule run` prints the counts, one line a memory and the rule's `revision`.
+
+#### Run a rule
+
+The rule's owner runs it with `dry_run: false` and the `revision` the preview answered.
+Each `would_apply` memory is written to the destination as a proposal, and the answer
+reports it as `applied` with the copy's id in `target_memory_id`.
+
+```console
+$ loom copy-rule run runbooks --namespace team-support --apply --revision 1
+```
+
+In Python:
+
+```python
+preview = await agent.client.memory.copy_rule_run({"rule_id": "runbooks"})
+ran = await agent.client.memory.copy_rule_run(
+    {"rule_id": "runbooks", "dry_run": False, "revision": preview["revision"]}
+)
+print(ran["applied"], ran["pending"])
+```
+
+A run is refused before any memory is read when:
+
+- The caller is not a signed-in person, or is not the rule's owner (403). Another
+  administrator previews the rule and decides what it proposed.
+- `revision` is missing (422) or is not the rule's revision (409). The owner previews the
+  changed rule and runs that revision.
+- The rule is paused (409). Save it with `enabled: true` first.
+- The rule selects more than 1000 memories (422, `reason: rule_too_wide`). Narrow the
+  conditions: a run never covers a part of what a rule selects.
+
+A rule holds at most 25 undecided proposals. A run writes up to that bound in key order
+and reports the rest as `noop` with `deferred`; run the rule again after a reviewer has
+decided some. One run of a rule writes at a time: a run sent while another is writing
+answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
+
+One memory's refusal does not fail the run. A memory whose source changed between the
+evaluation and the write is `refused` with `changed`, a text on the destination's
+blacklist is `refused` with `blacklisted`, a locked key is `refused` with `held`, and a
+write that failed for another reason is `failed` with the error code. A later run tries a
+`failed` memory again.
+
+#### Decide what a rule proposed
+
+A proposal a rule wrote names the rule's owner as its writer, so the owner cannot accept
+it, and neither can a service account. Another administrator of the destination reads the
+proposals and decides each one with `memory.proposal_decide`, by the content hash they
+read (see [proposals](memory/writing.md#proposals)). Until then search and recall do not
+serve the copy. A viewer of the destination can read an undecided proposal by its key or
+in the proposals listing, so a rule's owner chooses a source whose text the destination's
+viewers may see.
+
+A run does not propose a memory again when its copy was removed or rejected and the source
+has not changed since. An edited source is proposed again, unless the new text is one that
+was deleted from the destination. When the rule stops selecting a source, the accepted
+copy stays and the next evaluation reports it as `stopped_matching`: a rule proposes
+copies and never deletes one.
+
+#### Remove what a rule copied
+
+Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` in
+`source_trace`, which only the server writes: a request whose `source_trace` starts with
+`copy_rule:` is refused. A copy keeps the origin until a member writes at its key:
+`memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
+stores other text. Such a copy, and a row restored from a snapshot, are the destination's
+own and carry no origin. To remove the copies one revision made, an administrator deletes
+by that origin. The call previews by default and deletes with `dry_run:=false`:
+
+```console
+$ loom call memory.apply --namespace team-support agent=- action=delete \
+    reason="remove what revision 1 of the runbooks rule copied" \
+    target:='{"filter": {"source_trace": "copy_rule:runbooks@1"}}'
+```
+
+Removing a copy does not undo what an agent read while it was served. An erasure of the
+source namespace deletes the rule and leaves the copies: a copy is the destination's
+memory, and the destination's own deletion or erasure removes it.
+
 Agents read the rules with `memory.copy_rule.list` and preview one with
-`memory.copy_rule.run` through `loom_op`. `set` and `delete` are not on MCP, and the
-dashboard has no page for copy rules.
+`memory.copy_rule.run` through `loom_op`. `set` and `delete` are not on MCP.
+
+In the dashboard, the **Copy rules** tab of Memories lists the namespace's rules with what
+each selects, in words, its owner and its revision. A writer signed in as a person adds a
+rule there, its owner revises, enables and pauses it, and its owner or an administrator of
+the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). A writer previews a rule
+from its row: the dialog shows the counts, each listed memory's outcome in words, and who
+reads a proposal before it is decided, which is everyone who can read the destination,
+with a way to see who that is. The rule's owner runs the previewed revision from the same
+dialog, and **Past runs** lists the namespace's previews and runs of the last 90 days. A
+proposal is decided in the Review queue, not on this page.
+
 [Copy rules](../architecture/copy-rules.md) describes the checks, the evaluation, the table
 and erasure.
 
@@ -367,7 +461,8 @@ async with Agent(org="acme", namespace="platform-team", agent="report") as agent
 
 ### What a session is given from other namespaces
 
-`context.pack`, in every mode, opens with an `other_namespaces` section: the guide and
+`context.pack`, in every mode, carries an `other_namespaces` section ahead of the pack's
+own sections, after the [skills it lists](skills.md#what-a-session-is-listed): the guide and
 the pinned rows of the caller's other memory namespaces, so a session that runs in a
 member's own namespace starts with the team's standing rules without asking for them.
 
@@ -513,7 +608,9 @@ the operation and role that settle one (`settle_op`, `settle_role`). An item nam
 row by its key, id, version and identity columns, with `source_class`, `sensitivity` and
 `updated_at`, and never carries its value. Under every kind it also carries who verified
 the row and when (`verified_by`, `verified_at`): empty and null when nobody did. A key
-with several live copies lists each copy.
+with several live copies lists each copy. In the dashboard, the Ask AI panel's starter
+"What waits for a decision here?" shows the answer as its
+[Worklist card](dashboard.md#ask-ai).
 
 An admin settles a conflict or a proposal. A writer settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying

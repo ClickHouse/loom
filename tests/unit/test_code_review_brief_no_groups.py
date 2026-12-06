@@ -18,7 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 
 # pinned canonical digest of the brief below
-PAYLOAD_DIGEST = "1607bbe37cb7cd2b34d50bb337c8b5f4d3119f54ef5b0467af48f1cf70cc2cfb"
+PAYLOAD_DIGEST = "aa4ad326558f0961437a8f966c423eec7d6c454b093aa4e637eedd26c616331d"
 ORG, NS = "clickhouse", "code-clickhouse"
 SHA = "1e93c0a25f177d3a971668e058745a6e8bfe3e2c"
 PARENT = "b41b780feecc85780bebca041acda03358719a79"
@@ -225,6 +225,8 @@ async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
             "tests_total": 2 if covered else 0,
             "epistemic": "lower_bound",
         }
+    if op == "code.test_gate":
+        return {"tests": [], "tests_total": 0, "must_run_total": 0, "tests_unnamed": 0}
     if op == "code.test_home":
         return {
             "verdict": "add_case_to",

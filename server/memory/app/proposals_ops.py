@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
@@ -13,6 +15,8 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app import suite_checks
 from server.memory.api.models_proposals import (
     MemoryProposal,
     MemoryProposalDecideInput,
@@ -21,9 +25,11 @@ from server.memory.api.models_proposals import (
     MemoryProposalsInput,
     MemoryProposalsOutput,
     ProposalAdviceReason,
+    ProposalChecks,
 )
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
+from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import used_harm_totals
 from server.observability import degradations
@@ -80,6 +86,9 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
     # Each proposal beside the version its row was located at.
     out: list[tuple[MemoryProposal, int]] = []
+    # Each row's stored hash by memory id: the checks of a high row are read with the
+    # hash its proposal does not serve.
+    stored: dict[str, str] = {}
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
@@ -88,11 +97,13 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             continue
         used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
+        copied_from, copy_rule = _copy_origin(r)
+        stored[mid] = hash_text(r.get("content_sha256"))
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
             # A short secret's hash can be guessed, and this read leaves no audit row.
-            content_sha256="" if sensitivity == "high" else hash_text(r.get("content_sha256")),
+            content_sha256="" if sensitivity == "high" else stored[mid],
             agent=str(r.get("agent") or ""),
             actor=str(r.get("actor") or ""),
             memory_type=str(r.get("memory_type") or ""),
@@ -106,6 +117,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             harm_count=harm,
             ready=ready,
             conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
+            copied_from=copied_from,
+            copy_rule=copy_rule,
         )
         out.append((proposal, int(r["version"])))
     kept = out[: input.limit]
@@ -118,9 +131,13 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         [(p.memory_id, version) for p, version in kept if p.sensitivity != "high"],
         scope,
     )
+    # As the text: the checks are read for the rows this answer returns.
+    contents = [(p.memory_key, stored[p.memory_id]) for p, _ in kept]
+    checks = await _checks(ch, input.org, input.namespace, contents, scope)
     page: list[MemoryProposal] = []
     for p, version in kept:
         p.value_preview = previews.get((p.memory_id, version), "")
+        p.checks = checks.get((p.memory_key, stored[p.memory_id]))
         page.append(p)
     if scope.narrowed:
         # A contradicting row outside the scope is not named, not even by its id.
@@ -137,6 +154,18 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
 
 
+def _copy_origin(row: Mapping[str, Any]) -> tuple[str, str]:
+    """`(copied_from, copy_rule)` of a located row: the source namespace and the
+    `<rule_id>@<revision>` of the copy rule's run that wrote its text, or two blanks.
+
+    A run stores the source namespace with its marker, and the answer names both or
+    neither. A row with the lineage alone holds text written at a copy's key, which
+    keeps the copy's lineage under the writer's trace, or is a restored copy, which is
+    the restorer's import. The marker on a row that names no source is not a rule's."""
+    source, rule = str(row.get("copied_from") or ""), copy_rule_of(row.get("source_trace"))
+    return (source, rule) if source and rule else ("", "")
+
+
 def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
     """Sets the advice on `p` and the reasons for it, from the fields `p` serves."""
     p.advice, reasons = proposal_advice.advise(
@@ -150,6 +179,7 @@ def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
         usage_read=usage_read,
         created_at=parse_iso_dt(p.created_at),
         now=now,
+        checks_held=(p.checks is not None and p.checks.required and p.checks.state != "satisfied"),
     )
     p.advice_reasons = [ProposalAdviceReason(code=r.code, title=r.title) for r in reasons]
 
@@ -165,6 +195,25 @@ async def _usage_counts(
         degradations.partial("memory.proposals", "usage_unread", e)
         log.warning("memory.proposals: usage counts unreadable for %s: %s", namespace, e)
         return None
+
+
+async def _checks(
+    ch: Any, org: str, namespace: str, contents: list[tuple[str, str]], scope: ReadFilters
+) -> dict[tuple[str, str], ProposalChecks]:
+    """The suite checks of each (memory key, stored hash) whose key a regression suite
+    covers. None under a scope below the namespace: a result set names no user and no
+    session, so a set for another user's content of the key would show in the caller's
+    state. None when unreadable: the listing never fails on a counter, and a state that
+    was not read is not served."""
+    if scope.narrowed:
+        return {}
+    try:
+        read = await suite_checks.for_keys(org, namespace, contents, ch=ch)
+    except Exception as e:  # noqa: BLE001 — the listing never fails on a counter
+        degradations.partial("memory.proposals", "checks_unread", e)
+        log.warning("memory.proposals: suite checks unreadable for %s: %s", namespace, e)
+        return {}
+    return {content: ProposalChecks(**asdict(c)) for content, c in read.items()}
 
 
 async def handle_memory_proposal_decide(

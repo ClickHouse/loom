@@ -1,9 +1,11 @@
 import { useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
 import {
   accessRuleWords,
   detailsHidden,
+  evidenceWords,
   isWorkerSource,
   kindLabel,
   sourceConfigText,
@@ -57,6 +59,7 @@ export function SourceDetailsDialog({
   const hidden = !!detail && (detailsHidden(detail) || worker);
   const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
   const rule = accessRuleWords(detail?.access_rule, noun);
+  const evidence = detail ? evidenceWords(detail) : null;
   // The provider answers a connected source's owner live only when the server verified
   // them and the source is served, which is when the provider's permissions decide who
   // reads its copies.
@@ -76,6 +79,18 @@ export function SourceDetailsDialog({
                 <div key={line}>{line}</div>
               ))}
             </MetaRow>
+            {/* Whether a current listing of the provider's permissions stands behind the
+                copies; only a connected source those permissions decide has the state. */}
+            {evidence && (
+              <MetaRow label="Permissions">
+                {evidence.badge && (
+                  <div>
+                    <Badge text={evidence.badge} state="warning" size="sm" />
+                  </div>
+                )}
+                <div>{evidence.text}</div>
+              </MetaRow>
+            )}
             {/* Left out when the server answers neither fact about the copies. */}
             {copies.length > 0 && (
               <MetaRow label="Copies">

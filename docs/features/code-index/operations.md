@@ -636,15 +636,17 @@ for row in r.get("co_change_missing", []):
     print("usually changes with this diff:", row)
 ```
 
-The diff shape returns the functions the changed lines sit in, the tests linked to them, and
-`co_change_missing`; `files` alone treats every function in those files as changed. A
-line the diff removes sits in a function the index holds. A line it adds sits in a
+The diff shape returns the functions the changed lines sit in, the tests linked to them,
+and `co_change_missing`; `files` alone treats every function in those files as changed.
+A line the diff removes sits in a function the index holds. A line it adds sits in a
 function of the diff's new side, which `code.impact` reads for an open pull request
 (`pr_number`) from its overlay: one the index holds, found by the name the parser gives
 it there, or one the pull request adds, which holds its own lines. Without a new side, a
-line the diff adds that is not blank sits in no function, and so does each line of a
-hunk sent with its header alone that replaces lines: `causes` holds `unmapped_changes`
-and `epistemic` is `lower_bound`.
+line the diff adds that the unmapped-line rule does not exempt (a blank line or a C++
+`//`, prose or doxygen comment line, with the limits in [history and
+PRs](history-and-prs.md)) sits in no function, and so does each line of a hunk sent with
+its header alone that replaces lines: `causes` holds `unmapped_changes` and `epistemic`
+is `lower_bound`.
 `impacted_tests` holds the rows `code.test_gate` lists for the same change at its default
 depth, whatever `depth` the radius is walked at, with the same `why` kinds, so the two ops
 name the same tests; test-map rows of the impacted paths ride as `test_map` rows. At
@@ -768,6 +770,10 @@ calls, a call of the function a touched nested function is defined in (which nee
 the nested one), or an override or a subclass, as a test double is. The other `stem_partner`
 rows, and the `test_map` and `file_neighbor` rows, say `false` too. Those rows may not run
 the changed code, and a caller with a budget can leave them out.
+
+A review brief names the first five tests of this list, one per test, in its `tests`
+section's `run_first` row, with the count of the test files it leaves out ([review
+briefs](history-and-prs.md#review-briefs-and-conventions)).
 
 The gate reads a test file (one under a test directory such as `tests/`, `test/` or `spec/`,
 or a test-named file such as `foo_test.go`) as a test, except a definition there that other

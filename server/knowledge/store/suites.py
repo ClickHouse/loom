@@ -5,7 +5,14 @@ namespace's regression suite, the highest revision current
 A suite's current revision is read as one aggregate: the columns are taken together,
 as a tuple, from the row of the highest revision, so no read mixes two rows. Only
 `head` selects `cases`, the column that holds case text; `heads` reads no text and no
-case id, and `heads_with_ids` adds the ids for the results of a suite's cases."""
+case id, `selections` reads what each suite covers and nothing else, and
+`heads_with_ids` adds the ids for the results of a suite's cases.
+
+Every read answers `required`, the requirement in force at the revision it reads: the
+newest value a revision at or below it states
+(schemas/migrations/138_knowledge_suite_required.sql). A revision written by a build
+without the column states none (-1) and leaves the requirement as it was; a suite no
+revision states one for is not required."""
 
 from __future__ import annotations
 
@@ -18,14 +25,17 @@ _HEAD_COLUMNS = ("memory_keys", "memory_key_prefixes", "case_kinds", "written_by
 _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 
 
-def _head_select(columns: tuple[str, ...], where: str) -> str:
-    """Each suite's highest revision under `where`, with `columns` of that row."""
+def _head_select(columns: tuple[str, ...], where: str, having: str = "") -> str:
+    """Each suite's highest revision under `where`, with `columns` of that row and the
+    requirement in force at it (`required`, 0 or 1). `having` keeps the suites whose
+    highest revision under `where` it admits."""
     taken = ", ".join(f"head.{i} AS {name}" for i, name in enumerate(columns, 1))
     return (
-        f"SELECT suite, head_revision AS revision, {taken} FROM ("
+        f"SELECT suite, head_revision AS revision, required, {taken} FROM ("
         f"SELECT suite, max(revision) AS head_revision, "
-        f"argMax(({', '.join(columns)}), revision) AS head "
-        f"FROM loom.knowledge_suites WHERE {where} GROUP BY suite)"
+        f"argMax(({', '.join(columns)}), revision) AS head, "
+        f"argMaxIf(required, revision, required >= 0) AS required "
+        f"FROM loom.knowledge_suites WHERE {where} GROUP BY suite{having})"
     )
 
 
@@ -45,6 +55,21 @@ async def heads(org: str, namespace: str, *, ch: _CHClient | None = None) -> lis
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         _head_select(_HEAD_COLUMNS, _SCOPE) + " ORDER BY suite LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "lim": MAX_SUITES},
+    )
+    return rows
+
+
+async def selections(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The current revision of every suite of the namespace, by name, with the memory
+    keys and key prefixes it covers and whether it is required: what says which suite
+    covers a key."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        _head_select(("memory_keys", "memory_key_prefixes"), _SCOPE)
+        + " ORDER BY suite LIMIT {lim:UInt32}",
         params={"org": org, "ns": namespace, "lim": MAX_SUITES},
     )
     return rows
@@ -76,10 +101,13 @@ async def head(
     ch = ch or _default_client()
     where = _SCOPE + " AND suite = {suite:String}"
     params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite}
+    having = ""
     if revision:
-        where += " AND revision = {rev:UInt32}"
+        # Every revision up to the named one: an earlier one may state its requirement.
+        where += " AND revision <= {rev:UInt32}"
+        having = " HAVING head_revision = {rev:UInt32}"
         params["rev"] = revision
     row: dict[str, Any] | None = await ch.query_one(
-        _head_select((*_HEAD_COLUMNS, "cases"), where), params=params
+        _head_select((*_HEAD_COLUMNS, "cases"), where, having), params=params
     )
     return row

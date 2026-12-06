@@ -994,6 +994,7 @@ def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch
     from server.knowledge.app import source_sync, source_sync_worker
     from server.knowledge.app.mcp_worker_read import WorkerDocument, WorkerReading
     from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest
+    from server.knowledge.domain.mcp_worker_source import WORKER_COPIES
 
     src = _worker_source(monkeypatch)
 
@@ -1036,7 +1037,7 @@ def test_a_copy_the_turn_writes_is_one_the_recorder_counts_as_stored(monkeypatch
         return result
 
     recorder = swc._Recorder()
-    timed = recorder.timed_turn(finished, source_sync_worker._LISTED, source_sync_worker._COPIES)
+    timed = recorder.timed_turn(finished, source_sync_worker._LISTED, WORKER_COPIES)
     asyncio.run(timed(src, {}, None))
     assert recorder.stored == {src.name: {resource_digest("doc:one")}}
 

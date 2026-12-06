@@ -516,6 +516,20 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
     ),
+    "stewardship.review": (
+        "Record the signed-in person's review of a memory or a document under "
+        "stewardship: `confirmed`, `correction_requested` or `needs_evidence`. Call it "
+        "only when the user read the content in this conversation and said so — "
+        "never on your own judgement. For a memory under stewardship use it "
+        "instead of memory.verify: a confirm also verifies the memory and sets "
+        "the next review date; the other two results remove its verification "
+        "and change no value. A document's review verifies nothing. Send "
+        "if_match_sha256, the content_sha256 memory.get returned with the text "
+        "the user read (knowledge.get for target_kind `document`, whose "
+        "target_key is the source_uri). A 409 means the "
+        "content changed: read it again, show the current text and ask again, "
+        "never resend the returned hash unseen. A service account is refused."
+    ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
         "memories whose files[] facet names the path (the path itself, a tail of "
@@ -926,6 +940,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "passes for a person to review, `reject` = at the fail limit. "
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
+        "Each proposal lists the state of its regression suite's checks "
+        "(`checks`), when a suite covers its key; `checks.required` = an "
+        "accept needs them satisfied. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -939,23 +956,30 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
-        "propose into this namespace; nothing is written. Counts every source "
-        "memory the rule selects: `would_apply` (would be proposed), "
-        "`already_copied`, `noop` and `refused`, with `reasons` counting each "
-        "cause. `rows` lists up to `limit` of them by key with `status` and "
-        "`reason`: `collision` = another memory holds the key; `removed` / "
-        "`rejected` = a person deleted or rejected this copy; `pending` = "
-        "awaiting review; `diverged` = the source or the copy changed since it "
-        "was copied. "
+        "propose into this namespace; by default nothing is written. Counts "
+        "every source memory the rule selects: `would_apply` (would be "
+        "proposed), `already_copied`, `noop` and `refused`, with `reasons` "
+        "counting each cause. `rows` lists up to `limit` of them by key with "
+        "`status` and `reason`: `collision` = another memory holds the key; "
+        "`removed` / `rejected` = a person deleted or rejected this copy; "
+        "`pending` = awaiting review; `diverged` = the source or the copy "
+        "changed since it was copied; `deferred` = waits for room under the "
+        "rule's 25 undecided proposals; `stopped_matching` = a copy whose "
+        "source the rule no longer selects. "
         "`truncated` = more than 1000 matched. No memory text is returned. "
-        "Needs read access to the rule's source namespace."
+        "Needs read access to the rule's source namespace. "
+        "`dry_run: false` writes each new match as a proposal (`applied`) for "
+        "another administrator to decide: it needs the rule owner's token, an "
+        "enabled rule and `revision`, the revision previewed."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
         "per key. `approved_sha256` maps each key to the `content_sha256` of "
         "the text that was read (memory.get_by_id to accept; that or "
         "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it. Each "
+        "a human administrator who did not propose a row accepts it, and a "
+        "required regression suite refuses an accept whose checks are not "
+        "satisfied for that content. Each "
         "result has a `code` and the `memory_id` judged; each decision is a "
         "new version with an audit row."
     ),
@@ -1206,6 +1230,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Resolve a flagged knowledge dedup pair (keep one, keep both, "
         "delete). Call when the user reviews dedup queue entries."
     ),
+    "knowledge.suites.add_draft": (
+        "File a draft test case when an answer about a memory key was wrong in a way a "
+        "later change must not repeat. Name the `memory_key` the case is about; the "
+        "answer is the draft's id alone, and a 404 means no regression suite covers "
+        "that key. Write the case in your own words: never paste a run's or a user's "
+        "text. A maintainer decides whether it joins the suite."
+    ),
     # ---- Conversation (transcript storage + recall) ----
     "conversation.create": (
         "Start a conversation thread. Call once per session, before any "
@@ -1286,15 +1317,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "rejected). The queue holds memories "
         "several writers back (promoted to shared), conversation-seeded facts "
         "(promoted to a namespace memory row), and rules a bot stated about itself "
-        "(source_kind=assistant_turn, promoted to knowledge). Use when the user "
-        "wants to review the promotion queue or find a decided candidate's id."
+        "(source_kind=assistant_turn, promoted to knowledge). A curator's drafted "
+        "answer (source_kind=curator_draft) is listed to namespace admins only, with "
+        "the content_sha256 a review accepts it by and the document it cites. Use when "
+        "the user wants to review the promotion queue or find a decided candidate's id."
     ),
     "learnings.review": (
         "Approve or reject a pending learning. Approving promotes a candidate "
         "several writers back to scope=shared, a conversation-seeded fact to a "
         "namespace memory row, and a bot's rule to the namespace's knowledge, "
         "where that bot's reads find it for every user; rejecting keeps the "
-        "candidate as rejected."
+        "candidate as rejected. A curator's draft is promoted only by a human admin "
+        "who passes approved_sha256, the content_sha256 learnings.list served, and "
+        "becomes a namespace fact; once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
@@ -1617,8 +1652,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "pack (files, callers, tests). Neither: a repo orientation map."
     ),
     "code.review_brief": (
-        "A merged PR's review brief, built once at merge and read as a "
-        "point. `verdict` answers first: gaps (`verdict_causes` names each) "
+        "A merged PR's review brief, built at merge (and again on a read of "
+        "one stored at an older payload version) and read as a point. "
+        "`verdict` answers first: gaps (`verdict_causes` names each) "
         "| no_source_change | nothing_to_check | covered_no_gaps (never on a "
         "coverage claim that rests on a co-changed test alone), each only "
         "when every check it rests on ran in full | unsettled "
@@ -1629,7 +1665,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "callers and fan-in; the registrations, factories, constructors and "
         "one-line definitions the PR adds that nothing else calls are counts "
         "in `collapsed`), "
-        "tests (coverage_claim per function and setting, its strongest tier "
+        "tests (first a run_first row: the first five tests code.test_gate "
+        "lists for the diff, must_run ones first, one per test with its why and "
+        "evidence, and `left_out` / `must_run_left_out` counting the test "
+        "files under none of them (code.test_gate lists up to 200 and counts "
+        "the leads it cuts), and `cut: true` when the gate did not read the "
+        "whole change, read a source file the index holds at another "
+        "revision, the drift read failed or the brief had no diff (it then "
+        "cannot tell deleted tests), its list and counts then of what it "
+        "read; a brief with no run_first row says nothing of them; then "
+        "coverage_claim per function and setting, its strongest tier "
         "and that tier's test paths — verdict uncovered | covered | "
         "partly_covered | unknown — "
         "plus the test file this change belongs in), settings (facts of "
@@ -2028,7 +2073,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
-        "scores they returned, abstain/risk and latency (needs telemetry on)."
+        "scores they returned, abstain/risk and latency; an empty answer says "
+        "why in `empty_reason`."
     ),
     "memory.ask": (
         "A question answered from the caller's memories: a grounded answer "
@@ -2055,8 +2101,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory "
-        "each (LLM); `dry_run` to preview."
+        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Costs one model call per cluster, also under `dry_run`, which writes no memory "
+        "and records no consolidation run. A merging call asks the model again, so its "
+        "merges can differ from the preview."
     ),
     "memory.agents_list": "The agent names that have written into this namespace.",
     "memory.resolve_orphan_duplicates": (

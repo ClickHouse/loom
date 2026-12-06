@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getSuite, listSuites, publishSuite, retireSuite, type SuiteCase } from "./suites";
+import { dismissDrafts, getSuite, listSuites, publishSuite, retireSuite, type SuiteCase } from "./suites";
 
-// The requests the Regression suites page makes: what each sends, and that retiring
-// publishes the cases it was handed with nothing covered.
+// The requests the Regression suites page makes: what each sends, that retiring publishes
+// the cases it was handed with nothing covered, and that a dismissal names its drafts.
 
 function stubFetch(body: unknown) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(body)));
@@ -82,5 +82,17 @@ describe("the regression suites client", () => {
       memory_key_prefixes: [],
       cases: CASES,
     });
+  });
+
+  // Fails if a dismissal names another suite or namespace, sends an id it was not
+  // handed, or carries anything of the draft but its id.
+  it("dismisses the named drafts of one suite", async () => {
+    const fetchMock = stubFetch({ dismissed: 1 });
+    expect(await dismissDrafts(ID, "finance", ["draft-0a1b2c3d4e5f"])).toEqual({ dismissed: 1 });
+    const { url, body } = sent(fetchMock);
+    expect(url).toMatch(/\/v1\/knowledge\.suites\.dismiss_drafts$/);
+    expect(body).toMatchObject({ ...ID, suite: "finance", case_ids: ["draft-0a1b2c3d4e5f"] });
+    // Beside the scope and the ids, only the client's own name.
+    expect(Object.keys(body).sort()).toEqual(["case_ids", "consumer", "namespace", "org", "suite"]);
   });
 });

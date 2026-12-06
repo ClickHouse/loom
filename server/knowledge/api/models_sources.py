@@ -72,6 +72,11 @@ class KnowledgeSourceSync(BaseModel):
     # When an assigned source's worker last completed a turn without an error, ISO UTC;
     # '' = never, and for every other source.
     verified_at: str = ""
+    copies_expired_at: str = Field(
+        default="",
+        description="When the source's copies were last retired because its connection had "
+        "not been verified within the bound, ISO UTC; empty when never.",
+    )
     # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
     # person or is paused, and for every other source.
     next_due_at: str = ""
@@ -581,6 +586,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # To a connected source's owner whose standing holds, whether the read check holds a
+    # current listing of the provider's permissions: `fresh`, `stale` (none, so nobody
+    # reads the copies) or `unknown` (it could not be read); '' to anyone else. `stale` is
+    # one code for any cause. '' is also what a source with no such state answers (a
+    # shared or crawl source), so it confirms nothing.
+    permission_evidence: str = ""
     # The subject whose token syncs a source assigned to a worker subject; '' for every
     # other source.
     worker_subject: str = ""
@@ -748,26 +759,35 @@ class KnowledgeSourceAssignedItem(BaseModel):
 class KnowledgeSourceWorkerAssignInput(BaseModel):
     """Assign a document source to a worker subject, or change that assignment: the
     subject's own token then syncs the source into this namespace, where every reader of
-    the namespace reads its copies. The namespace must be the worker subject's own (an
-    agent's namespace), and a namespace administrator other than that subject assigns.
-    The assignment names a reader, the host's id of a connection and the documents; its
-    own fields hold no address, tool name or credential, which the host's tool channel
-    adds, and an item id is the host's opaque id, shown to every reader of the
-    namespace. A call that changes nothing writes nothing. Only the subject that
-    assigned the source changes it (SOURCE_MANAGED_BY_REGISTRANT); another worker
-    subject, reader or connection is a remove and a new assignment (SOURCE_REPLACED),
-    under another name or, once the removed source's copies are retired, the same one:
-    until then the name answers SOURCE_RETIRING.
-    Refused while the agent has lent the namespace to another agent
+    the namespace reads its copies. A namespace administrator other than the worker
+    subject assigns, and the subject's kind decides the namespace
+    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
+    any other subject, a service account that runs a worker for a team, syncs only a
+    shared namespace, one that is no agent's own and takes a shared source. Only a
+    service account calling as itself is ever answered a turn, so a source that names a
+    person is accepted and never synced. The assignment names a reader, the host's id
+    of a connection and the documents; its own fields hold no address, tool name or
+    credential, which the host's tool channel adds, and an item id is the host's opaque
+    id, shown to every reader of the namespace. A call that changes nothing writes
+    nothing. Only the subject that assigned the source changes it
+    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
+    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
+    removed source's copies are retired, the same one: until then the name answers
+    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
     (SOURCE_WORKER_NAMESPACE_SHARED)."""
 
     org: str = Field(..., description="The org.")
-    namespace: str = Field(..., description="The worker subject's own namespace.")
+    namespace: str = Field(
+        ...,
+        description="The namespace the copies live in: the agent's own, or a shared one "
+        "for a subject that is no agent's.",
+    )
     name: str = Field(..., max_length=64, description="The source name, unique in the namespace.")
     worker_subject: str = Field(
         ...,
         max_length=256,
-        description="The agent's subject (sa:<trust>:<agent>) whose token syncs the source.",
+        description="The subject whose token syncs the source: an agent's "
+        "(sa:<trust>:<agent>), or a service account's that is no agent's.",
     )
     reader: str = Field(
         ...,

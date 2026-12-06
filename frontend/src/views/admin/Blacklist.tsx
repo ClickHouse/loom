@@ -2,7 +2,14 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { listBlacklist, addBlacklist, removeBlacklist, type BlacklistRow, type BlacklistScope } from "../../api";
+import {
+  listBlacklist,
+  addBlacklist,
+  removeBlacklist,
+  type BlacklistRow,
+  type BlacklistScope,
+  type PatternType,
+} from "../../api";
 import { sweepBlacklistPattern } from "../../api/guardrails";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -39,6 +46,18 @@ export function addScopes(orgAdmin: boolean, platformAdmin: boolean): BlacklistS
 }
 const SCOPE_LABELS: Record<BlacklistScope, string> = { namespace: "Namespace", org: "Org", global: "Global" };
 
+const PATTERN_TYPES: readonly PatternType[] = ["substring", "regex"];
+/** A pattern's type in words: the form's select and each row of the list read the same. */
+const PATTERN_TYPE_LABELS: Record<PatternType, string> = {
+  substring: "Contains text",
+  regex: "Regular expression",
+};
+/** The pattern field's name under each type. */
+const PATTERN_FIELD_LABELS: Record<PatternType, string> = {
+  substring: "Text to block",
+  regex: "Regular expression to block",
+};
+
 /**
  * Page wrapper for /admin/guardrails: the pattern list below with full page chrome, and
  * the org's extraction rules and model-call switch for an org admin claim.
@@ -59,9 +78,10 @@ export function Blacklist() {
   );
 }
 
-/** A pattern offered as a one-click prefill of the add form. */
+/** A pattern offered as a one-click prefill of the add form, with the type it matches as. */
 export interface PrivacyFilterStarter {
   pattern: string;
+  pattern_type: PatternType;
   label: string;
 }
 
@@ -80,6 +100,8 @@ export function PrivacyFilters({
   const whoami = useStore((s) => s.whoami);
   const [rows, setRows] = useState<BlacklistRow[] | null>(null);
   const [pattern, setPattern] = useState("");
+  // Text is the type until the person chooses one: it matches no more than what was typed.
+  const [patternType, setPatternType] = useState<PatternType>("substring");
   const [scope, setScope] = useState<BlacklistScope>("namespace");
   const [reason, setReason] = useState("");
 
@@ -148,11 +170,12 @@ export function PrivacyFilters({
     if (!canAdd || !pattern.trim() || !scopes.includes(scope)) return;
     try {
       await addBlacklist({ org: identity.org, namespace: identity.namespace }, pattern.trim(), {
-        pattern_type: "substring",
+        pattern_type: patternType,
         scope,
         reason: reason.trim() || undefined,
       });
       setPattern("");
+      setPatternType("substring");
       setReason("");
       toast("Pattern added", "ok");
       reload();
@@ -234,14 +257,32 @@ export function PrivacyFilters({
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="min-w-0 flex-1 basis-full sm:basis-0">
+          {/* A basis, not 0: beside two selects a narrow page wraps them under the field. */}
+          <div className="min-w-0 flex-1 basis-full sm:basis-64">
             <TextField
-              aria-label="Substring to block"
+              aria-label={PATTERN_FIELD_LABELS[patternType]}
               value={pattern}
               onChange={setPattern}
-              placeholder="Substring to block…"
+              placeholder={`${PATTERN_FIELD_LABELS[patternType]}…`}
               disabled={!canAdd}
             />
+          </div>
+          <div className="w-48">
+            <Select
+              triggerProps={{ "aria-label": "Match as" }}
+              disabled={!canAdd}
+              value={patternType}
+              onSelect={(value) => {
+                const v = oneOf(PATTERN_TYPES, value);
+                if (v !== null) setPatternType(v);
+              }}
+            >
+              {PATTERN_TYPES.map((t) => (
+                <Select.Item key={t} value={t}>
+                  {PATTERN_TYPE_LABELS[t]}
+                </Select.Item>
+              ))}
+            </Select>
           </div>
           <div className="w-36">
             <Select
@@ -276,7 +317,7 @@ export function PrivacyFilters({
           />
         </div>
         {canAdd && starters.length > 0 && (
-          // A starter fills the form; it never copies to the clipboard.
+          // A starter fills the form, its type included; it never copies to the clipboard.
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
             <span>Suggested:</span>
             {starters.map((st) => (
@@ -286,12 +327,26 @@ export function PrivacyFilters({
                 tip={st.pattern}
                 onClick={() => {
                   setPattern(st.pattern);
+                  setPatternType(st.pattern_type);
                   setReason(st.label);
                 }}
               />
             ))}
           </div>
         )}
+        {/* For every role: what a listed pattern refuses follows from how it matches. */}
+        <div className="mt-3 max-w-2xl space-y-1 text-xs text-text-muted leading-relaxed">
+          <p>
+            Contains text matches wherever the text appears, capitals included. A regular expression uses RE2 syntax, at
+            most 256 characters.
+          </p>
+          <p>
+            A pattern is matched against the value as Loom stores it, as JSON text: a quote is{" "}
+            <code className="code-inline text-xs">{'\\"'}</code>, a line break is{" "}
+            <code className="code-inline text-xs">{"\\n"}</code>, and a character outside ASCII is{" "}
+            <code className="code-inline text-xs">{"\\uXXXX"}</code>.
+          </p>
+        </div>
       </div>
 
       {/* Mounted before the read answers, so the count is announced when it lands. */}
@@ -342,7 +397,7 @@ export function PrivacyFilters({
                 <div className="flex-1 min-w-0">
                   <div className="font-mono text-sm text-text truncate">{r.pattern}</div>
                   <div className="text-xs text-text-muted tabular flex items-center gap-x-1 flex-wrap">
-                    <span>{r.pattern_type}</span>
+                    <span>{PATTERN_TYPE_LABELS[r.pattern_type]}</span>
                     <span>·</span>
                     <span>{r.scope}</span>
                     <span>·</span>

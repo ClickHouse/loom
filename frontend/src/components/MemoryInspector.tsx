@@ -64,7 +64,7 @@ import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
-import { Chip, ExternalLink, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
+import { Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -166,6 +166,21 @@ interface InspectorProps {
   onInspectMemory?: (key: string) => void;
 }
 
+/** The editor's field error for text that is no JSON over a stored object. */
+const NOT_JSON =
+  "This memory holds an object and the text is not valid JSON, so it was not saved. Correct it, or cancel to keep the stored value.";
+
+const isStoredObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+function parsesAsJson(text: string) {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Right-edge drawer showing one memory: value, metadata, tags, provenance,
  * related rows, history and lineage. The footer holds Edit, Ask about this, a More menu with
@@ -209,6 +224,8 @@ export function MemoryInspector({
   const [restoring, setRestoring] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
+  const [draftRefused, setDraftRefused] = useState(false);
   const [diffVersion, setDiffVersion] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
@@ -823,6 +840,7 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     formSession.current += 1;
     setDraft(formatValue(detail.value));
+    setDraftRefused(false);
     setEditing(true);
   };
 
@@ -882,6 +900,12 @@ export function MemoryInspector({
   const onSaveEdit = async () => {
     if (!detail || setReason) return;
     const session = formSession.current;
+    // Over a stored object, text that is no JSON is refused: saved as it is, it would
+    // replace the object with a string.
+    if (isStoredObject(detail.value) && !parsesAsJson(draft)) {
+      setDraftRefused(true);
+      return;
+    }
     try {
       // Parse JSON if it looks like an object/array; else keep the string.
       let nextValue: unknown = draft;
@@ -1159,9 +1183,13 @@ export function MemoryInspector({
                       <TextAreaField
                         aria-label="Memory value"
                         value={draft}
-                        onChange={(v) => setDraft(v)}
+                        onChange={(v) => {
+                          setDraft(v);
+                          setDraftRefused(false);
+                        }}
                         rows={Math.min(12, Math.max(3, draft.split("\n").length))}
                         autoFocus
+                        {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
                       <div className="flex items-center justify-end gap-2">
                         <Button type="secondary" htmlType="button" onClick={() => setEditing(false)}>

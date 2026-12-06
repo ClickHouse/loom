@@ -510,7 +510,8 @@ export function LibraryCollections({
           headerNamespace={namespace}
           initialParent={current && parents.includes(current) ? current.namespace : ""}
           claimCreateVersion={claimCreateVersion}
-          onCreated={onCreated}
+          // The page's handler takes the arrival's focus third, not the create answer.
+          onCreated={(name, version) => onCreated(name, version)}
         />
       )}
     </div>

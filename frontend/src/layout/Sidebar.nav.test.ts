@@ -7,6 +7,7 @@ import {
   RAIL_GROUPS,
   SETTINGS_ITEM,
   adminItems,
+  writerReviewItem,
   groupAdminItems,
   isDrawerView,
   operatorItems,
@@ -61,9 +62,9 @@ describe("the rail reads as groups", () => {
     expect(SETTINGS_ITEM).toMatchObject({ id: "setup", label: "Settings" });
   });
 
-  it("Recall, Namespaces in your org, Graph and Flow are not rail destinations but stay resolvable views", () => {
+  it("Recall, Copy rules, Namespaces in your org, Graph and Flow are not rail destinations but stay resolvable views", () => {
     const rail = MAIN.map((m) => m.id);
-    for (const v of ["recall", "browse", "graph", "sharing"] as const) {
+    for (const v of ["recall", "copy-rules", "browse", "graph", "sharing"] as const) {
       expect(rail, v).not.toContain(v);
       expect(ALL_VIEWS, v).toContain(v);
     }
@@ -85,7 +86,10 @@ describe("the rail reads as groups", () => {
 
   it("the phone sheet inherits the groups and closes with Settings", () => {
     const groups = mobileMoreItems(writer, [row("writer")], NS, null).map((g) => g.group);
-    expect(groups).toEqual(["Context", "Agent activity", "Sources", "Workspace"]);
+    // A writer's Review group holds the Review queue, open on Stewardship.
+    expect(groups).toEqual(["Context", "Agent activity", "Sources", "Review", "Workspace"]);
+    const viewerGroups = mobileMoreItems(writer, [row("viewer")], NS, null).map((g) => g.group);
+    expect(viewerGroups).toEqual(["Context", "Agent activity", "Sources", "Workspace"]);
     const forAdmin = mobileMoreItems(admin, [row("admin")], NS, null).map((g) => g.group);
     expect(forAdmin).toEqual([
       "Context",
@@ -160,6 +164,24 @@ describe("Regression suites in the admin drawer", () => {
     for (const kind of ["code", "qa"] as const)
       expect(review([{ ...row("admin"), kind }])).toEqual(["admin:guardrails", "admin:policies"]);
     expect(adminItems(writer, [row("writer")], NS, null)).toEqual([]);
+  });
+
+  // Fails when a writer has no way to the tab where a review is recorded, when the entry
+  // opens Conflicts, carries a count, or shows beside an admin's drawer entry.
+  it("a writer who is not an admin gets the Review queue, open on Stewardship, with no count", () => {
+    expect(writerReviewItem(writer, [row("writer")], NS)).toEqual({
+      id: "admin:review_queue",
+      label: "Review queue",
+      icon: "flash",
+      scope: "namespace",
+      query: { tab: "stewardship" },
+    });
+    expect(writerReviewItem(writer, [row("admin")], NS)).toBeNull();
+    expect(writerReviewItem(admin, [row("admin")], NS)).toBeNull();
+    expect(writerReviewItem(writer, [row("viewer")], NS)).toBeNull();
+    // A role not read yet, and a namespace that holds no memories.
+    expect(writerReviewItem(writer, null, NS)).toBeNull();
+    expect(writerReviewItem(writer, [{ ...row("writer"), kind: "code" }], NS)).toBeNull();
   });
 });
 

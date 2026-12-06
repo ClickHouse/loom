@@ -1,8 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deleteSkill, getLatestSkill, heldRevisions, listSkills, saveSkill, type SkillDetail } from "./skills";
+import { WAITING_DRAFTS } from "./skillDrafts";
+import {
+  countSkillDrafts,
+  decideSkill,
+  deleteSkill,
+  getLatestSkill,
+  heldRevisions,
+  listSkillDrafts,
+  listSkills,
+  saveSkill,
+  type SkillDetail,
+} from "./skills";
 
 // The skills client's requests: what the list read asks for, how the latest revision of a
-// namespace's skill is found, and what a save and a delete send.
+// namespace's skill is found, and what a save, a delete and a decision send.
 
 function stubFetch(...bodies: unknown[]) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
@@ -77,6 +88,39 @@ describe("listSkills", () => {
   });
 });
 
+describe("the drafts that wait in a namespace", () => {
+  // Fails if the list and the count ask different questions (the Review queue's tab and
+  // its badge would show two numbers), if either reads another namespace of the caller, or
+  // if the count asks for rows.
+  it("lists and counts with one question", async () => {
+    const fetchMock = stubFetch({ skills: [], total: 4, next_cursor: "" }, { total: 4 });
+    await listSkillDrafts({ org: "acme", namespace: "team" });
+    expect(await countSkillDrafts({ org: "acme", namespace: "team" })).toBe(4);
+    const question = { org: "acme", namespace: "team", ...WAITING_DRAFTS };
+    expect(question).toMatchObject({ namespace_scope: "this", state: "all", open_draft_only: true });
+    expect(sent(fetchMock, 0)).toMatchObject(question);
+    expect(sent(fetchMock, 0)).not.toHaveProperty("count_only");
+    expect(sent(fetchMock, 0)).not.toHaveProperty("cursor");
+    expect(sent(fetchMock, 1)).toMatchObject({ ...question, count_only: true });
+  });
+
+  // Fails if the next page is asked without the cursor the previous one answered.
+  it("sends the cursor of the page before", async () => {
+    const fetchMock = stubFetch({ skills: [], total: 0, next_cursor: "" });
+    await listSkillDrafts({ org: "acme", namespace: "team" }, { cursor: "after-b" });
+    expect(sent(fetchMock)).toMatchObject({ cursor: "after-b", open_draft_only: true });
+  });
+
+  // Fails if an answer with no count is read as zero: nothing waiting is a claim the
+  // server did not make.
+  it("answers no count as unknown, never zero", async () => {
+    stubFetch({});
+    expect(await countSkillDrafts({ org: "acme", namespace: "team" })).toBeNull();
+    stubFetch({ total: 0 });
+    expect(await countSkillDrafts({ org: "acme", namespace: "team" })).toBe(0);
+  });
+});
+
 describe("getLatestSkill", () => {
   // Fails if the read stops at the published revision: an editor would open on text older
   // than the draft saved over it.
@@ -147,5 +191,28 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", name: "deploy-notes", revision: 2 });
     await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 0);
     expect(sent(fetchMock, 1)).toMatchObject({ name: "deploy-notes", revision: 0 });
+  });
+});
+
+describe("decideSkill", () => {
+  // Fails if a decision sends a field it does not take: the server refuses a hash on a
+  // reject, a note on a publish and a revision on an archive.
+  it("sends each decision its own fields and no other", async () => {
+    const answer = { revision: 2, state: "published", revision_state: "published", published_revision: 2 };
+    const fetchMock = stubFetch(answer, answer, answer, answer);
+    const id = { org: "acme", namespace: "team" };
+    const sha = "d".repeat(64);
+    // What every call names: the skill, and the consumer each dashboard call carries.
+    const named = { consumer: "loom-ui", org: "acme", namespace: "team", name: "deploy-notes" };
+    await decideSkill(id, "deploy-notes", { decision: "publish", revision: 2, approvedSha256: sha });
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.decide$/);
+    expect(sent(fetchMock)).toEqual({ ...named, decision: "publish", revision: 2, approved_sha256: sha });
+    await decideSkill(id, "deploy-notes", { decision: "reject", revision: 2, note: "Names the wrong tag." });
+    expect(sent(fetchMock, 1)).toEqual({ ...named, decision: "reject", revision: 2, note: "Names the wrong tag." });
+    await decideSkill(id, "deploy-notes", { decision: "archive" });
+    expect(sent(fetchMock, 2)).toEqual({ ...named, decision: "archive" });
+    await decideSkill(id, "deploy-notes", { decision: "archive", note: "Replaced by the runbook." });
+    expect(sent(fetchMock, 3)).toMatchObject({ decision: "archive", note: "Replaced by the runbook." });
+    expect(sent(fetchMock, 3)).not.toHaveProperty("revision");
   });
 });

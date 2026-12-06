@@ -32,7 +32,13 @@ FOLDERS = {
     "loom-code": SERVED_SKILLS_DIR / "loom-code",
     "loom-memory": SERVED_SKILLS_DIR / "loom-memory",
 }
-EMPTY = {"skills": [], "total": 0, "next_cursor": "", "namespaces_skipped": []}
+EMPTY = {
+    "skills": [],
+    "total": 0,
+    "next_cursor": "",
+    "namespaces_skipped": [],
+    "namespaces_not_listed": [],
+}
 
 
 @pytest.fixture(autouse=True)

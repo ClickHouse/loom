@@ -60,7 +60,8 @@ class _Bench:
     """`proposals.decide` over a kept `loom.memory`, with what it sends beside the rows."""
 
     def __init__(self, path: Path) -> None:
-        self.ch = KeptCH(path, ddl("memory"))
+        # An acceptance reads which suite covers its keys: none does here.
+        self.ch = KeptCH(path, ddl("memory"), ddl("knowledge_suites"))
         # One entry per insert into the audit log: the subjects of its rows.
         self.audits: list[list[dict[str, Any]]] = []
         self.mirrored: list[str] = []

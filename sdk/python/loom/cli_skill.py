@@ -1,6 +1,7 @@
-"""`loom skill list | show | diff | check | save | publish | reject | archive | delete`:
-read the skills a server holds, check a folder, save one as a draft, decide a revision,
-and delete a revision or a whole skill.
+"""`loom skill list | show | diff | check | save | publish | reject | archive | delete |
+pull | status | usage`: read the skills a server holds, check a folder, save one as a
+draft, decide a revision, delete a revision or a whole skill, write a skill to a folder,
+and report which revisions were fetched.
 
 `list` prints the catalog `skill.list` answers. `show` prints one skill as `skill.get`
 answers it: the server's notice, `SKILL.md`, then the files beside it. Exit 0 when the
@@ -18,9 +19,10 @@ given and fills neither from a read: the hash is the one its caller saw the text
 Exit 0 when the plan was printed or the decision was answered, 1 when there is no such
 skill or revision or the decision would be refused.
 
-Every read of a skill these commands make names the consumer `INSPECT_CONSUMER`: a
-person looking at a skill is not a session loading it, and the server leaves such
-reads out of what it counts as use.
+Every read of a skill these commands make, except the read of `pull`, names the
+consumer `INSPECT_CONSUMER`: a person looking at a skill is not a session loading it,
+and the server leaves such reads out of what it counts as use. The read of `pull` names
+no consumer: it is a fetch, and the server counts it (`loom.cli_skill_pull`).
 
 `check` reads a folder (`loom.skills.read_folder`), sends its files to `skill.check` and
 prints what was left out, every refusal, the findings, the operations the text names
@@ -40,6 +42,18 @@ revisions would go and whether the published one is among them. With `--apply` i
 prints whether the deleted text has left the table. Exit 0 when the plan was printed or
 the op answered, 1 when there is no such skill or revision to plan for, 2 when
 `--revision` is below 1.
+
+`check` and `show` print the line a session's context lists the skill by, as the
+server answers it, and `list` names the namespaces whose skills no session of the
+caller is listed. A server that answers neither field prints neither.
+
+`usage` prints which revisions of a namespace's skills were fetched and which skills
+are stale, in the server's sentences (`loom.cli_skill_usage`).
+
+`pull` writes a revision to a folder beside a lock file and `status` compares such
+folders with what the server serves (`loom.cli_skill_pull`). `check`, `save` and `diff`
+refuse a pulled folder whose namespace token was replaced, before any request: its text
+is not the stored text.
 
 Every action exits 2 when the server does not serve its op.
 """
@@ -68,10 +82,14 @@ DECIDE_OP = "skill.decide"
 # `consumer` claim keeps that name. tests/unit/test_inspector_consumers.py holds it to
 # the server's constant.
 INSPECT_CONSUMER = "loom-cli-inspect"
+# How many characters of a description the server puts on a listing line.
+# tests/unit/test_skill_listing.py holds it to the server's constant.
+LISTING_DESCRIPTION_CHARS = 96
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
-its package rules, save one as a draft, publish, reject or archive it, and delete a
-revision or a whole skill.
+its package rules, save one as a draft, publish, reject or archive it, delete a
+revision or a whole skill, write a published skill to a folder, and report which
+revisions were fetched.
 
   loom skill list
   loom skill show loom --builtin
@@ -80,6 +98,9 @@ revision or a whole skill.
   loom skill diff team/deploy-notes
   loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
   loom skill delete team/deploy-notes --revision 2
+  loom skill pull team/deploy-notes --to skills
+  loom skill status skills
+  loom skill usage team
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -263,7 +284,8 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a folder, save, decide and delete",
+        help="list and read the server's skills, check a folder, save, decide, delete, pull "
+        "and report fetches",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -323,6 +345,11 @@ def add_parser(sub: Any) -> None:
     delete.add_argument("--apply", action="store_true", help="delete (default: only read)")
     _caller_flags(delete)
     _add_review_parsers(actions)
+    # Imported here: the modules take their helpers from this one.
+    from loom import cli_skill_pull, cli_skill_usage
+
+    cli_skill_pull.add_parsers(actions)
+    cli_skill_usage.add_parsers(actions)
 
 
 def _add_review_parsers(actions: Any) -> None:
@@ -411,6 +438,24 @@ def _note_line(kind: str, note: dict[str, Any]) -> str:
     return f"{kind:<10} {note.get('code'):<24} {message}{where}"
 
 
+def _listing_lines(answer: dict[str, Any]) -> list[str]:
+    """The line a session's context lists the skill by, and how much of the description
+    it carries; for a skill with a name and a description and no line, that it is not
+    listed. Nothing for an answer without the field."""
+    if "listing_line" not in answer:
+        return []
+    if answer["listing_line"]:
+        said = len(" ".join(str(answer.get("description") or "").split()))
+        reach = min(said, LISTING_DESCRIPTION_CHARS)
+        return [
+            f"listing    {answer['listing_line']}",
+            f"           {reach} of {said} description characters reach a session's listing",
+        ]
+    if answer.get("name") and answer.get("description"):
+        return ["listing    Not listed: reached by name only"]
+    return []
+
+
 def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> str:
     """The report as text: local findings, refusals, findings, operations, hash, verdict."""
     lines = [f"left out   {f['path']}" for f in local if f["code"] == "left_out"]
@@ -423,6 +468,7 @@ def render(answer: dict[str, Any], local: list[dict[str, Any]], build: str) -> s
         lines += [_operation_line(entry, build) for entry in operations]
     if answer.get("content_sha256"):
         lines.append(f"content_sha256  {answer['content_sha256']}")
+    lines += _listing_lines(answer)
     size = f"{answer.get('file_count', 0)} files, {answer.get('bytes', 0)} bytes"
     if answer.get("ok"):
         lines.append(f"ok: the package rules pass ({size}). This does not say the text is safe.")
@@ -447,6 +493,13 @@ def render_list(answer: dict[str, Any]) -> str:
         lines.append(line)
     total = answer.get("total", 0)
     lines.append(f"{total} skills" if len(skills) == total else f"{len(skills)} of {total} skills")
+    not_listed = answer.get("namespaces_not_listed") or []
+    if not_listed:
+        lines += [
+            f"Not listed to your sessions: {', '.join(not_listed)}",
+            "  You can read these namespaces and have not taken them up. To take one up:",
+            "  loom call namespace.mark_seen --namespace <namespace>",
+        ]
     return "\n".join(_shown(line) for line in lines)
 
 
@@ -472,6 +525,8 @@ def render_show(answer: dict[str, Any]) -> str:
     published follows a line that says so; a skill with nothing published and no
     revision named prints its state and its open draft."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
+    if answer.get("kind") == "team" and answer.get("revision"):
+        parts += [_shown(line) for line in _listing_lines(answer)]
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))
@@ -905,16 +960,6 @@ def render_diff(skill: str, lines: list[str], review: dict[str, Any]) -> str:
     return "\n".join(shown)
 
 
-def _base_files(args: argparse.Namespace, first: dict[str, Any]) -> tuple[dict[str, str], str]:
-    """The side the revision under review is compared with, and its label: the folder
-    when one is given, else the revision `first` read (nothing, when none is
-    published and none was named)."""
-    if args.dir:
-        files = read_folder(Path(args.dir))
-        return {str(f["path"]): str(f["text"]) for f in files}, args.dir
-    return _texts(first), f"{args.skill}@{first.get('revision') or 0}"
-
-
 def _diff(args: argparse.Namespace, server: str | None) -> int:
     named = _named(args)
     if named is None:
@@ -923,6 +968,14 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
     if args.dir and args.base is not None:
         print("loom skill diff: give --from or a folder, not both", file=sys.stderr)
         return 2
+    # The folder is read before any request: one that is not compared sends nothing.
+    folder: dict[str, str] | None = None
+    if args.dir:
+        try:
+            folder = {str(f["path"]): str(f["text"]) for f in read_folder(Path(args.dir))}
+        except (FolderError, OSError) as e:
+            print(f"loom skill diff: {_shown(e)}", file=sys.stderr)
+            return 2
     # The first read answers the published revision, or the one --from names, with the
     # open draft's number; the second the revision under review.
     asked = {"name": name, "include_files": True, "revision": args.base or 0}
@@ -941,11 +994,12 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
         missing = f"there is no revision {target} of {_shown(args.skill)}"
         print(f"loom skill diff: {missing}", file=sys.stderr)
         return 1
-    try:
-        base, label = _base_files(args, first)
-    except (FolderError, OSError) as e:
-        print(f"loom skill diff: {_shown(e)}", file=sys.stderr)
-        return 2
+    # The side the revision under review is compared with: the folder when one is
+    # given, else the revision `first` read (nothing, when none is published and none
+    # was named).
+    base, label = _texts(first), f"{args.skill}@{first.get('revision') or 0}"
+    if folder is not None:
+        base, label = folder, args.dir
     lines = diff_lines(base, _texts(review), (label, f"{args.skill}@{target}"))
     if args.json:
         report = {
@@ -1095,6 +1149,8 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
 
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
+    from loom import cli_skill_pull, cli_skill_usage
+
     actions = {
         "list": _list,
         "show": _show,
@@ -1105,5 +1161,8 @@ def run(args: argparse.Namespace, server: str | None) -> int:
         "reject": _decide,
         "archive": _decide,
         "delete": _delete,
+        "pull": cli_skill_pull.pull,
+        "status": cli_skill_pull.status,
+        "usage": cli_skill_usage.usage,
     }
     return actions[args.action](args, server)
