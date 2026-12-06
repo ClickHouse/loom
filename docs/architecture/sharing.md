@@ -256,13 +256,16 @@ the maker still an admin, and marks the invitation accepted. It grants after lea
 lease, so the grant's own claims, and an admin grant's fan-out to a repository's branches,
 are never taken under it. One link never admits two people: after a failed grant the link
 opens again only when no grant at or above its role stands, so a failure after the grant
-row landed (a lost reply, a step after the write) leaves it used. A higher role the caller
-holds already stands. Its accepter opening the link again, as after a reply that was lost,
-is answered the role they hold now and writes nothing, even after an admin cancelled the
-used link; once that grant is gone, the link is answered as used. So is a retry that lands
-while the first accept's grant is still being written, as the grant runs in that request
-right after the spend: the server has no request deadline to tell a grant still running
-from one that is gone.
+row landed (a lost reply, a step after the write) leaves it used. A higher role the
+caller holds already stands. Its accepter opening the link again, as after a reply that
+was lost, is answered the role they hold now and writes nothing, while that role is at
+least the invitation's, even after an admin cancelled the used link. A lower role or
+none is answered as used: the grant failed and the link could not be reopened, or it was
+lowered or revoked since. So is a retry that lands while the first accept's grant is
+still being written, as the grant runs in that request right after the spend: the server
+has no request deadline to tell a grant still running from one that is gone. The
+dashboard sends one accept per link at a time, so its own second press never lands
+there.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to

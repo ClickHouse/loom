@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { setSavedNamespace } from "../api";
 import { acceptInvite } from "../api/invites";
@@ -27,6 +27,9 @@ export function InvitationCard() {
   // is opened again: one that admits again later gets Accept back.
   const [refusedSecret, setRefusedSecret] = useState<string | null>(null);
   const [busySecret, setBusySecret] = useState<string | null>(null);
+  // Links with an accept in flight, read before a render: a second press of Accept sends
+  // nothing, since the server answers it before the first's grant is in place.
+  const inFlight = useRef(new Set<string>());
   const identity = useStore((s) => s.identity);
   const setIdentity = useStore((s) => s.setIdentity);
   const navigate = useStore((s) => s.navigate);
@@ -58,6 +61,8 @@ export function InvitationCard() {
   };
   const accept = async () => {
     const current = link;
+    if (inFlight.current.has(current.secret)) return;
+    inFlight.current.add(current.secret);
     setBusySecret(current.secret);
     setError(null);
     try {
@@ -82,6 +87,7 @@ export function InvitationCard() {
       setError({ secret: current.secret, text: humanizeError(e) });
     } finally {
       // The card stays mounted after an accept, and the next pasted link reuses it.
+      inFlight.current.delete(current.secret);
       setBusySecret((s) => (s === current.secret ? null : s));
     }
   };

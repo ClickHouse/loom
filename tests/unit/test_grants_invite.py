@@ -463,6 +463,42 @@ async def test_mail_stops_at_a_hundred_an_hour_per_org_however_many_inviters_sig
 
 
 @pytest.mark.asyncio
+async def test_the_accepter_again_is_not_answered_a_lower_role_as_done(world: World) -> None:
+    """Spent by robin, who holds only the viewer grant from before: the writer grant
+    failed and the link could not be reopened. Answering viewer would read as the
+    invitation done; the link is used, and a new one is asked for."""
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    invite_id = domain.invite_id(secret)
+    world.invites[invite_id] = world.invites[invite_id].accepted("robin")
+    world.grants.append(
+        (GrantsCreateInput(org="o", namespace="ns", subject="robin", role="viewer"), None)
+    )
+    signed_in("robin")
+    with pytest.raises(NotFoundError, match="used, cancelled or expired"):
+        await accept(secret)
+    world.grants.append(
+        (GrantsCreateInput(org="o", namespace="ns", subject="robin", role="writer"), None)
+    )
+    assert (await accept(secret)).role == "writer"
+
+
+@pytest.mark.asyncio
+async def test_the_code_ceiling_is_read_as_the_active_check_reads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past a namespace just registered as a repository's: a lagging read would take it
+    for a memory namespace and store a writer link no accept can grant."""
+    seen: list[bool] = []
+
+    async def ceiling(*_a: Any) -> None:
+        seen.append(sequential_reads_active())
+
+    monkeypatch.setattr(mod, "enforce_code_ceiling", ceiling)
+    await invite("robin@example.com")
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
 async def test_a_secret_no_invitation_holds_takes_no_claim(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

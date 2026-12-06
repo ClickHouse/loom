@@ -35,6 +35,7 @@ from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
 from server.auth.revocation import is_revoked
 from server.auth.self_signup import valid_signup_email
+from server.core.ch import own_write_reads
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -167,7 +168,10 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         raise ValidationError(f"{person!r} is not an email address")
     if settings.oauth_login_provider == "oidc":
         return await _granted(input, person)
-    await enforce_code_ceiling(input.org, input.namespace, input.role)
+    # Read as the active check reads, past a repository's namespace just registered: a
+    # lagging read takes it for a memory one and stores a writer link no accept can grant.
+    with own_write_reads():
+        await enforce_code_ceiling(input.org, input.namespace, input.role)
     if not await namespaces_repo.is_active(input.org, input.namespace):
         raise NotFoundError(
             f"{input.org}/{input.namespace} is not an active namespace: register or restore it "
@@ -363,8 +367,11 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
                 raise NotFoundError(_GONE)
             if invite.accepted_by == subject:
                 # The accepter again, after a reply that was lost (and maybe a cancel since):
-                # the role they hold now, writing nothing.
-                if (current := await _grant_now(invite, subject)) is None:
+                # the role they hold now, writing nothing, while it is at least the link's.
+                # A lower one is not the invitation done: its grant failed with the link not
+                # reopened, or was lowered or revoked since; either way the link is used.
+                current = await _grant_now(invite, subject)
+                if current is None or grant_rank(current.role) < grant_rank(role):
                     raise NotFoundError(_GONE)
                 return GrantsAcceptInviteOutput(namespace=input.namespace, role=current.role)
             if not invite.is_open(int(time.time())):

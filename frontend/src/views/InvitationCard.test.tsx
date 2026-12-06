@@ -135,6 +135,19 @@ describe("InvitationCard", () => {
     expect(useStore.getState().identity?.namespace).toBe("home");
   });
 
+  it("sends one accept for a link however often Accept is pressed while it is in flight", async () => {
+    let answer: (v: Awaited<ReturnType<typeof acceptInvite>>) => void = () => {};
+    vi.mocked(acceptInvite).mockReturnValue(new Promise((r) => (answer = r)));
+    opened();
+    const button = screen.getByRole("button", { name: "Accept invitation" });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(acceptInvite).toHaveBeenCalledTimes(1);
+    await act(async () => answer({ namespace: "alerts", role: "writer" }));
+  });
+
   it("keeps the link when the 404 is not the server's refusal of it", async () => {
     // A replica of the previous build answers an op it does not serve with a bare 404.
     vi.mocked(acceptInvite).mockRejectedValueOnce(new ApiError({ status: 404, message: "Not Found" }));
