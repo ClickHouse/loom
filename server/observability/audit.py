@@ -27,9 +27,9 @@ from server.observability.instance import stamp_row
 
 log = logging.getLogger(__name__)
 
-# Rows `emit` and `emit_many` failed to write since this process started, by event
-# type. The server names every event type (an op name or one of its own events), so the
-# map is bounded and names no tenant.
+# Rows of the `emit` and `emit_many` writes that raised since this process started, by
+# event type. The server names every event type (an op name or one of its own events), so
+# the map is bounded and names no tenant.
 _dropped: dict[str, int] = {}
 
 
@@ -38,8 +38,10 @@ def _count_dropped(event_type: str, rows: int) -> None:
 
 
 def stats() -> dict[str, Any]:
-    """Audit rows this process failed to write, in total and by event type, for
-    `/v1/health?include=events` and `loom.audit.dropped`."""
+    """Rows of this process's fail-open audit writes that raised, in total and by event
+    type, for `/v1/health?include=events` and `loom.audit.dropped`. An upper bound on the
+    rows missing: an insert that raised may have landed, and a failed
+    `memory.auto_supersede` record is owed to the projection repair, which writes it."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 

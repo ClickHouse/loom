@@ -938,12 +938,14 @@ def _register_health_gauges(meter: Any) -> None:
         by_event_type = audit.stats()["by_event_type"]
         return [Observation(n, attributes={"event_type": t}) for t, n in by_event_type.items()]
 
-    # A fail-open audit write that fails leaves no row for the verifier to miss,
-    # so this count and its log line are the only trace of the loss.
+    # A fail-open audit write that raises leaves the verifier nothing to report, so this
+    # count and its log line are the only trace of it. An upper bound on the rows missing:
+    # an insert that raised may have landed, and the projection repair writes an owed
+    # `memory.auto_supersede` record later.
     meter.create_observable_counter(
         name="loom.audit.dropped",
         callbacks=[_audit_dropped],
-        description="Audit rows this process failed to write since it started, by event type",
+        description="Rows of fail-open audit writes whose insert raised, by event type",
         unit="1",
     )
 

@@ -268,14 +268,20 @@ All settings are in the [configuration reference](../../reference/configuration.
   only the rows of work still in flight (with `LOOM_RESTRICTED_AUDIT_INLINE=false`, also a
   restricted-access row written after its answer). Under the Postgres authority a memory
   write's audit row is durable in Postgres before the write answers ([audit](../../architecture/storage-authority.md#audit)).
-- **A failed insert is counted, not retried.** Each process counts the rows its
-  fail-open writes failed to insert since it started, in total and by event type:
+- **A fail-open write that raised is counted.** Each process counts the rows of its
+  fail-open writes whose insert raised since it started, in total and by event type:
   `GET /v1/health?include=events` reports them under `events.audit` (`dropped`,
   `by_event_type`), and the `loom.audit.dropped` counter carries the same numbers by
   `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). The count is the
   answering process's own, starts at 0 on a restart and names no org, namespace or
-  actor. The verifier reports no such row: it was never inserted, so no hash and no
-  sealed count disagrees.
+  actor. The verifier cannot report a row that was not inserted: no hash and no sealed
+  count disagrees. The count is an upper bound on the rows missing from
+  `loom.audit_log`. A write that raised after it was sent (one cut at its write
+  deadline, or one whose reply was lost) is counted though its row may be stored. A
+  counted write is not repeated, except a `memory.auto_supersede` record: it is owed to
+  the projection repair, which writes it later
+  ([automatic retirements](../memory/conflicts-and-refusal.md#automatic-retirements)),
+  so that event type's count is of failed attempts, the repair's included.
 - **Detection, not prevention.** Anyone with write access to the ClickHouse table can
   alter it. The verifier shows the change; it cannot undo it.
 - **Bounded look-back.** The per-row check reads the last hour; the checkpoint recount
