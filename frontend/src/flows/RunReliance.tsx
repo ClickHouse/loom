@@ -7,7 +7,7 @@ import { Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui
 import { errorLine } from "../lib/errorWords";
 import { fmtInt, listTimeTitle } from "../lib/format";
 import { useStore } from "../lib/state";
-import { isOpAbsent } from "../lib/trackerSources";
+import { isOpAbsent } from "../lib/opAbsent";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
 
@@ -30,6 +30,10 @@ const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and 
 
 const itemId = (item: RunRelianceItem) => `${item.kind}:${item.key}`;
 
+// The form of an MCP session's run id. The server reads a run's `metadata.session_run` by
+// it, and lists that session's reads only for a run whose row holds such a value.
+const SESSION_RUN = /^mcp-[0-9a-f]{40}$/;
+
 type Load =
   | { at: "loading" }
   | { at: "absent" }
@@ -39,10 +43,21 @@ type Load =
 /** What a run read: each item with the revisions the run was served and what the agent
  *  reported relying on. It owns its panel, since a server that does not serve the read
  *  gets no section at all. Mount it with the run id as `key`: a late answer for another
- *  run then lands on an unmounted section. */
-export function RunReliance({ identity, runId }: { identity: Pick<Identity, "org" | "namespace">; runId: string }) {
+ *  run then lands on an unmounted section. `metadata` is the run's: a run that names its
+ *  MCP session's run there is said to list that session's reads too. */
+export function RunReliance({
+  identity,
+  runId,
+  metadata,
+}: {
+  identity: Pick<Identity, "org" | "namespace">;
+  runId: string;
+  metadata?: Record<string, unknown>;
+}) {
   const [load, setLoad] = useState<Load>({ at: "loading" });
   const { org, namespace } = identity;
+  const sessionRun = metadata?.session_run;
+  const sessionReads = typeof sessionRun === "string" && SESSION_RUN.test(sessionRun);
   useEffect(() => {
     let live = true;
     setLoad({ at: "loading" });
@@ -69,12 +84,12 @@ export function RunReliance({ identity, runId }: { identity: Pick<Identity, "org
           Couldn't load what this run read: {load.line}
         </div>
       )}
-      {load.at === "ready" && <Answer answer={load.answer} />}
+      {load.at === "ready" && <Answer answer={load.answer} sessionReads={sessionReads} />}
     </Panel>
   );
 }
 
-function Answer({ answer }: { answer: RunRelianceResponse }) {
+function Answer({ answer, sessionReads }: { answer: RunRelianceResponse; sessionReads: boolean }) {
   if (!answer.found) return <p className="text-sm">This run was not found in this namespace.</p>;
   if (answer.items.length === 0) {
     return (
@@ -83,26 +98,34 @@ function Answer({ answer }: { answer: RunRelianceResponse }) {
           No read is on record for this run, and the agent reported no memory it relied on. A read is listed when its
           request names this run, as the coding-agent plugins and the SDK's run scope do.
         </p>
-        <Covers />
+        <Covers sessionReads={sessionReads} />
       </div>
     );
   }
-  return <Items items={answer.items} cut={answer.truncated} />;
+  return <Items items={answer.items} cut={answer.truncated} sessionReads={sessionReads} />;
 }
 
 /** What the list covers, in view under it: a read that is not listed is not a read that did
- *  not happen. */
-function Covers() {
+ *  not happen. For a run opened in an MCP session, that the list also holds that session's reads. */
+function Covers({ sessionReads }: { sessionReads: boolean }) {
   return (
-    <p className="text-xs text-text-muted">
-      Lists the reads Loom recorded under this run for items of this namespace. A read that is not listed may still have
-      happened: its record can expire, fail to be written, be filed under another run, or name an item of another
-      namespace.
-    </p>
+    <>
+      <p className="text-xs text-text-muted">
+        Lists the reads Loom recorded under this run for items of this namespace. A read that is not listed may still
+        have happened: its record can expire, fail to be written, be filed under another run, or name an item of another
+        namespace.
+      </p>
+      {sessionReads && (
+        <p className="text-xs text-text-muted">
+          This run was opened in an MCP session. The list also holds the reads that session made while the run was open,
+          which Loom recorded under the session's run.
+        </p>
+      )}
+    </>
   );
 }
 
-function Items({ items, cut }: { items: RunRelianceItem[]; cut: boolean }) {
+function Items({ items, cut, sessionReads }: { items: RunRelianceItem[]; cut: boolean; sessionReads: boolean }) {
   const how: ShowMoreRows<RunRelianceItem, HTMLTableElement> = {
     key: itemId,
     // The rows are the table's, not a list's: each drawn item with the chip that opens it.
@@ -129,7 +152,7 @@ function Items({ items, cut }: { items: RunRelianceItem[]; cut: boolean }) {
           <span className="text-xs text-text-muted">{`Showing ${fmtInt(drawn)} of ${fmtInt(items.length)}`}</span>
         </div>
       )}
-      <Covers />
+      <Covers sessionReads={sessionReads} />
       {items.some((item) => item.state === "reported") && (
         <p className="text-xs text-text-muted">
           A report names no revision, so for a reported memory the revisions shown are what this run was served, not

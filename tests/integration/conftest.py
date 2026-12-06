@@ -21,6 +21,9 @@ log line can be found by its request id.
 At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
+A source registry row written for a source worker is deleted when its test
+ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
+one, and the restore drills run before the purge.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import collections
 import os
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -46,6 +49,7 @@ from tests.integration._resources import (
     minted_orgs,
     purge,
     purge_pg,
+    remove_worker_sources,
 )
 
 _TIERS = {
@@ -185,6 +189,21 @@ def ch_client() -> Iterator[Any]:
         yield client
     finally:
         client.close()
+
+
+@pytest.fixture
+def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
+    """Call it with each org the test writes a worker-marked source row in, by an op or
+    by an insert; it answers the org. The rows are deleted when the test ends, passed
+    or failed, and a row that survives fails the test (`remove_worker_sources`)."""
+    orgs: list[str] = []
+
+    def hold(org: str) -> str:
+        orgs.append(org)
+        return org
+
+    yield hold
+    remove_worker_sources(ch_client, orgs)
 
 
 @pytest.fixture(scope="session", autouse=True)

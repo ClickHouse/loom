@@ -24,6 +24,7 @@ import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
+import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
 import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
 
 const REPO_JOIN_RULES = [
@@ -388,6 +389,17 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                   locked={locked}
                   save={save}
                 />
+
+                {/* The server takes a mode on a memory namespace only. */}
+                {(ns.kind ?? "memory") === "memory" && (
+                  <NamespaceCuratorControl
+                    key={`${key}:${open}`}
+                    org={org}
+                    namespace={ns}
+                    locked={locked}
+                    save={save}
+                  />
+                )}
               </>
             )}
 

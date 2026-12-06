@@ -7,24 +7,27 @@ or a `selected_refresh` one whose interval has passed, is read through the worke
 owner and written with an access list naming the owner alone; an unchanged digest writes
 nothing. Every other copy older than half of `knowledge_source_acl_stale_seconds` has its
 access checked (a digest, no content). Resources without a copy go first, then the stored
-copies by oldest confirmation. Only copies spend the pass's document bound.
+copies by oldest confirmation, up to `knowledge_source_worker_copy_concurrency` requests in
+flight at once. Only copies spend the pass's document bound, each reserving its place before
+it is sent.
 
 A denial the worker reports as the upstream's (its 403 with reason `upstream_access`)
 retires that resource's copy, once the registration and the owner's authority are read
-again and still hold; any other denial (a grant the worker refused, Loom's own check, a
-reply that failed validation) ends the turn with every copy kept. A `timeout` or
-`unsupported` answer keeps that resource's copy and the turn goes on. A timeout never
-retires a copy; a copy answering `unsupported` as its confirmation would lapse before the
-next pass is retired when another copy was confirmed after its own check fell due and the
-owner's authority, read again, still holds, so the others stay vouched for. Any other
-refusal keeps every copy, ends the turn and records no listing; a stored copy whose request
-keeps ending turns keeps every copy of the source unserved until it answers or the source
-is removed, which fails closed. A resource left without a copy is tried again after a wait:
+again and still hold and no other request has already ended the turn; any other denial (a
+grant the worker refused, Loom's own check, a reply that failed validation) ends the turn
+with every copy kept. A `timeout` or `unsupported` answer keeps that resource's copy and
+the turn goes on. A timeout never retires a copy; a copy answering `unsupported` as its
+confirmation would lapse before the next pass is retired when another copy was confirmed
+after its own check fell due and the owner's authority, read again, still holds, so the
+others stay vouched for. Any other refusal keeps every copy, ends the turn (no new request
+starts; those in flight finish) and records no listing; a stored copy whose request keeps
+ending turns keeps every copy of the source unserved until it answers or the source is
+removed, which fails closed. A resource left without a copy is tried again after a wait:
 its refresh interval or, for a snapshot, half the stale window after the upstream's denial
-or an `unsupported` answer, and half the stale window after a timeout or any other refusal
-that ended the turn. The listing the mirror read gate needs records the oldest confirmation
-of every stored copy, so a copy whose access was not confirmed within the stale window
-stops every copy of the source being served until it is confirmed or retired.
+or an `unsupported` answer, and half the stale window after a timeout or any other
+refusal. The listing the mirror read gate needs records the oldest confirmation of every
+stored copy, so a copy whose access was not confirmed within the stale window stops every
+copy of the source being served until it is confirmed or retired.
 
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
@@ -47,6 +50,7 @@ from server.core.errors import ValidationError
 from server.knowledge.app import connected_accounts, mirrors, private_sync
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.in_flight import InFlight
 from server.knowledge.app.mcp_worker_authority import (
     CurrentRead,
     ReaderStanding,
@@ -105,17 +109,6 @@ async def require_current(src: KnowledgeSource) -> None:
     with sequential_reads():
         if await registered(src) is None:
             raise sync.SourceGone(sync._cursor_of(src))
-
-
-async def owner_standing(src: KnowledgeSource) -> bool:
-    """The owner's directory standing since the registration, and a writer grant."""
-    created = src.created_at or datetime.fromtimestamp(0, UTC)
-    since = int(created.replace(tzinfo=created.tzinfo or UTC).timestamp())
-    try:
-        await connected_accounts._standing(src.org, src.owner_subject, since)
-    except ValidationError:  # a lost standing, or auth off: no owner to copy for
-        return False
-    return await connected_accounts.owner_writes(src.org, src.namespace, src.owner_subject)
 
 
 type Authority = Literal["current", "gone", "unserved"]
@@ -266,7 +259,9 @@ class _Turn:
         # The owner's whole standing, read for every request: a SCIM deactivation or a
         # revocation mid-turn stops the next read and write, not only the listing.
         src = self.src
-        return ReaderStanding(src.owner_subject) if await owner_standing(src) else None
+        if not await connected_accounts.worker_owner_standing(src):
+            return None
+        return ReaderStanding(src.owner_subject)
 
     async def _exchange(
         self, item: ResourceIdentity, *, content: bool
@@ -281,6 +276,7 @@ class _Turn:
             directory.connection,
             directory.enrollment,
             directory.worker_approval,
+            directory.owner_standing,
             purpose="stored",
         )
         scope = await current.resolve()
@@ -292,6 +288,19 @@ class _Turn:
         if content:
             return await channel.copy(scope, require_current=current.resolve)
         return await channel.check_access(scope, require_current=current.resolve)
+
+    async def _ask(self, item: ResourceIdentity, *, content: bool) -> WorkerReading | WorkerAccess:
+        """`_exchange`, with a copy's place in the document bound reserved before it is sent,
+        so the copies in flight at once never spend more than the bound has left, and given
+        back when no document arrives."""
+        if not content:
+            return await self._exchange(item, content=False)
+        self.run.left -= 1
+        try:
+            return await self._exchange(item, content=True)
+        except BaseException:
+            self.run.left += 1
+            raise
 
     async def _write(self, copy: _Copy, reading: WorkerReading) -> None:
         src, document = self.src, reading.document
@@ -336,8 +345,8 @@ class _Turn:
         wait = self._wait() if resource_word else _stale() / 2
         copy.entry["retry_at"] = (asked + wait).isoformat()
 
-    async def visit(self, copy: _Copy, now: datetime) -> bool:
-        """Copy or check one resource; False once the turn must stop."""
+    async def visit(self, copy: _Copy, now: datetime) -> None:
+        """Copy or check one resource; a refusal that ends the turn fails its result."""
         due = copy.copy_due(self.config.interval_seconds, now)
         content = due and self.run.left > 0
         if due and not content:
@@ -345,14 +354,14 @@ class _Turn:
             # turn says; a stored copy still has its access checked when that is due.
             self.result.mark(sync.TurnMark.PASS_BOUND)
             if not copy.stored or not copy.check_due(now):
-                return True
+                return
         asked = datetime.now(UTC)
         try:
-            answer = await self._exchange(copy.item, content=content)
+            answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
-            return await self._refused(copy, refusal, asked)
+            await self._refused(copy, refusal, asked)
+            return
         if isinstance(answer, WorkerReading):
-            self.run.left -= 1
             await self._write(copy, answer)
             if copy.stored:
                 copy.entry["copied_at"] = asked.isoformat()
@@ -360,13 +369,14 @@ class _Turn:
                 self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
-        return True
 
     async def _authority_holds(self) -> bool:
         with sequential_reads():
             if await registered(self.src) is None:
                 return False
-        return await owner_standing(self.src) and await account_current(self.src, self.directory)
+        return await connected_accounts.worker_owner_standing(self.src) and await account_current(
+            self.src, self.directory
+        )
 
     async def retire_lapsing(self, copies: list[_Copy]) -> None:
         """Retire the copies whose resource the worker could not serve as their confirmation
@@ -393,8 +403,16 @@ class _Turn:
             self._retry_later(copy, asked, resource_word=True)
             self.result.note = "copy_unconfirmable"
 
-    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> bool:
+    async def _refused(self, copy: _Copy, refusal: WorkerReadRefused, asked: datetime) -> None:
         reason, result = refusal.reason, self.result
+        if result.status != "ok":
+            # A request in flight beside it already ended the turn: that refusal stands, the
+            # copy stays unconfirmed for the next turn, and nothing is retired.
+            if not copy.stored:
+                upstream = reason == "denied" and refusal.upstream_access
+                resource_word = reason == "unsupported" or upstream
+                self._retry_later(copy, asked, resource_word=resource_word)
+            return
         if reason == "denied":
             # Only the worker's report of the upstream's denial, under authority read again
             # just now, says the owner's account no longer reads the resource. A grant the
@@ -405,18 +423,22 @@ class _Turn:
                 # source's copies stay unserved until it answers or the source is removed.
                 if not copy.stored:
                     self._retry_later(copy, asked, resource_word=False)
-                result.fail("denied", "denied")
-                return False
+                if result.status == "ok":  # a peer may have ended the turn during the read
+                    result.fail("denied", "denied")
+                return
+            if copy.stored and result.status != "ok":
+                # The turn ended while this denial's authority was read again: keep the copy.
+                return
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
             copy.stored = False
             copy.entry.clear()
             self._retry_later(copy, asked, resource_word=True)
-            return True
+            return
         if reason == "unsupported" and not copy.stored:
             self._retry_later(copy, asked, resource_word=True)
             result.note = reason
-            return True
+            return
         # A timeout or unsupported answer keeps that copy unconfirmed and the others go on;
         # any other refusal ends the turn. A timeout may be the upstream's or the worker's,
         # not the resource's, so it never retires a copy.
@@ -427,13 +449,12 @@ class _Turn:
                 self._retry_later(copy, asked, resource_word=False)
             elif reason == "unsupported" and not copy.confirmed_within(_lapsing(), asked):
                 self.lapsing.append(copy)
-            return True
+            return
         # Any other refusal ends the turn; a stored copy keeps the source's copies unserved
         # until it answers, which fails closed.
         if not copy.stored:
             self._retry_later(copy, asked, resource_word=False)
         result.fail(reason, reason)
-        return False
 
 
 async def _known_copies(
@@ -501,7 +522,7 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if not await owner_standing(src):
+    if not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     work = _Turn(src, directory, run, result)
@@ -512,18 +533,29 @@ async def _sync_copies(
 
 
 async def _visit_due(work: _Turn, due: list[_Copy], now: datetime) -> None:
+    """Visit the due resources, `knowledge_source_worker_copy_concurrency` at once. Once a
+    request ends the turn, raises, or the pass is out of time or stopped, no new one starts;
+    those in flight finish and their answers apply before the turn goes on or the error is
+    raised. After a stop they write nothing: each write and retirement checks it first."""
+    visits = InFlight(settings.knowledge_source_worker_copy_concurrency)
+    await visits.run(functools.partial(_start_due, work, due, now))
+
+
+async def _start_due(work: _Turn, due: list[_Copy], now: datetime, visits: InFlight) -> None:
     # Every resource without a copy first, then the stored copies by oldest confirmation,
     # so a turn the bound cuts leaves the newest confirmations for later.
     due.sort(key=lambda c: (c.stored, str(c.entry.get("verified_at") or "")))
     result = work.result
     for copy in due:
+        await visits.room()
+        if result.status != "ok" or visits.error is not None:
+            return
         if work.run.budget.exhausted():
             result.mark(sync.TurnMark.PASS_BOUND)
             return
         pass_context.check_stop()
         result.documents_seen += 1
-        if not await work.visit(copy, now):
-            return
+        visits.start(work.visit(copy, now))
 
 
 def _keep(result: sync.TurnResult, copies: list[_Copy]) -> None:
@@ -548,7 +580,8 @@ async def _vouch(
     if await documents.publications_owed(src.org, src.mirror, mirror_uri_suffix(src.source_id)):
         return
     await require_current(src)
-    if not await owner_standing(src) or not await account_current(src, directory):
+    standing = await connected_accounts.worker_owner_standing(src)
+    if not standing or not await account_current(src, directory):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     pass_context.check_stop()

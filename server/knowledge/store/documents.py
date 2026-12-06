@@ -374,6 +374,63 @@ async def revision_heads(
     return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
 
 
+class DocumentHead(NamedTuple):
+    """A live document's row version, its stored `content_sha256` ('' on a row stored
+    without one) and the user it belongs to ('-' for the namespace's own)."""
+
+    version: int
+    content_sha256: str
+    user_id: str
+
+
+async def document_heads(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, DocumentHead]:
+    """Each source's live document as a `DocumentHead`, read without its title or text;
+    a source with no live document is absent.
+
+    Under the Postgres authority the newer of the source's head and its latest
+    ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
+    have yet counts, and Postgres reads the row of such a head alone. A head that
+    ClickHouse no longer backs is not dropped here: the text read drops it."""
+    from server.core import pg
+
+    if not source_uris:
+        return {}
+    ch = ch or _default_client()
+    authority = pg.enabled()
+    rows = await ch.query_all(
+        "SELECT source_uri, version, content_sha256, user_id,"
+        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)}"
+        + ("" if authority else " AND superseded_at IS NULL")
+        + " LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
+    )
+    newest = {
+        str(r["source_uri"]): (
+            DocumentHead(int(r["version"]), hash_text(r["content_sha256"]), str(r["user_id"])),
+            bool(r["deleted"]),
+        )
+        for r in rows
+    }
+    if authority:
+        from server.knowledge.store import pg_documents
+
+        heads = await pg_documents.head_hashes(
+            org, namespace, {u: newest[u][0].version if u in newest else 0 for u in source_uris}
+        )
+        for uri, head in heads.items():
+            # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
+            if uri not in newest or newest[uri][0].version < head.version:
+                newest[uri] = (
+                    DocumentHead(head.version, head.content_sha256, head.user_id),
+                    head.deleted,
+                )
+    return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+
+
 async def committed_lists(org: str, namespace: str, source_uris: list[str]) -> dict[str, str]:
     """Each source's permission list as its committed head holds it under the Postgres
     authority, a commit ClickHouse has not published yet included; empty under the

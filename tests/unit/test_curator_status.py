@@ -1,35 +1,69 @@
-"""curator.status: the proposal queue in counts and the facts that need a second look.
+"""curator.status: the proposal queue in counts, the facts that need a second look, the
+startup budget the guide and the pinned facts spend, and the facts to pin or unpin.
 
 The handler is driven over a store that answers from lists, then its statements are run
 on clickhouse-local against the real tables: a rule that lives in SQL (which rows count
-as pending, filed or decided, which harm reports remain, which runs failed) is checked
-where it lives.
+as pending, filed or decided, which harm reports remain, which runs failed, which days
+a fact was served on, which labels fall inside the window) is checked where it lives.
+Every answer also says whether the scheduled pass runs in the namespace: the state, the
+time the next pass is due and the newest pass, from the mode, the deployment's switch,
+the fleet, the newest pass row and the clock the test sets. It lists what the curator
+needs there, each read through the function the worker reads it by, and the `budget`
+section gives the curator's share of the namespace's daily cost cap.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import ast
+import inspect
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError
 
+from server.auth.directory import ClassificationUnavailable
 from server.core.hashing import served_content_sha256
+from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_curator import (
     CuratorFinding,
     CuratorStatusInput,
     CuratorStatusOutput,
 )
-from server.memory.app import curator_status, finding_evidence
+from server.memory.app import curator_gates as gates
+from server.memory.app import curator_opinions, curator_status, finding_evidence
+from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
 from server.memory.store import reads
+from server.memory.workers import curator as worker
+from server.observability import budget, degradations
 from server.operations.registry import OPERATIONS_BY_NAME
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, view
+from server.settings import settings
+from server.tasks.app import run
+from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
+from server.workers import registry
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
+from tests.unit.clock_fake import ManualClock
+from tests.unit.switch_state import switch_off, switch_stale
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 ORG, NS = "o", "ns"
+# The clock of the state tests, and the cadence they run under.
+NOW = 1_800_000_000
+DAY = 86_400
+# What every answer holds besides its sections.
+RUNNING = ("mode", "state", "next_due_at", "last_pass", "setup")
+# A guide as the namespace's registry serves it.
+GUIDE = NamespaceGuideGetOutput(found=True, revision=1, content="What the team keeps.")
+# What `last_pass` says of the model work of a pass that made none: every pass outside
+# `assist` mode, and a row whose metadata does not say.
+NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0}
 
 
 def _id(n: int) -> str:
@@ -52,6 +86,86 @@ def _row(n: int, key: str, status: str = "active", sha: str | None = None) -> di
     }
 
 
+def _revision(row: dict[str, Any]) -> dict[str, Any]:
+    """The live revision of a row as `live_revisions` answers: its id, the identity that
+    holds its key, and the hash a read serves for it."""
+    return {
+        "memory_id": row["id"],
+        "memory_key": row["memory_key"],
+        "agent": "writer",
+        "user_id": "-",
+        "session_id": "-",
+        "content_sha256": row["sha"],
+    }
+
+
+def _snapshot(cap: float = 0.0, spent: float = 0.0, own: float = 0.0) -> budget.BudgetSnapshot:
+    """The namespace's cap and its spend of the last 24 hours, `own` of it the curator's."""
+    return budget.BudgetSnapshot(
+        cap=cap,
+        cap_source="namespace" if cap else "uncapped",
+        user_cap=0.0,
+        user_cap_source="uncapped",
+        spent=spent,
+        own=own,
+    )
+
+
+def _gates(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fleet: bool = True,
+    restricted: bool | Exception = False,
+    no_model: str = "",
+    over_cap: bool = False,
+    guide: NamespaceGuideGetOutput | None = None,
+    spend: budget.BudgetSnapshot | Exception | None = None,
+) -> list[dict[str, Any]]:
+    """Answer the reads behind the prerequisites and the budget, so no test reaches a
+    server: `fleet` as whether every replica has the mode's migration, `restricted` as
+    the namespace's classification or what its read raises, `no_model` as why the
+    deployment has no model provider, `over_cap` as whether the curator's share is
+    spent, `guide` as the namespace's, `spend` as the budget read's answer or what it
+    raises. The org's model calls are on. Returns the arguments of each budget read."""
+    asked: list[dict[str, Any]] = []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        assert migration == codes.CURATOR_MODE_MIGRATION
+        return fleet
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        if isinstance(restricted, Exception):
+            raise restricted
+        return restricted
+
+    async def namespace_over_cap(org: str, ns: str, **kw: Any) -> bool:
+        assert kw == {
+            "operation": "worker.curator",
+            "share": float(settings.curator_cap_share),
+            "fail_open": False,
+        }
+        return over_cap
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return guide or NamespaceGuideGetOutput(found=False)
+
+    async def budget_snapshot(org: str, ns: str, **kw: Any) -> budget.BudgetSnapshot:
+        asked.append({"org": org, "namespace": ns, **kw})
+        if isinstance(spend, Exception):
+            raise spend
+        return spend or _snapshot()
+
+    monkeypatch.setattr(gates, "get_client", lambda: None)
+    monkeypatch.setattr(gates, "fleet_at", fleet_at)
+    monkeypatch.setattr(gates.namespace_classification, "is_restricted", is_restricted)
+    monkeypatch.setattr(gates, "no_model_error", lambda: no_model)
+    monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
+    monkeypatch.setattr(gates, "current_guide", current_guide)
+    monkeypatch.setattr(curator_status, "budget_snapshot", budget_snapshot)
+    switch_off()
+    return asked
+
+
 def _store(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -63,10 +177,90 @@ def _store(
     rows: list[dict[str, Any]] | None = None,
     tagged: list[dict[str, Any]] | None = None,
     links: list[dict[str, Any]] | None = None,
+    pinned: list[tuple[int, int]] | None = None,
+    served: list[tuple[int, int]] | None = None,
+    used: dict[int, int] | None = None,
+    labelled: bool = True,
+    guide: NamespaceGuideGetOutput | None = None,
+    unmeasured: tuple[int, ...] = (),
+    mode: str = "off",
+    switch: bool = True,
+    fleet: bool = True,
+    newest: dict[str, Any] | None = None,
 ) -> None:
     """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
-    as (key, failed runs that relied on it), `rows` as the rows the namespace holds."""
+    as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
+    `pinned` as (row number, characters the startup context prints of its value) in key
+    order, `unmeasured` as the pinned row numbers whose listed version is gone when its
+    value is read, `served` as (row number, days served on) with the most days first,
+    `used` as the `used` labels of a row number inside the window, `labelled` as whether
+    any fact has such a label at all. `mode` is the word the registry row holds,
+    `switch` the deployment's, `fleet` whether every replica has the mode's migration
+    and `newest` the namespace's newest pass row; the clock reads NOW and the cadence is
+    a day. Every other prerequisite is met but the guide, which is `guide`."""
     live = rows or []
+    pins = pinned or []
+
+    async def pass_mode(org: str, ns: str, **_: Any) -> str:
+        return mode
+
+    async def pass_rows(org: str, namespaces: list[str], lower: int, limit: int) -> list[Any]:
+        # The newest pass of any age, of this namespace alone.
+        assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
+        return [newest] if newest else []
+
+    async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
+        # No pending proposal a model may be sent: the opinions are read in `assist`
+        # mode alone (tests/unit/test_curator_opinions.py).
+        assert mode == "assist"
+        return []
+
+    monkeypatch.setattr(store, "opinion_rows", opinion_rows)
+    monkeypatch.setattr(store, "pass_mode", pass_mode)
+    monkeypatch.setattr(run, "pass_rows", pass_rows)
+    # The fleet is read in every mode: the `setup` list says whether it is ready.
+    _gates(monkeypatch, fleet=fleet, guide=guide)
+    monkeypatch.setattr(curator_status, "time", ManualClock(float(NOW)))
+    monkeypatch.setattr(settings, "curator_enabled", switch)
+    monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
+
+    async def pinned_rows(
+        org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert statuses == ("active", "conflicted")
+        return [{"id": _id(n), "version": 1} for n, _ in pins][:limit]
+
+    async def shown_chars(org: str, ns: str, rows: list[dict[str, Any]], **_: Any) -> dict:
+        # No value is measured for a list over the scan cap.
+        assert len(rows) <= store.SCAN_CAP
+        listed = {r["id"] for r in rows}
+        return {_id(n): chars for n, chars in pins if _id(n) in listed and n not in unmeasured}
+
+    async def unpinned_ids(
+        org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
+    ) -> set[str]:
+        held = {_id(n) for n, _ in pins}
+        return {
+            r["id"]
+            for r in live
+            if r["id"] in ids and r["status"] in statuses and r["id"] not in held
+        }
+
+    async def served_days(
+        org: str, ns: str, *, window_days: int, min_days: int, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert (window_days, min_days) == (7, 3)
+        return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+
+    async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
+        return labelled
+
+    async def used_since(org: str, ns: str, ids: list[str], *, days: int, **_: Any) -> dict:
+        assert days == 30
+        return {_id(n): uses for n, uses in (used or {}).items() if _id(n) in ids and uses > 0}
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return guide or NamespaceGuideGetOutput(found=False)
 
     async def proposal_queue(org: str, ns: str, **_: Any) -> dict[str, int]:
         return {"pending": queue[0], "oldest_days": queue[1]}
@@ -115,15 +309,7 @@ def _store(
         """The live revision of each row asked for by id, as `live_revisions` answers."""
         assert scope == WHOLE_NAMESPACE
         asked = {s["memory_id"] for s in samples}
-        return {
-            r["id"]: {
-                "memory_id": r["id"],
-                "memory_key": r["memory_key"],
-                "content_sha256": r["sha"],
-            }
-            for r in live
-            if r["id"] in asked
-        }
+        return {r["id"]: _revision(r) for r in live if r["id"] in asked}
 
     for name, fn in (
         ("proposal_queue", proposal_queue),
@@ -133,8 +319,15 @@ def _store(
         ("failed_keys", failed_keys),
         ("rows_by_key", rows_by_key),
         ("rows_tagged", rows_tagged),
+        ("pinned_rows", pinned_rows),
+        ("shown_chars", shown_chars),
+        ("unpinned_ids", unpinned_ids),
+        ("served_days", served_days),
+        ("usage_labelled", usage_labelled),
+        ("used_since", used_since),
     ):
         monkeypatch.setattr(store, name, fn)
+    monkeypatch.setattr(curator_status, "current_guide", current_guide)
     monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
@@ -158,11 +351,12 @@ async def test_an_unknown_section_is_refused(monkeypatch: pytest.MonkeyPatch) ->
         CuratorStatusInput(org=ORG, namespace=NS, sections=["proposal"])  # type: ignore[list-item]
     assert refused.value.errors()[0]["loc"] == ("sections", 0)
     _store(monkeypatch)
-    everything = await _status()
-    assert None not in (everything.proposals, everything.flagged, everything.stale)
-    only = await _status(sections=["stale"])
-    assert (only.proposals, only.flagged) == (None, None)
-    assert only.stale is not None and only.stale.unavailable == ""
+    everything = (await _status()).model_dump()
+    assert set(everything) == {*RUNNING, *codes.STATUS_SECTIONS}
+    assert None not in [everything[name] for name in codes.STATUS_SECTIONS]
+    only = (await _status(sections=["stale"])).model_dump()
+    assert {name for name in codes.STATUS_SECTIONS if only[name] is not None} == {"stale"}
+    assert only["stale"]["unavailable"] == ""
 
 
 async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,11 +365,12 @@ async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyP
     async def unread(*_: Any, **__: Any) -> Any:
         raise AssertionError("a section that was not asked for was read")
 
-    for name in ("harmed", "failed_keys", "rows_tagged"):
+    for name in ("harmed", "failed_keys", "rows_tagged", "pinned_rows", "served_days"):
         monkeypatch.setattr(store, name, unread)
-    monkeypatch.setattr(curator_status, "stale_links", unread)
-    out = await _status(sections=["proposals"])
-    assert out.proposals is not None and (out.flagged, out.stale) == (None, None)
+    for name in ("stale_links", "current_guide"):
+        monkeypatch.setattr(curator_status, name, unread)
+    out = (await _status(sections=["proposals"])).model_dump()
+    assert {name for name in codes.STATUS_SECTIONS if out[name] is not None} == {"proposals"}
 
 
 async def test_an_empty_namespace_answers_zeros_and_empty_lists(
@@ -184,17 +379,701 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
     _store(monkeypatch)
     out = await _status()
     assert out.model_dump() == {
+        # No mode was set, so no pass reads the namespace and none is due.
+        "mode": "off",
+        "state": "off",
+        "next_due_at": None,
+        "last_pass": None,
         "proposals": {
             "pending": 0,
             "oldest_days": 0,
             "filed_7d": 0,
             "decided_7d": 0,
             "over_scan_cap": False,
+            "with_opinion": 0,
             "unavailable": "",
         },
         "flagged": {"items": [], "unavailable": ""},
         "stale": {"items": [], "unavailable": ""},
+        "primer": {
+            "guide_tokens": 0,
+            "guide_budget_tokens": 200,
+            "pinned": 0,
+            "pinned_tokens": 0,
+            "pinned_budget_tokens": 500,
+            "over": False,
+            "unavailable": "",
+        },
+        "pin": {"items": [], "unavailable": ""},
+        # No pin, so nothing to lift: the namespace's usage labels are not asked about.
+        "unpin": {"items": [], "unavailable": ""},
+        # The mode is not `assist`: no pass stored an opinion, and none is read.
+        "opinions": {"items": [], "unavailable": ""},
+        # No cap and nothing spent.
+        "budget": {
+            "cap_usd": 0.0,
+            "spent_24h_usd": 0.0,
+            "curator_cap_usd": 0.0,
+            "curator_spent_24h_usd": 0.0,
+            "unavailable": "",
+        },
+        # The fakes' deployment has a provider and its switch set; the namespace set no
+        # mode and has no guide.
+        "setup": [
+            {**entry, "met": entry["code"] not in ("mode", "guide")} for entry in _SETUP_WORDS
+        ],
     }
+
+
+# ---------------------------------------------------------------- what the curator needs
+
+# Every prerequisite as the answer lists it, in the order the worker reads them.
+_SETUP_WORDS = [
+    {
+        "code": "deployment_on",
+        "title": "The curator is turned on for this deployment",
+        "needed_for": "pass",
+        "changed_by": "operator",
+    },
+    {
+        "code": "fleet_ready",
+        "title": "Every replica of the deployment runs a build that has the curator",
+        "needed_for": "pass",
+        "changed_by": "operator",
+    },
+    {
+        "code": "mode",
+        "title": "The namespace's curator mode is on",
+        "needed_for": "pass",
+        "changed_by": "namespace_admin",
+    },
+    {
+        "code": "restricted_serve",
+        "title": "The deployment's workers may read a namespace of this classification",
+        "needed_for": "pass",
+        "changed_by": "operator",
+    },
+    {
+        "code": "provider",
+        "title": "The deployment has a model provider",
+        "needed_for": "opinions",
+        "changed_by": "operator",
+    },
+    {
+        "code": "model_on",
+        "title": "The org's model calls are switched on",
+        "needed_for": "opinions",
+        "changed_by": "org_admin",
+    },
+    {
+        "code": "under_cap",
+        "title": "The curator's share of the namespace's daily cost cap is unspent",
+        "needed_for": "opinions",
+        "changed_by": "namespace_admin",
+    },
+    {
+        "code": "guide",
+        "title": "The namespace has a guide",
+        "needed_for": "opinions",
+        "changed_by": "namespace_admin",
+    },
+]
+
+
+def _gates_called(module: Any) -> set[str]:
+    """The functions of `curator_gates` that `module` calls."""
+    return {
+        node.func.attr
+        for node in ast.walk(ast.parse(inspect.getsource(module)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "gates"
+    }
+
+
+async def test_every_prerequisite_is_listed_once_with_who_changes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list is the one account of why the curator does not run. A read of the worker
+    with no entry stops a pass for a reason no surface names, and an entry no read of
+    the worker stands behind tells an admin to change what stops nothing."""
+    for mode in _MODES:
+        _store(monkeypatch, mode=mode, guide=GUIDE)
+        out = await _status(sections=["proposals"])
+        # Every entry, in every mode, each once: only the mode's own entry follows it.
+        assert [s.model_dump() for s in out.setup] == [
+            {**entry, "met": entry["code"] != "mode" or mode != "off"} for entry in _SETUP_WORDS
+        ], mode
+    assert _SETUP_WORDS == [
+        {
+            "code": p.code,
+            "title": p.title,
+            "needed_for": p.needed_for,
+            "changed_by": p.changed_by,
+        }
+        for p in codes.SETUP
+    ]
+    assert len({entry["title"] for entry in _SETUP_WORDS}) == len(_SETUP_WORDS)
+    # One read an entry, and each read is one the worker's tick and pass or the model
+    # step calls. The deployment's switch is the exception: the supervisor starts the
+    # worker by its registry row, and the entry is whether that row is enabled.
+    assert list(gates.GATES) == [p.code for p in codes.SETUP]
+    reads = {read.__name__ for read in gates.GATES.values()}
+    assert len(reads) == len(gates.GATES)
+    assert _gates_called(worker) | _gates_called(curator_opinions) == reads - {"deployment_on"}
+    (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
+    assert row.module == worker.__name__
+    for switch in (False, True):
+        monkeypatch.setattr(settings, "curator_enabled", switch)
+        assert await gates.deployment_on() is switch
+    # A second flag on the row stops the worker, and the entry with it.
+    monkeypatch.setattr(registry, "_WORKERS", (replace(row, also_requires="restricted_serve"),))
+    for second in (True, False):
+        monkeypatch.setattr(settings, "restricted_serve", second)
+        assert await gates.deployment_on() is second
+    # Neither holds a read of its own beside the one the list reports.
+    for name in (
+        "fleet_at",
+        "namespace_classification",
+        "no_model_error",
+        "namespace_over_cap",
+        "current_guide",
+    ):
+        assert not hasattr(worker, name) and not hasattr(curator_opinions, name), name
+
+
+async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An entry that followed another's read would send the admin to the wrong person."""
+    closed: dict[str, dict[str, Any]] = {
+        "deployment_on": {"switch": False},
+        "fleet_ready": {"fleet": False},
+        "mode": {"mode": "off"},
+        "restricted_serve": {"restricted": True, "serve": False},
+        "provider": {"no_model": "no key is set"},
+        "model_on": {"off": True},
+        "under_cap": {"over_cap": True},
+        "guide": {"guide": None},
+    }
+    assert list(closed) == [p.code for p in codes.SETUP]
+    for code, how in closed.items():
+        _store(monkeypatch, mode=how.get("mode", "assist"), switch=how.get("switch", True))
+        _gates(
+            monkeypatch,
+            fleet=how.get("fleet", True),
+            restricted=how.get("restricted", False),
+            no_model=how.get("no_model", ""),
+            over_cap=how.get("over_cap", False),
+            guide=how.get("guide", GUIDE),
+        )
+        monkeypatch.setattr(settings, "restricted_serve", how.get("serve", True))
+        if how.get("off"):
+            switch_off(ORG)
+        out = await _status(sections=["proposals"])
+        assert [s.code for s in out.setup if not s.met] == [code]
+    # A restricted namespace on a deployment that serves them is read.
+    _store(monkeypatch, mode="assist")
+    _gates(monkeypatch, restricted=True, guide=GUIDE)
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    assert all(s.met for s in (await _status(sections=["proposals"])).setup)
+
+
+async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prerequisite that read as met when its read failed would tell an admin that
+    nothing stands in the way of a pass that never comes."""
+    from server.auth import machines
+
+    class Unreadable:
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            raise ConnectionError("no answer")
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("no answer")
+
+    def fleet() -> None:
+        monkeypatch.setattr(gates, "fleet_at", machines.fleet_at)
+        monkeypatch.setattr(gates, "get_client", Unreadable)
+
+    def spend() -> None:
+        # The real guard over a spend read that fails.
+        monkeypatch.setattr(gates, "namespace_over_cap", budget.namespace_over_cap)
+        monkeypatch.setattr(budget, "operation_over_share", failing)
+
+    unread: dict[str, Any] = {
+        "fleet_ready": fleet,
+        "mode": lambda: monkeypatch.setattr(store, "pass_mode", failing),
+        "restricted_serve": lambda: _gates(
+            monkeypatch, restricted=ClassificationUnavailable("no snapshot"), guide=GUIDE
+        ),
+        # A switch too old to trust.
+        "model_on": switch_stale,
+        "under_cap": spend,
+        "guide": lambda: monkeypatch.setattr(gates, "current_guide", failing),
+    }
+    noted: dict[str, list[str]] = {}
+    for code, fail in unread.items():
+        _store(monkeypatch, mode="assist", guide=GUIDE)
+        assert all(s.met for s in await gates.setup(ORG, NS))
+        fail()
+        degradations.begin()
+        assert [s.code for s in await gates.setup(ORG, NS) if not s.met] == [code]
+        noted[code] = degradations.current()
+    # The two left read a setting of this process, which is always there.
+    assert set(unread) == {p.code for p in codes.SETUP} - {"deployment_on", "provider"}
+    # A read that raised is noted for `degraded`, which tells it from a prerequisite
+    # read as unmet; the others end in their own gate, as the worker's do.
+    assert {code: notes for code, notes in noted.items() if notes} == {
+        "mode": ["curator.status: prerequisite_unread (mode)"],
+        "guide": ["curator.status: prerequisite_unread (guide)"],
+    }
+    # The guide's note reaches the answer of a call whose sections do not read the guide
+    # themselves. One that asks for the primer reads it again and fails, and so does any
+    # call over a registry row that cannot be read: the state reads the row too.
+    _store(monkeypatch, mode="assist", guide=GUIDE)
+    monkeypatch.setattr(gates, "current_guide", failing)
+    degradations.begin()
+    out = await _status(sections=["flagged"])
+    assert [s.code for s in out.setup if not s.met] == ["guide"]
+    assert degradations.current() == ["curator.status: prerequisite_unread (guide)"]
+    monkeypatch.setattr(curator_status, "current_guide", failing)
+    with pytest.raises(ConnectionError):
+        await _status(sections=["primer"])
+    monkeypatch.setattr(store, "pass_mode", failing)
+    with pytest.raises(ConnectionError):
+        await _status(sections=["flagged"])
+
+
+async def test_the_budget_is_the_share_of_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A curator cap that is not the share of the namespace's cap shows an admin an
+    amount the model step does not stop at."""
+    _store(monkeypatch)
+    for share, cap, curator_cap in ((0.25, 8.0, 2.0), (0.5, 8.0, 4.0), (0.25, 0.0, 0.0)):
+        monkeypatch.setattr(settings, "curator_cap_share", share)
+        asked = _gates(monkeypatch, spend=_snapshot(cap=cap, spent=3.0, own=0.5))
+        out = await _status(sections=["budget"])
+        assert out.budget is not None
+        # A namespace with no cap still shows what was spent.
+        assert out.budget.model_dump() == {
+            "cap_usd": cap,
+            "spent_24h_usd": 3.0,
+            "curator_cap_usd": curator_cap,
+            "curator_spent_24h_usd": 0.5,
+            "unavailable": "",
+        }
+        # The curator's spend is that of the operation the cap gate reads.
+        assert asked == [
+            {"org": ORG, "namespace": NS, "operation": gates.OPERATION, "read_uncapped": True}
+        ]
+    assert (gates.OPERATION, curator_opinions.OPERATION) == ("worker.curator", "worker.curator")
+    # A budget that cannot be read says so: zeros would read as nothing spent.
+    asked = _gates(monkeypatch, spend=ConnectionError("no answer"))
+    degradations.begin()
+    out = await _status(sections=["budget"])
+    assert out.budget is not None
+    assert out.budget.model_dump() == {
+        "cap_usd": 0.0,
+        "spent_24h_usd": 0.0,
+        "curator_cap_usd": 0.0,
+        "curator_spent_24h_usd": 0.0,
+        "unavailable": "unreadable",
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: budget_unread"
+    ]
+    # Not asked for, it is not read.
+    asked = _gates(monkeypatch)
+    assert (await _status(sections=["proposals"])).budget is None
+    assert asked == []
+
+
+# ---------------------------------------------------------------- whether the pass runs
+
+
+def _pass(age_s: int, status: str = "completed", metadata: Any = None) -> dict[str, Any]:
+    """The row of a pass that started `age_s` seconds before NOW, as `pass_rows` reads
+    it. `metadata` is the stored text; a pass that ended `ok` unless given."""
+    started = NOW - age_s
+    ended = {"mode": "findings", "outcome": "ok", "counts": {"flagged": 2}, "unavailable": {}}
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "agent": PASS_AGENT,
+        "run_id": pass_run_id(started),
+        "status": status,
+        "started_at": datetime.fromtimestamp(started, UTC).replace(tzinfo=None),
+        "duration_ms": 0 if status == "active" else 1500,
+        "metadata": json.dumps(ended) if metadata is None else metadata,
+        "version": PASS_VERSION_BASE + 1,
+    }
+
+
+def _iso(epoch_s: int) -> str:
+    """`epoch_s` as the run ledger serves a time."""
+    return datetime.fromtimestamp(epoch_s, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+# The newest pass of a namespace, by what the state reads of it: none, one inside its
+# cadence (ended, failed, still running), one due exactly two ticks ago, and one due a
+# second longer ago than that.
+_PASSES: dict[str, dict[str, Any] | None] = {
+    "none": None,
+    "fresh": _pass(60),
+    "fresh_failed": _pass(60, "failed"),
+    "running": _pass(60, "active"),
+    "two_ticks_late": _pass(DAY + 600),
+    "overdue": _pass(DAY + 601),
+    "overdue_failed": _pass(DAY + 601, "failed"),
+    "overdue_running": _pass(DAY + 601, "active"),
+}
+# The state of a namespace that is on, on a deployment that is on, by its newest pass:
+# no pass, then a late one, then a failed one. Late wins over how the late pass ended,
+# and a pass that is running is the namespace's pass.
+_ON = {
+    "none": "waiting",
+    "fresh": "ok",
+    "fresh_failed": "failed",
+    "running": "ok",
+    "two_ticks_late": "ok",
+    "overdue": "overdue",
+    "overdue_failed": "overdue",
+    "overdue_running": "overdue",
+}
+# `later` stands for a mode this build does not know, which runs as `findings`.
+_MODES = ("off", "findings", "assist", "later")
+
+
+def _cause(mode: str, switch: bool, fleet: bool, newest: str) -> str:
+    """The one state of each combination: the mode first, then the deployment, then the
+    newest pass."""
+    if mode == "off":
+        return "off"
+    return _ON[newest] if switch and fleet else "deployment_off"
+
+
+async def test_each_state_has_one_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two rules tried in another order answer another state for the same namespace: an
+    off namespace would read `failed` after its last pass, a deployment with the switch
+    off would read `waiting` without end, and a worker that stopped would read `ok`."""
+    said: set[str] = set()
+    for mode in _MODES:
+        for switch in (True, False):
+            for fleet in (True, False):
+                for name, newest in _PASSES.items():
+                    _store(monkeypatch, mode=mode, switch=switch, fleet=fleet, newest=newest)
+                    out = await _status(sections=["proposals"])
+                    case = (mode, switch, fleet, name)
+                    assert (out.mode, out.state) == (mode, _cause(*case)), case
+                    said.add(str(out.state))
+    # Every state the wire names has a cause.
+    assert said == set(get_args(codes.State))
+    # The rows the table is read against, spelled out: one for each rule, in order.
+    assert _cause("off", False, False, "overdue_failed") == "off"
+    assert _cause("findings", False, True, "fresh") == "deployment_off"
+    assert _cause("findings", True, False, "none") == "deployment_off"
+    assert _cause("assist", True, True, "none") == "waiting"
+    assert _cause("findings", True, True, "overdue_failed") == "overdue"
+    assert _cause("findings", True, True, "fresh_failed") == "failed"
+    assert _cause("assist", True, True, "two_ticks_late") == "ok"
+
+
+def test_overdue_is_two_ticks_of_the_worker() -> None:
+    (tick,) = [w.cadence_seconds() for w in registry._WORKERS if w.name == "curator"]
+    assert codes.OVERDUE_SECONDS == 2 * tick
+
+
+async def test_next_due_is_null_when_nothing_will_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A due time on a namespace no pass will read tells its admin to wait for a pass
+    that never comes."""
+    stopped = (("off", True, True), ("findings", False, True), ("findings", True, False))
+    for mode, switch, fleet in stopped:
+        for name in ("none", "fresh", "overdue"):
+            _store(monkeypatch, mode=mode, switch=switch, fleet=fleet, newest=_PASSES[name])
+            out = await _status(sections=["proposals"])
+            assert out.state in ("off", "deployment_off") and out.next_due_at is None
+    # Where a pass will run: now for the first, the newest pass's start plus the cadence
+    # after it, also once that time is past.
+    for name, due in (("none", NOW), ("fresh", NOW - 60 + DAY), ("overdue", NOW - 601)):
+        _store(monkeypatch, mode="findings", newest=_PASSES[name])
+        assert (await _status(sections=["proposals"])).next_due_at == _iso(due)
+
+
+async def test_the_last_pass_is_the_rows_columns_and_its_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The newest pass is shown whatever the mode is now, from its row alone."""
+    for mode in ("findings", "off"):
+        _store(monkeypatch, mode=mode, newest=_PASSES["fresh_failed"])
+        out = await _status(sections=["proposals"])
+        assert out.last_pass is not None
+        assert out.last_pass.model_dump() == {
+            "run_id": pass_run_id(NOW - 60),
+            "started_at": _iso(NOW - 60),
+            "status": "failed",
+            "outcome": "ok",
+            "duration_ms": 1500,
+            "mode": "findings",
+            "counts": {"flagged": 2},
+            **NO_MODEL_WORK,
+        }
+    _store(monkeypatch, mode="findings")
+    assert (await _status(sections=["proposals"])).last_pass is None
+
+
+@pytest.mark.parametrize(
+    ("metadata", "counts"),
+    [
+        ("not json", {}),
+        ("", {}),
+        ("[1, 2]", {}),
+        ('{"mode": null, "outcome": 3, "counts": [1]}', {}),
+        (
+            '{"mode": 1, "outcome": {}, "counts": {"flagged": "2", "stale": true, "pin": 4}}',
+            {"pin": 4},
+        ),
+    ],
+)
+async def test_an_unparseable_pass_row_still_answers(
+    monkeypatch: pytest.MonkeyPatch, metadata: str, counts: dict[str, int]
+) -> None:
+    """A pass row whose metadata is not what a pass wrote must not fail the report: the
+    findings do not depend on it, and the row's own columns still say that a pass ran."""
+    _store(monkeypatch, mode="findings", newest=_pass(60, metadata=metadata))
+    out = await _status()
+    assert out.state == "ok" and out.proposals is not None
+    assert out.last_pass is not None
+    assert out.last_pass.model_dump() == {
+        "run_id": pass_run_id(NOW - 60),
+        "started_at": _iso(NOW - 60),
+        "status": "completed",
+        "outcome": "",
+        "duration_ms": 1500,
+        "mode": "",
+        "counts": counts,
+        **NO_MODEL_WORK,
+    }
+
+
+async def test_a_fleet_that_cannot_be_read_reports_deployment_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unread fleet that read as ready would say `ok` on a deployment whose worker
+    makes no pass."""
+    from server.auth import machines
+
+    class Unreadable:
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            raise ConnectionError("no answer")
+
+    _store(monkeypatch, mode="findings", newest=_PASSES["fresh"])
+    monkeypatch.setattr(gates, "fleet_at", machines.fleet_at)
+    monkeypatch.setattr(gates, "get_client", Unreadable)
+    out = await _status(sections=["proposals"])
+    assert (out.state, out.next_due_at) == ("deployment_off", None)
+
+
+async def test_the_state_reads_no_fact(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The state costs the registry row and the newest pass row: with the queue's counts
+    as the one section asked for, no fact is read for it."""
+    _store(monkeypatch, mode="findings", newest=_PASSES["fresh"])
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the state read a fact")
+
+    for name in ("harmed", "failed_keys", "rows_tagged", "pinned_rows", "served_days"):
+        monkeypatch.setattr(store, name, unread)
+    assert (await _status(sections=["proposals"])).state == "ok"
+
+
+# ---------------------------------------------------------------- the primer and the pins
+
+
+def test_the_primer_budgets_are_the_startup_budgets() -> None:
+    startup = context_layout._DEFAULT_SECTION_TOKENS["startup"]
+    assert codes.GUIDE_BUDGET_TOKENS == startup["namespace_guide"]
+    assert codes.PINNED_BUDGET_TOKENS == startup["memories"]
+
+
+async def test_the_primer_reports_the_budgets_and_what_is_over(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another budget than the one shipped: the answer follows the startup context's.
+    monkeypatch.setattr(codes, "GUIDE_BUDGET_TOKENS", 30)
+    monkeypatch.setattr(codes, "PINNED_BUDGET_TOKENS", 40)
+    guide = NamespaceGuideGetOutput(
+        found=True, revision=3, content="k" * 80, summary="Keys", updated_by="human:ann"
+    )
+    _store(monkeypatch, pinned=[(1, 80), (2, 81), (3, 3), (4, 0)], guide=guide)
+    within = (await _status(sections=["primer"])).primer
+    assert within is not None
+    # 80 and 81 characters are 20 tokens each, a value under 4 is one token, none is 0.
+    assert within.model_dump() == {
+        "guide_tokens": 28,
+        "guide_budget_tokens": 30,
+        "pinned": 4,
+        "pinned_tokens": 41,
+        "pinned_budget_tokens": 40,
+        "over": True,
+        "unavailable": "",
+    }
+    _store(monkeypatch, pinned=[(1, 80), (2, 80)], guide=guide)
+    fits = (await _status(sections=["primer"])).primer
+    assert fits is not None and (fits.pinned_tokens, fits.over) == (40, False)
+    guide.content = "k" * 120
+    long_guide = (await _status(sections=["primer"])).primer
+    assert long_guide is not None and (long_guide.guide_tokens, long_guide.over) == (38, True)
+
+
+async def test_a_pin_whose_listed_version_is_gone_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin is listed, then its value is measured at the version listed. A pin rewritten
+    in between can have no row left there: it is in neither the count nor the lists."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, pinned=[(1, 80), (2, 80)], unmeasured=(2,), used={})
+    out = await _status(sections=["primer", "unpin"])
+    assert out.primer is not None and out.unpin is not None
+    assert (out.primer.pinned, out.primer.pinned_tokens) == (1, 20)
+    assert [i.memory_key for i in out.unpin.items] == ["a"]
+
+
+async def test_the_primer_measures_the_guide_as_the_startup_context_shows_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The budget is spent by the guide's item in the startup context, which both build
+    with `guide_item`: its head line and its escaped text, not the stored text alone."""
+    guide = NamespaceGuideGetOutput(
+        found=True,
+        revision=7,
+        content="Keys are <team>/<topic>.\nTags name the product.",
+        summary="How this namespace is laid out",
+        updated_by="human:ann",
+    )
+    item = context_layout.guide_item(7, " by=human:ann", guide.summary, guide.content)
+    assert item.split("\n") == [
+        "- [guide/7 by=human:ann] How this namespace is laid out",
+        "  Keys are <team>/<topic>.",
+        "  Tags name the product.",
+    ]
+    _store(monkeypatch, guide=guide)
+    primer = (await _status(sections=["primer"])).primer
+    assert primer is not None
+    shown = context_layout.escape_data(item)
+    assert "&lt;team&gt;" in shown
+    assert primer.guide_tokens == context_layout._tokens_estimate(shown)
+    assert primer.guide_tokens > context_layout._tokens_estimate(guide.content)
+
+
+async def test_a_fact_served_often_is_a_pin_candidate_while_served_and_not_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = [
+        _row(1, "a"),
+        _row(2, "b", "conflicted"),
+        _row(3, "c", "proposed"),
+        _row(4, "d"),
+        _row(5, "e", "rejected"),
+        _row(6, "f"),
+    ]
+    _store(
+        monkeypatch,
+        rows=live,
+        # Row 4 is pinned already, row 6 was served on two days, and the namespace no
+        # longer holds row 9.
+        served=[(2, 7), (9, 6), (3, 5), (4, 4), (5, 4), (1, 3), (6, 2)],
+        pinned=[(4, 40)],
+    )
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in pin.items] == [
+        ("served_often", "b", 7),
+        ("served_often", "a", 3),
+    ]
+    cut = (await _status(sections=["pin"], limit=1)).pin
+    assert cut is not None and [i.memory_key for i in cut.items] == ["b"]
+
+
+async def test_unpin_without_usage_labels_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where no fact has a `used` label, a pin without one says nothing about its use:
+    listing every pin as unused would tell the admin to unpin all of them."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, pinned=[(1, 40), (2, 40)], labelled=False)
+    out = await _status()
+    assert out.unpin is not None and out.primer is not None
+    assert (out.unpin.unavailable, out.unpin.items) == ("no_usage_labels", [])
+    # The primer needs no label, and still counts the pins.
+    assert (out.primer.pinned, out.primer.unavailable) == (2, "")
+    _store(monkeypatch, rows=live, pinned=[(1, 40), (2, 40)], used={2: 1})
+    labelled = (await _status(sections=["unpin"])).unpin
+    assert labelled is not None and labelled.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in labelled.items] == [("unused_pin", "a", 0)]
+
+
+async def test_over_budget_pins_come_least_used_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Six pins of 150 tokens against a budget of 500. The unused one is listed first;
+    750 tokens are left, so the two least used follow, which leaves 450. The order is
+    neither the keys' (a, b, c, d, e) nor the ids'."""
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
+    _store(
+        monkeypatch,
+        rows=live,
+        pinned=[(n, 600) for n in range(1, 7)],
+        used={1: 9, 2: 2, 3: 7, 4: 1, 5: 5},
+    )
+    unpin = (await _status(sections=["unpin"])).unpin
+    assert unpin is not None and unpin.unavailable == ""
+    assert [(i.code, i.memory_key, i.count) for i in unpin.items] == [
+        ("unused_pin", "f", 0),
+        ("over_budget_pin", "d", 1),
+        ("over_budget_pin", "b", 2),
+    ]
+    # Within the budget no used pin is listed, whatever its use.
+    _store(monkeypatch, rows=live, pinned=[(1, 600), (2, 600), (3, 600)], used={1: 9, 2: 1})
+    fits = (await _status(sections=["unpin"])).unpin
+    assert fits is not None
+    assert [(i.code, i.memory_key) for i in fits.items] == [("unused_pin", "c")]
+
+
+def test_pins_of_equal_use_are_lifted_in_the_order_given() -> None:
+    pins = [("b", 300, 2), ("a", 300, 2), ("c", 300, 1)]
+    assert codes.over_budget(pins) == ["c", "b"]
+    assert codes.over_budget(pins[:1]) == []
+
+
+class _Statements:
+    """A ClickHouse client that keeps each statement it is sent and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append((sql, params or {}))
+        return []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append((sql, params or {}))
+        return None
+
+
+async def test_the_usage_probe_reads_the_totals_table() -> None:
+    """`loom.memory_usage_events` holds every event of the namespace and has no TTL: the
+    probe reads the totals, one row a memory, and the read of the events is bounded to
+    the pins and the window."""
+    ch = _Statements()
+    assert await store.usage_labelled(ORG, NS, ch=ch) is False  # type: ignore[arg-type]
+    assert await store.used_since(ORG, NS, [_id(1)], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    (probe, probe_params), (window, window_params) = ch.sent
+    assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
+    assert "used_count != 0" in probe and "LIMIT 1" in probe
+    assert probe_params == {"org": ORG, "ns": NS}
+    assert "FROM loom.memory_usage_events" in window
+    assert "ts >= now() - toIntervalDay({days:UInt32})" in window
+    assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
+    assert window_params == {"org": ORG, "ns": NS, "ids": [_id(1)], "days": 30, "lim": 1}
+    # No pin: no statement at all.
+    assert await store.used_since(ORG, NS, [], days=30, ch=ch) == {}  # type: ignore[arg-type]
+    assert len(ch.sent) == 2
 
 
 # ---------------------------------------------------------------- the scan cap
@@ -332,8 +1211,9 @@ async def test_only_accepted_facts_are_flagged_and_limit_cuts_each_section(
 
 async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
     """The report's findings for a namespace that holds one fact for each code, in the
-    order the report lists them: rows 1, 2, 4 and 3."""
-    live = [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")]
+    order the report lists them: rows 1, 2, 4, 3, 5, 6 and 7. Row 5 is served often,
+    row 6 is a pin nobody used, and row 7 a used pin larger than the pinned budget."""
+    live = [_row(n, key) for n, key in enumerate("abcdefg", start=1)]
     _store(
         monkeypatch,
         harmed=[(1, 1)],
@@ -341,10 +1221,13 @@ async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[Curator
         rows=live,
         tagged=[live[2]],
         links=[_link(4, "d", "src/app.py")],
+        served=[(5, 4)],
+        pinned=[(6, 40), (7, 4000)],
+        used={7: 3},
     )
     out = await _status()
-    assert out.flagged is not None and out.stale is not None
-    return [*out.flagged.items, *out.stale.items]
+    lists = (out.flagged, out.stale, out.pin, out.unpin)
+    return [item for section in lists if section is not None for item in section.items]
 
 
 async def test_every_apply_names_a_registered_op_with_its_declared_role(
@@ -352,17 +1235,37 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
 ) -> None:
     items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
-    for n, item in zip((1, 2, 4, 3), items, strict=True):
+    row = {"namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
+    for n, item in zip((1, 2, 4, 3, 5, 6, 7), items, strict=True):
         assert item.apply is not None
         op = OPERATIONS_BY_NAME[item.apply.op]
-        assert item.apply.required_role == op.required_role.name.lower() == "writer"
-        assert (item.apply.op, item.apply.via) == ("memory.update_by_id", "op")
-        # The person supplies the new value; every other argument is the op's own field.
-        assert item.apply.args_complete is False
-        assert item.apply.args == {"org": ORG, "memory_id": _id(n), "if_match_sha256": _sha(n)}
-        assert set(item.apply.args) <= set(op.input_model.model_fields)
-        assert "value" in op.input_model.model_fields
+        fields = op.input_model.model_fields
+        assert item.apply.required_role == op.required_role.name.lower()
+        assert item.apply.via == "op" and set(item.apply.args) <= set(fields)
+        missing = {name for name, f in fields.items() if f.is_required()} - set(item.apply.args)
+        if item.code in ("unused_pin", "over_budget_pin"):
+            # Lifting a pin is the privileged direction, and needs nothing from the person.
+            assert (item.apply.op, item.apply.required_role) == ("memory.unpin", "admin")
+            assert item.apply.args == {"org": ORG, **row, "memory_key": item.memory_key}
+            assert item.apply.args_complete is True and missing == set()
+            continue
+        # The person supplies the value; every other argument is the op's own field.
+        assert item.apply.required_role == "writer"
+        assert item.apply.args_complete is False and "value" in fields
         assert "if_match_sha256" in item.apply.guard
+        if item.code == "served_often":
+            # A pin is addressed as memory.set is: by the key, under the identity holding it.
+            assert item.apply.op == "memory.pin" and missing == {"value"}
+            assert item.apply.args == {
+                "org": ORG,
+                **row,
+                "memory_key": item.memory_key,
+                "if_match_sha256": _sha(n),
+            }
+            assert "the person who pins" in item.title
+            continue
+        assert item.apply.op == "memory.update_by_id"
+        assert item.apply.args == {"org": ORG, "memory_id": _id(n), "if_match_sha256": _sha(n)}
 
 
 async def test_a_fact_whose_hash_is_not_cited_is_listed_without_a_write(
@@ -376,6 +1279,51 @@ async def test_a_fact_whose_hash_is_not_cited_is_listed_without_a_write(
     assert flagged is not None
     (item,) = flagged.items
     assert (item.memory_key, item.count, item.apply) == ("a", 2, None)
+    # A pin is guarded by the hash too. An unpin compares none, so it is still named.
+    rows = [_row(1, "a", sha=""), _row(2, "b", sha="")]
+    _store(monkeypatch, rows=rows, served=[(1, 3)], pinned=[(2, 40)], used={})
+    out = await _status(sections=["pin", "unpin"])
+    assert out.pin is not None and out.unpin is not None
+    assert [(i.memory_key, i.apply) for i in out.pin.items] == [("a", None)]
+    (lift,) = out.unpin.items
+    assert lift.apply is not None and lift.apply.op == "memory.unpin"
+
+
+async def test_the_pin_sections_at_their_scan_cap_say_too_large(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    live = [_row(n, key) for n, key in enumerate("abcd", start=1)]
+    _store(
+        monkeypatch,
+        rows=live,
+        served=[(1, 5), (2, 4), (3, 3)],
+        pinned=[(2, 40), (3, 40), (4, 40)],
+        used={2: 1},
+        guide=NamespaceGuideGetOutput(
+            found=True, revision=3, content="k" * 80, summary="Keys", updated_by="human:ann"
+        ),
+    )
+    out = await _status(sections=["primer", "pin", "unpin"])
+    assert out.primer is not None and out.pin is not None and out.unpin is not None
+    # Three served rows and three pins against a cap of two: a part of either list
+    # would read as the whole, and the tokens of a part are not the primer's.
+    assert (out.pin.unavailable, out.pin.items) == ("too_large", [])
+    assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
+    # More pins than the section reads are over the pinned budget, counted or not, and
+    # the guide is measured all the same.
+    assert (out.primer.unavailable, out.primer.pinned, out.primer.pinned_tokens) == (
+        "too_large",
+        0,
+        0,
+    )
+    assert (out.primer.guide_tokens, out.primer.over) == (28, True)
+    _store(monkeypatch, rows=live, served=[(1, 5), (2, 4)], pinned=[(3, 40), (4, 40)], used={3: 1})
+    at = await _status(sections=["primer", "pin", "unpin"])
+    assert at.primer is not None and at.pin is not None and at.unpin is not None
+    assert (at.primer.unavailable, at.primer.pinned) == ("", 2)
+    assert [i.memory_key for i in at.pin.items] == ["a", "b"]
+    assert [i.memory_key for i in at.unpin.items] == ["d"]
 
 
 async def test_a_fact_that_is_no_longer_live_when_its_revision_is_read_is_left_out(
@@ -450,19 +1398,30 @@ def test_the_op_is_for_a_namespace_admin_and_is_refused_to_a_narrowed_token() ->
 
 
 VALUE = "the text of a fact, which no answer holds"
+# A fact outside ASCII, and what `memory.set` stores of it: JSON, which writes each of its
+# letters as six bytes.
+CYRILLIC = "Поддержка отвечает с девяти до пяти."
+STORED_CYRILLIC = json.dumps(CYRILLIC)
+# An object is stored as JSON too, and the startup context prints it as stored.
+STORED_OBJECT = json.dumps({"hours": "с девяти до пяти"})
+# One character that JSON writes as two escapes of six bytes each.
+ROCKET = "Deploys go out on Friday \U0001f680"
 
 
 def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
     """One version of a memory row; `age_days` is the age of the fact, not of the version.
     Its stored hash column is not the hash of its value, as for an object that holds a
-    null field."""
+    null field. `value` is the stored text, `VALUE` unless given."""
+    stored = str(kw.get("value", VALUE)).replace("\\", "\\\\").replace("'", "\\'")
     cols = {
         "org": f"'{ORG}'",
         "namespace": f"'{kw.get('ns', NS)}'",
         "agent": f"'{kw.get('agent', 'writer')}'",
+        "user_id": "'-'",
+        "session_id": "'-'",
         "memory_key": f"'{key}'",
         "memory_type": "'semantic'",
-        "value": f"'{VALUE}'",
+        "value": f"'{stored}'",
         "sensitivity": f"'{kw.get('sensitivity', '')}'",
         "version": str(kw.get("version", 1)),
         "created_at": f"now() - toIntervalDay({kw.get('age_days', 0)})",
@@ -471,8 +1430,25 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "tags": "[" + ", ".join(f"'{t}'" for t in kw.get("tags", ())) + "]",
         "content_sha256": f"'{_sha(n)}'",
         "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+        "pinned": str(int(bool(kw.get("pinned")))),
     }
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+def _served_on(n: int, days_ago: int, agent: str = "reader", ns: str = NS) -> str:
+    """One agent label's reads of a memory on one day."""
+    return (
+        "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
+        f"last_at) VALUES ('{ORG}', '{ns}', '{_id(n)}', '{agent}', today() - {days_ago}, 1, now())"
+    )
+
+
+def _event(n: int, kind: str, count: int, days_ago: int, ns: str = NS) -> str:
+    return (
+        "INSERT INTO loom.memory_usage_events (memory_id, org, namespace, event_type, "
+        f"event_count, ts) VALUES ('{_id(n)}', '{ORG}', '{ns}', '{kind}', {count}, "
+        f"now() - toIntervalDay({days_ago}))"
+    )
 
 
 def _decision(event: str, age_days: int, ns: str = NS) -> str:
@@ -618,31 +1594,160 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 
 
 @needs_clickhouse
+async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
+    ch = LocalCH(
+        ddl("memory_served_daily"),
+        # Three days of the window, one of them under two agent labels.
+        _served_on(1, 0),
+        _served_on(1, 0, agent="other-reader"),
+        _served_on(1, 2),
+        _served_on(1, 6),
+        # Five agent labels on one day and one more day: two days.
+        *[_served_on(2, 1, agent=f"reader-{i}") for i in range(5)],
+        _served_on(2, 3),
+        # Three days, one of them before the window.
+        _served_on(3, 0),
+        _served_on(3, 1),
+        _served_on(3, 7),
+        *[_served_on(4, day) for day in range(4)],
+        *[_served_on(5, day, ns="other") for day in range(3)],
+    )
+
+    async def served(limit: int) -> list[tuple[str, int]]:
+        rows = await store.served_days(ORG, NS, window_days=7, min_days=3, limit=limit, ch=ch)
+        return [(r["id"], int(r["days"])) for r in rows]
+
+    assert await served(10) == [(_id(4), 4), (_id(1), 3)]
+    assert await served(1) == [(_id(4), 4)]
+
+
+@needs_clickhouse
+async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -> None:
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "b", pinned=True),
+        _fact(2, "a", "conflicted", pinned=True),
+        _fact(3, "c", "proposed", pinned=True),
+        _fact(4, "d", pinned=True),
+        _fact(4, "d", pinned=True, version=2, deleted=True),
+        # Pinned once, and unpinned since.
+        _fact(5, "e", pinned=True),
+        _fact(5, "e", version=2),
+        _fact(6, "f"),
+        _fact(7, "g", "proposed"),
+        _fact(8, "h", "rejected"),
+        _fact(1, "b", ns="other", pinned=True, value="the same id, held by another namespace"),
+        _fact(9, "i", ns="other"),
+        # Rewritten outside ASCII: the live version is the one listed and measured.
+        _fact(10, "j", pinned=True),
+        _fact(10, "j", pinned=True, version=2, value=STORED_CYRILLIC),
+        _fact(11, "k", pinned=True, value=STORED_OBJECT),
+        _fact(12, "l", pinned=True, value=json.dumps(ROCKET)),
+    )
+    served = ("active", "conflicted")
+    pins = await store.pinned_rows(ORG, NS, statuses=served, limit=10, ch=ch)
+    # A pin is its id and its live version, in key order: no text of it is listed.
+    assert [(r["id"], int(r["version"])) for r in pins] == [
+        (_id(2), 1),
+        (_id(1), 1),
+        (_id(10), 2),
+        (_id(11), 1),
+        (_id(12), 1),
+    ]
+    assert all(set(r) == {"id", "version"} for r in pins)
+    assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
+    # The characters of the text the startup context prints: a JSON string decoded, a
+    # character outside the basic plane as one, an object and raw text as stored.
+    assert len(STORED_CYRILLIC) > 5 * len(CYRILLIC)
+    assert await store.shown_chars(ORG, NS, pins, ch=ch) == {
+        _id(2): len(VALUE),
+        _id(1): len(VALUE),
+        _id(10): len(CYRILLIC),
+        _id(11): len(STORED_OBJECT),
+        _id(12): len(ROCKET),
+    }
+    # A version the table does not hold is not measured, and no row asks nothing.
+    gone = [{"id": _id(1), "version": 7}, {"id": _id(13), "version": 1}]
+    assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
+    assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
+    ids = [_id(n) for n in range(1, 10)]
+    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {_id(5), _id(6)}
+    assert await store.unpinned_ids(ORG, NS, [], statuses=served, ch=ch) == set()
+
+
+USAGE = (ddl("memory_usage_events"), ddl("memory_usage_totals"), view("memory_usage_totals_mv"))
+
+
+@needs_clickhouse
+async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() -> None:
+    ch = LocalCH(
+        *USAGE,
+        _event(1, "used", 2, 1),
+        _event(1, "used", 1, 29),
+        # Labelled before the window only.
+        _event(2, "used", 4, 31),
+        # Recalled, and never labelled as used.
+        _event(3, "recall", 9, 1),
+        # Labelled and retracted inside the window.
+        _event(4, "used", 1, 2),
+        _event(4, "used", -1, 1),
+        _event(5, "used", 3, 1, ns="other"),
+    )
+    ids = [_id(n) for n in range(1, 6)]
+    assert await store.used_since(ORG, NS, ids, days=30, ch=ch) == {_id(1): 3}
+    assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
+    # Row 2's old label still says that somebody labels usage here.
+    assert await store.usage_labelled(ORG, NS, ch=ch) is True
+    quiet = LocalCH(*USAGE, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other"))
+    assert await store.usage_labelled(ORG, NS, ch=quiet) is False
+
+
+@needs_clickhouse
 async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The handler over the real statements: a harmed fact and a fact a failed run relied
     on are flagged, a conflicted one is not, each write is guarded by the hash `memory.get`
     serves and not by the stored column, a high-sensitivity fact is listed without a
-    write, and the answer holds no text of any value."""
+    write, a fact served on three days is a pin candidate, a pin with no label among
+    labelled ones is an unpin candidate, and the answer holds no text of any value."""
     ch = LocalCH(
         *MEMORY,
         ddl("audit_log"),
-        ddl("memory_usage_totals"),
+        *USAGE,
         ddl("agent_runs"),
+        ddl("memory_served_daily"),
+        ddl("namespaces"),
         _fact(1, "harmed"),
         _fact(2, "disputed", "conflicted"),
         _fact(3, "failed"),
         _fact(4, "moved", tags=["source-changed"]),
         _fact(5, "trial", "proposed", age_days=4),
         _fact(6, "secret", sensitivity="high"),
+        _fact(7, "idle-pin", pinned=True),
+        _fact(8, "used-pin", pinned=True, value=STORED_CYRILLIC),
         _usage(1, 2),
         _usage(2, 4),
         _usage(6, 1),
+        _event(8, "used", 1, 3),
+        *[_served_on(3, day) for day in range(3)],
+        # A proposal and a pin served as often are no candidates.
+        *[_served_on(5, day) for day in range(3)],
+        *[_served_on(8, day) for day in range(3)],
         _run("r1", "fail", ["failed", "disputed", "trial"]),
         _decision("memory.proposal_reject", 1),
     )
     monkeypatch.setattr(store, "_default_client", lambda: ch)
+    # The state's two reads run too: no registry row and no pass, so the mode reads off.
+    monkeypatch.setattr(run, "get_client", lambda: ch)
+
+    async def current_guide(org: str, ns: str) -> NamespaceGuideGetOutput:
+        return NamespaceGuideGetOutput(found=False)
+
+    monkeypatch.setattr(curator_status, "current_guide", current_guide)
+    # The prerequisites and the budget are read as well: the mode from the registry
+    # table, the rest from the fakes.
+    _gates(monkeypatch)
 
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return [_link(3, "failed", "src/app.py", "run")]
@@ -661,6 +1766,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
     out = await _status()
+    assert (out.mode, out.state, out.next_due_at, out.last_pass) == ("off", "off", None, None)
     assert out.proposals is not None and out.flagged is not None and out.stale is not None
     assert out.proposals.model_dump() == {
         "pending": 1,
@@ -668,6 +1774,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "filed_7d": 1,
         "decided_7d": 1,
         "over_scan_cap": False,
+        "with_opinion": 0,
         "unavailable": "",
     }
     assert [(i.code, i.memory_id, i.memory_key, i.count) for i in out.flagged.items] == [
@@ -680,7 +1787,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         ("source_changed", _id(4), ""),
     ]
     served = served_content_sha256(VALUE)
-    assert served not in {_sha(n) for n in range(1, 7)}
+    assert served not in {_sha(n) for n in range(1, 9)}
     for item in (*out.flagged.items, *out.stale.items):
         assert item.title == codes.FINDING_TITLES[item.code]
         if item.memory_key == "secret":
@@ -692,4 +1799,95 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
             "memory_id": item.memory_id,
             "if_match_sha256": served,
         }
+    assert out.primer is not None and out.pin is not None and out.unpin is not None
+    # The pins count the characters a session reads, not the bytes stored for them.
+    assert (out.primer.pinned, out.primer.pinned_tokens) == (
+        2,
+        len(VALUE) // 4 + len(CYRILLIC) // 4,
+    )
+    assert (out.primer.guide_tokens, out.primer.over) == (0, False)
+    row = {"org": ORG, "namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
+    (candidate,) = out.pin.items
+    assert (candidate.code, candidate.memory_id, candidate.count) == ("served_often", _id(3), 3)
+    assert candidate.apply is not None and candidate.apply.op == "memory.pin"
+    assert candidate.apply.args == {**row, "memory_key": "failed", "if_match_sha256": served}
+    (idle,) = out.unpin.items
+    assert (idle.code, idle.memory_id, idle.count) == ("unused_pin", _id(7), 0)
+    assert idle.apply is not None and idle.apply.op == "memory.unpin"
+    assert idle.apply.args == {**row, "memory_key": "idle-pin"}
     assert VALUE not in out.model_dump_json()
+
+
+@needs_clickhouse
+async def test_the_state_is_read_from_the_registry_row_and_the_newest_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The handler's state over the real statements. A caller's run under a pass-shaped
+    id dated ahead of every pass, written on a build that did not reserve the shape, is
+    below the version floor: read as the newest pass it would be the last pass every
+    admin sees, with the counts its writer chose. Another namespace's pass and mode are
+    not this one's."""
+    ch = KeptCH(tmp_path, ddl("namespaces"), ddl("agent_runs"), *MEMORY, ddl("audit_log"))
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(run, "get_client", lambda: ch)
+    monkeypatch.setattr(curator_status, "time", ManualClock(float(NOW)))
+    monkeypatch.setattr(settings, "curator_enabled", True)
+    monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
+
+    # The mode's entry is read from the registry table, the others from the fakes.
+    _gates(monkeypatch)
+
+    def registered(ns: str, mode: str) -> dict[str, Any]:
+        return {"org": ORG, "namespace": ns, "owner_email": "o@example.com", "curator_mode": mode}
+
+    def stored(ns: str, started: int, version: int, counts: int) -> dict[str, Any]:
+        return {
+            "org": ORG,
+            "namespace": ns,
+            "agent": PASS_AGENT,
+            "run_id": pass_run_id(started),
+            "goal": "g",
+            "status": "completed",
+            "started_at": datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            "duration_ms": 900,
+            "metadata": json.dumps(
+                {"mode": "findings", "outcome": "ok", "counts": {"flagged": counts}}
+            ),
+            "version": version,
+        }
+
+    await ch.insert("loom.namespaces", [registered(NS, "findings"), registered("other", "off")])
+    # No pass yet: the first is due now.
+    waiting = await _status(sections=["proposals"])
+    assert (waiting.mode, waiting.state, waiting.next_due_at) == ("findings", "waiting", _iso(NOW))
+    assert waiting.last_pass is None
+
+    request_path_version = NOW * 1_000_000_000
+    assert request_path_version < PASS_VERSION_BASE
+    await ch.insert(
+        "loom.agent_runs",
+        [
+            stored(NS, NOW - 60, PASS_VERSION_BASE + 1, 2),
+            stored(NS, NOW + 400 * DAY, request_path_version, 999),
+            stored("other", NOW - 30, PASS_VERSION_BASE + 1, 7),
+        ],
+    )
+    out = await _status(sections=["proposals"])
+    assert (out.mode, out.state, out.next_due_at) == ("findings", "ok", _iso(NOW - 60 + DAY))
+    assert out.last_pass is not None
+    assert out.last_pass.model_dump() == {
+        "run_id": pass_run_id(NOW - 60),
+        "started_at": _iso(NOW - 60),
+        "status": "completed",
+        "outcome": "ok",
+        "duration_ms": 900,
+        "mode": "findings",
+        "counts": {"flagged": 2},
+        **NO_MODEL_WORK,
+    }
+    # The other namespace: off, with its own pass as the last one.
+    other = await curator_status.handle_curator_status(
+        CuratorStatusInput(org=ORG, namespace="other", sections=["proposals"])
+    )
+    assert (other.mode, other.state, other.next_due_at) == ("off", "off", None)
+    assert other.last_pass is not None and other.last_pass.counts == {"flagged": 7}

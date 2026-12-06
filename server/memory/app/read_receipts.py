@@ -44,6 +44,7 @@ from server.memory.app.served_reads import reader
 from server.memory.domain.read_receipts import (
     DOCUMENT,
     MEMORY,
+    SKILL,
     Item,
     Noted,
     Notes,
@@ -182,6 +183,16 @@ def note_document(namespace: str, source_uri: str, *, revision: int, doc_version
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
         add_note(notes, DOCUMENT, namespace, source_uri, noted)
+
+
+@_never_fails
+def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None:
+    """Note the revision of a namespace's skill the running op serves, with the hash of
+    its files."""
+    notes = _open_notes()
+    if notes is not None and namespace and name:
+        noted = Noted(int(revision or 0), sha256 if is_content_hash(sha256) else "")
+        add_note(notes, SKILL, namespace, name, noted)
 
 
 # ------------------------------------------------------------------------ the wrapper

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
 import {
+  accessRuleWords,
   detailsHidden,
   isWorkerSource,
   kindLabel,
@@ -9,6 +10,7 @@ import {
   sourceItemText,
   syncBadge,
   type KnowledgeSourceDetail,
+  type PlaceNoun,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
@@ -20,18 +22,22 @@ const WORKER = "Not shown for worker sources";
 // The server withholds an owner's details too when it cannot verify their connection,
 // grant or destination.
 const UNVERIFIED = "Your access to this source could not be verified";
+const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
 
-/** One document source as knowledge.source.inspect answers it: its settings, its last
- *  sync and the documents it wrote. */
+/** One document source as knowledge.source.inspect answers it: its settings, who reads
+ *  its copies as the server states it, its last sync and the documents it wrote. */
 export function SourceDetailsDialog({
   org,
   namespace,
   name,
+  noun,
   onClose,
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** What the copy calls the place the source lives on. */
+  noun: PlaceNoun;
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
@@ -50,6 +56,13 @@ export function SourceDetailsDialog({
   const worker = !!detail && isWorkerSource(detail);
   const hidden = !!detail && (detailsHidden(detail) || worker);
   const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
+  const rule = accessRuleWords(detail?.access_rule, noun);
+  // The provider answers a connected source's owner live only when the server verified
+  // them and the source is served, which is when the provider's permissions decide who
+  // reads its copies.
+  const ownerLive =
+    !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
+  const copies = [rule.copy, rule.later].filter(Boolean);
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -59,12 +72,19 @@ export function SourceDetailsDialog({
           <MetaList>
             <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
             <MetaRow label="Access">
-              {detail.access === "mirrored"
-                ? "Provider access must be verified for each reader. Unverified access stays hidden."
-                : detail.access === "namespace"
-                  ? "Everyone who can read this destination can read the imported content."
-                  : "This server stores an access mode this dashboard does not know."}
+              {[rule.policy, ...rule.limits, rule.token].filter(Boolean).map((line) => (
+                <div key={line}>{line}</div>
+              ))}
             </MetaRow>
+            {/* Left out when the server answers neither fact about the copies. */}
+            {copies.length > 0 && (
+              <MetaRow label="Copies">
+                {copies.map((line) => (
+                  <div key={line}>{line}</div>
+                ))}
+                {ownerLive && <div>{OWNER_LIVE}</div>}
+              </MetaRow>
+            )}
             {/* What it reads: its items; a recording source's config, or an older
                 server's, which answers no items. */}
             {hidden ? (

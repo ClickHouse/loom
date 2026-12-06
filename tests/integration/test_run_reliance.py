@@ -6,7 +6,8 @@ on record says the recall is not recorded, also for a read made with receipts of
 op answers alike over HTTP, the Python SDK and the CLI, and lists the same items and
 states over MCP by name, where an answer leaves out its empty fields. A run id two
 namespaces share lists each namespace's own items, and a cut answer keeps the reported
-item and each item's highest versions.
+item and each item's highest versions. A run opened in an MCP session also lists the
+reads that session made while it was open.
 """
 
 from __future__ import annotations
@@ -26,7 +27,23 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 
 from tests.integration._eventually import eventually, overrides_adopted  # noqa: E402
+from tests.integration._resources import unique_org  # noqa: E402
 from tests.integration.test_extraction_status_mine import _loom_op, _mint  # noqa: E402
+from tests.integration.test_mcp_session_run_scope import (  # noqa: E402
+    FACT,
+    KEY,
+    NOTE,
+    PAST_THE_SECOND,
+    URI,
+    _http,
+    _op,
+    _read_by_the_pages_statement,
+    _stored_fact,
+    _subject,
+)
+from tests.integration.test_mcp_session_run_scope import (  # noqa: E402
+    _mint as _session_token,
+)
 from tests.integration.test_read_receipts import (  # noqa: E402
     ORG,
     _landed,
@@ -275,3 +292,84 @@ async def test_a_cut_answer_keeps_the_reported_item_and_the_highest_versions(
     assert items[1]["revisions"] == [{"versions": [str(v)]} for v in range(34, 2, -1)]
     # the item read longest ago among the unreported is the one the cut drops
     assert "item-499" not in {item["key"] for item in items}
+
+
+async def test_a_run_opened_over_mcp_lists_its_sessions_reads(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A run opened with `run.begin` in an MCP session names the session's run. The
+    session's reads made while it was open carry that label and no id of the run:
+    `run.reliance` lists them beside the read that named the run, so a reported key the
+    session read is no longer "not recorded". The session's reads before the open and
+    after the close are not listed. The answer names the items the statement of
+    docs/architecture/read-receipts.md returns for the namespace: a window changed in one
+    of the two leaves a read in one answer only."""
+    org, ns, session = unique_org("rel-session"), "ns", uuid.uuid4().hex
+    token = _session_token(org, ns, _subject())
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        memory_id = await _stored_fact(c, token, org, ns)
+        await _op(c, token, session, "knowledge.get", namespace=ns, source_uri=URI)
+        await asyncio.sleep(PAST_THE_SECOND)
+        begun = await _op(c, token, session, "run.begin", namespace=ns, goal="say when it runs")
+        run_id = begun["run_id"]
+        # Labelled with the session's run: the op's input has no `run_id`.
+        await _op(c, token, session, "memory.get_by_id", memory_id=memory_id)
+        await _op(
+            c,
+            token,
+            session,
+            "memory.set",
+            namespace=ns,
+            memory_key=NOTE,
+            value=FACT,
+            run_id=run_id,
+        )
+
+        async def named_read() -> bool:
+            note = await _op(
+                c, token, session, "memory.get", namespace=ns, memory_key=NOTE, run_id=run_id
+            )
+            return bool(note["found"])
+
+        await eventually(named_read, description="the run's own row reads back")
+        await _op(
+            c,
+            token,
+            session,
+            "run.complete",
+            namespace=ns,
+            run_id=run_id,
+            status="completed",
+            memories_used=[KEY],
+        )
+        await asyncio.sleep(PAST_THE_SECOND)
+        await _op(c, token, session, "knowledge.get", namespace=ns, source_uri=URI)
+
+        # Every receipt of the session first, so the op is not read before the reads it
+        # must leave out are stored.
+        async def receipts() -> list[tuple[Any, ...]]:
+            rows = ch_client.query(
+                "SELECT kind, item_key, run_id FROM loom.read_receipts"
+                " WHERE org = {org:String} AND session_id = {session:String} ORDER BY ts",
+                parameters={"org": org, "session": session},
+            ).result_rows
+            named = [row for row in rows if row[2] == run_id]
+            return list(rows) if named and len(rows) == 3 + len(named) else []
+
+        stored = await eventually(receipts, description="the session's receipts land")
+        answer = await _http(c, token, "run.reliance", org=org, namespace=ns, run_id=run_id)
+
+    # The document was read before the open and after the close, under the session's run.
+    assert {(kind, key) for kind, key, label in stored if label != run_id} == {
+        ("document", URI),
+        ("memory", KEY),
+    }
+    assert (answer["found"], answer["truncated"]) == (True, False)
+    assert [(i["kind"], i["key"], i["state"]) for i in answer["items"]] == [
+        ("memory", KEY, "reported"),
+        ("memory", NOTE, "returned"),
+    ]
+    assert all(item["revisions"] for item in answer["items"])
+    listed = sorted({(ns, item["kind"], item["key"]) for item in answer["items"]})
+    assert listed == sorted(set(_read_by_the_pages_statement(ch_client, org, ns, run_id)))

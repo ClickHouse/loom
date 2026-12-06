@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 # The acts a row records. `archive` has no branch below: like an act this build
 # does not know, it decides and serves nothing.
@@ -27,11 +27,24 @@ ARCHIVE = "archive"
 DELETE = "delete"
 
 # The states of a revision.
-DRAFT = "draft"  # no decision names it
-PUBLISHED = "published"  # it is the served revision
-REJECTED = "rejected"  # its last decision is a reject
-SUPERSEDED = "superseded"  # it was published; another revision is served
-WITHDRAWN = "withdrawn"  # it was published; nothing is served
+DRAFT: Final = "draft"  # no decision names it
+PUBLISHED: Final = "published"  # it is the served revision
+REJECTED: Final = "rejected"  # its last decision is a reject
+SUPERSEDED: Final = "superseded"  # it was published; another revision is served
+WITHDRAWN: Final = "withdrawn"  # it was published; nothing is served
+RevisionState = Literal["draft", "published", "rejected", "superseded", "withdrawn"]
+
+# The states of a skill. A served skill is `PUBLISHED`, as its served revision is.
+UNPUBLISHED: Final = "unpublished"  # nothing is served and no act but a save, a reject or a delete
+ARCHIVED: Final = "archived"  # nothing is served, and an act that decides says so
+SkillStateName = Literal["published", "unpublished", "archived"]
+
+# The acts that never decide what is served.
+NEVER_DECIDE = (SAVE, REJECT, DELETE)
+# The acts that void a revision. The served revision is chosen from every row of
+# these and from the rows at the highest `seq` of the acts that decide: a read that
+# answers only what is served may leave every other row out.
+VOIDING = (DELETE,)
 
 # A row of one skill: `seq`, `act`, `revision`, `content_sha256`, and any column
 # its caller selected, which the fold hands back untouched.
@@ -55,7 +68,7 @@ class Revision:
 
     revision: int
     content_sha256: str
-    state: str
+    state: RevisionState
     row: Row
 
 
@@ -65,9 +78,11 @@ class SkillState:
 
     `latest_revision` is 0 for a skill with no revision, which does not exist
     for a read; `open_draft` is 0 when no draft waits. `next_revision` and
-    `next_seq` are the numbers a new row takes."""
+    `next_seq` are the numbers a new row takes. `state` is the skill's:
+    `PUBLISHED`, `UNPUBLISHED` or `ARCHIVED`."""
 
     served: Served | None
+    state: SkillStateName
     latest_revision: int
     open_draft: int
     next_revision: int
@@ -100,8 +115,16 @@ def fold(rows: Iterable[Row]) -> SkillState:
     served = _served(acts, void)
     revisions = _revisions(acts, void, served)
     latest = max(revisions, default=0)
+    state: SkillStateName
+    if served:
+        state = PUBLISHED
+    else:
+        # A row that decides and serves nothing reads as an archive: an `archive`, an
+        # act this build does not know, a tie that disagrees, a void `publish`.
+        state = ARCHIVED if any(a.act not in NEVER_DECIDE for a in acts) else UNPUBLISHED
     return SkillState(
         served=served,
+        state=state,
         latest_revision=latest,
         open_draft=latest if latest and revisions[latest].state == DRAFT else 0,
         # Above every row, the rows of void revisions included: a number a
@@ -117,8 +140,8 @@ def _void(acts: list[_Act]) -> Callable[[int], bool]:
     with an empty hash carries a number at or above it. A void revision is
     never served, never the latest and never answered, whether or not its other
     rows have left the table. Numbers start at 1, so 0 is void."""
-    named = {a.revision for a in acts if a.act == DELETE and a.sha256}
-    upto = max((a.revision for a in acts if a.act == DELETE and not a.sha256), default=0)
+    named = {a.revision for a in acts if a.act in VOIDING and a.sha256}
+    upto = max((a.revision for a in acts if a.act in VOIDING and not a.sha256), default=0)
     return lambda revision: revision <= upto or revision in named
 
 
@@ -127,7 +150,7 @@ def _served(acts: list[_Act], void: Callable[[int], bool]) -> Served | None:
     a ``delete`` decides, and it serves only when every row of that `seq` is a
     ``publish`` of one revision and one hash, the hash is not empty and the
     revision is not void. An older ``publish`` row never takes its place."""
-    deciding = [a for a in acts if a.act not in (SAVE, REJECT, DELETE)]
+    deciding = [a for a in acts if a.act not in NEVER_DECIDE]
     if not deciding:
         return None
     top = [a for a in deciding if a.seq == deciding[-1].seq]
@@ -156,6 +179,7 @@ def _revisions(
     revisions: dict[int, Revision] = {}
     for number, save in saves.items():
         last = decided.get((number, save.sha256))
+        state: RevisionState
         if (number, save.sha256) == serving:
             state = PUBLISHED
         elif last is None:

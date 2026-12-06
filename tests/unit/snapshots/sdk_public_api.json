@@ -1036,11 +1036,31 @@
               "body",
               "options"
             ],
+            "source_worker_accounts": [
+              "body",
+              "options"
+            ],
             "source_worker_approve": [
               "body",
               "options"
             ],
+            "source_worker_assign": [
+              "body",
+              "options"
+            ],
+            "source_worker_claim": [
+              "body",
+              "options"
+            ],
+            "source_worker_commit": [
+              "body",
+              "options"
+            ],
             "source_worker_enroll": [
+              "body",
+              "options"
+            ],
+            "source_worker_link": [
               "body",
               "options"
             ],
@@ -1052,7 +1072,39 @@
               "body",
               "options"
             ],
+            "source_worker_put": [
+              "body",
+              "options"
+            ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_stored": [
+              "body",
+              "options"
+            ],
+            "source_worker_unlink": [
+              "body",
+              "options"
+            ],
+            "suites_get": [
+              "body",
+              "options"
+            ],
+            "suites_list": [
+              "body",
+              "options"
+            ],
+            "suites_publish": [
+              "body",
+              "options"
+            ],
+            "suites_results": [
+              "body",
+              "options"
+            ],
+            "suites_submit_results": [
               "body",
               "options"
             ],
@@ -1142,6 +1194,22 @@
               "body",
               "options"
             ],
+            "copy_rule_delete": [
+              "body",
+              "options"
+            ],
+            "copy_rule_list": [
+              "body",
+              "options"
+            ],
+            "copy_rule_run": [
+              "body",
+              "options"
+            ],
+            "copy_rule_set": [
+              "body",
+              "options"
+            ],
             "copy_to": [
               "body",
               "options"
@@ -1159,6 +1227,10 @@
               "options"
             ],
             "dedup_resolve": [
+              "body",
+              "options"
+            ],
+            "definitions_disputes": [
               "body",
               "options"
             ],
@@ -1789,6 +1861,56 @@
             ]
           }
         },
+        "skill": {
+          "class": "SkillOps",
+          "methods": {
+            "check": [
+              "body",
+              "options"
+            ],
+            "decide": [
+              "body",
+              "options"
+            ],
+            "delete": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "save": [
+              "body",
+              "options"
+            ]
+          }
+        },
+        "stewardship": {
+          "class": "StewardshipOps",
+          "methods": {
+            "assign": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "review": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "task": {
           "class": "TaskOps",
           "methods": {
@@ -2143,7 +2265,8 @@
           "exclude_globs",
           "langs",
           "namespaces",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "history": [
           "name",
@@ -2249,7 +2372,8 @@
           "pr_number",
           "namespaces",
           "presence",
-          "lead"
+          "lead",
+          "at_commit"
         ],
         "test_gate": [
           "files",

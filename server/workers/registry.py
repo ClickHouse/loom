@@ -292,6 +292,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
     ),
+    # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
+    _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -500,11 +502,24 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
     _Worker(
+        "knowledge_source_requests",
+        "server.knowledge.workers.source_requests",
+        "knowledge_source_sync_enabled",
+        # one keys-only scan of every org's state rows a pass, which reads the whole
+        # state key column; a sync request's turn starts within it
+        60,
+        # a pass runs the sync worker's turns, under the sync pass's bound
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    _Worker(
         "knowledge_source_retire",
         "server.knowledge.workers.source_retirements",
         None,
         "knowledge_source_sync_interval_seconds",
+        # a pass that found no queued entry, with the copy age scan back at its start
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # one page of the assigned sources and their states for a quarter of it, then
+        # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(

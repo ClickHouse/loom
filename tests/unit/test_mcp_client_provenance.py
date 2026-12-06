@@ -104,6 +104,9 @@ class _FakeAuth:
     subject = "agent-detector"
     org = "clickhouse"
 
+    def has_role(self, required: object) -> bool:
+        return False
+
 
 def test_caller_defaults_uses_client_name_for_agent() -> None:
     async def _run() -> None:
