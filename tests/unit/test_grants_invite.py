@@ -20,7 +20,6 @@ from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 import anyio
-import pydantic
 import pytest
 
 from server.auth import aliases, fail_closed, revocation
@@ -1036,36 +1035,6 @@ async def test_where_sign_in_is_single_sign_on_only_an_email_is_granted_as_typed
     with pytest.raises(ValidationError, match="not an email address"):
         await invite("alice@corp")
     assert len(world.grants) == 1
-
-
-@pytest.mark.asyncio
-async def test_with_email_domains_listed_only_an_address_at_one_is_invited(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "invite_email_domains", "corp.example,xn--bcher-kva.example")
-    assert (await invite("Pat@CORP.example")).outcome == "invited"
-    assert (await invite("lee@bücher.example")).outcome == "invited"
-    for outside in ("robin@gmail.example", "robin@eng.corp.example"):
-        with pytest.raises(ValidationError, match="only addresses at corp.example"):
-            await invite(outside)
-    assert len(world.invites) == 2
-    # An email an account in the org verified is that person, granted whatever its domain.
-    assert (await invite("sso@example.com")).subject == "sso-handle"
-    # Under single sign-on only, an address elsewhere is not granted as typed either.
-    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
-    with pytest.raises(ValidationError, match="only addresses at"):
-        await invite("robin@gmail.example")
-    assert [g.subject for g, _ in world.grants] == ["sso-handle"]
-
-
-def test_email_domains_load_as_they_are_compared() -> None:
-    from server.settings import Settings
-
-    loaded = Settings(_env_file=None, invite_email_domains=" Corp.EXAMPLE, bücher.example ,")  # type: ignore[call-arg]
-    assert loaded.invite_email_domains_set == {"corp.example", "xn--bcher-kva.example"}
-    for bad in ("@corp.example", "localhost", "corp example.com"):
-        with pytest.raises(pydantic.ValidationError, match="name each domain"):
-            Settings(_env_file=None, invite_email_domains=bad)  # type: ignore[call-arg]
 
 
 def test_a_state_this_build_does_not_know_is_closed() -> None:

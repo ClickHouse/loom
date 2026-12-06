@@ -105,7 +105,6 @@ _VALID = {
     "router_operator_token": "lco_" + "0" * 128,
     "smtp_url": "smtps://mail.example:465",
     "mail_from": "Loom <loom@mail.example>",
-    "invite_email_domains": "mail.example",
     # The four other code_git_proxy_* settings load only beside it, and the bundle for
     # the proxy's own certificate only beside an https one.
     "code_git_proxy_url": "https://proxy.example:8443",

@@ -101,12 +101,7 @@ link: on a password server, `grants.invite` refuses them an email no account has
 verified. To have the server email it, set `LOOM_SMTP_URL`
 (`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`
 and `LOOM_PUBLIC_BASE_URL`; without them, or when a send fails, the dashboard shows the
-link to copy. `LOOM_PUBLIC_BASE_URL` is the address people open the dashboard at, such
-as `https://loom.example.com`: the emailed link starts with it. To keep invitations
-inside a company, list its email domains in `LOOM_INVITE_EMAIL_DOMAINS` (`example.com`,
-comma separated, each exact, not its subdomains); an address elsewhere is then refused,
-unless an account in the org verified it. The design is in
-[sharing](../architecture/sharing.md#invitations).
+link to copy. The design is in [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).

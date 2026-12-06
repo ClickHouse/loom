@@ -234,13 +234,6 @@ through `grants.create` instead, and reaches that person at their first sign-in.
 no link to pass on. The address is checked as for a link: a list, a display name or a
 domain without a dot is refused, since no identity provider signs anyone in as it.
 
-With `invite_email_domains` set, both ways an email reaches someone new, a link and a
-grant as typed under single sign-on only, take only an address at one of its domains,
-compared exactly in IDNA's ASCII form, so a subdomain is not one. An address elsewhere
-is refused with 422, so a company's server invites no one outside it. An email an
-account in the org verified is granted whatever its domain: that person already signs in
-there.
-
 For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
 `loom mint-token`'s, or a trusted caller's on their behalf), a handle Loom has not seen
 yet is refused, and an email gets a link too, accepted by whoever opens it signed in.

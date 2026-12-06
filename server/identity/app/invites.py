@@ -168,12 +168,6 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     if not valid_signup_email(person.lower()):
         # One plain address, so it names one recipient and keys its own mail limit.
         raise ValidationError(f"{person!r} is not an email address")
-    domains = settings.invite_email_domains_set
-    if domains and _domain(person) not in domains:
-        raise ValidationError(
-            f"this server invites only addresses at {', '.join(sorted(domains))}: {person!r} "
-            "is outside them (`invite_email_domains`)"
-        )
     if settings.oauth_login_provider == "oidc":
         return await _granted(input, person)
     # Read as the active check reads, past a repository's namespace just registered: a
@@ -273,17 +267,13 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
     )
 
 
-def _domain(email: str) -> str:
-    """An address's domain in IDNA's ASCII form, as the email is sent."""
-    return idna.encode(email.lower().rpartition("@")[2]).decode("ascii")
-
-
 def _mailbox(email: str) -> str:
     """The key of an address's mail limit: its local part without a `+tag` or dots, which
-    a provider may ignore, and its domain (`_domain`). Two people folded together share a
-    limit, past which the link is still made."""
-    box = email.lower().rpartition("@")[0].split("+", 1)[0].replace(".", "")
-    return f"{box}@{_domain(email)}"
+    a provider may ignore, and its domain in IDNA's ASCII form, as the email is sent. Two
+    people folded together share a limit, past which the link is still made."""
+    local, _, host = email.lower().rpartition("@")
+    box = local.split("+", 1)[0].replace(".", "")
+    return f"{box}@{idna.encode(host).decode('ascii')}"
 
 
 async def _may_mail(org: str, maker: str, email: str) -> bool:
