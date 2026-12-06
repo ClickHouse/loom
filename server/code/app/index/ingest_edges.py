@@ -896,18 +896,20 @@ async def _ts_reference_edges(
 
 
 async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
-    """The reference sites of a tree-less lane (an rpc's request type, a template's
-    `include "x"`) bound by `lane_units.bind_sites` over the lane's gated name table —
-    same-file unique at 1.0, repository-unique at 0.6, nothing when ambiguous."""
+    """A `LANE_UNIT_LANGS` lane's reference sites (an rpc's request type, a Ruby call)
+    bound by `lane_units.bind_sites` over the lane's gated name table — same-file unique
+    at 1.0, repository-unique at 0.6, nothing when ambiguous."""
     from server.code.domain.extract.lane_units import bind_sites
 
     lane = _lane_module(pf.lang)
     sites = lane.reference_sites(pf)
     if not sites:
         return []
-    names = sorted({n for _l, n, _k in sites})
-    table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
-    return bind_sites(pf, sites, table, lane.SITE_RULES)
+    rules = lane.SITE_RULES
+    # a site that binds only inside its file needs no repository-wide candidates
+    names = sorted({n for _l, n, k in sites if k in rules and rules[k].allow_repo_wide})
+    table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang) if names else {}
+    return bind_sites(pf, sites, table, rules)
 
 
 async def _ts_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
@@ -939,23 +941,24 @@ async def _scope_dialects_for(
     ns: str,
     table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, str]:
-    """{module scope: dialect} for the defining files of every name the table holds MORE
-    than one definition of — the file-level `dialect` facet that `narrow_by_dialect`
-    reads. One id → path read, then one facet read per path; a file whose tables are all
-    unambiguous pays nothing."""
-    from server.code.domain.extract.lang_python import module_scope
-
-    ambiguous_ids = [c[0] for cands in table.values() if len(cands) > 1 for c in cands]
-    if not ambiguous_ids:
+    """{candidate's scope: its file's `dialect` facet} for every name the table holds MORE
+    than one definition of, as `narrow_by_dialect` reads it. One id → path read, then one
+    facet read per path; a file whose tables are all unambiguous pays nothing."""
+    ambiguous = [c for cands in table.values() if len(cands) > 1 for c in cands][:200]
+    if not ambiguous:
         return {}
-    paths = await repo.symbol_paths_for_ids(org, ns, ambiguous_ids[:200])
-    out: dict[str, str] = {}
+    paths = await repo.symbol_paths_for_ids(org, ns, [c[0] for c in ambiguous])
+    by_path: dict[str, str] = {}
     for path in sorted(set(paths.values())):
         for f in await repo.live_facets_for_path(org, ns, path):
             if str(f["facet_kind"]) == "dialect" and int(f["ordinal"]) == 0:
-                out[module_scope(path)] = str(f["name"])
+                by_path[path] = str(f["name"])
                 break
-    return out
+    return {
+        qn.split("::", 1)[0]: by_path[paths[sid]]
+        for sid, qn, _kind in ambiguous
+        if paths.get(sid) in by_path
+    }
 
 
 async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
@@ -974,10 +977,11 @@ async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -
     names |= col.names
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
     gated = gate_name_table(table, SQL_LANG)
-    edges = sql_edges(pf.path, module_scope(pf.path), statements, pf.symbols, gated, rw_kinds=True)
+    mod = module_scope(pf.path)
+    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
     if ju.dbt:
         edges.extend(jinja_edges(pf.path, ju, gated, rw_kinds=True))
-    edges.extend(col.edges(pf, statements, gated))
+    edges.extend(col.edges(pf, mod, statements, gated))
     return edges
 
 
@@ -1005,8 +1009,9 @@ class _ColumnAsk:
         hyps = column_hypotheses(statements, known)
         return cls(known, hyps, hyps | column_names(statements, known))
 
-    def edges(self, pf: ParsedFile, statements: list[Any], gated: dict[str, Any]) -> list[Any]:
-        from server.code.domain.extract.lang_python import module_scope
+    def edges(
+        self, pf: ParsedFile, mod: str, statements: list[Any], gated: dict[str, Any]
+    ) -> list[Any]:
         from server.code.domain.extract.lang_sql_columns import (
             column_edges,
             known_from_name_table,
@@ -1018,7 +1023,7 @@ class _ColumnAsk:
         known = merge_known(self.known, known_from_name_table(gated, self.hypotheses))
         return column_edges(
             pf.path,
-            module_scope(pf.path),
+            mod,
             statements,
             known,
             pf.symbols,
@@ -1034,15 +1039,17 @@ async def _py_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql_objects import reference_names, sql_edges
 
-    statements = (
-        py_sql_units(pf).statements if pf.lang == "python" else _code_sql_units(pf).statements
-    )
+    if pf.lang == "python":
+        statements, mod = py_sql_units(pf).statements, module_scope(pf.path)
+    else:
+        units = _code_sql_units(pf)
+        statements, mod = units.statements, units.scope  # the scope the parse named them by
     if not statements:
         return []
     col = _ColumnAsk.for_statements(statements)
     names = reference_names(statements) | col.names
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
     gated = gate_name_table(table, SQL_LANG)
-    edges = sql_edges(pf.path, module_scope(pf.path), statements, pf.symbols, gated, rw_kinds=True)
-    edges.extend(col.edges(pf, statements, gated))
+    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
+    edges.extend(col.edges(pf, mod, statements, gated))
     return edges

@@ -20,7 +20,6 @@ def _intel_on(monkeypatch):
 def test_code_without_a_parser_and_plain_text_are_kept_as_text() -> None:
     for path, src in {
         "app/Main.kt": b"fun main() {}",
-        "lib/a.rb": b"def a; end",
         "web/x.php": b"<?php f();",
         "ios/A.swift": b"func a() {}",
         "core/B.scala": b"object B",

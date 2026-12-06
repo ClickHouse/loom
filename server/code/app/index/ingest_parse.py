@@ -148,7 +148,7 @@ def detect_lang(path: str, source: bytes) -> str:
         # touch.
         lang = reference_lang_for_path(path)
     if not lang:
-        # A text file no parser claims is still chunked and searchable (Kotlin, Ruby,
+        # A text file no parser claims is still chunked and searchable (Kotlin, PHP,
         # `.txt`, `.conf`, …); binaries and oversized files stay out. Outside every
         # extractor stamp.
         from server.code.domain.extract.lang_text import text_lang_for_path
@@ -308,6 +308,14 @@ def _parse_java(path: str, source: bytes) -> ParsedFile:
     return pf
 
 
+def _parse_ruby(path: str, source: bytes) -> ParsedFile:
+    from server.code.domain.extract.lang_ruby import parse_ruby, ruby_sql_units
+
+    pf = parse_ruby(path, source)
+    _join_island_symbols(pf, ruby_sql_units(pf).symbols)
+    return pf
+
+
 def _parse_thrift(path: str, source: bytes) -> ParsedFile:
     from server.code.domain.extract.lang_thrift import parse_thrift
 
@@ -363,7 +371,7 @@ def _join_island_symbols(pf: ParsedFile, symbols: list[Any]) -> None:
     pf.symbols.extend(x for x in symbols if (x.qualified_name, x.id) not in known)
 
 
-CODE_ISLAND_LANGS: frozenset[str] = frozenset({"go", "java"})
+CODE_ISLAND_LANGS: frozenset[str] = frozenset({"go", "java", "ruby"})
 
 
 def _code_sql_units(pf: ParsedFile) -> Any:
@@ -371,6 +379,10 @@ def _code_sql_units(pf: ParsedFile) -> Any:
         from server.code.domain.extract.lang_go import go_sql_units
 
         return go_sql_units(pf)
+    if pf.lang == "ruby":
+        from server.code.domain.extract.lang_ruby import ruby_sql_units
+
+        return ruby_sql_units(pf)
     from server.code.domain.extract.lang_java import java_sql_units
 
     return java_sql_units(pf)
@@ -455,6 +467,7 @@ _PARSERS = {
     "prisma": _parse_prisma,
     "go": _parse_go,
     "java": _parse_java,
+    "ruby": _parse_ruby,
     "vue": _parse_vue,
     "svelte": _parse_svelte,
     "astro": _parse_astro,
@@ -477,17 +490,17 @@ _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
 
-# The lanes without a tree-sitter grammar — chunks from their symbol spans, edges from
-# their reference sites (`lane_units`)
+# The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):
+# those without a grammar, and Ruby, which stays out of the stamped chunker and edge walker
 LANE_UNIT_LANGS: frozenset[str] = frozenset(
-    {"proto", "thrift", "gotemplate", "hcl", "k8s", "jsonnet", "lua", "graphql"}
+    {"proto", "thrift", "gotemplate", "hcl", "k8s", "jsonnet", "lua", "graphql", "ruby"}
 )
 
 
 def _lane_module(lang: str) -> Any:
-    """The lane module of a tree-less lane: `parse_*`, `reference_sites`,
-    `SITE_RULES`, `CHUNK_OPTIONS`, and `wanted_paths` / `resolve_imports` for a
-    lane with imports."""
+    """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
+    `SITE_RULES`, `CHUNK_OPTIONS`, `wanted_paths` / `resolve_imports` for a lane with
+    imports, and `facets` for one with facet rows."""
     from server.code.domain.extract import lang_gotemplate, lang_hcl, lang_k8s, lang_proto
 
     if lang == "hcl":
@@ -510,6 +523,10 @@ def _lane_module(lang: str) -> Any:
         from server.code.domain.extract import lang_graphql
 
         return lang_graphql
+    if lang == "ruby":
+        from server.code.domain.extract import lang_ruby
+
+        return lang_ruby
     return lang_proto if lang == "proto" else lang_gotemplate
 
 
