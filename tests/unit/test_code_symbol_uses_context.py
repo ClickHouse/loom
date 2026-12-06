@@ -854,10 +854,10 @@ def test_a_compact_uses_block_can_be_withheld_by_an_explicit_token_cap():
     assert unlimited.definitions and all(not unit.elided for unit in unlimited.definitions)
 
 
-def test_the_block_of_an_overload_row_reads_its_lent_compiler_ids():
-    """A `path:line` inside one overload resolves to the parser row with its file's compiler
-    ids (`overload_ids`); the compiler tier's call edges point at those ids, so the block
-    reads them with the row's own id, as the lead's callers leg walks them."""
+def test_the_block_of_a_joined_row_reads_both_tiers_ids():
+    """A `path:line` answers a definition both tiers hold as the compiler row with the
+    parser id in `tier_ids`; parser-tier call edges point at that id, so the block reads
+    every id a walk from the row seeds, as the lead's callers leg does."""
     from server.code.app import symbol_uses
 
     class _Repo:
@@ -895,10 +895,10 @@ def test_the_block_of_an_overload_row_reads_its_lent_compiler_ids():
         "path": "src/executeQuery.cpp",
         "start_line": 20,
         "end_line": 40,
-        "tier": "treesitter",
-        "overload_ids": ["c1", "c2"],
+        "tier": "scip",
+        "tier_ids": ["p", "c1"],
     }
     repo = _Repo()
     block, _ = asyncio.run(symbol_uses.uses_brief(repo, "o", "n", [row]))
-    assert repo.asked == {"stats": ["p", "c1", "c2"], "callers": ["p", "c1", "c2"]}
+    assert repo.asked == {"stats": ["p", "c1"], "callers": ["p", "c1"]}
     assert block["count"] == 1 and block["top"][0]["caller"] == "DB::use"

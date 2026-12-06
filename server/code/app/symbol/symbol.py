@@ -239,9 +239,12 @@ class _SymbolLegs:
             else None
         )
         # the compact block: asked for; one declaration only; an explicit `uses`
-        # (the full list) wins
+        # (the full list) wins. An overload row's lent compiler ids are every
+        # overload's of its file, so its callers would be theirs too.
         want_brief = input.uses_brief and not input.uses
-        self.brief_declined = want_brief and not _uses_brief.single_declaration(head)
+        self.brief_declined = want_brief and (
+            not _uses_brief.single_declaration(head) or any(r.get("overload_ids") for r in head)
+        )
         self.brief = (
             asyncio.ensure_future(
                 _uses_brief.uses_brief(

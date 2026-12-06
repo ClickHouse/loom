@@ -14,6 +14,7 @@ from typing import Any
 from server.code.app.own_callees import own_callees
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.coverage import _scip_coverage
+from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.index.epistemic import classify
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
@@ -173,10 +174,11 @@ async def _attach_enclosing_neighbours(
 
     # The two tiers hash one definition to different ids, and edges are
     # keyed by the id of the tier that saw the call: every id the rows in
-    # hand carry for an anchor's qualified name is matched, no extra read.
+    # hand carry for an anchor's qualified name is matched, no extra read,
+    # the ids a row joined or was lent included (`walk_ids`).
     ids_by_name: dict[str, list[str]] = {}
     for r in function_rows:
-        ids_by_name.setdefault(str(r["qualified_name"]), []).append(str(r["symbol_id"]))
+        ids_by_name.setdefault(str(r["qualified_name"]), []).extend(walk_ids(r))
     anchor_of: dict[str, str] = {}
     anchor_name: dict[str, str] = {}
     for a in anchors:

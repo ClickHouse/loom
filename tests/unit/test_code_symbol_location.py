@@ -117,7 +117,7 @@ class _FakeRepo:
         return [r for r in FUNCS if r["symbol_id"] in ids]
 
 
-def _run(name: str) -> tuple[Any, _FakeRepo]:
+def _run(name: str, **asked: Any) -> tuple[Any, _FakeRepo]:
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
@@ -140,6 +140,7 @@ def _run(name: str) -> tuple[Any, _FakeRepo]:
                     include_history=False,
                     include_examples=False,
                     include_lessons=False,
+                    **asked,
                 )
             )
 
@@ -182,6 +183,15 @@ def test_path_line_inside_one_function_is_that_function_alone(monkeypatch):
         ("DB::Foo::bar", "e", 80, 90)
     ]
     assert out.ambiguous is False
+
+
+def test_a_line_inside_one_overload_declines_the_uses_block(monkeypatch):
+    """The overload row walks its file's compiler ids of the name, every overload's, so a
+    count of its callers would count the other overloads' too."""
+    _settings(monkeypatch)
+    out, _ = _run("src/Foo.cpp:85", uses_brief=True)
+    assert [u.unit_id for u in out.definitions] == ["e"]
+    assert out.uses is None and out.uses_skipped == "several_definitions"
 
 
 def test_path_line_at_file_scope_lists_nearest_functions(monkeypatch):
