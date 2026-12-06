@@ -791,6 +791,41 @@ async def test_a_repository_takes_only_its_own_roles_by_invitation(
 
 
 @pytest.mark.asyncio
+async def test_a_collection_is_invited_to_and_accepted_on_as_a_namespace_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared collection takes a writer invitation under the real ceiling, and its link
+    grants on the collection; a personal one is refused before any link is made."""
+    from server.identity.app import grants as grants_app
+
+    class _Collection:
+        async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"kind": "collection"}
+
+    monkeypatch.setattr(mod, "enforce_code_ceiling", grants_app.enforce_code_ceiling)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _Collection())
+    with pytest.raises(ValidationError, match="personal collection"):
+        await mod.handle_grants_invite(
+            GrantsInviteInput(
+                org="o", namespace="col-me-ann", to="robin@example.com", role="writer"
+            )
+        )
+    out = await mod.handle_grants_invite(
+        GrantsInviteInput(org="o", namespace="col-team", to="robin@example.com", role="writer")
+    )
+    fragment = parse_qs(urlsplit(out.link_path).fragment)
+    assert fragment["namespace"] == ["col-team"]
+    signed_in("robin")
+    got = await mod.handle_grants_accept_invite(
+        GrantsAcceptInviteInput(org="o", namespace="col-team", secret=fragment["invite"][0])
+    )
+    assert (got.namespace, got.role) == ("col-team", "writer")
+    assert [(g.namespace, g.subject, g.role) for g, _ in world.grants] == [
+        ("col-team", "robin", "writer")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_the_held_handle_reads_see_another_replicas_write() -> None:
     """`grants.invite` reads a handle or an email's account right after a grant, a sign-up
     or a link another replica took, and a namespace right after its registration: each

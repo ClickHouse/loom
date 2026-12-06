@@ -481,7 +481,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "account, is granted at once; any other email gets "
         "a single-use invitation link (emailed when the server sends mail) to pass "
         "on, or, where sign-in is single sign-on only, a grant as typed; any other "
-        "handle is refused. With auth off, a person is granted as typed."
+        "handle is refused. A request with no token, which only auth off serves, "
+        "grants a handle or an email as typed."
     ),
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "

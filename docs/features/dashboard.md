@@ -157,13 +157,14 @@ email, or a service account `sa:<name>`. A collection's **Share** also takes a g
 `group:<id>`, an agent `agent:<id>` or `everyone`. A login handle no account or live
 grant holds is refused. An email is granted at once only when it is verified for an
 account; any other email gets an
-[invitation](namespaces-and-sharing.md#membership-and-grants). With auth off, a handle or
-an email is granted as typed instead. The add shows its link to copy, and the server emails it when it sends mail. The members dialog and a repository's
+[invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
+copy, and the server emails it when it sends mail. The members dialog and a repository's
 Access tab list it under **Invited**, with who made it and **Cancel**, until it is
 accepted, cancelled or expired. One whose maker's admin, account or tokens no longer
 stand behind it admits nobody now, is marked stopped, and holds the name until it is
 cancelled or expires. Where sign-in is single sign-on only, the email is granted instead
-and reaches that person at their first sign-in. Whoever opens the link signed in accepts
+and reaches that person at their first sign-in. With auth off, a handle or an email is
+granted as typed instead. Whoever opens the link signed in accepts
 it on Namespaces in your org, which then switches to the namespace; a collection opens
 in the Library. With sign-in on, **Settings** › **Tokens** links to Namespaces in your
 org for giving a person access: a token is for a tool, agent or script.

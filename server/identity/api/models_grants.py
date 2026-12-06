@@ -209,7 +209,7 @@ class GrantsInviteInput(BaseModel):
     namespace: str
     # The person to give `role`: a handle an account or live grant holds, or an email
     # verified for one, is granted at once; any other email gets an invitation link, or a
-    # grant under single sign-on only; with auth off, anyone is granted as typed.
+    # grant under single sign-on only; with no token, either is granted as typed.
     to: str = Field(min_length=1, max_length=320)
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
     role: GrantRoleStr
