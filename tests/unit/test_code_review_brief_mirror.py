@@ -976,6 +976,7 @@ async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
 
     repo = demo["repo"]
     await _open_stale_row(demo, monkeypatch)
+    stale = repo.stored
 
     async def _history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
         return cfg.git_dir, ""
@@ -998,6 +999,24 @@ async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_HEAD)
     assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
+
+    # an items row that cannot be read leaves the build unstored: the row is marked, and
+    # the next read serves it without a build
+    repo.stored = stale
+    repo.inserted.clear()
+
+    async def _item_unread(org: str, ns: str, pr_number: int) -> dict[str, Any]:
+        raise TimeoutError("items read timed out")
+
+    monkeypatch.setattr(repo, "gh_pr_head", _item_unread, raising=False)
+    out, notes = await _read(open=True)
+    assert out.source == "precomputed" and out.stored is False and "brief:v2" in out.verdict_causes
+    assert notes[0].startswith("code.review_brief: pr_item_unread") and notes[-1] == STALE
+    [(_table, [row])] = repo.inserted
+    assert json.loads(row["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
+    repo.stored = row
+    out, again = await _read(open=True)
+    assert out.source == "precomputed" and len(repo.inserted) == 1 and again == notes
 
 
 @pytest.mark.asyncio

@@ -338,7 +338,7 @@ async def _rebuild(
     gap = "" if is_open else await _merge_gap(git_dir, sha)
     if gap:  # no build and no marker: a read once a mirror holds the merge builds it
         return _stale_served(stale, gap)
-    with code_span("review_brief.rebuild") as sp, degradations.scoped():
+    with code_span("review_brief.rebuild") as sp, degradations.scoped() as own:
         try:
             fresh, source = await _build_at(
                 repo,
@@ -354,11 +354,12 @@ async def _rebuild(
             degradations.partial("code.review_brief", "brief_missing", e)
             fresh = None
         span_attrs(sp, results=int(fresh is not None))
-        if fresh is not None and fresh.get("stored", True):
-            return fresh, source
         notes = degradations.current() or [
             "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
         ]
+    if fresh is not None and fresh.get("stored", True):
+        degradations.restore(own)  # a stored rebuild keeps its build's notes, as a miss does
+        return fresh, source
     try:
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
@@ -581,7 +582,7 @@ async def _build_open(
     try:
         if img is None:
             files = await gitrepo.diff_name_only(cfg.git_dir, base, head_sha)
-        return await review_brief_build.build_for_open(
+        payload = await review_brief_build.build_for_open(
             repo,
             org,
             ns,
@@ -597,6 +598,9 @@ async def _build_open(
             author=author,
             diff=diff,
         )
+        if not store:  # the build sets `stored` only for a store it was asked for
+            payload["stored"] = False
+        return payload
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: open build failed for PR %s: %s", pr_number, e)
         degradations.partial("code.review_brief", "brief_missing", e)
