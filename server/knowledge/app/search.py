@@ -52,6 +52,10 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # Only chunks of documents written for no one user (`user_id` is '-'). Set in
+    # process, by a read made for the namespace and not for a caller; no operation
+    # carries it.
+    shared_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,6 +255,8 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
+    if q.shared_only:
+        where.append("user_id = '-'")
     if q.tags:
         where.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = q.tags

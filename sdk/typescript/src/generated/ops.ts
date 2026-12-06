@@ -2917,6 +2917,13 @@ export interface CuratorLastPass {
   model?: string;
   llm_calls?: number;
   spend_usd?: number;
+  questions?: CuratorQuestionCount[];
+}
+
+export interface CuratorQuestionCount {
+  code: string;
+  title: string;
+  count: number;
 }
 
 export interface CuratorSetup {

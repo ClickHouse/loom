@@ -197,9 +197,10 @@ needs a person, or **Findings and model opinions, uses a model**, under which th
 also asks the deployment's model whether each pending proposal fits the namespace's
 guide. Before that third mode is saved, the dialog says what is sent to the model
 provider, how much the curator's share of the namespace's daily cost cap allows in 24
-hours, and each thing the curator still needs, with who can change it. Saving is allowed
-while some are missing. The pass runs only where the deployment's operator has turned
-the curator on. On a person's own namespace the control is disabled and says why.
+hours, and each thing the curator still needs, with what it is needed for and who can
+change it. Saving is allowed while some are missing. The pass runs only where the
+deployment's operator has turned the curator on. On a person's own namespace the control
+is disabled and says why.
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -1021,7 +1022,8 @@ says **Nothing to do**. Above the cards, **Scheduled pass** says
 in the namespace: off, not turned on for the deployment, waiting for its first pass,
 overdue, failed, or on with the time the next pass is due. Under that it lists
 [what the curator still needs](../architecture/curator.md#what-the-curator-needs) in the
-namespace, each with who can change it: an operator of the deployment, an org admin or a
+namespace, each with what it is needed for (a pass, model opinions or a draftable
+question) and who can change it: an operator of the deployment, an org admin or a
 namespace admin. It shows when the newest pass ran and how it ended and, for a pass that
 asked a model, how that ended, the calls it made, what they cost and what the curator
 spent in 24 hours against its share of the namespace's daily cost cap. **Pass history**

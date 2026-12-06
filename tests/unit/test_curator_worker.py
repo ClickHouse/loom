@@ -188,8 +188,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             s: (0, w.unavailable[s]) if s in w.unavailable else (COUNTS[s], "") for s in sections
         }
 
+    async def no_walk(org: str, namespace: str, began: float) -> None:
+        # The question walk of an `assist` pass has its own tests
+        # (tests/unit/test_curator_questions.py), which put it back.
+        return None
+
     from server.observability import audit
 
+    monkeypatch.setattr(worker.curator_questions, "walk", no_walk)
     monkeypatch.setattr(worker, "time", w.clock)
     monkeypatch.setattr(gates, "get_client", lambda: None)
     monkeypatch.setattr(run, "get_client", lambda: None)

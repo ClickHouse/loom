@@ -157,8 +157,10 @@ neither line is printed.
 Between the two the command prints one line for each thing the namespace's mode needs
 that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
-namespace whose mode is `off` prints none, and what model opinions need is listed only in
-`assist` mode, where a budget line follows the last pass:
+namespace whose mode is `off` prints none, and what model opinions and a draftable
+question need is listed only in `assist` mode. There a questions line follows the last
+pass, with how many of the questions people keep asking a shared document could answer
+and why not the others, and then a budget line:
 
 ```console
 $ loom curator status --namespace support
@@ -167,6 +169,7 @@ not met: The deployment has a model provider (needed for model opinions; an oper
 not met: The namespace has a guide (needed for model opinions; a namespace admin can change it)
 last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
 model: no_provider; the deployment has no model provider; 0 calls, $0.0000
+questions: 1 draftable (A shared document could answer it), 2 no_evidence (No shared document answers it)
 budget: the curator spent $0.0000 of its $1.2500 share in 24 hours; the namespace $0.4000 of its $5.0000 daily cost cap
 ```
 

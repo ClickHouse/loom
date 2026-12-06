@@ -9,7 +9,8 @@ Every answer also says whether the scheduled pass runs in the namespace: the sta
 time the next pass is due and the newest pass, from the mode, the deployment's switch,
 the fleet, the newest pass row and the clock the test sets. It lists what the curator
 needs there, each read through the function the worker reads it by, and the `budget`
-section gives the curator's share of the namespace's daily cost cap.
+section gives the curator's share of the namespace's daily cost cap. The newest pass
+also says how many repeated questions it gave each code.
 """
 
 from __future__ import annotations
@@ -35,7 +36,12 @@ from server.memory.api.models_curator import (
     CuratorStatusOutput,
 )
 from server.memory.app import curator_gates as gates
-from server.memory.app import curator_opinions, curator_status, finding_evidence
+from server.memory.app import (
+    curator_opinions,
+    curator_questions,
+    curator_status,
+    finding_evidence,
+)
 from server.memory.domain import context_layout
 from server.memory.domain import curator as codes
 from server.memory.store import curator as store
@@ -61,9 +67,10 @@ DAY = 86_400
 RUNNING = ("mode", "state", "next_due_at", "last_pass", "setup")
 # A guide as the namespace's registry serves it.
 GUIDE = NamespaceGuideGetOutput(found=True, revision=1, content="What the team keeps.")
-# What `last_pass` says of the model work of a pass that made none: every pass outside
-# `assist` mode, and a row whose metadata does not say.
-NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0}
+# What `last_pass` says of the model work and the repeated questions of a pass that
+# made no call and decided no question: every pass outside `assist` mode, and a row
+# whose metadata does not say.
+NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
 
 
 def _id(n: int) -> str:
@@ -120,14 +127,30 @@ def _gates(
     over_cap: bool = False,
     guide: NamespaceGuideGetOutput | None = None,
     spend: budget.BudgetSnapshot | Exception | None = None,
+    gaps: bool = True,
+    capture: str | Exception = "query",
+    shared: bool | Exception = True,
+    mirrored: bool | Exception = False,
 ) -> list[dict[str, Any]]:
     """Answer the reads behind the prerequisites and the budget, so no test reaches a
     server: `fleet` as whether every replica has the mode's migration, `restricted` as
     the namespace's classification or what its read raises, `no_model` as why the
     deployment has no model provider, `over_cap` as whether the curator's share is
     spent, `guide` as the namespace's, `spend` as the budget read's answer or what it
-    raises. The org's model calls are on. Returns the arguments of each budget read."""
+    raises, `gaps` as the deployment's knowledge-gap switch, `capture` as the
+    namespace's capture level, `shared` as whether it holds a shared document and
+    `mirrored` as whether it mirrors a document source, each of the last three also as
+    what its read raises. The org's model calls are on. Returns the arguments of each
+    budget read."""
     asked: list[dict[str, Any]] = []
+
+    def answering(answer: Any) -> Any:
+        async def read(org: str, ns: str) -> Any:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return read
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         assert migration == codes.CURATOR_MODE_MIGRATION
@@ -161,6 +184,10 @@ def _gates(
     monkeypatch.setattr(gates, "no_model_error", lambda: no_model)
     monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
     monkeypatch.setattr(gates, "current_guide", current_guide)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
+    monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
+    monkeypatch.setattr(gates.document_reads, "has_shared_document", answering(shared))
+    monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", answering(mirrored))
     monkeypatch.setattr(curator_status, "budget_snapshot", budget_snapshot)
     switch_off()
     return asked
@@ -477,6 +504,30 @@ _SETUP_WORDS = [
         "needed_for": "opinions",
         "changed_by": "namespace_admin",
     },
+    {
+        "code": "gaps_on",
+        "title": "Knowledge gaps are turned on for this deployment",
+        "needed_for": "drafts",
+        "changed_by": "operator",
+    },
+    {
+        "code": "capture_on",
+        "title": "The namespace keeps the text of its queries",
+        "needed_for": "drafts",
+        "changed_by": "namespace_admin",
+    },
+    {
+        "code": "shared_documents",
+        "title": "The namespace holds a document written for no one user",
+        "needed_for": "drafts",
+        "changed_by": "namespace_admin",
+    },
+    {
+        "code": "no_mirrored_source",
+        "title": "The namespace mirrors no document source",
+        "needed_for": "drafts",
+        "changed_by": "namespace_admin",
+    },
 ]
 
 
@@ -515,13 +566,17 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
         for p in codes.SETUP
     ]
     assert len({entry["title"] for entry in _SETUP_WORDS}) == len(_SETUP_WORDS)
-    # One read an entry, and each read is one the worker's tick and pass or the model
-    # step calls. The deployment's switch is the exception: the supervisor starts the
-    # worker by its registry row, and the entry is whether that row is enabled.
+    # One read an entry, and each read is one the worker's tick and pass, the model
+    # step or the question walk calls. The deployment's switch is the exception: the
+    # supervisor starts the worker by its registry row, and the entry is whether that
+    # row is enabled.
     assert list(gates.GATES) == [p.code for p in codes.SETUP]
     reads = {read.__name__ for read in gates.GATES.values()}
     assert len(reads) == len(gates.GATES)
-    assert _gates_called(worker) | _gates_called(curator_opinions) == reads - {"deployment_on"}
+    called = (
+        _gates_called(worker) | _gates_called(curator_opinions) | _gates_called(curator_questions)
+    )
+    assert called == reads - {"deployment_on"}
     (row,) = [w for w in registry._WORKERS if w.name == worker.WORKER]
     assert row.module == worker.__name__
     for switch in (False, True):
@@ -532,15 +587,18 @@ async def test_every_prerequisite_is_listed_once_with_who_changes_it(
     for second in (True, False):
         monkeypatch.setattr(settings, "restricted_serve", second)
         assert await gates.deployment_on() is second
-    # Neither holds a read of its own beside the one the list reports.
+    # None holds a read of its own beside the one the list reports.
     for name in (
         "fleet_at",
         "namespace_classification",
         "no_model_error",
         "namespace_over_cap",
         "current_guide",
+        "document_reads",
+        "source_access",
     ):
-        assert not hasattr(worker, name) and not hasattr(curator_opinions, name), name
+        for module in (worker, curator_opinions, curator_questions):
+            assert not hasattr(module, name), (module.__name__, name)
 
 
 async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -554,6 +612,10 @@ async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.Monkey
         "model_on": {"off": True},
         "under_cap": {"over_cap": True},
         "guide": {"guide": None},
+        "gaps_on": {"gaps": False},
+        "capture_on": {"capture": "off"},
+        "shared_documents": {"shared": False},
+        "no_mirrored_source": {"mirrored": True},
     }
     assert list(closed) == [p.code for p in codes.SETUP]
     for code, how in closed.items():
@@ -565,6 +627,10 @@ async def test_each_prerequisite_follows_its_own_read(monkeypatch: pytest.Monkey
             no_model=how.get("no_model", ""),
             over_cap=how.get("over_cap", False),
             guide=how.get("guide", GUIDE),
+            gaps=how.get("gaps", True),
+            capture=how.get("capture", "query"),
+            shared=how.get("shared", True),
+            mirrored=how.get("mirrored", False),
         )
         monkeypatch.setattr(settings, "restricted_serve", how.get("serve", True))
         if how.get("off"):
@@ -609,6 +675,13 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         "model_on": switch_stale,
         "under_cap": spend,
         "guide": lambda: monkeypatch.setattr(gates, "current_guide", failing),
+        "capture_on": lambda: monkeypatch.setattr(gates.capture_consent, "level_uncached", failing),
+        "shared_documents": lambda: monkeypatch.setattr(
+            gates.document_reads, "has_shared_document", failing
+        ),
+        "no_mirrored_source": lambda: monkeypatch.setattr(
+            gates.source_access, "has_active_mirrored_sources", failing
+        ),
     }
     noted: dict[str, list[str]] = {}
     for code, fail in unread.items():
@@ -618,13 +691,20 @@ async def test_an_unreadable_prerequisite_is_unmet(monkeypatch: pytest.MonkeyPat
         degradations.begin()
         assert [s.code for s in await gates.setup(ORG, NS) if not s.met] == [code]
         noted[code] = degradations.current()
-    # The two left read a setting of this process, which is always there.
-    assert set(unread) == {p.code for p in codes.SETUP} - {"deployment_on", "provider"}
+    # The three left read a setting of this process, which is always there.
+    assert set(unread) == {p.code for p in codes.SETUP} - {
+        "deployment_on",
+        "provider",
+        "gaps_on",
+    }
     # A read that raised is noted for `degraded`, which tells it from a prerequisite
     # read as unmet; the others end in their own gate, as the worker's do.
     assert {code: notes for code, notes in noted.items() if notes} == {
         "mode": ["curator.status: prerequisite_unread (mode)"],
         "guide": ["curator.status: prerequisite_unread (guide)"],
+        "capture_on": ["curator.status: prerequisite_unread (capture_on)"],
+        "shared_documents": ["curator.status: prerequisite_unread (shared_documents)"],
+        "no_mirrored_source": ["curator.status: prerequisite_unread (no_mirrored_source)"],
     }
     # The guide's note reaches the answer of a call whose sections do not read the guide
     # themselves. One that asks for the primer reads it again and fails, and so does any

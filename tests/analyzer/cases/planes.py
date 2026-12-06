@@ -27,7 +27,7 @@ from server.identity.domain.read_scope import (
     read_filters_bound,
     scope_and,
 )
-from tests.analyzer.cases._common import AGENT, NS, ORG, SMALL_VEC, rows_by_substring
+from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 
 # An org admin's scope as `resolve_org_scope` builds it: a hidden restricted namespace, no
@@ -1355,6 +1355,37 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.delete_candidate_through(ORG, NS, _UUID, 1)
 
 
+async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """What the curator's question walk reads beside the gap draft's statements: the
+    latest gap build, whether the namespace holds a shared document, and the three
+    search legs over the chunks written for no one user."""
+    from server.knowledge.app.search import (
+        HybridSearchQuery,
+        hybrid_search,
+        keys_search,
+        lexical_search,
+    )
+    from server.knowledge.store import documents, gaps
+
+    await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
+    await documents.shared_document_exists(ORG, NS, ch=ch)
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+        keys=["refund"],
+        shared_only=True,
+    )
+    await hybrid_search(query, ch=ch)
+    await lexical_search(query, ch=ch)
+    await keys_search(query, ch=ch)
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the read that says which origin runs still exist."""
@@ -1435,6 +1466,14 @@ def cases() -> list[Case]:
             "definition_draft_reads",
             "server.knowledge.store.query_history",
             _definition_draft_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "curator_question_reads",
+            "server.knowledge.store.documents",
+            _curator_question_reads,
             {},
         )
     )
