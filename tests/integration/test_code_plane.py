@@ -1277,8 +1277,8 @@ async def test_edit_context_reads_names_at_an_older_commit_at_the_head(
         "sha": old,
         "head": head,
         "names": [
-            {"name": names[0], "at_head": "src/tasks.py:8", "changed_since_at": False},
-            {"name": names[1], "at_head": "src/tasks.py:first", "changed_since_at": False},
+            {"name": names[0], "at_head": "src/tasks.py:8", "line_changed_since_at": False},
+            {"name": names[1], "at_head": "src/tasks.py:first", "line_changed_since_at": False},
         ],
     }
     now = await handle_code_edit_context(query.model_copy(update={"at_commit": ""}))

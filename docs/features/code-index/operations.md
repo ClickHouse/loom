@@ -244,9 +244,10 @@ indexed head. A file renamed since is read at its new path, and a line moves by
 the lines the changes above it added and removed. A line the head rewrote lands
 in what replaced it, and a line it removed on the line kept before the removal.
 The response's `at_commit` block lists each name the head reads elsewhere, with
-`at_head` and `changed_since_at`; `at_head` is empty for a file the head no longer
-holds or holds as another type (a regular file or symlink became another type, such
-as a submodule), and that name is answered not found. A path that is a submodule at
+`at_head` and `line_changed_since_at` (about the line: the head rewrote or removed
+it); `at_head` is empty for a file the head no longer holds, or holds as a submodule
+or with its type changed between regular file and symlink, and that name is answered
+not found. A path that is a submodule at
 the commit holds no file there and is refused. In a range with more added and removed
 files than git's rename limit pairs, git finds only renames without edits, so a file
 renamed and edited there reads as removed.

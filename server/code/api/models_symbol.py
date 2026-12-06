@@ -373,13 +373,14 @@ class CodeSymbolOutput(BaseModel):
     # Per-requested-name resolution for batched edit context only. Definitions are shared.
     edit_targets: list[CodeEditContextTarget] = Field(default_factory=list)
     # code.edit_context with `at_commit` below the head: {sha, head, names: [{name,
-    # at_head, changed_since_at}]} for each name the head reads elsewhere: its file
-    # renamed, its line moved, or (`changed_since_at`) its line rewritten since, which
-    # lands it in what replaced it, or removed, which lands it on the line kept before the
-    # removal. `at_head` is '' when the head no longer holds the file or its type changed
-    # (a regular file or symlink became another type, such as a submodule), whose name is
-    # answered not found; in a range with more added and removed files than git's rename
-    # limit pairs, a file renamed and edited reads so too. Off the wire otherwise.
+    # at_head, line_changed_since_at}]} for each name the head reads elsewhere: its file
+    # renamed, its line moved, or (`line_changed_since_at`, about the line, not the file)
+    # its line rewritten since, which lands it in what replaced it, or removed, which
+    # lands it on the line kept before the removal. `at_head` is '' when the head no
+    # longer holds the file, or holds it as a submodule or with its type changed between
+    # regular file and symlink, whose name is answered not found; in a range with more
+    # added and removed files than git's rename limit pairs, a file renamed and edited
+    # reads so too. Off the wire otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None

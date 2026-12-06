@@ -108,15 +108,15 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
         "Thing::run",
     ]
     assert moved == [
-        {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "changed_since_at": False},
-        {"name": "app/jobs.cc:5", "at_head": "app/jobs.cc:7", "changed_since_at": True},
-        {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "changed_since_at": False},
+        {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False},
+        {"name": "app/jobs.cc:5", "at_head": "app/jobs.cc:7", "line_changed_since_at": True},
+        {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "line_changed_since_at": False},
         {
             "name": "lib/old.cc:Thing::run",
             "at_head": "lib/new.cc:Thing::run",
-            "changed_since_at": False,
+            "line_changed_since_at": False,
         },
-        {"name": "gone.cc:1", "at_head": "", "changed_since_at": True},
+        {"name": "gone.cc:1", "at_head": "", "line_changed_since_at": True},
     ]
 
 
@@ -136,7 +136,7 @@ def test_at_the_head_the_names_are_unchanged(mirror) -> None:
 )
 def test_a_file_the_commit_does_not_hold_is_refused(mirror, name) -> None:
     path = name.split(":")[0]
-    with pytest.raises(ValidationError, match=f"holds no file at {path}; with at_commit"):
+    with pytest.raises(ValidationError, match=f"holds no file at {path} [(]"):
         asyncio.run(lines_at.names_at_head(_at(mirror), [name]))
 
 
@@ -153,7 +153,7 @@ def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
     monkeypatch.setattr(gitrepo, "name_status_renamed", fails)
     with pytest.raises(BackendUnavailableError, match=f"did not diff {mirror['old'][:12]}[.][.]"):
         asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
-    monkeypatch.setattr(gitrepo, "blob_paths_at", fails)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", fails)
     with pytest.raises(BackendUnavailableError, match="did not read the files"):
         asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
 
@@ -210,7 +210,9 @@ def test_a_batch_reads_the_heads_names_and_answers_under_the_callers(mirror, mon
     assert wire["at_commit"] == {
         "sha": mirror["old"],
         "head": mirror["head"],
-        "names": [{"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "changed_since_at": False}],
+        "names": [
+            {"name": "app/jobs.cc:3", "at_head": "app/jobs.cc:5", "line_changed_since_at": False}
+        ],
     }
     # without `at_commit` the block is off the wire
     assert "at_commit" not in CodeSymbolOutput(definitions=[]).model_dump()
@@ -231,7 +233,7 @@ def test_one_name_is_read_at_the_head(mirror, monkeypatch) -> None:
     out = asyncio.run(handler._edit_context_at_commit(query))
     assert asked == ["lib/new.cc:11"]
     assert out.at_commit["names"] == [
-        {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "changed_since_at": False}
+        {"name": "lib/old.cc:10", "at_head": "lib/new.cc:11", "line_changed_since_at": False}
     ]
 
 
@@ -483,4 +485,33 @@ def test_a_file_that_became_a_symlink_reads_as_gone_and_symbols_are_anchored(
     at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
     out, moved = asyncio.run(lines_at.names_at_head(at, ["link.cc:1", "kept.cc:k"]))
     assert out == ["", "./kept.cc:k"]
-    assert moved == [{"name": "link.cc:1", "at_head": "", "changed_since_at": True}]
+    assert moved == [{"name": "link.cc:1", "at_head": "", "line_changed_since_at": True}]
+
+
+def _gitlink(wt: Path, path: str) -> None:
+    """Stage `path` as a submodule (a gitlink to the repository's own HEAD)."""
+    head = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "update-index", "--add", "--cacheinfo", f"160000,{head},{path}")
+
+
+def test_a_path_that_is_a_submodule_is_refused_at_the_commit_and_gone_at_the_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wt = _repo(tmp_path, monkeypatch)
+    (wt / "a.cc").write_text("a\n")
+    (wt / "b.cc").write_text("b\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    _gitlink(wt, "vendor/lib.cc")
+    _git(wt, "commit", "-q", "-m", "a submodule")
+    old = _git(wt, "rev-parse", "HEAD")
+    _git(wt, "rm", "-q", "--cached", "b.cc")
+    (wt / "b.cc").unlink()
+    _gitlink(wt, "b.cc")
+    _git(wt, "commit", "-q", "-m", "b.cc is a submodule now")
+    at = at_commit.AtCommit(sha=old, head=_git(wt, "rev-parse", "HEAD"), git_dir=str(wt / ".git"))
+    with pytest.raises(ValidationError, match="holds no file at vendor/lib.cc [(]none there, a"):
+        asyncio.run(lines_at.names_at_head(at, ["vendor/lib.cc:1"]))
+    out, moved = asyncio.run(lines_at.names_at_head(at, ["b.cc:1", "a.cc:1"]))
+    assert out == ["", "a.cc:1"]
+    assert moved == [{"name": "b.cc:1", "at_head": "", "line_changed_since_at": True}]

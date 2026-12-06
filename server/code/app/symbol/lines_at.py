@@ -4,7 +4,7 @@ head.
 
 A file renamed since is read at its new path. A line moves by the lines the changes above
 it added and removed. A line the head rewrote lands in what replaced it, and one it
-removed on the line kept before the removal; both are flagged `changed_since_at`. One
+removed on the line kept before the removal; both are flagged `line_changed_since_at`. One
 `git diff --name-status` of the range places the files, and one `-U0` diff of each named
 file that changed places its lines. A name of a file the head no longer holds resolves
 nothing. A name of a file the commit does not hold at that path (one batch read at the
@@ -24,8 +24,8 @@ from server.code.domain.lines_since import Hunk, hunks, placed
 from server.core.errors import ValidationError
 
 _OP = "code.edit_context"
-# deleted, or its type changed (a regular file or symlink became another type, such as
-# a submodule): no two texts to place lines between
+# deleted, or its type changed (a file became a submodule, or a regular file a symlink
+# or back): no two texts to place lines between
 _GONE = ("D", "T")
 # The hunks of one file's diff read to place its lines; a cut list cannot place them.
 # not a setting: a bound on one git read, not a tunable
@@ -47,7 +47,7 @@ async def names_at_head(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """(each of `names` as the head reads it, below the head every `path:symbol`
     anchored as `./path:symbol`, '' for a name of a file the head no longer holds or holds
-    as another type, which resolves nothing; a row {name, at_head, changed_since_at} for
+    as another type, which resolves nothing; a row {name, at_head, line_changed_since_at} for
     each one that differs at the head). A name's path is the file's repository path: one
     the commit does not hold at that path is refused."""
     spelled = {name: parts for name in names if (parts := _path_of(name))}
@@ -56,15 +56,12 @@ async def names_at_head(
     with code_span("edit_context.at_lines", seeds=len(spelled)):
         # the files first: a name the commit cannot hold is refused before the range's diff
         paths = {path for path, _, _ in spelled.values()}
-        try:
-            held = await gitrepo.blob_paths_at(at.git_dir, at.sha, paths)
-        except gitrepo.GitError as e:
-            raise at_commit.retry(_OP, f"git did not read the files at {at.sha[:12]}") from e
-        if paths - held:
-            missing = min(paths - held)
+        absent = (await at_commit.files_at(at, paths, op=_OP)).absent
+        if absent:
             raise ValidationError(
-                f"{_OP}: at_commit {at.sha[:12]} holds no file at {missing}; with at_commit "
-                "a name gives the file's full repository path"
+                f"{_OP}: at_commit {at.sha[:12]} holds no file at {min(absent)} (none there, "
+                "a directory or a submodule); with at_commit a name gives the file's full "
+                "repository path"
             )
         try:
             records = await gitrepo.name_status_renamed(at.git_dir, at.sha, at.head)
@@ -100,7 +97,7 @@ async def names_at_head(
         status, head_path = since[path]
         if status in _GONE:
             out.append("")
-            moved.append({"name": name, "at_head": "", "changed_since_at": True})
+            moved.append({"name": name, "at_head": "", "line_changed_since_at": True})
             continue
         changed = False
         spelled_at = f"{path}:{local or line}"  # the name as the lookup reads it
@@ -110,7 +107,7 @@ async def names_at_head(
         # a symbol anchored: the head path is the file's own, not a suffix to place
         out.append(f"./{at_head}" if local else at_head)
         if at_head != spelled_at or changed:
-            moved.append({"name": name, "at_head": at_head, "changed_since_at": changed})
+            moved.append({"name": name, "at_head": at_head, "line_changed_since_at": changed})
     return out, moved
 
 

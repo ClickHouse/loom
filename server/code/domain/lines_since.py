@@ -7,7 +7,8 @@ import re
 from typing import NamedTuple
 
 # `@@ -old_start[,old_len] +new_start[,new_len] @@`; a missing length is 1
-_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+HUNK_HEADER = r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
+_HUNK = re.compile("^" + HUNK_HEADER, re.MULTILINE)
 
 
 class Hunk(NamedTuple):

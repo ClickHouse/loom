@@ -702,13 +702,12 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
     from server.code.app.symbol.lines_at import names_at_head
 
     org, ns = resolve_code_identity(input.org, input.namespace)
-    op = "code.edit_context"
     if input.clues:
         raise ValidationError(
             "code.edit_context at_commit reads `names` or a `path:line` / `path:symbol` "
             "name; clues are text of the indexed head"
         )
-    at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op=op)
+    at = await at_commit.resolve(CodeRepo(), org, ns, input.at_commit, op="code.edit_context")
     assert at is not None  # resolve answers None only for an empty at_commit
     asked = input.names or [input.name]
     at_head, moved = await names_at_head(at, asked)
