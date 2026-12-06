@@ -1561,7 +1561,7 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     assert [r["qualified_name"] for r in sym["rows"]] == kept
     assert not any("via" in r for r in sym["rows"])
     assert sym["collapsed"] == {"registration": 2, "factory": 1, "constructor": 1, "one_line": 1}
-    assert sym["note"].startswith("12 touched functions and 5 collapsed;")
+    assert sym["note"].startswith("12 touched definitions and 5 collapsed;")
     # the callers are read once, in both tiers, for the factories and constructors with
     # outside sites: the constructor's one site is in the parser's edges
     assert repo.asked == [["s-ctor", "s-ctor-ts"]]

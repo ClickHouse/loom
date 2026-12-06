@@ -440,7 +440,7 @@ async def _symbols_section(
     by_hop: dict[Any, Any] = dict(impact.get("by_hop_counts") or {})
     hop1 = int(by_hop.get(1) or by_hop.get("1") or 0)
     folded = sum(collapsed.values())
-    note = f"{len(kept)} touched functions" + (f" and {folded} collapsed" if folded else "")
+    note = f"{len(kept)} touched definitions" + (f" and {folded} collapsed" if folded else "")
     out = section(
         SERVED,
         verdict=verdict,

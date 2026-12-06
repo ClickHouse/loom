@@ -699,11 +699,13 @@ def _touched_rows_for_diff(
         kept.setdefault((str(r["path"]), str(r["symbol_id"])), {**r, "tier_ids": list(ids)})
     # Deterministic, explainable order: the definitions a changed line sits in, then the
     # ones only a hunk header names, then whole-file seeds.
-    rank = {"hunk": 0, "header": 1, "file": 2}
-    out = sorted(
-        kept.values(), key=lambda r: (rank[r["via"]], str(r["path"]), int(r["start_line"] or 0))
-    )
+    out = sorted(kept.values(), key=_touched_rank)
     return out, list(dict.fromkeys(sid for r in out for sid in r["tier_ids"])), unmapped
+
+
+def _touched_rank(r: dict[str, Any]) -> tuple[int, str, int]:
+    """A touched row's place in the order `_touched_rows_for_diff` returns."""
+    return {"hunk": 0, "header": 1, "file": 2}[r["via"]], str(r["path"]), int(r["start_line"] or 0)
 
 
 def touched_by_diff(
@@ -733,7 +735,7 @@ def touched_by_diff(
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in held
     ]
-    return seeds, gate, bool(placement.unmapped)
+    return sorted(seeds, key=_touched_rank), gate, bool(placement.unmapped)
 
 
 class Placement(NamedTuple):
@@ -899,19 +901,23 @@ def _place_member(
     is_class = holder is not None and str(holder.get("kind")) == "class"
     if lang == "python":
         return [holder] if holder is not None and is_class and _python_member_line(t, prev) else []
+    if not _ends_declaration(prev):
+        return []
     if holder is not None and is_class:
         owner = _parts(str(holder["qualified_name"]))
         if not member_line(t, owner=owner[-1]):
             return []
         name = declared_name(t, in_class=True)
         return [holder, *functions.named([*owner, name])] if name else [holder]
-    name = declared_name(t, in_class=False) if holder is None else ""
+    if holder is not None or not member_line(t):
+        return []
+    name = declared_name(t, in_class=False)
     if not name:
         return []
     stem = _stem(path)
     registration = is_registration_caller(name)
     return functions.named(
-        [name], lambda p: registration or p == path or _stem(p) == stem, whole=False
+        [name], lambda p: registration or p == path or _same_unit(p, path, stem), whole=False
     )
 
 
@@ -928,19 +934,24 @@ _PY_STRING = re.compile(r"\s*[rRbBuUfF]{0,2}[\"']")
 
 def _python_member_line(text: str, prev: str) -> bool:
     """Whether a changed line of a Python class body, outside every method, is an
-    attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`,
-    `_PY_STRING`), with an even count of each triple quote (an odd one opens or closes a
-    string around unchanged lines), that leaves no bracket open or closes one it did not
-    open and does not end with `,`, below a line (`prev`) of code that does neither: a
-    line inside a decorator's or a call's arguments is the definition's below it, or an
-    expression's, not a member. Below a blank or comment line the brackets open above
-    it are not known, so no line there is placed. A `def`, `class` or compound statement
-    head, a decorator and a `return` line are not shaped as either."""
+    attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`, or
+    `_PY_STRING` right below a line ending with `:`, the class's head), with an even
+    count of each triple quote (an odd one opens or closes a string around unchanged
+    lines), that leaves no bracket open or closes one it did not open and does not end
+    with `,`, below a line (`prev`) of code that does neither: a line inside a
+    decorator's or a call's arguments is the definition's below it, or an expression's,
+    not a member. Below a blank or comment line the brackets open above it are not
+    known, so no line there is placed. A `def`, `class` or compound statement head, a
+    decorator and a `return` line are not shaped as either."""
     if text.count('"""') % 2 or text.count("'''") % 2:
         return False
-    if _PY_ATTRIBUTE.match(text) is None and _PY_STRING.match(text) is None:
-        return False
     p = prev.split("#", 1)[0].rstrip()
+    if _PY_STRING.match(text) is not None:
+        # a docstring sits right below its class's head; a string line below another
+        # line is a value's or an argument's
+        return p.endswith(":") and _closed(text)
+    if _PY_ATTRIBUTE.match(text) is None:
+        return False
     return p != "" and _closed(text) and _closed(p)
 
 
@@ -956,14 +967,24 @@ def _closed(line: str) -> bool:
     return depth == 0 and not code.endswith(",")
 
 
+def _ends_declaration(prev: str) -> bool:
+    """Whether a C++ line, the one above a changed line, leaves nothing for the changed
+    line to continue: it ends a declaration or a scope's head (`;`, `{`, `}`, `:`), or is
+    blank or a comment. A `virtual` or a `template <...>` alone on the line above makes
+    the changed line part of what it starts."""
+    s = prev.split("//", 1)[0].strip()
+    return s == "" or s.startswith(("*", "/*")) or s.endswith((";", "{", "}", ":", "*/"))
+
+
 def _parts(qualified: str) -> list[str]:
     """A qualified name's `::` parts, its parameters dropped."""
     return qualified.split("(", 1)[0].strip().split("::")
 
 
 class _Functions:
-    """The function rows of the diff's files outside tests, by the last part of their
-    qualified name, built once for a diff: a prototype is placed on one of them."""
+    """The function rows of the diff's files outside tests and anonymous namespaces (no
+    header declares a function of one), by the last part of their qualified name, built
+    once for a diff: a prototype is placed on one of them."""
 
     def __init__(self, definitions: list[dict[str, Any]]) -> None:
         self.by_name: dict[str, list[dict[str, Any]]] = {}
@@ -971,7 +992,11 @@ class _Functions:
             str(r["qualified_name"]) for r in definitions if str(r.get("kind")) == "class"
         }
         for r in definitions:
-            if str(r.get("kind")) != "class" and not is_test_path(str(r["path"])):
+            if (
+                str(r.get("kind")) != "class"
+                and not is_test_path(str(r["path"]))
+                and "$anonymous_namespace" not in str(r["qualified_name"])
+            ):
                 self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
 
     def named(
@@ -996,6 +1021,13 @@ class _Functions:
             and (path_ok is None or path_ok(str(r["path"])))
         ]
         return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
+
+
+def _same_unit(p: str, path: str, stem: str) -> bool:
+    """Whether file `p` is of `path`'s stem in its directory: `src/ui/widget.cpp` for
+    `src/ui/widget.h`, never a `widget.cpp` of another directory, which another
+    namespace's function of the name may sit in."""
+    return _stem(p) == stem and p.rsplit("/", 1)[0] == path.rsplit("/", 1)[0]
 
 
 def _stem(path: str) -> str:

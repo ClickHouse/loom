@@ -401,19 +401,26 @@ uncovered one answers `gaps`.
   `virtual`), a macro call, a statement (`return x;`), a line holding `virtual`,
   `override` or `final` (they change which function a call through a base reaches, an
   override no claim on the class covers), a line that holds one of those words after a
-  member, `/*`, `*/`, a raw string's opener or a quote no literal closes. In Python an
-  attribute (`retries = 3`, `name: str`) or a docstring line of a class body outside
-  its methods is placed when it leaves no bracket open and the line above it is code
-  that leaves none open either. Any other line stays a change: a `class` or `def` head,
+  member, `/*`, `*/`, a raw string's opener or a quote no literal closes, and a line
+  below one that does not end a declaration or a scope's head (a `virtual` or a
+  `template <...>` alone on the line above). The words are read as the line spells
+  them: an override declared without `override` reads as a member, and a claim on the
+  class then decides it. In Python an attribute (`retries = 3`, `name: str`) of a class
+  body outside its methods is placed when it leaves no bracket open and the line above
+  it is code that leaves none open either, and a docstring line when it sits right
+  below the class's head. Any other line stays a change: a `class` or `def` head,
   a decorator, a compound statement's head, a `return` line, a line with an odd count
   of `"""` or `'''` (it opens or closes a string around lines the diff leaves), a
-  decorator's argument, which belongs to the method below it, and a line below a blank
-  or comment line, where the brackets open above are not known.
-- A C++ prototype is placed also on the function it declares, when the diff's files
-  outside tests hold one definition of it: in a class body the function whose
-  qualified name is the class's and the prototype's; at file scope a free function of
-  its name (not a method of a class the diff's files hold) in the same file or a file
-  of the same stem (`widget.h` and `widget.cpp`), or a registration function by the
+  decorator's argument, which belongs to the method below it, a string line below any
+  other line (an argument's or a value's), and a line below a blank or comment line,
+  where the brackets open above are not known.
+- A C++ prototype is placed also on the function it declares, when it is a member line
+  by the rules above and the diff's files outside tests hold one definition of it: in
+  a class body the function whose qualified name is the class's and the prototype's;
+  at file scope a free function of its name (not a method of a class the diff's files
+  hold, nor one the compiler tier names in an anonymous namespace) in the same file or
+  a file of the same stem in its directory (`widget.h` and `widget.cpp`), or a
+  registration function by the
   index's registration rule (`registerWidgets`), which is often declared beside the
   call that runs it. Two definitions of the name under different qualified names leave
   it a change, and so does a file-scope line whose parentheses start with a literal

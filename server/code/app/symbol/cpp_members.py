@@ -52,8 +52,9 @@ _LITERAL_START = (*"\"'0123456789-+.{", 'R"', 'u8"', 'L"')
 
 
 def member_line(text: str, *, owner: str = "") -> bool:
-    """Whether a changed C++ line of a class body, outside every function, declares a
-    member of the class. It is shaped as a declaration (`_DECLARATION`: `int width = 0;`,
+    """Whether a changed C++ line outside every function declares one thing whole: a
+    member of the class whose body holds it, or at file scope a prototype or a
+    variable. It is shaped as a declaration (`_DECLARATION`: `int width = 0;`,
     `bool empty() const;`) or as the head of a special member of class `owner`
     (`Widget(int w);`), whole on the line: it ends with `;`, and every bracket it opens
     it closes and none it did not open, so it continues no prototype or template head

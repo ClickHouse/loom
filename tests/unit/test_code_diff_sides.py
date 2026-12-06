@@ -838,6 +838,11 @@ def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
         ("int area(const Widget & x);\n", "int area(const Widget & x);\nconst int limit = 4;\n"),
         ("#pragma once\n", "#pragma once\n#include <vector>\n"),
         ("int area(const Widget & x);\n", "int area(const Widget & x);\nint perimeter(int w);\n"),
+        # file-scope lines a struct's body holds too (the index serves no struct row the
+        # brief reads): a prototype made virtual, an override, a friend
+        ("int area(const Widget & x);\n", "virtual int area(const Widget & x);\n"),
+        ("int area(const Widget & x);\n", "int area(const Widget & x) override;\n"),
+        ("int area(const Widget & x);\n", "friend int area(const Widget & x);\n"),
         # a constant built by a constructor, which reads as no prototype
         (
             "int area(const Widget & x);\n",
@@ -884,14 +889,29 @@ def test_a_line_that_shapes_a_scope_or_names_no_definition_stays_unmapped(
 
 
 def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path) -> None:
-    """A prototype at file scope whose name two definitions of the diff's files share
-    under different qualified names (in two files of its stem) is ambiguous and stays
-    unmapped; a registration function's is placed on it in whichever file defines it."""
-    other = _rows("src/ui/impl/widget.cpp", "namespace ui::impl\n{\nint area(int x)\n{\n}\n}\n")
+    """A prototype at file scope whose name two definitions of its stem's file share
+    under different qualified names is ambiguous and stays unmapped; a file of its stem
+    in another directory, and a function the compiler tier names in an anonymous
+    namespace, are no candidates; a registration function's is placed on it in
+    whichever file defines it."""
     path = "src/ui/widget.h"
     changed = WIDGET_H.replace("x);\n", "x, int scale);\n")
-    unmapped, placed = _place_header(tmp_path, path, WIDGET_H, changed, [*_widget_rows(), *other])
-    assert (unmapped, placed) == ([(16, 16, "removed"), (16, 16, "added")], [])
+    impl = "namespace ui::impl\n{\nint area(int x)\n{\n}\n}\n"
+    anonymous = {
+        **_rows("src/ui/widget.cpp", impl)[0],
+        "qualified_name": "ui::$anonymous_namespace_src/ui/widget.cpp::area",
+    }
+    for sub, (other, want) in enumerate(
+        (
+            (_rows("src/ui/widget.cpp", impl), [(16, 16, "removed"), (16, 16, "added")]),
+            (_rows("src/ui/impl/widget.cpp", impl), None),
+            ([anonymous], None),
+        )
+    ):
+        (tmp_path / str(sub)).mkdir()
+        rows = [*_widget_rows(), *other]
+        got = _place_header(tmp_path / str(sub), path, WIDGET_H, changed, rows)
+        assert got == (want, [] if want else ["ui::area"]), sub
     path = "src/ui/register.h"
     changed = REGISTER_H.replace("();", "(int flags);")
     (tmp_path / "r").mkdir()
@@ -929,6 +949,18 @@ def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> Non
     assert (unmapped, placed) == ([(16, 16, "removed"), (16, 16, "added")], [])
 
 
+def test_a_member_below_a_line_it_continues_stays_unmapped(tmp_path: Path) -> None:
+    """A C++ prototype below a `virtual` or a template head alone on the line above is
+    part of what that line starts: it stays a change."""
+    path = "src/ui/widget.h"
+    for sub, above in enumerate(("    virtual\n", "    template <typename T>\n")):
+        before = WIDGET_H.replace("    void resize(int w);\n", f"{above}    void resize(int w);\n")
+        after = before.replace("resize(int w);", "resize(int w, int h);")
+        (tmp_path / str(sub)).mkdir()
+        unmapped, placed = _place_header(tmp_path / str(sub), path, before, after)
+        assert (unmapped, placed) == ([(11, 11, "removed"), (11, 11, "added")], []), above
+
+
 def test_a_line_inside_a_python_decorator_stays_unmapped(tmp_path: Path) -> None:
     """A line of a decorator's arguments spread over lines sits above the method's `def`,
     where the method's row starts, so the rows put it in the class body: it is the
@@ -941,6 +973,12 @@ def test_a_line_inside_a_python_decorator_stays_unmapped(tmp_path: Path) -> None
     after = before.replace('"before"', '"after"')
     unmapped, placed = _place_header(tmp_path, path, before, after, _rows(path, before))
     assert (unmapped, placed) == ([(6, 6, "removed"), (6, 6, "added")], [])
+    # a string the line above continues is an argument's, not a docstring
+    joined = before.replace('"name",\n', 'reason="slow "\n        "name"\n')
+    (tmp_path / "j").mkdir()
+    after = joined.replace('"name"', '"names"')
+    got = _place_header(tmp_path / "j", path, joined, after, _rows(path, joined))
+    assert got == ([(6, 6, "removed"), (6, 6, "added")], [])
     # below a comment the brackets open above it are not known
     commented = before.replace('"name",\n', "# the field\n")
     (tmp_path / "c").mkdir()
