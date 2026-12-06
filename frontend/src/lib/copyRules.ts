@@ -54,7 +54,7 @@ export function selects(conditions: Record<string, unknown>): boolean {
  *  this dashboard does not know, a value a condition does not take, or none that selects.
  *  Never the conditions it does know alone: they would read as a wider rule. */
 export function conditionsWords(conditions: Record<string, unknown>): string | null {
-  if (!selects(conditions) || Object.keys(conditions).some((k) => !(k in WORDS))) return null;
+  if (!selects(conditions) || Object.keys(conditions).some((k) => !Object.hasOwn(WORDS, k))) return null;
   const parts = KNOWN.filter((k) => conditions[k] !== undefined).map((k) => WORDS[k](conditions[k]));
   return parts.every((p) => p !== null) ? parts.join("; ") : null;
 }
@@ -90,18 +90,20 @@ export const EMPTY_FORM: ConditionsForm = {
   agent: "",
 };
 
-/** The conditions the fields state: only the ones that are set. */
+/** The conditions the fields state: only the ones that are set. A key prefix and an agent
+ *  go as the field holds them: the server stores and matches both as given, so a stored
+ *  space at either end is part of the rule, and a save without it would select other keys. */
 export function toConditions(form: ConditionsForm): CopyRuleConditions {
   const days = form.days.trim();
   return {
     ...(form.type && { memory_type: form.type }),
-    ...(form.keyPrefix.trim() && { key_prefix: form.keyPrefix.trim() }),
+    ...(form.keyPrefix.trim() && { key_prefix: form.keyPrefix }),
     ...(form.tagsAll.length > 0 && { tags_all: form.tagsAll }),
     ...(form.tagsAny.length > 0 && { tags_any: form.tagsAny }),
     ...(form.pinned && { pinned: true as const }),
     ...(form.verified && { verified: true as const }),
     ...(days && { updated_within_days: Number(days) }),
-    ...(form.agent.trim() && { agent: form.agent.trim() }),
+    ...(form.agent.trim() && { agent: form.agent }),
   };
 }
 

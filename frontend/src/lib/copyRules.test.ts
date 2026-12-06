@@ -68,6 +68,9 @@ describe("conditionsWords", () => {
   it("words nothing for conditions it cannot read", () => {
     // A condition this dashboard does not know: the rest would read as a wider rule.
     expect(conditionsWords({ key_prefix: "team/", read_by_at_least: 3 })).toBeNull();
+    // One named as a property every object inherits is as unknown as any other.
+    expect(conditionsWords({ key_prefix: "team/", constructor: 1 })).toBeNull();
+    expect(conditionsWords({ key_prefix: "team/", toString: "a" })).toBeNull();
     // A known condition with a value it does not take.
     expect(conditionsWords({ pinned: false, key_prefix: "team/" })).toBeNull();
     expect(conditionsWords({ tags_all: "a" })).toBeNull();
@@ -96,6 +99,10 @@ describe("the rule form", () => {
 
   it("sends only the conditions that are set", () => {
     expect(toConditions(EMPTY_FORM)).toEqual({});
+    // A field that holds only spaces states no condition.
+    expect(toConditions({ ...EMPTY_FORM, keyPrefix: "  ", agent: " ", days: " " })).toEqual({});
+    // A key prefix and an agent go as the field holds them: a key is a free string, so a
+    // space at either end is part of what the rule matches.
     expect(
       toConditions({
         type: "decision",
@@ -109,11 +116,11 @@ describe("the rule form", () => {
       }),
     ).toEqual({
       memory_type: "decision",
-      key_prefix: "team/",
+      key_prefix: " team/ ",
       tags_all: ["b", "a"],
       pinned: true,
       updated_within_days: 30,
-      agent: "planner",
+      agent: " planner ",
     });
   });
 
@@ -134,6 +141,11 @@ describe("the rule form", () => {
   it("reads a stored rule back into the form", () => {
     expect(toConditions(formOf(ALL))).toEqual(ALL);
     expect(formOf({ key_prefix: "team/" })).toEqual({ ...EMPTY_FORM, keyPrefix: "team/" });
+    // A stored space at either end comes back as stored: without it the prefix would
+    // match other keys.
+    const spaced: CopyRuleConditions = { key_prefix: "release ", agent: " planner" };
+    expect(toConditions(formOf(spaced))).toEqual(spaced);
+    expect(sameConditions(toConditions(formOf(spaced)), spaced)).toBe(true);
   });
 
   it("calls two bodies the same when they select the same memories", () => {

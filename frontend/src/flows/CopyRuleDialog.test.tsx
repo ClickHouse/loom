@@ -232,6 +232,42 @@ describe("CopyRuleDialog", () => {
     expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ revision: 4, enabled: true }));
   });
 
+  // Fails if Revise trims a stored key prefix or agent: with no edit to the field, a save
+  // would store another prefix, one that other keys start with too.
+  it("revise sends a stored key prefix and agent as they are stored", async () => {
+    const spaced: CopyRule = { ...RUNBOOKS, conditions: { key_prefix: "release ", agent: " planner" } };
+    const user = userEvent.setup();
+    open(spaced, [spaced]);
+    expect(screen.getByLabelText("Key starts with")).toHaveValue("release ");
+    expect(screen.getByLabelText("From agent")).toHaveValue(" planner");
+    // Nothing is edited, so the dialog names no next revision.
+    expect(screen.queryByText(/Saving raises the rule/)).toBeNull();
+    await save(user, "Save changes");
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0][1].conditions).toEqual(spaced.conditions);
+  });
+
+  // Fails if a failed read of the caller's namespaces is worded as having none, or the
+  // dialog asks for a choice it does not offer.
+  it("says a failed read of the namespaces under From", async () => {
+    vi.mocked(listMine).mockRejectedValue(new TypeError("Failed to fetch"));
+    const user = userEvent.setup();
+    open(null);
+    const source = screen.getByLabelText("From");
+    await waitFor(() => expect(source).toHaveAccessibleDescription("Lost connection to Loom."));
+    expect(source).toHaveAttribute("aria-invalid", "true");
+    expect(source).toBeDisabled();
+    expect(source).toHaveTextContent("Couldn't load namespaces");
+    expect(screen.queryByText("No other namespace you can read")).toBeNull();
+    // Save stores nothing, and still says the read failed.
+    await user.type(screen.getByLabelText("Name"), "from-ops");
+    await user.click(screen.getByRole("checkbox", { name: "Pinned only" }));
+    await save(user);
+    expect(screen.queryByText("Choose the namespace to read.")).toBeNull();
+    expect(source).toHaveAccessibleDescription("Lost connection to Loom.");
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+  });
+
   // Fails if a refusal about the source or the name is said away from its field, or one
   // about neither is put on a field.
   it("a refusal is worded on its field", async () => {

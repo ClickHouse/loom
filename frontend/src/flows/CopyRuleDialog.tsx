@@ -61,6 +61,7 @@ export function CopyRuleDialog({
   rules,
   onClose,
   onSaved,
+  onCloseAutoFocus,
 }: {
   /** The rule to revise; null adds one. */
   rule: CopyRule | null;
@@ -69,6 +70,8 @@ export function CopyRuleDialog({
   onClose: () => void;
   /** The rule as the server stored it. */
   onSaved: (rule: CopyRule) => void;
+  /** Where the focus goes when the control that opened the dialog has left the page. */
+  onCloseAutoFocus?: (e: Event) => void;
 }) {
   const identity = useIdentity();
   const id = useId();
@@ -81,6 +84,8 @@ export function CopyRuleDialog({
   );
   // The namespaces a new rule may read; null until they are read.
   const [sources, setSources] = useState<string[] | null>(null);
+  // Why they could not be read: said under From, never as a caller with none to read.
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
   // Errors about what is missing show from the first Save on.
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -106,10 +111,14 @@ export function CopyRuleDialog({
           )
           .map((r) => r.namespace),
       )
-      .catch(() => [])
-      .then((names) => {
-        if (live) setSources(names);
-      });
+      .then(
+        (names) => {
+          if (live) setSources(names);
+        },
+        (e: unknown) => {
+          if (live) setSourcesError(humanizeError(e, { read: true }));
+        },
+      );
     return () => {
       live = false;
     };
@@ -165,7 +174,8 @@ export function CopyRuleDialog({
   };
 
   const refused = (field: Refusal["field"]) => (refusal?.field === field ? refusal.text : null);
-  const sourceProblem = sourceError || refused("source");
+  // A failed read first: with nothing to choose, asking for a choice would say the wrong thing.
+  const sourceProblem = sourcesError || sourceError || refused("source");
   const types = form.type && !RULE_TYPES.some((t) => t === form.type) ? [...RULE_TYPES, form.type] : RULE_TYPES;
 
   return (
@@ -174,6 +184,7 @@ export function CopyRuleDialog({
       onOpenChange={(open) => !open && !busy && onClose()}
       title={adding ? "Add copy rule" : "Revise copy rule"}
       className="w-full max-w-[640px]"
+      onCloseAutoFocus={onCloseAutoFocus}
     >
       <form
         noValidate
@@ -206,11 +217,13 @@ export function CopyRuleDialog({
             }}
             disabled={sources === null}
             placeholder={
-              sources === null
-                ? "Loading namespaces"
-                : sources.length === 0
-                  ? "No other namespace you can read"
-                  : "Select a namespace…"
+              sourcesError
+                ? "Couldn't load namespaces"
+                : sources === null
+                  ? "Loading namespaces"
+                  : sources.length === 0
+                    ? "No other namespace you can read"
+                    : "Select a namespace…"
             }
             error={sourceProblem ? <span id={`${id}source-error`}>{sourceProblem}</span> : undefined}
             triggerProps={sourceProblem ? { "aria-invalid": true, "aria-describedby": `${id}source-error` } : undefined}

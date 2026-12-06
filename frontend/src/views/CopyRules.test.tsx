@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { ApiError, listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { deleteCopyRule, listCopyRules, setCopyRule, type CopyRule } from "../api/copyRules";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ToastViewport } from "../components/Toast";
@@ -112,11 +112,13 @@ const rowOf = async (name: string) => {
   return row;
 };
 
-/** The page with the confirm dialog and the toasts App mounts beside it. */
+/** The page in the main region, with the confirm dialog and the toasts App mounts beside it. */
 const page = () =>
   render(
     <>
-      <CopyRules />
+      <main id="main">
+        <CopyRules />
+      </main>
       <ConfirmViewport />
       <ToastViewport />
     </>,
@@ -137,6 +139,7 @@ describe("CopyRules", () => {
   beforeEach(() => {
     resetNamespaceRoleCache();
     seed(OLGA, "writer");
+    vi.mocked(listMine).mockResolvedValue([]);
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [DECISIONS, RUNBOOKS] });
     vi.mocked(setCopyRule).mockImplementation(async (_id, body) => ({
       rule: { ...RUNBOOKS, ...body },
@@ -182,17 +185,34 @@ describe("CopyRules", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if an empty answer renders a table or two primary buttons.
+  // Fails if an empty answer renders a table or two primary buttons, or if the first save
+  // leaves the focus on the page's body.
   it("shows the empty state with Add", async () => {
     vi.mocked(listCopyRules).mockResolvedValue({ rules: [] });
+    vi.mocked(listMine).mockResolvedValue([{ ...member("viewer"), namespace: "ops" }]);
+    const user = userEvent.setup();
     const { container } = page();
     expect(await screen.findByRole("heading", { name: "No copy rules" })).toBeInTheDocument();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.getAllByText(DESCRIPTION)).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Add copy rule" })).toHaveLength(1);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Add copy rule" }));
-    expect(await screen.findByRole("dialog", { name: "Add copy rule" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add copy rule" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add copy rule" });
     expect(await axeViolations(container)).toEqual([]);
+
+    // The first save draws the table in the empty state's place. The button that opened
+    // the dialog leaves with the empty state, so the page's heading takes the focus.
+    await user.type(within(dialog).getByLabelText("Name"), "runbooks");
+    const source = within(dialog).getByLabelText("From");
+    await waitFor(() => expect(source).toBeEnabled());
+    await user.click(source);
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await user.click(await within(options).findByText("ops"));
+    await user.click(within(dialog).getByRole("checkbox", { name: "Pinned only" }));
+    await user.click(within(dialog).getByRole("button", { name: "Add copy rule" }));
+    await rowOf("runbooks");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 })).toHaveFocus());
+    expect(screen.getAllByRole("button", { name: "Add copy rule" })).toHaveLength(1);
   });
 
   // Fails if the unknown-operation answer renders as an error, or offers Retry or Add.

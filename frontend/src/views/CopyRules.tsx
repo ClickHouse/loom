@@ -72,6 +72,8 @@ function RuleList() {
   const [editing, setEditing] = useState<Editing | null>(null);
   // The rules with a save or a delete in flight: a second press on one waits for the first.
   const busy = useRef(new Set<string>());
+  // A save filled the empty list: the empty state's Add, which opened the dialog, left with it.
+  const savedFirst = useRef(false);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -85,12 +87,11 @@ function RuleList() {
     [identity.org, identity.namespace, reload],
   );
 
-  /** The listed rules with `rule` in its place by id, or without the rule of `gone`. */
-  const put = (rule: CopyRule | null, gone?: string) =>
+  /** The listed rules with `rule` in its place by id. */
+  const put = (rule: CopyRule) =>
     setRead((was) => {
       if (was === null || was.error != null) return was;
-      const rest = was.rules.filter((r) => r.rule_id !== (rule?.rule_id ?? gone));
-      return { rules: rule ? [...rest, rule].sort(byId) : rest, error: null };
+      return { rules: [...was.rules.filter((r) => r.rule_id !== rule.rule_id), rule].sort(byId), error: null };
     });
 
   const toggle = async (rule: CopyRule, enabled: boolean) => {
@@ -127,7 +128,7 @@ function RuleList() {
     busy.current.add(rule.rule_id);
     try {
       await deleteCopyRule(identity, rule.rule_id);
-      put(null, rule.rule_id);
+      setRead((was) => was && { ...was, rules: was.rules.filter((r) => r.rule_id !== rule.rule_id) });
       toast(`Copy rule ${rule.rule_id} deleted`);
       // The row's menu left with the row.
       focusViewHeading();
@@ -165,8 +166,16 @@ function RuleList() {
           rules={read?.rules ?? []}
           onClose={() => setEditing(null)}
           onSaved={(rule) => {
+            savedFirst.current = empty;
             put(rule);
             setEditing(null);
+          }}
+          // The dialog returns the focus to its opener; with that gone, the heading takes it.
+          onCloseAutoFocus={(e) => {
+            if (!savedFirst.current) return;
+            savedFirst.current = false;
+            e.preventDefault();
+            focusViewHeading();
           }}
         />
       )}

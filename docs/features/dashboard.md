@@ -421,12 +421,16 @@ and the dialog shows the refusal.
 **Add copy rule** opens a dialog for the rule's name, the namespace to read and the
 conditions. The name is lower-case letters, digits, `_` and `-`, at most 64 characters.
 **From** offers the namespaces you can read, without this one and without collections;
-the server decides whether the source may be read. The conditions are a type, a key
-prefix, tags a memory has all of, tags it has any of, pinned only, verified by another
-person only, a number of days since the last update, and an agent. A rule needs one of the
-first six: the days and the agent only narrow it. A refusal is shown on the field it is
-about: a source you cannot read under **From**, a name another person's rule holds under
-**Name**.
+the server decides whether the source may be read. When your namespaces cannot be read,
+**From** says why and offers none. The conditions are a type, a key prefix, tags a memory
+has all of, tags it has any of, pinned only, verified by another person only, a number of
+days since the last update, and an agent. A rule needs one of the first six: the days and
+the agent only narrow it. **Type** offers `semantic`, `preference`, `procedural`,
+`decision`, `reflection` and `episodic`. A rule may name any other type except `profile`
+and `definition`: save that rule through the API, an SDK or the CLI, and **Revise** keeps
+its type. A key prefix and an agent are saved as typed, with a space at either end kept. A
+refusal is shown on the field it is about: a source you cannot read under **From**, a name
+another person's rule holds under **Name**.
 
 **Revise** opens the same dialog with the name and the source fixed. Before a save that
 changes the conditions, the dialog names the revision the rule rises to. A save keeps the
