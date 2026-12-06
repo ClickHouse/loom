@@ -45,6 +45,22 @@ def _ns(org: str, name: str, owner: str) -> dict[str, Any]:
     return {"org": org, "namespace": name, "owner_email": owner, "created_at": AT}
 
 
+def _cached(org: str, pattern: str, kind: str = "substring") -> Any:
+    """An org-wide pattern of the target's blacklist, as its cache holds one."""
+    from server.memory.app.blacklist_guard import BlacklistPattern, compile_regex
+
+    return BlacklistPattern(
+        pattern_id=str(uuid.uuid4()),
+        org=org,
+        namespace="*",
+        pattern=pattern,
+        pattern_type=kind,
+        scope="org",
+        reason="",
+        compiled=compile_regex(pattern) if kind == "regex" else None,
+    )
+
+
 def _plan(
     rows: list[dict[str, Any]],
     *,
@@ -1903,11 +1919,8 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def cached(*_: Any) -> None:
         return None
 
-    regex = {"pattern_id": str(uuid.uuid4()), "org": "t", "namespace": "*", "scope": "org"}
-    t = NsDecision("t", "n", "t", "n", "create")
-    patterns = imp.merge_patterns([{**regex, "pattern": "z+q", "pattern_type": "regex"}], t)
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", cached)
-    monkeypatch.setattr(blacklist_guard, "_cache", patterns)
+    monkeypatch.setattr(blacklist_guard, "_cache", [_cached("t", "z+q", "regex")])
     monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", 10)
 
     async def changed(*_: Any) -> Any:
@@ -2170,7 +2183,8 @@ async def test_a_refused_row_is_counted_on_the_text_its_writer_checks(
     """A row the target's blacklist or the source's refusals refuse is left out and
     counted as refused, matched on the text its writer checks: a created namespace's
     restore its stored text, `memory.bulk_set` a merged entry's JSON, which escapes the
-    ü, so the target's own writers admit that value there."""
+    ü, so the target's own writers admit that value there and neither the target's
+    pattern nor the source's refusal of it refuses the merged row."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -2179,7 +2193,7 @@ async def test_a_refused_row_is_counted_on_the_text_its_writer_checks(
     new = NsDecision("acme", "new", "acme", "new", "create")
     old = NsDecision("acme", "old", "acme", "team", "merge")
 
-    def pattern(text: str, kind: str = "substring") -> dict[str, Any]:
+    def pattern(text: str, kind: str = "substring") -> dict[str, Any]:  # a source refusal
         return {
             "pattern_id": str(uuid.uuid4()),
             "org": "acme",
@@ -2214,13 +2228,14 @@ async def test_a_refused_row_is_counted_on_the_text_its_writer_checks(
     monkeypatch.setattr(imp, "_write_memories", write)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", policy)
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", loaded)
-    monkeypatch.setattr(blacklist_guard, "_cache", imp.merge_patterns([pattern("Müller")], new))
+    monkeypatch.setattr(blacklist_guard, "_cache", [_cached("acme", "Müller")])
+    refusals = merge_patterns([pattern(r"tok-\d{4}", "regex"), pattern("Müller")], old)
     run: Any = SimpleNamespace(
         bundle=Bundle.open(tmp_path / "b"),
         ch=None,
         held={},
         reach={},
-        refusals={("acme", "old"): imp.merge_patterns([pattern(r"tok-\d{4}", "regex")], old)},
+        refusals={("acme", "old"): refusals},
         now=datetime(2026, 2, 1),
         by_source={("acme", "new"): new, ("acme", "old"): old},
         user_id=lambda o, u: u,

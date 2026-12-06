@@ -989,7 +989,8 @@ async def _kept(run: _Run, m: dict[str, Any]) -> tuple[NsDecision, Any] | None:
     if _holds(run.held[t], run.reach.get(t, set()) if d.action == "merge" else set(), row):
         run.count(d, "memories_the_target_holds")
         return None
-    # The text its writer checks: `memory.bulk_set` its entry's JSON, a restore the stored.
+    # The text its writer checks: `memory.bulk_set` its entry's JSON, a restore its stored
+    # text.
     text = json.dumps(parse_memory_value(row.value)) if d.action == "merge" else row.value
     if await blacklist_guard.find_match(
         org=d.target_org, namespace=d.target, value=text
