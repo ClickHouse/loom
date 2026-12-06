@@ -643,6 +643,19 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
         assert unmapped_lines([], changes) == {}, top
 
 
+def test_a_comment_removed_from_a_class_body() -> None:
+    """A `//` line taken out of a class body changes nothing; a `/* */` one can end a
+    block comment the diff leaves as it was, so it stays a change."""
+    for comment, want in (
+        ("// the step", {}),
+        ("/* the step */", {"src/s.h": [(3, 3, "removed")]}),
+    ):
+        source = f"class S\n{{\n    {comment}\n    int a;\n}};\n"
+        hunk = f"@@ -2,2 +2 @@\n {{\n-    {comment}\n"
+        _, _, changes = _parse_unified_diff_full(f"--- a/src/s.h\n+++ b/src/s.h\n{hunk}")
+        assert unmapped_lines(_rows("src/s.h", source), changes) == want, comment
+
+
 def test_a_blank_shell_line_on_the_first_line_is_a_change() -> None:
     """A blank line put above an interpreter line moves it off the line it is read on."""
     _, _, changes = _parse_unified_diff_full(

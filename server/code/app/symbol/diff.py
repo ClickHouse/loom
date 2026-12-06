@@ -38,13 +38,8 @@ def is_blank(text: str) -> bool:
     return not text.strip(_ASCII_SPACE)
 
 
-# A line inside a block comment reads `* ` and a doxygen command, or `* ` and prose:
-# two words or more, the first with no punctuation after it, none spelled as a macro
-# (two capitals or more, or holding `_`) or as an operator or qualifier, and an end no
-# expression has. A continued expression or declarator (`* factor`, `* sizeof(T)`,
-# `* a + b`, `* x, y);`, `* a and b`, `* co_await x`, `* limits. rows`, `* NONNULL p`,
-# `* p MAYBE_UNUSED`, `* \u03C0` or `* \N{...}`, an identifier spelled by an escape)
-# is code.
+# A line inside a block comment: `* ` and a doxygen command, or `* ` and two words or more
+# (`_comment_line` rejects the ones a continued expression or declarator can spell).
 _COMMENT_BODY = re.compile(
     r"\* (?:[A-Za-z][\w']*(?: +[A-Za-z][\w'-]*[.,:;!?]?)+|[@\\](?![uU][0-9A-Fa-f]|u\{|N\{)\w.*)"
 )
