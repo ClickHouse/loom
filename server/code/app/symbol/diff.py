@@ -984,7 +984,7 @@ def _place_member(
     statement continues (`_CONTINUES`: the line above it on its side, or the context line
     above its run, `continued`), or that starts a run the hunk shows no line above
     (`unseen`), is never placed: it may be a macro's body or another line's end. A Python
-    line is read by `_place_python`, a C++ line of a class body by `_place_in_class` and
+    line is read by `_python_member_line`, a C++ line of a class body by `_place_in_class` and
     one at file scope (`holder` None) by `_place_at_file_scope`; a shell script has no
     class and no prototype, so its lines are placed on nothing."""
     lang = lang_for_path(path)
@@ -997,7 +997,8 @@ def _place_member(
         return []
     cls = holder if holder is not None and str(holder.get("kind")) == "class" else None
     if lang == "python":
-        return _place_python(t, prev, cls)
+        # a class body is one scope its indentation keeps: a module line is placed on nothing
+        return [cls] if cls is not None and _python_member_line(t, prev) else []
     if not _ends_declaration(prev):
         return []
     replaced = replaces.get(n, {})
@@ -1006,13 +1007,6 @@ def _place_member(
     if holder is not None:
         return []
     return _place_at_file_scope(t, path, functions, replaced)
-
-
-def _place_python(text: str, prev: str, cls: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """A Python class body is one scope its indentation keeps: an attribute or docstring
-    line of it outside every method (`_python_member_line`) is placed on the class, a
-    module line on nothing."""
-    return [cls] if cls is not None and _python_member_line(text, prev) else []
 
 
 def _place_in_class(
