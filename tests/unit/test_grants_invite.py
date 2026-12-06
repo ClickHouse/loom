@@ -74,6 +74,9 @@ class World:
         self.revoked: set[str] = set()
         self.active = True
         self.mail: list[dict[str, Any]] = []
+        self.notices: list[dict[str, Any]] = []
+        # Addresses a password account of the org signs in with: the only ones a link is mailed to.
+        self.login_emails = {"robin@example.com"}
         self.may_mail = True
         self.mail_asked: list[tuple[Any, ...]] = []
         self.mail_error: BaseException | None = None
@@ -185,6 +188,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.mail.append({"to": to, **kw})
         return True
 
+    async def notice(to: str, **kw: Any) -> bool:
+        w.notices.append({"to": to, **kw})
+        return True
+
+    async def holds_login_email(org: str, email: str, **_: Any) -> bool:
+        return email.lower() in w.login_emails
+
     monkeypatch.setattr(mod.invites_repo, "put", put)
     monkeypatch.setattr(mod.invites_repo, "get", get)
     monkeypatch.setattr(mod.invites_repo, "open_on", open_on)
@@ -202,6 +212,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(mod, "invite_change", claimed)
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
+    monkeypatch.setattr(mod.invite_mail, "send_notice", notice)
+    monkeypatch.setattr(mod.namespaces_repo, "holds_login_email", holds_login_email)
 
     async def may_mail(*a: Any) -> bool:
         if w.mail_error is not None:
@@ -407,6 +419,63 @@ async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world
     assert world.mail[0]["to"] == "robin@example.com"
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
     assert [r.email for r in listed.rows] == ["robin@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_link_is_mailed_only_to_someone_in_the_org(world: World) -> None:
+    """Whatever its domain: an address a password account of the org signs in with is
+    mailed, and any other gets its link from the inviter, spending no mail limit."""
+    world.login_emails = {"contractor@gmail.example"}
+    out = await invite("Contractor@Gmail.example")
+    assert (out.outcome, out.emailed) == ("invited", True)
+    assert [m["to"] for m in world.mail] == ["contractor@gmail.example"]
+    out = await invite("stranger@example.net")
+    assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
+    assert len(world.mail) == 1 and len(world.mail_asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_email_verified_for_someone_in_the_org_is_granted_and_told(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example/")
+    out = await invite("SSO@example.com", "viewer")
+    assert (out.outcome, out.subject, out.emailed) == ("granted", "sso-handle", True)
+    assert world.notices == [
+        {
+            "to": "sso@example.com",
+            "inviter": "admin-ann",
+            "namespace": "ns",
+            "role": "viewer",
+            "url": "https://loom.example/memories?namespace=ns",
+        }
+    ]
+    assert world.mail == [] and world.invites == {}
+    # Past the mail limits the grant stands, and nobody is told.
+    world.may_mail = False
+    assert (await invite("sso@example.com")).emailed is False
+    # A handle names no address to tell.
+    world.may_mail = True
+    assert (await invite("robin")).emailed is False
+    assert len(world.notices) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_email_granted_as_typed_is_not_told(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under single sign-on only, or with no token, the address is no one in the org yet."""
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    assert (await invite("new@example.com")).emailed is False
+    set_current_auth(None)
+    assert (await invite("sso@example.com")).emailed is False
+    assert world.notices == [] and world.mail_asked == []
+
+
+def test_a_notice_opens_a_collection_in_the_library_and_any_other_namespace_in_use() -> None:
+    assert mod._opens("col-q3") == "/library?collection=col-q3"
+    assert mod._opens("team") == "/memories?namespace=team"
+    assert mod._opens("a b/c") == "/memories?namespace=a%20b%2Fc"
 
 
 @pytest.mark.asyncio

@@ -4,15 +4,16 @@
 an active namespace of the org (an account's own, or one registered for that owner) or
 holds a live grant there, or an email verified for an account, is granted at once.
 An email no account holds gets an invitation link, of which Loom keeps only the
-secret's hash. It is emailed when the server has mail settings, and gives its role
-once, to whoever opens it, under the account they sign in with. A password account's
-email is never verified, so this is how a person is reached by email on a server
-without single sign-on. Where sign-in is single sign-on only (`oauth_login_provider =
-"oidc"`), every account's email is verified by the identity provider, so the email is
-granted as typed and reaches that person at their first sign-in, with no link to pass
-on. Any other handle is refused, so a typo is never kept as a grant for whoever signs up
-under it later. A request with no token, which only auth off serves, grants such a handle
-or email as typed.
+secret's hash. The server emails only someone in the org, whatever the domain: the
+link to an address a password account of it signs in with, and a notice to a person
+granted by a verified email. The link gives its role once, to whoever opens it, under
+the account they sign in with. A password account's email is never verified, so this is
+how a person is reached by email on a server without single sign-on. Where sign-in is
+single sign-on only (`oauth_login_provider = "oidc"`), every account's email is verified
+by the identity provider, so the email is granted as typed and reaches that person at
+their first sign-in, with no link to pass on. Any other handle is refused, so a typo is
+never kept as a grant for whoever signs up under it later. A request with no token, which
+only auth off serves, grants such a handle or email as typed.
 
 An invitation stands on its maker as a delegated token stands on its creator
 (`_maker_stands`): grants that make them admin there, read as the gate reads them, an
@@ -27,6 +28,7 @@ import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import idna
 
@@ -37,6 +39,7 @@ from server.auth.fail_closed import reset, unreadable
 from server.auth.grant_claims import invite_change
 from server.auth.revocation import is_revoked
 from server.auth.self_signup import valid_signup_email
+from server.auth.sharing import is_collection
 from server.core.ch import own_write_reads
 from server.core.errors import (
     BackendUnavailableError,
@@ -155,7 +158,8 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     enforce_principal_target(input.namespace, person)
     subject = await _held(input.org, person)
     if subject is not None:
-        return await _granted(input, subject)
+        # An email verified for an account is someone in the org, told where the role is.
+        return await _granted(input, subject, notify=person if "@" in person else "")
     maker = _maker()
     if not maker:
         # A request with no token, which only auth off serves: no one signs in to accept.
@@ -182,7 +186,11 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     return await _invite(input, person.lower(), maker)
 
 
-async def _granted(input: GrantsInviteInput, subject: str) -> GrantsInviteOutput:
+async def _granted(
+    input: GrantsInviteInput, subject: str, *, notify: str = ""
+) -> GrantsInviteOutput:
+    """Grant `subject`, and email `notify`, an address of someone in the org, where the
+    role is, as the server sends mail and the mail limits allow."""
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
     _, stored = await store_grant(
@@ -190,7 +198,25 @@ async def _granted(input: GrantsInviteInput, subject: str) -> GrantsInviteOutput
             org=input.org, namespace=input.namespace, subject=subject, role=input.role
         )
     )
-    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored)
+    maker = _maker()
+    emailed = bool(notify and maker) and await _may_mail(input.org, maker, notify.lower())
+    if emailed:
+        emailed = await invite_mail.send_notice(
+            notify.lower(),
+            inviter=_inviter(maker),
+            namespace=input.namespace,
+            role=input.role,
+            url=invite_mail.link_base() + _opens(input.namespace),
+        )
+    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored, emailed=emailed)
+
+
+def _opens(namespace: str) -> str:
+    """The dashboard path that opens `namespace`: a collection in the Library, any other
+    as the namespace in use."""
+    if is_collection(namespace):
+        return f"/library?collection={quote(namespace, safe='')}"
+    return f"/memories?namespace={quote(namespace, safe='')}"
 
 
 async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> bool:
@@ -241,9 +267,12 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
         created_at=now,
         expires_at=int(now.timestamp()) + settings.invite_ttl_seconds,
     )
-    # Asked before the row: a limit that cannot be read fails the invitation, not a link
-    # left listed that nobody was given.
-    may_mail = await _may_mail(input.org, maker, email)
+    # Mail goes only to someone in the org: an address a password account of it signs in
+    # with. Anyone else gets the link from the inviter. Asked before the row: a read or a
+    # limit that fails fails the invitation, not a link left listed that nobody was given.
+    may_mail = await namespaces_repo.holds_login_email(input.org, email) and await _may_mail(
+        input.org, maker, email
+    )
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)
     base = invite_mail.link_base()

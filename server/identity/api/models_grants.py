@@ -234,8 +234,9 @@ class GrantsInviteOutput(BaseModel):
     url: str = Field(default="", repr=False)
     # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
     expires_at: datetime | None = None
-    # On "invited": true when the mail server took the email to `to`; false when the server
-    # sends no mail, a mail limit was reached or the send failed.
+    # True when the mail server took an email to `to`: the link, on "invited", or a notice
+    # of the grant, on "granted" by a verified email. False when no one in the org holds the
+    # address, the server sends no mail, a mail limit was reached or the send failed.
     emailed: bool = False
 
 

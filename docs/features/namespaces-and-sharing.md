@@ -98,10 +98,16 @@ made it, while they still stand behind it: their grants make them admin there, t
 account is active, and neither their subject nor their tokens as old as the link are
 revoked. An admin only by token (a platform admin, or an operator's token) makes no
 link: on a password server, `grants.invite` refuses them an email no account has
-verified. To have the server email it, set `LOOM_SMTP_URL`
-(`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`
-and `LOOM_PUBLIC_BASE_URL`; without them, or when a send fails, the dashboard shows the
-link to copy. The design is in [sharing](../architecture/sharing.md#invitations).
+verified.
+
+The server emails only people in the org, whatever their domain: the link goes to an
+address a password account of the org signs in with, and a person granted at once by a
+verified email is told where the role is. Anyone else gets no email, and the dashboard
+shows the link for the admin to send. To send mail, set `LOOM_SMTP_URL`
+(`smtps://user:password@host:465`, or `smtp://…:587` with STARTTLS), `LOOM_MAIL_FROM`,
+the sender's address, and `LOOM_PUBLIC_BASE_URL`, the address people open the dashboard
+at (such as `https://loom.example.com`), which every emailed link starts with. Without
+them, or when a send fails, the dashboard shows the link to copy. The design is in [sharing](../architecture/sharing.md#invitations).
 
 Minting tokens, service accounts, read scopes and restricted namespaces are covered in
 the [tokens and grants guide](../guides/tokens-and-grants.md).

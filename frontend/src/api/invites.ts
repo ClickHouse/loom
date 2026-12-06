@@ -1,7 +1,8 @@
 // Inviting a person to a namespace: a login handle that owns an active namespace or holds a
 // live grant, or a verified email, is granted at once; any other email gets a single-use
-// link, emailed when the server can send mail, or a grant as typed where sign-in is single
-// sign-on only. With auth off, any other person is granted as typed.
+// link, or a grant as typed where sign-in is single sign-on only. The server emails only
+// someone in the org: the link to an address a password account of it signs in with, and a
+// notice to a person granted by a verified email. With auth off, any other person is granted as typed.
 // Wire shapes mirror server/identity/api/models_grants.py.
 import { post } from "../api";
 import type { GrantRole, Identity } from "../api";

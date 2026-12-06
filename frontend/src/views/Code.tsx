@@ -3197,6 +3197,7 @@ export function AccessTab({
       // A person by handle or email goes through grants.invite, which grants at once or
       // answers a link to copy. Any other principal goes to grants.create as typed.
       let granted = s;
+      let told = "";
       if (isPersonSpelling(s)) {
         const out = await invite(id, s, role);
         if (out.outcome === "invited") {
@@ -3206,8 +3207,9 @@ export function AccessTab({
           return;
         }
         granted = out.subject; // the handle the server granted, which may differ from what was typed
+        if (out.emailed) told = ", and was emailed";
       } else await createGrant(id, s, role);
-      toast(`${granted} is now a ${roleWord(role)}`, "ok");
+      toast(`${granted} is now a ${roleWord(role)}${told}`, "ok");
       setSent(null);
       setSubject("");
       load();

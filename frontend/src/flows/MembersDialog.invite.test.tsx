@@ -37,6 +37,7 @@ const invited = {
   expires_at: "2026-12-11T12:00:00Z",
   emailed: true,
 };
+const granted = { ...invited, outcome: "granted" as const, invite_id: "", link_path: "", url: "", emailed: false };
 
 beforeEach(() => {
   vi.mocked(api.createGrant).mockClear();
@@ -107,12 +108,18 @@ describe("MembersDialog invites a person", () => {
   });
 
   it("grants an account's handle at once, under the subject the server names", async () => {
-    vi.mocked(invites.invite).mockResolvedValue({ ...invited, outcome: "granted", subject: "robin", invite_id: "" });
+    vi.mocked(invites.invite).mockResolvedValue({ ...granted, subject: "robin" });
     await add("Robin");
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer", "ok"));
     expect(invites.invite).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/send them this link/)).toBeNull();
     expect(screen.queryByRole("textbox", { name: /member to add/ })).toBeNull();
+  });
+
+  it("says a person granted by email was emailed", async () => {
+    vi.mocked(invites.invite).mockResolvedValue({ ...granted, subject: "robin", emailed: true });
+    await add("robin@example.com");
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Added robin as writer, and emailed them", "ok"));
   });
 
   it("makes one invitation for an Enter pressed again while it is in flight", async () => {

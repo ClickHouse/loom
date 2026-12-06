@@ -344,7 +344,8 @@ export function MembersDialog({
           setNewSubject("");
           return;
         }
-        toast(`Added ${subjectLabel(out.subject, org)} as ${newRole}`, "ok");
+        const told = out.emailed ? ", and emailed them" : "";
+        toast(`Added ${subjectLabel(out.subject, org)} as ${newRole}${told}`, "ok");
       } else {
         await createGrant({ org, namespace }, subj, newRole);
         toast(`Added ${subjectLabel(subj, org)} as ${newRole}`, "ok");

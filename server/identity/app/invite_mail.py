@@ -1,6 +1,7 @@
-"""The invitation email, sent over SMTP when `smtp_url`, `mail_from` and
-`public_base_url` are set. A failed send is logged and reported as not sent: the
-invitation stands, and whoever made it copies the link instead."""
+"""The emails `grants.invite` sends over SMTP when `smtp_url`, `mail_from` and
+`public_base_url` are set: an invitation link, and a notice to a person granted at once.
+A failed send is logged and reported as not sent: the invitation stands, and whoever made
+it copies the link instead."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import asyncio
 import logging
 import smtplib
 import ssl
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -32,17 +34,14 @@ def can_send() -> bool:
     return bool(settings.smtp_url and settings.mail_from and link_base())
 
 
-def _message(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
-) -> EmailMessage:
-    until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
+def _envelope(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
+    """The message's headers, and how its text names the namespace."""
     msg = EmailMessage()
     msg["From"] = settings.mail_from
     # The domain in IDNA's ASCII form, so a relay without SMTPUTF8 takes the address; only
     # a non-ASCII local part still needs it.
     local, _, domain = to.rpartition("@")
     msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
-    lead = f"{inviter} invited you" if inviter else "You are invited"
     # The email goes out as the operator's address, and any viewer can register a namespace
     # under free text, so it names one only in the shape the server gives names.
     try:
@@ -53,12 +52,27 @@ def _message(
     # Required of every message (RFC 5322); a relay passes a client's message on as sent.
     msg["Date"] = formatdate(usegmt=True)
     msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
+    return msg, f"the Loom namespace {namespace}" if named else "a Loom namespace"
+
+
+def _message(
+    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+) -> EmailMessage:
+    until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
+    lead = f"{inviter} invited you" if inviter else "You are invited"
+    msg, where = _envelope(to, lead=lead, namespace=namespace)
     msg.set_content(
-        f"{lead} to {f'the Loom namespace {namespace}' if named else 'a Loom namespace'}, "
-        f"with the role {role}.\n\n"
+        f"{lead} to {where}, with the role {role}.\n\n"
         f"Open this link, sign in, and accept:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )
+    return msg
+
+
+def _notice(to: str, *, inviter: str, namespace: str, role: str, url: str) -> EmailMessage:
+    lead = f"{inviter} added you" if inviter else "You were added"
+    msg, where = _envelope(to, lead=lead, namespace=namespace)
+    msg.set_content(f"{lead} to {where}, with the role {role}.\n\nOpen it:\n{url}\n")
     return msg
 
 
@@ -99,11 +113,25 @@ async def send_invite(
 ) -> bool:
     """Email the link to `to`, which the caller has checked may be mailed; True when the
     mail server took it."""
-    try:
-        # Inside: the email library refuses a header with a line break in it.
-        msg = _message(
+    return await _deliver(
+        lambda: _message(
             to, inviter=inviter, namespace=namespace, role=role, url=url, expires_at=expires_at
         )
+    )
+
+
+async def send_notice(to: str, *, inviter: str, namespace: str, role: str, url: str) -> bool:
+    """Tell `to`, granted at once and checked by the caller as mailable, where the role is;
+    True when the mail server took it."""
+    return await _deliver(
+        lambda: _notice(to, inviter=inviter, namespace=namespace, role=role, url=url)
+    )
+
+
+async def _deliver(build: Callable[[], EmailMessage]) -> bool:
+    try:
+        # Inside: the email library refuses a header with a line break in it.
+        msg = build()
         # The whole exchange, not each step: the invite answers only after it. A send past
         # it may still arrive, beside the link the inviter is shown.
         sent = asyncio.get_running_loop().run_in_executor(_EXECUTOR, _send, msg)

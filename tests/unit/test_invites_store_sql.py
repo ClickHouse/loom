@@ -91,3 +91,25 @@ async def test_a_held_handle_comes_back_as_stored(tmp_path: Path) -> None:
     assert await grants_repo.granted_spelling("acme", "carol", ch=ch) == "Carol"  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "dan", ch=ch) is None  # type: ignore[arg-type]
     assert await grants_repo.granted_spelling("acme", "eve", ch=ch) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_login_email_is_held_by_an_active_password_account_of_the_org(
+    tmp_path: Path,
+) -> None:
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+        " active, created_at, updated_at) VALUES"
+        " ('acme', 'pat', 'pat', 'Pat@Gmail.example', 'h', 1, now(), now()),"
+        " ('acme', 'old', 'old', 'old@corp.example', 'h', 0, now(), now()),"
+        " ('acme', 'sso', 'sso', 'sso@corp.example', '', 1, now(), now()),"
+        " ('acme', 'team', 'ann', 'team@corp.example', '', 1, now(), now())",
+    )
+    held = namespaces_repo.holds_login_email
+    assert await held("acme", "pat@gmail.EXAMPLE", ch=ch) is True  # type: ignore[arg-type]
+    assert await held("other", "pat@gmail.example", ch=ch) is False  # type: ignore[arg-type]
+    # Not a retired account, nor a row with no password, whose contact_email nobody proved.
+    for email in ("old@corp.example", "sso@corp.example", "team@corp.example"):
+        assert await held("acme", email, ch=ch) is False  # type: ignore[arg-type]

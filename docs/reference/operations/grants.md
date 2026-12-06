@@ -108,7 +108,7 @@ Give a person a role on a namespace by login handle or email.
 | `link_path` | `str` | On "invited": the dashboard path that accepts it, its secret in the fragment. |
 | `url` | `str` | On "invited": `link_path` on the server's public_base_url; "" when that is unset. |
 | `expires_at` | `datetime \| None` | On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made. |
-| `emailed` | `bool` | On "invited": true when the mail server took the email to `to`; false when the server sends no mail, a mail limit was reached or the send failed. |
+| `emailed` | `bool` | True when the mail server took an email to `to`: the link, on "invited", or a notice of the grant, on "granted" by a verified email. |
 
 ## `grants.list`
 

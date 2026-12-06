@@ -59,6 +59,27 @@ it("names the handle the server granted, not what was typed", async () => {
   expect(invites.invite).toHaveBeenCalledWith({ org: "dev", namespace: "code-app" }, "Robin", expect.any(String));
 });
 
+it("says a person granted by email was emailed", async () => {
+  vi.mocked(invites.invite).mockResolvedValue({
+    outcome: "granted",
+    role: "viewer",
+    subject: "robin",
+    invite_id: "",
+    link_path: "",
+    url: "",
+    expires_at: null,
+    emailed: true,
+  });
+  const user = userEvent.setup();
+  render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+  const field = await screen.findByRole("textbox", { name: "Login handle or email of the reader to add" });
+  await waitFor(() => expect(field).toBeEnabled());
+  await user.type(field, "robin@example.com{Enter}");
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^robin is now a .*, and was emailed$/), "ok"),
+  );
+});
+
 it("adds a service account through grants.create, not grants.invite", async () => {
   const user = userEvent.setup();
   render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);

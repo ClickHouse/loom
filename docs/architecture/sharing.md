@@ -221,9 +221,8 @@ or more or `xn--`, 254 bytes in all, so no list, display name or comment), gets 
 invitation: a `loom.namespace_invites` row and the link
 `/spaces#invite=<secret>&org=…&namespace=…`. The link is the credential. Only the
 secret's SHA-256 is stored, as the row's `invite_id`, and the link works once, for seven
-days by default (`invite_ttl_seconds`). The server emails it when `smtp_url`,
-`mail_from` and `public_base_url` are set; otherwise, or when the send fails, the answer
-carries the link for the admin to pass on. An invitation is made only on an active
+days by default (`invite_ttl_seconds`). The answer carries the link for the admin to
+pass on, and the server may also email it, as below. An invitation is made only on an active
 namespace, where its link can be accepted. With a token, any other handle is refused
 with 404, so a typo is never kept as a grant for whoever signs up under that handle
 later.
@@ -243,13 +242,23 @@ token's minter names. The `gateway` identity provider does not mark such a serve
 password server with sign-up off infers it too, and there a grant by email would reach
 nobody.
 
-The server's mail is no relay for a namespace admin, whom any sign-up can make: it emails
-at most 100 invitations an hour per org, which more sign-ups do not multiply, 20 an hour
+The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
+only to someone in the inviter's org, whatever their domain. An invitation goes to an
+address a password account of the org signs in with (its `contact_email`,
+`namespaces.holds_login_email`); a person granted at once by a verified email is sent a
+notice that links to the namespace (`/memories?namespace=…`, or the Library for a
+collection). Any other address gets no email: Loom knows no one there, and the inviter
+passes the link on. A password account's address is whatever its sign-up typed, so
+whoever did that can receive invitations meant for it; they still accept under their
+own account, and the limits below bound the mail.
+
+The server's mail is no relay for a namespace admin, whom any sign-up can make: it sends
+at most 100 emails an hour per org, which more sign-ups do not multiply, 20 an hour
 per inviter and 3 a day per mailbox (an address with its `+tag` and the dots of its local
 part dropped and its domain in IDNA's ASCII form, since a provider may ignore them; two
 people whose addresses differ only so share one limit), counted in `loom.auth_attempts`
 across the deployment (`server.auth.attempts`). Past any limit the invitation is still
-made, and its link is the inviter's to pass on.
+made, and its link is the inviter's to pass on; a grant is made without its notice.
 
 `grants.accept_invite` gives the invitation's role to the signed-in caller, under the
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's

@@ -111,6 +111,22 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
     return None if row is None else str(row["owner_email"])
 
 
+async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a password account of `org` signs in with `email` (its `contact_email`, one
+    per account in the org), in any case. Read past an account another replica just made."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            """
+            SELECT 1 AS held FROM loom.namespaces FINAL
+            WHERE org = {org:String} AND active AND password_hash != ''
+              AND lower(contact_email) = lower({email:String})
+            LIMIT 1
+            """,
+            params={"org": org, "email": email},
+        )
+    return row is not None
+
+
 async def labels(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, str]]:
