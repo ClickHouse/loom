@@ -12742,6 +12742,7 @@ type SearchTraceLogOutput struct {
 	Mirrored    *bool               `json:"mirrored,omitempty"`
 	Degraded    *[]string           `json:"degraded,omitempty"`
 	Rows        []SearchTraceLogRow `json:"rows"`
+	EmptyReason *string             `json:"empty_reason,omitempty"`
 }
 
 // SearchTraceLogRow is a model used by Loom operations.

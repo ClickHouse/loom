@@ -1638,16 +1638,35 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     and `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
     mixed-version gate does not check this rule.
 
-100. **Knowledge reports** (`loom.knowledge_reports`, migration
-    `137_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
-    any live replica, in every deployment sharing the database, has a schema version
-    below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
-    `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
-    `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
-    again after the first N-1 replica serves
-    ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
-    `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
-    does not.
+100. **A Worklist card in a saved Ask AI chat** (browser storage, no migration): the
+     dashboard keeps a signed-in person's chats, with the cards read in them, in the
+     browser's storage for 30 days from their last use, and every tab the browser has on
+     the deployment reads them, whichever build's bundle the tab runs. N's panel reads
+     `namespace.worklist` into a card and saves it with its chat. N-1's bundle knows no
+     such card: a tab on it that shows the chat (chosen under **History**, or open there
+     when a tab on N adds the card) looks the card's operation up in a role table that
+     does not hold it. Where the dashboard has read the person's role on the namespace,
+     that fails while the card is drawn and the tab shows the dashboard's error page;
+     **Reload** there starts with no chat open, and every other chat opens. With a `roles`
+     claim that reaches admin, or a role the dashboard cannot read, the card is drawn
+     under the title "Inventory" without the rows it read, and its **Read again** reads
+     nothing. This lasts for a tab on N-1's bundle during the rollout, and for every tab
+     after a rollback, until the chat is deleted under **History** (**Delete** in its
+     row's menu, which does not open it) or its 30 days end. N cannot change what N-1's
+     bundle does with a card it does not know. No gate holds the rollout.
+     `frontend/src/views/assistant/cards/WorklistCard.test.tsx` checks N's card, and the
+     mixed-version gate does not check this rule.
+
+101. **Knowledge reports** (`loom.knowledge_reports`, migration
+     `137_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+     any live replica, in every deployment sharing the database, has a schema version
+     below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+     `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
+     `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
+     again after the first N-1 replica serves
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+     `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
+     does not.
 
 ## What checks them
 
