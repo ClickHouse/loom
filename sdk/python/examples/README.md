@@ -59,8 +59,9 @@ check the SDK contracts; no captured live output is supplied. See the
 
 ## knowledge_factory.py
 
-One correction of a published definition, from a failed report through an administrator's
-approval of the exact text to a fresh run that is served it. Three tokens, a disposable
+One correction of a published definition, from a failed report and the problem report
+filed against the revision it read, through an administrator's approval of the exact
+text, to a fresh run that is served it. Three tokens, a disposable
 org and one command; the script exits 0 when every check passes and writes a result
 document that lists every check and each stage's request ids. The reporter,
 the curator, the reviewer and the grader are scripted, and no call is answered by a
