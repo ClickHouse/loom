@@ -42,7 +42,9 @@ an assistant that remembers a person's preferences, test whether storage can sco
 recall and deletion to that user. For an agent that needs approved policy, test whether
 document search returns a passage from the current revision. For a team of agents,
 test whether a decision survives a client switch and whether a reader on another
-project is refused. The [self-hosted comparison](../guides/compare-coding-agent-memory.md)
+project is refused. The [comparison of memory tools](../guides/compare-coding-agent-memory.md)
+names what each tool's own docs say it is for, and its
+[measured fixture](../guides/compare-coding-agent-memory.md#a-measured-comparison-of-three-self-hosted-setups)
 shows what a fresh reader could retrieve in one coding example.
 
 ## Choosing a memory tool for coding agents

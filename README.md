@@ -53,7 +53,7 @@ into one place.
   at session start and capture the session as it runs.
   [Memory for coding agents](https://loom.clickhouse.com/docs/use-cases/agent-memory) ·
   [Choose a memory setup](https://loom.clickhouse.com/agent-memory-selector) ·
-  [Compare memory options](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
+  [Compare memory tools for coding agents](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
   [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
 - **Memory for an agent application**, per user, from the Python or TypeScript
   SDK. [Your first agent](./docs/getting-started/first-agent.md)
@@ -91,7 +91,8 @@ tests and approvals. Offering a tool does not guarantee the model uses it.
 [Software factory memory workflow](https://loom.clickhouse.com/docs/use-cases/multi-agent#memory-for-a-software-factory) ·
 [Autonomous-agent memory](https://loom.clickhouse.com/docs/use-cases/autonomous-agents)
 
-Every use case, and when another tool fits better: [use cases](./docs/use-cases/index.md).
+Every use case, and when another tool fits better: [use cases](./docs/use-cases/index.md) ·
+[Compare memory tools for coding agents](./docs/guides/compare-coding-agent-memory.md).
 
 Read [Choosing memory for a software factory](https://github.com/ClickHouse/loom/discussions/939)
 for memory architecture choices, data ownership and operating responsibilities.

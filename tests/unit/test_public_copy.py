@@ -8,6 +8,9 @@ The repository describes techniques, not products, people or its own history:
    person, contributor handle, personal address, internal host, repository,
    project or namespace, and not the tracker source's product name; it cites no
    paper and no design-decision record (the PR and the docs carry the why).
+   Comparison pages are the exception: they name the tools they compare, and
+   every fact there cites that tool's repository or docs. The digest list is
+   unchanged, so the same name anywhere else still fails.
 3. Server code names no public benchmark dataset as the reason for a choice: it
    states the behaviour and the measured effect. The adapters under bench/ ARE
    those benchmarks and keep their names; a lowercase namespace or agent prefix
@@ -221,6 +224,22 @@ SKIP_PREFIXES = ("schemas/migrations/", "schemas/schema.sql")
 # This lint holds the digests.
 SELF = "tests/unit/test_public_copy.py"
 
+# Pages that compare tools on purpose. The guides index is included because it
+# lists those pages by title. A translation of the same path is covered too.
+COMPARISON_COPY = (
+    "docs/guides/compare-coding-agent-memory.md",
+    "docs/guides/loom-vs-mem0.md",
+    "docs/guides/loom-vs-claude-mem.md",
+    "docs/guides/loom-vs-supermemory.md",
+    "docs/guides/mem0-alternatives.md",
+    "docs/guides/index.md",
+)
+
+
+def _comparison_copy(rel: str) -> bool:
+    return any(rel == path or rel.endswith("/" + path) for path in COMPARISON_COPY)
+
+
 # Generated dependency metadata carries upstream package names, not authored copy.
 DEPENDENCY_LOCKS = {"integrations/n8n/pnpm-lock.yaml"}
 
@@ -284,7 +303,7 @@ def test_source_tree_names_no_product_person_or_host() -> None:
         f"{rel}:{i}: {line.strip()[:120]!r}"
         for rel, lines in _scanned()
         for i, line in enumerate(lines, start=1)
-        if _banned_in(line)
+        if not _comparison_copy(rel) and _banned_in(line)
     ]
     assert not violations, (
         "a product, person or internal name; describe the technique or use a neutral "
@@ -321,6 +340,14 @@ def test_server_code_names_no_benchmark_dataset() -> None:
         "a benchmark dataset named in server code; state the behaviour and the measured "
         "effect (bench/ keeps the names):\n" + "\n".join(violations)
     )
+
+
+def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
+    assert _comparison_copy("docs/guides/compare-coding-agent-memory.md")
+    assert _comparison_copy("i18n/ja/docs/guides/loom-vs-mem0.md")
+    assert not _comparison_copy("docs/guides/software-factory-tools.md")
+    assert not _comparison_copy("docs/index.md")
+    assert not _comparison_copy("README.md")
 
 
 def test_personal_address_pattern_distinguishes_public_role_inboxes() -> None:
