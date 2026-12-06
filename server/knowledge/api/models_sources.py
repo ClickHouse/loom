@@ -586,6 +586,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # To a connected source's owner whose standing holds, whether the read check holds a
+    # current listing of the provider's permissions: `fresh`, `stale` (none, so nobody
+    # reads the copies) or `unknown` (it could not be read); '' to anyone else. `stale` is
+    # one code for any cause. '' is also what a source with no such state answers (a
+    # shared or crawl source), so it confirms nothing.
+    permission_evidence: str = ""
     # The subject whose token syncs a source assigned to a worker subject; '' for every
     # other source.
     worker_subject: str = ""

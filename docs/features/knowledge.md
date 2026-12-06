@@ -88,30 +88,35 @@ a section the unit of retrieval, and the breadcrumb tells a hit where it came fr
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
 the operations reference.
 
-| Operation                   | Role   | Does                                                                                   |
-| --------------------------- | ------ | -------------------------------------------------------------------------------------- |
-| `knowledge.add`             | writer | Store one document and its chunks.                                                     |
-| `knowledge.bulk_add`        | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.       |
-| `knowledge.upsert`          | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.          |
-| `knowledge.search`          | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                             |
-| `knowledge.get`             | viewer | One document's full text and metadata by `source_uri`.                                 |
-| `knowledge.list`            | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix. |
-| `knowledge.outline`         | viewer | A document's table of contents, and optionally one section's assembled text.           |
-| `knowledge.synthesize`      | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.        |
-| `knowledge.citations.check` | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).  |
-| `knowledge.update_metadata` | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.    |
-| `knowledge.delete`          | writer | Supersede a document and its chunks.                                                   |
-| `knowledge.bulk_delete`     | writer | The same for up to 500 `source_uris`.                                                  |
-| `knowledge.restore`         | writer | Undo a delete: the document's last version and its chunks are live again.              |
-| `knowledge.reads`           | viewer | How often agents opened each document over the last `days` (1–30).                     |
-| `knowledge.inspect`         | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).   |
-| `knowledge.dedup_list`      | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.    |
-| `knowledge.dedup_resolve`   | admin  | Supersede one side of a duplicate pair.                                                |
-| `knowledge.ingest`          | writer | Extract an uploaded file and publish it as a document revision (a job).                |
-| `knowledge.ingest_status`   | viewer | A job's state, stage, coverage, warnings, failure and published revision.              |
-| `knowledge.ingest_cancel`   | writer | Stop a job before it publishes.                                                        |
-| `knowledge.formats`         | viewer | The formats an ingest reads, the names that select each, and the upload's limits.      |
-| `knowledge.gaps.list`       | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).        |
+| Operation                    | Role   | Does                                                                                                           |
+| ---------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`              | writer | Store one document and its chunks.                                                                             |
+| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.                               |
+| `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
+| `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
+| `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
+| `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
+| `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
+| `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                            |
+| `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                           |
+| `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                          |
+| `knowledge.restore`          | writer | Undo a delete: the document's last version and its chunks are live again.                                      |
+| `knowledge.reads`            | viewer | How often agents opened each document over the last `days` (1–30).                                             |
+| `knowledge.inspect`          | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                           |
+| `knowledge.dedup_list`       | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                            |
+| `knowledge.dedup_resolve`    | admin  | Supersede one side of a duplicate pair.                                                                        |
+| `knowledge.ingest`           | writer | Extract an uploaded file and publish it as a document revision (a job).                                        |
+| `knowledge.ingest_status`    | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                      |
+| `knowledge.ingest_cancel`    | writer | Stop a job before it publishes.                                                                                |
+| `knowledge.formats`          | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                              |
+| `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
+| `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
+| `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
+| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
+| `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
 `knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
 `loom_op` refuses them too. An agent reaches the knowledge plane through
@@ -229,6 +234,28 @@ source added to another place than the one in view is reported with the place's 
 and an **Open** action. A repository's card keeps its fixed destination. The dialog
 decides no access: the server authorizes every call on the place it names, and a
 collection revoked between Check and Add answers as a missing one does.
+
+A person's own Library holds no source, so its header's **Add a source** opens the
+dialog with no destination picked. The page reads no source list there; the dialog reads
+that place's list once, for whether the deployment adds sources: with self-service
+adding off, or on a server that does not serve the op, it says so in place of the form,
+and a failed read has **Retry**. Otherwise the Destination shows "Pick a collection" and
+Check stays off until one is picked. **New collection**, beside the Destination wherever
+the Library opens the dialog, opens the collection create dialog, at the top level
+unless another parent is picked; under its Inside field it says who will see the
+collection: everyone who can see the parent picked, in the header's words, or at the top
+level only the members the person adds. Cancel there makes nothing and keeps the pick
+and its check. After Create the new collection is the pick, and a title that already
+names a collection picks that one with its own audience. A collection made at the top
+level is a private destination: the person alone reads the copies until they share it.
+One made inside a shared collection, or a team's collection picked from the list, is a
+team destination: everyone the dialog names under the pick reads what a shared
+credential imports. While the server still refuses the grants or the source list of a
+collection the dialog just made, or names no grant on it, the dialog reads them again a
+second later, three times in all; Check stays off until both answer, and a read that
+still fails shows as failed with **Retry**. Closing the dialog with no source added says that the collection
+it made stays in the Library, with no source; a failed Add keeps the pick and the form.
+A source added from a person's own Library is always reported with **Open**.
 
 The dashboard words who reads a source's copies from the server's `access_rule`
 ([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
@@ -402,6 +429,12 @@ source's documents are the sync worker's. A namespace claimed at sign-up is refu
 same way, a person's or an agent's: its directory row's owner is the namespace itself.
 The name forms are refused by form alone, so a shared namespace registered under such a
 name is refused too, and so is one registered with its own name as `owner_email`.
+
+A user erasure revokes the person's grants, so each connected source they own stops and
+its copies are retired, while a shared-credential source keeps syncing, and in a
+collection only that person read its documents stay until the collection is erased: by
+`collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
+it or an org admin requests.
 
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps
@@ -723,6 +756,41 @@ A server that does not state the rule answers no `access_rule`; read that as
 refusal a collection that does not exist gives, and a refused `add` answers no rule.
 `loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
 whole, and `loom call knowledge.source.inspect` reads one source.
+
+### Whether a source's permissions are current
+
+A `source_permission_checked` or `owner_only` source admits a reader only while the read
+check holds a current listing of the provider's permissions for it: a complete listing no
+older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. `knowledge.source.inspect` answers
+that state in `permission_evidence`, for a connected source, to its owner while their
+standing on it holds:
+
+| `permission_evidence` | Means                                                                                                                                                                                                                        |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fresh`               | The read check holds a current listing for the source.                                                                                                                                                                       |
+| `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, or the owner's connection not confirmed for the request. |
+| `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                      |
+
+Every other case answers `""`: a source added with a shared credential or a crawl, a
+collection-wide source, a caller who is not the owner (an administrator of the
+collection included), a token that reads as no person, an owner whose standing lapsed,
+and a deployment with sign-in or permission-checked sources off. `""` is also what a
+source with no such state answers, so it confirms nothing. A source that has not
+finished its first sync has no listing yet and reads `stale`; a sync that completes its
+listing makes it current. `knowledge.source.list` does not answer the state.
+`loom call knowledge.source.inspect` prints it, and a source's details in the dashboard
+word it in a **Permissions** row.
+
+When a source's copies cannot be read, the cause is answered by its own field, to the
+callers entitled to it:
+
+| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                   |
+| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                            |
+| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                            |
+| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details |
+| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | The source's owner                    |
 
 ### Syncing a source
 
@@ -2433,6 +2501,24 @@ curl -s localhost:7777/v1/knowledge.gaps.list -H "Authorization: Bearer $LOOM_AP
 
 How misses are recorded and grouped, their erasure and their rolling-upgrade notes are in
 [knowledge gaps](../architecture/knowledge-gaps.md).
+
+## Knowledge reports
+
+An agent or client that finds a memory claim or a document wrong or outdated, or finds
+knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
+its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
+report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
+target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
+own report with `knowledge.reports.evidence`.
+
+```bash
+curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"org":"dev","namespace":"local","agent":"cli","kind":"outdated","target_kind":"memory","target_key":"pricing/plan","problem":"The plan price changed."}'
+```
+
+The reporter, the read checks, the states and their erasure are in
+[knowledge reports](../architecture/knowledge-reports.md).
 
 ## Settings
 
