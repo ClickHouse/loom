@@ -206,7 +206,10 @@ def run_cases(binary: Path, root: Path) -> None:
             compare("drive root or prefix", path)
         unusual = explicit_root / "trailing. "
         unusual.write_bytes(b"content")
-        compare("verbatim trailing name", unusual)
+        try:
+            compare("verbatim trailing name", unusual)
+        finally:
+            unusual.unlink()
         junction = root / "junction"
         _winapi.CreateJunction(str(root / "other"), str(junction))
         for path in [junction, junction / "notes.md", junction / "missing"]:
