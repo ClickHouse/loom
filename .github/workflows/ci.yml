@@ -321,6 +321,17 @@ jobs:
       # The published benchmark harnesses' scoring and dataset readers.
       - name: pytest bench harnesses
         run: pytest bench -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+      # Only the `code` extra declares numpy. What an install without it does is tested
+      # in an environment synced without that extra, where a module that imports numpy
+      # as it loads fails the test file's own imports.
+      - name: pytest on an install without the code extra
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+          UV_PROJECT_ENVIRONMENT: .dev-venv
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev
+          .dev-venv/bin/python -c 'import importlib.util as u, sys; sys.exit("numpy is installed without the code extra" if u.find_spec("numpy") else 0)'
+          .dev-venv/bin/python -m pytest tests/unit/test_bulk_set_without_numpy.py -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
       - name: Offline software factory contracts
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}

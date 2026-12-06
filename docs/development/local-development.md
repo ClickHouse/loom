@@ -50,9 +50,10 @@ pip install -e ".[dev,code]"
 Three features need the `code` extra:
 
 - The code index and its tests: tree-sitter parses, numpy ranks.
-- The conflict resolver, which compares the rows of a bulk write with numpy. A server
-  with `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on refuses to start without the extra;
-  unset, the resolver is on unless the LLM provider is `fake`.
+- The conflict resolver, which compares the rows of a bulk write with numpy. With
+  `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on and without the extra, a server refuses to
+  start and `loom instance import --apply` refuses a plan that merges a namespace;
+  unset, it is on unless the LLM provider or the resolver model's provider is `fake`.
 - The [Postgres memory authority](../operations/postgres.md), which measures vector
   distances with numpy when another write commits between a write's conflict check and
   its commit.

@@ -1,12 +1,17 @@
-"""A server installed without the `code` extra has no numpy, which the conflict resolver
+"""An install without the `code` extra has no numpy, which the conflict resolver
 compares a batch's rows with: a bulk write with the resolver off never loads that
-comparison, and a server with the resolver on refuses to start without numpy."""
+comparison, and with the resolver on a server refuses to start, and `loom instance
+import` to write a merge, without numpy."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import importlib
+import importlib.machinery
+import importlib.util
 import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -154,13 +159,28 @@ def _start(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(start())
 
 
+_find_spec = importlib.util.find_spec
+
+
+def _numpy(monkeypatch: pytest.MonkeyPatch, *, installed: bool) -> None:
+    """Answer `find_spec("numpy")` as an install with the `code` extra does, or as one
+    without it, whichever of the two these tests run on."""
+    spec = importlib.machinery.ModuleSpec("numpy", None) if installed else None
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: spec if name == "numpy" else _find_spec(name, *a),
+    )
+
+
 def test_the_resolver_setting_refuses_to_start_without_numpy(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    _numpy(monkeypatch, installed=True)
     with pytest.raises(_PastTheCheck):
-        _start(monkeypatch)  # numpy is installed: the resolver's server starts
-    monkeypatch.setitem(sys.modules, "numpy", None)
+        _start(monkeypatch)  # with numpy the resolver's server starts
+    _numpy(monkeypatch, installed=False)
     # The mark step is fail-open: a server that started here would leave every bulk
     # write's rows unmarked, and the resolver would never judge them against each other.
     with pytest.raises(RuntimeError, match="needs numpy: install the `code` extra") as refused:
@@ -169,3 +189,60 @@ def test_the_resolver_setting_refuses_to_start_without_numpy(
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", False)
     with pytest.raises(_PastTheCheck):
         _start(monkeypatch)  # the resolver off needs no numpy
+
+
+def test_an_import_refuses_to_write_a_merge_without_numpy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom instance import` writes a merge through `memory.bulk_set` in its own
+    process, which no server start checked."""
+    from server.cli import _ch, instance
+    from server.cli import instance_import as imp
+    from server.cli.instance_bundle import Bundle
+    from server.cli.instance_plan import NsDecision
+
+    steps: list[str] = []
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return {}, {}
+
+    async def accept(**_: Any) -> None:
+        steps.append("accepted")
+
+    async def write(*_: Any) -> dict[str, Any]:
+        steps.append("written")
+        return {}
+
+    merge = NsDecision("a", "n", "t", "n", "merge")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[merge])
+    manifest = {"namespaces": {"a": ["n"]}}
+    monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest=manifest))
+    monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
+    monkeypatch.setattr(_ch, "check_acceptance", accept)
+    for name, fake in (("load_target", nothing), ("check", nothing), ("apply", write)):
+        monkeypatch.setattr(imp, name, fake)
+    monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
+    monkeypatch.setattr(instance, "_print_plan", lambda *_: None)
+    apply = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    _numpy(monkeypatch, installed=False)
+    # The mark step is fail-open: the merge would land its rows unmarked. Refused before
+    # the target orgs are declared, so the run records and writes nothing.
+    assert instance._cmd_import(apply) == 2 and steps == []
+    said = capsys.readouterr()
+    assert not said.out
+    assert "loom: the conflict resolver needs numpy: install the `code` extra" in said.err
+    # The dry run writes nothing, so it plans the merge without numpy.
+    dry = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
+    assert instance._cmd_import(dry) == 0 and steps == []
+    # A created namespace's rows are not written through `memory.bulk_set`.
+    plan.namespaces = [NsDecision("a", "n", "t", "n", "create")]
+    assert instance._cmd_import(apply) == 0 and steps == ["accepted", "written"]
+    # The merge is written with the resolver off, and with numpy.
+    plan.namespaces = [merge]
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", False)
+    assert instance._cmd_import(apply) == 0 and steps == ["accepted", "written"] * 2
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    _numpy(monkeypatch, installed=True)
+    assert instance._cmd_import(apply) == 0 and steps == ["accepted", "written"] * 3

@@ -130,8 +130,8 @@ def require_numpy() -> None:
     """Refuse to serve with the resolver on and no numpy installed: a bulk write
     compares its rows with numpy (`cr.later_close_siblings`) in a fail-open step, so
     the rows would land unmarked and an update inside a batch would never be judged.
-    Checked at server startup, not on every settings load, so the CLI alone runs
-    without the `code` extra."""
+    Checked at server startup and before `loom instance import` writes a merge, not
+    on every settings load, so the rest of the CLI runs without the `code` extra."""
     if not settings.memory_conflict_resolver_enabled:
         return
     if importlib.util.find_spec("numpy") is None:

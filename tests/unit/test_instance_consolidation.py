@@ -1934,7 +1934,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def accept(**kw: Any) -> None:
         accepted.append(kw)
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
     manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}}
     monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest=manifest))

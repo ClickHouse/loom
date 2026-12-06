@@ -126,7 +126,9 @@ subjects: # "<org>/<subject>": rule
 - **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none
-  reinforcing a row.
+  reinforcing a row. With the conflict resolver on, that write compares the rows of a
+  call with numpy: where the import runs on an install without the `code` extra,
+  `--apply` refuses a plan that merges, before it writes, and names the extra.
   - **Held keys.** It only adds: a key the target namespace holds or has held under the
     same agent, user and session is left as the target has it. Under the `newest_wins`
     policy, where a same-key write retires the older rows in other sessions too, a key

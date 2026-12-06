@@ -153,6 +153,20 @@ def _print_plan(bundle: Any, p: Any, targets: Any) -> None:
     print(f"plan {p.digest}")
 
 
+def _resolver_numpy_installed() -> bool:
+    """With the conflict resolver on, numpy must be installed: a merge writes through
+    `memory.bulk_set` in this process, whose fail-open mark step would land the rows
+    unmarked without it. Prints why and answers False when it is not."""
+    from server.memory.app.conflict_resolver import require_numpy
+
+    try:
+        require_numpy()
+    except RuntimeError as e:
+        print(f"loom: {e}", file=sys.stderr)
+        return False
+    return True
+
+
 def _cmd_import(args: argparse.Namespace) -> int:
     import yaml
 
@@ -197,6 +211,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
                 f"--expect-plan {args.expect_plan!r} is not this plan ({p.digest}): review it",
                 file=sys.stderr,
             )
+            return 2
+        # Only a merge writes through `memory.bulk_set`. Checked before the target orgs
+        # are declared, so a refused run records nothing.
+        if any(d.action == "merge" for d in p.namespaces) and not _resolver_numpy_installed():
             return 2
         # The target orgs are declared, and a recording cell records them, only to write a
         # reviewed plan.
