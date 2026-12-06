@@ -414,12 +414,12 @@ _Member = tuple[int, Any]
 
 
 async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list[int]:
-    """The positions in `rows` of the rows the policy refuses, for a caller whose insert
-    the write fence refused whole. The fence names no row, so this asks the ledger as the
-    fence does: one probe per `(org, namespace, user_id)` group, then by halves inside a
-    refusing group, which costs about `2 * k * log2(n)` probes for `k` refused rows of
-    `n`. The answer only says which rows to leave out: the insert's own fence still
-    decides what is written."""
+    """The positions in `rows` of the rows the policy refuses, for a caller that writes
+    the rest: the write fence refuses an insert whole and names no row, so this asks the
+    ledger as the fence does: one probe per `(org, namespace, user_id)` group, then by
+    halves inside a refusing group, which costs about `2 * k * log2(n)` probes for `k`
+    refused rows of `n`. The answer only says which rows to leave out: the insert's own
+    fence still decides what is written."""
     groups: dict[tuple[tuple[str, str, str], bool], list[_Member]] = {}
     for at, row in enumerate(rows):
         key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
@@ -587,9 +587,14 @@ async def record_postgres(
     scope_value: str | None = None,
 ) -> None:
     policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
+    for row in policy:
+        row["created_at"] = row["created_at"].replace(tzinfo=UTC)
+    await insert_postgres(conn, policy)
+
+
+async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:
+    """Refusal rows as they are, each with every column; one the table holds is kept."""
     if policy:
-        for row in policy:
-            row["created_at"] = row["created_at"].replace(tzinfo=UTC)
         columns = tuple(policy[0])
         placeholders = ",".join(f"${n}" for n in range(1, len(columns) + 1))
         await conn.executemany(
@@ -622,6 +627,20 @@ async def check_intake(ch: _CHClient, row: Mapping[str, Any], *values: Any) -> N
             await check_postgres(conn, policy)
     else:
         await check_clickhouse(ch, policy)
+
+
+async def without_forgotten[T](
+    ch: _CHClient, items: Sequence[T], rows: Sequence[Mapping[str, Any]]
+) -> tuple[list[T], list[T]]:
+    """`items` split into those the fence admits and those whose row in `rows` holds a
+    value its writer deleted (`refused_rows`). The fence refuses a whole write for one
+    such value; a deletion is a decision, so a caller skips those and writes the rest.
+    The fence still checks what is written: a deletion after this read raises there."""
+    refused = set(await refused_rows(ch, rows)) if items else set()
+    return (
+        [item for at, item in enumerate(items) if at not in refused],
+        [item for at, item in enumerate(items) if at in refused],
+    )
 
 
 def _raw_content_values(row: Mapping[str, Any]) -> list[Any]:

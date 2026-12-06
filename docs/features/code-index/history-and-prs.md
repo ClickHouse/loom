@@ -171,6 +171,22 @@ the PRs of its files (every file that defines a name), newest first; a `numbers`
 answers in one page of up to `limit` PRs and refuses `offset`.
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it.
+Its `regression_prs` names up to three PRs behind the summary's `named_fix_prs`,
+`reverts` and `caused_issues`, read from the whole window whatever `limit` serves. Each
+carries its title as the one-line cause, its merge date and `kinds` (`fix`, `revert`,
+`caused_issue` with the issue numbers). A fix says `fix_by`: `title` when its title says
+fix, crash, regression and the like, or `linked_issue` when it is counted only for closing
+an issue, which a feature or performance PR does too. A PR behind more of the counts comes
+first, then every entry before a `linked_issue` fix, then a fix before a revert before a
+PR issues trace back to, then the newest. When the PR changed test files, `test_gate` holds
+the `code.test_gate` arguments (`org`, `namespace`, `files`) that list how to run up to
+four of them in the namespace the history was read from: first those `code.test_gate` has
+a run recipe for (its built-in ones and `code_test_gate_run_templates`), then files named
+as tests, then fixtures that are tests only by their directory, with one file of each run
+command (such as one suite's directory) before a second of it. They are the paths the
+ledger lists for the PR, so one it deleted or a later PR renamed may be gone. The record
+is the PR ledger's; a test file is one `code.test_gate` counts as a test (a test
+directory, or a test file name in the languages it lists).
 
 `code.blame_range` takes a `path`, a line range (at most 400 lines) and a window as
 release versions (`from_version`, `to_version`) or commit shas. It combines the PR
@@ -203,6 +219,13 @@ record by its file and name (`path:symbol`), so a name many files define, such a
 `path:symbol` form does not parse, such as a path without an extension or with `[`, or a
 name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
 op's 300-character name bound; a record of another file's definition is `unknown`.
+A row whose counts make the section `regressions` carries that record's `regression_prs`,
+so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
+brief stored by an earlier build has the counts without it. When a tracker namespace a
+record may rest on, the one bound to the code namespace or the one the record says it
+read, is restricted, the brief carries the counts without `regression_prs`, as it leaves
+that tracker out of its `qa` section. When its classification cannot be read, the brief
+leaves them out too and is not stored, so the next read builds it again.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict

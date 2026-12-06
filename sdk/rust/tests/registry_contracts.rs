@@ -10773,6 +10773,11 @@ fn code_symbol_history() {
         "code.symbol_history:summary"
     );
     assert_eq!(
+        encoded["regression_prs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol_history:regression_prs"
+    );
+    assert_eq!(
         encoded["tracker_namespace"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.symbol_history:tracker_namespace"

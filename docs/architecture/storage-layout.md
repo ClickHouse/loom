@@ -176,12 +176,12 @@ wave's pull request finds them all and rewrites each in one of four ways. It fin
 
 The rewrites:
 
-| Rewrite                         | When                                                                           | Example                                                                                                                                                                                                                             |
-| ------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Bind a parameter**            | the moved table narrows a ClickHouse read to a small set of keys               | switched-off orgs, open runs, candidate ids                                                                                                                                                                                         |
-| **Keep a projection or mirror** | the moved table is joined with large ClickHouse tables or feeds a view         | `memory_records` with `memory_record_fields` (the record side leg), `agent_runs` in the mentor's scans, `namespaces` in worker scans                                                                                                |
-| **Split per store**             | one check reads a table in each store while its tables move in different waves | the sign-up check that refuses a name an existing principal holds (`_refuse_empowered` in `server/auth/self_signup.py`): each part reads its store, under the claim that guards it today, until every table it reads is in Postgres |
-| **Move together**               | two tables are always read together                                            | `session_briefs` with its revisions                                                                                                                                                                                                 |
+| Rewrite                         | When                                                                           | Example                                                                                                                                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Bind a parameter**            | the moved table narrows a ClickHouse read to a small set of keys               | switched-off orgs, open runs, candidate ids                                                                                                                                                                                        |
+| **Keep a projection or mirror** | the moved table is joined with large ClickHouse tables or feeds a view         | `memory_records` with `memory_record_fields` (the record side leg), `agent_runs` in the mentor's scans, `namespaces` in worker scans                                                                                               |
+| **Split per store**             | one check reads a table in each store while its tables move in different waves | the sign-up check that refuses a name an existing principal holds (`refuse_empowered` in `server/auth/self_signup.py`): each part reads its store, under the claim that guards it today, until every table it reads is in Postgres |
+| **Move together**               | two tables are always read together                                            | `session_briefs` with its revisions                                                                                                                                                                                                |
 
 Wave 1 moves namespace budget policy reads to Postgres and keeps spend reads in
 ClickHouse. In `server/observability/budget.py`, `budget_snapshot` reads
@@ -210,7 +210,7 @@ transaction) and inserts its `namespaces` row with `ON CONFLICT`. An owned row w
 an ownerless one and never over an explicit registration, as `ReplacingMergeTree`
 ordering decides today. It stays best effort and never fails the write it rides on. A
 split check keeps its semantics: the sign-up check still refuses every holder
-`_refuse_empowered` checks today (`server/auth/self_signup.py`), a grant, a namespace, a
+`refuse_empowered` checks today (`server/auth/self_signup.py`), a grant, a namespace, a
 token, an inbox, a poster rule, a task, and the names a setting grants a role.
 `tests/unit/test_package_contracts.py` keeps the store modules separate; each rewrite
 lives in the store module of the table that moved.
@@ -1275,7 +1275,7 @@ revocation are stored with the latest expiry the table holds (`revocation_expiry
 `server/auth/revocation.py`), so they never lapse. `namespace_grants` keys by
 `(org, namespace, subject)`, with an index on `(lower(subject), org)` for a principal's
 reach across orgs, which SCIM deprovisioning reads case-folded (`_orgs_beyond` in
-`server/auth/scim.py`); the sign-up check reads it within one org (`_refuse_empowered`
+`server/auth/scim.py`); the sign-up check reads it within one org (`refuse_empowered`
 in `server/auth/self_signup.py`). Erasure deletes the org's replay answers in Postgres
 `idempotency` (its `idempotency_revisions` rows cascading) and sets the org's
 `idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org,
