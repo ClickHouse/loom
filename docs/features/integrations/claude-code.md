@@ -1841,9 +1841,10 @@ has no such bound. Neither has the result file of a run with only `cd`, `export`
 `source` and `.` before it, which is taken as the command's own.
 
 A case that a data-driven suite reads from a data file names that file in the result
-file, not the test file that collected it. Such a case is in the command's test file
-when its class is under that file's module (`tests.test_big.Suite` for
-`tests/test_big.py`). A case pytest collected from a data file itself has that file's
+file, not the test file that collected it. Where the data file is no Python file, such
+a case is in the command's test file when its class is under that file's module
+(`tests.test_big.Suite` for `tests/test_big.py`). A case that names another Python
+file is that file's. A case pytest collected from a data file itself has that file's
 path as its class, with `/` turned into `.` (`tests.test_big.cases.yaml` for
 `tests/test_big/cases.yaml`): it is not in the test file. Nor is any such case where a
 folder of the test file's name, less `.py`, stands beside it.
