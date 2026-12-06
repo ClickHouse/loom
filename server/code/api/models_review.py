@@ -139,9 +139,9 @@ class CodeReviewBriefOutput(BaseModel):
     # The PR's merge commit; '' on an open brief or when no brief was found.
     merge_sha: str = ""
     # precomputed (the ingest built it) | built (this call built it from the ledger's
-    # row) | built_from_mirror (no ledger row; the title and files came from the mirror
-    # at the named merge commit, else at the first-parent merge for the PR number, and
-    # the reviewers from the tracker record) |
+    # row) | built_from_mirror (no ledger row; the files, and the title when the tracker
+    # record has none, came from the mirror at the named merge commit, else at the
+    # first-parent merge for the PR number, and the reviewers from the tracker record) |
     # missing (neither the ledger nor the mirror names the PR, or no mirror to build
     # from)
     source: Literal["precomputed", "built", "built_from_mirror", "missing"] = "missing"
@@ -151,10 +151,11 @@ class CodeReviewBriefOutput(BaseModel):
     ledger: Literal["", "present", "absent"] = ""
     # True when this call built the brief and stored it
     stored: bool = False
-    # A mirror-built brief's disclosure — source, ledger, merge_commit (mirror_first_parent:
-    # placed by PR number on the first-parent chain | named_commit: the commit the read or
-    # the stored row named), files, title (qa | mirror), qa status, reviewers, author,
-    # has_test, is_backport_pr; {} for a ledger- or ingest-built brief
+    # A mirror-built brief's disclosure — source, ledger, merge_commit
+    # (mirror_first_parent: placed by PR number on the first-parent chain | named_commit:
+    # the commit the read or the stored row named), files, title (tracker | mirror),
+    # tracker status, reviewers, author, has_test, is_backport_pr; {} for a ledger- or
+    # ingest-built brief
     provenance: dict[str, Any] = Field(default_factory=dict)
     # On the wire only for `open: true`. `overlay` true = the brief is of the PR's head
     # (`overlay_head_sha`) against its merge-base (`overlay_base_sha` in the payload's

@@ -620,9 +620,10 @@ async def _build_on_miss(
     """The brief for a PR the ingest never briefed (older than the feature,
     or merged while it was off): the ledger's title / file list / merge
     commit and the mirror's diff, through the same builder. Without a
-    ledger row (the PR predates the backfill horizon) the title and files come from the
-    mirror at the named merge commit, else at the merge its first-parent chain names for
-    the PR number, and the reviewers from the tracker record.
+    ledger row (the PR predates the backfill horizon) the files, and the title when the
+    tracker record has none, come from the mirror at the named merge commit, else at the
+    merge its first-parent chain names for the PR number, and the reviewers from the
+    tracker record.
     (None, "missing") when neither names the PR inside the indexed head, or the namespace
     has no mirror."""
     from server.code.domain.index.repos import repo_for_namespace
