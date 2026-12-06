@@ -1386,3 +1386,121 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     s3 = redact_secrets('{"secret": "abc\\\\", "next": "keep"}')
     assert "abc" not in s3
     assert '"next": "keep"' in s3
+
+
+@pytest.mark.asyncio
+async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1. A concurrent unsave_message during _replay_import_turn prevents _store_turn_embedding
+    from writing is_saved=True onto loom.conversation_embeddings.
+    2. _save_message refuses on emb.key_foreign before writing/marking loom.conversations."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_conversations import (
+        ConversationImportInput,
+        ConversationSaveMessageInput,
+    )
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
+
+    @asynccontextmanager
+    async def noop_lock(*_a: Any, **_kw: Any) -> Any:
+        yield
+
+    written_embs: list[Any] = []
+    conv_writes: list[str] = []
+
+    async def fake_state(*_a: Any, **_kw: Any) -> StoredMessage:
+        return StoredMessage(
+            role="user",
+            content="saved turn",
+            user_id="alice",
+            run_id="-",
+            ts=datetime.now(UTC).replace(tzinfo=None),
+            owners=("alice",),
+            tombstoned=False,
+            unsaved=0,
+            saved_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+
+    async def fake_emb_state(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0, key_current=0, key_foreign=0)
+
+    async def fake_exists(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_retention(*_a: Any, **_kw: Any) -> int:
+        return 0
+
+    async def fake_enabled(*_a: Any, **_kw: Any) -> bool:
+        return True
+
+    async def fake_embed(*_a: Any, **_kw: Any) -> Any:
+        return h.EmbeddedTurn("saved turn", [0.1, 0.2], 2, "fake-model", "")
+
+    async def fake_store_emb(msg_row: Any, _emb: Any) -> None:
+        written_embs.append(msg_row)
+
+    async def no_owner(*_a: Any, **_kw: Any) -> str | None:
+        return None
+
+    monkeypatch.setattr(conversation_repo, "saved_message_write_lock", noop_lock)
+    monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_enabled)
+    monkeypatch.setattr(conversation_repo, "message_exists", fake_exists)
+    monkeypatch.setattr(conversation_repo, "message_state", fake_state)
+    monkeypatch.setattr(conversation_repo, "embedding_state", fake_emb_state)
+    monkeypatch.setattr(conversation_repo, "saved_message_owner", no_owner)
+    monkeypatch.setattr(h, "_conversation_retention_days", fake_retention)
+    monkeypatch.setattr(h, "_embed_turn", fake_embed)
+    monkeypatch.setattr(h, "_store_embedding", fake_store_emb)
+    monkeypatch.setattr(h, "get_embedder", lambda: SimpleNamespace(model_name="fake-model"))
+    monkeypatch.setattr(h, "reads_high", lambda _t: False)
+
+    req = ConversationImportInput(
+        org="dev",
+        namespace="x",
+        agent="a1",
+        thread_id="t1",
+        msg_id="m1",
+        role="user",
+        content="saved turn",
+        user_id="alice",
+        ts=datetime.now(UTC) - timedelta(minutes=1),
+    )
+    await h.handle_conversation_import(req)
+    assert len(written_embs) == 1
+    assert written_embs[0].is_saved is False
+    assert written_embs[0].saved_at is None
+
+    # Now verify _save_message refuses on emb.key_foreign before writing loom.conversations.
+    async def no_stored(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def foreign_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0, key_current=1, key_foreign=1)
+
+    async def track_write(*_a: Any, **_kw: Any) -> None:
+        conv_writes.append("write")
+
+    monkeypatch.setattr(h, "_stored_turn", no_stored)
+    monkeypatch.setattr(conversation_repo, "embedding_state", foreign_emb)
+    monkeypatch.setattr(h, "_write_saved_turn", track_write)
+    monkeypatch.setattr(h, "_mark_saved", track_write)
+
+    save_req = ConversationSaveMessageInput(
+        org="dev",
+        namespace="x",
+        agent="a2",
+        conversation_id="t1",
+        message_id="m1",
+        role="user",
+        content="saved turn",
+        user_id="bob",
+    )
+    save_out = await h.handle_conversation_save_message(save_req)
+    assert save_out.indexed is False
+    assert save_out.reason == "owner_mismatch"
+    assert conv_writes == []

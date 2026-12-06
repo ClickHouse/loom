@@ -212,14 +212,16 @@ async def _store_turn_embedding(
                 ver = to_naive_utc(existing.version_ts)
                 if to_naive_utc(msg_row.ts) < ver:
                     msg_row = msg_row.model_copy(update={"ts": ver})
-        if should_store:
-            await _store_embedding(msg_row, embedded)
-        # A save can finish while embedding runs. Copy its saved state onto
-        # this embedding, which may replace the save's version under FINAL.
+        # A save or unsave can finish while embedding runs. Read the live saved
+        # owner under the lock before writing so we never resurrect an unsaved row.
         with traced("ch.query.conversation_saved_owner"):
             owner = await conversation_repo.saved_message_owner(
                 input.org, input.namespace, input.agent, input.thread_id, msg_id
             )
+        if msg_row.is_saved and owner is None:
+            msg_row = msg_row.model_copy(update={"is_saved": False, "saved_at": None})
+        if should_store:
+            await _store_embedding(msg_row, embedded)
         if owner is not None:
             await _mark_saved(
                 _TurnKey(input.org, input.namespace, input.agent, input.thread_id, msg_id),
@@ -574,9 +576,27 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
     changed = False
     embedded: EmbeddedTurn | None = None
     stored = await _stored_turn(key, user_id)
+    if stored is not None:
+        refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
+        if refusal is not None:
+            return _save_refused(input, refusal)
+    elif await asyncio.to_thread(reads_high, input.content):
+        return _save_refused(input, "high_sensitivity")  # nothing written
+
+    with traced("ch.query.conversation_embedding_state"):
+        emb = await conversation_repo.embedding_state(
+            key.org,
+            key.namespace,
+            key.agent,
+            key.thread_id,
+            key.msg_id,
+            user_id=user_id,
+            embedding_model=get_embedder().model_name,
+        )
+    if emb.foreign or emb.key_foreign:
+        return _save_refused(input, "owner_mismatch")
+
     if stored is None:
-        if await asyncio.to_thread(reads_high, input.content):
-            return _save_refused(input, "high_sensitivity")  # nothing written
         # The vector is needed either way, so embed while the row is written.
         _, embedded = await asyncio.gather(
             _write_saved_turn(input, once_per_identity=True),
@@ -597,11 +617,11 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
             stored = await _stored_turn(key, user_id)
         if stored is None:
             raise RuntimeError("conversation turn vanished between its write and its re-read")
+        refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
+        if refusal is not None:
+            return _save_refused(input, refusal)
         changed = True
 
-    refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
-    if refusal is not None:
-        return _save_refused(input, refusal)
     if stored.unsaved:
         await _mark_saved(key, user_id, tables=("loom.conversations",))
         stored = await _stored_turn(key, user_id)
@@ -612,19 +632,6 @@ async def _save_message(input: ConversationSaveMessageInput) -> ConversationSave
         if refusal is not None:
             return _save_refused(input, refusal)
         changed = True
-
-    with traced("ch.query.conversation_embedding_state"):
-        emb = await conversation_repo.embedding_state(
-            key.org,
-            key.namespace,
-            key.agent,
-            key.thread_id,
-            key.msg_id,
-            user_id=user_id,
-            embedding_model=get_embedder().model_name,
-        )
-    if emb.foreign or emb.key_foreign:
-        return _save_refused(input, "owner_mismatch")
     if emb.current == 0:
         # A save interrupted between its two writes, a failed embed's placeholder, or
         # a transcript turn whose embedding never landed: embed the stored text.
