@@ -152,10 +152,12 @@ subjects: # "<org>/<subject>": rule
     of two statements of one attribute in different calls the older can be written
     second, and then it retires nothing, so the pair stays as a conflict to review.
 - **Refused rows.** A row the target's blacklist or the source's refusals refuse is left
-  out, and the receipt counts it as `memories_refused`. One too long for the target's
-  regex patterns to check is counted as `memories_too_long_to_check`, and its landing
-  stays unfinished: remove those patterns, or shorten the value on the source and export
-  again, then import again, which writes only what the target does not hold.
+  out, and the receipt counts it as `memories_refused`. A created namespace's rows are
+  checked whole. `memory.bulk_set` checks a merged row within a regex budget and refuses
+  a value too long for the target's regex patterns on its namespace to check: the dry
+  run names such a row, to shorten on the source before the export or to clear by
+  removing some of those patterns, and the receipt counts one that patterns added since
+  the dry run make too long as `memories_too_long_to_check`.
 - **Merged rows.** The source's refusals that reach the source namespace refuse the rows
   it brings, and none is stored on the target's namespace. A merge writes the rows reads
   serve, active or conflicted (the target's admission judges the pair again): a row in

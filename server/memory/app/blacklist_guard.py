@@ -391,6 +391,13 @@ def _first_match(
     )
 
 
+async def applicable(org: str, namespace: str) -> list[BlacklistPattern]:
+    """The cached patterns a write to (org, namespace) is checked against, for a caller
+    that checks a value whole with `match_value`, outside any request's regex budget."""
+    await _ensure_loaded()
+    return [p for p in _cache if _applies_to(p, org, namespace)]
+
+
 def match_value(patterns: list[BlacklistPattern], value: str) -> BlacklistPattern | None:
     """The first of `patterns` that matches `value`, as a write is checked, for a caller
     holding patterns that are not the cache's (an import's source refusals); no request
