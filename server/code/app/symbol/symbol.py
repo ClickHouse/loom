@@ -5,6 +5,7 @@ uses, hierarchy and neighbour legs read beside them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable
@@ -1056,26 +1057,13 @@ async def _read_edit_targets(
 
 
 def _shared_read_key(target: EditTarget) -> str:
-    """What a target's read depends on besides the batch: its rows, every field of them
-    (how a name reached a row, `resolved_by`, and the ids a walk seeds included), the
-    revision and source matches that verify them, how they were placed and the other
-    candidates, and whether the name is a `path:line`, which reads nested definitions as
-    the line's context, not as alternatives. A name that resolved nothing keeps its own
-    read, since its candidates come from the name."""
+    """What a target's read depends on besides the batch: every field of the target but
+    its name, and whether the name is a `path:line`. A name that resolved nothing keeps
+    its own read, since its candidates come from the name."""
     if not target.rows:
         return f"name:{target.name}"
-    return repr(
-        (
-            _parse_location(target.name) is not None,
-            [sorted(row.items()) for row in target.rows],
-            target.revision,
-            target.matches,
-            target.grouped,
-            target.recovered_argument,
-            target.picked_by,
-            target.candidates,
-        )
-    )
+    rest = dataclasses.replace(target, name="", declarations=[])
+    return repr((_parse_location(target.name) is not None, rest))
 
 
 def _matches_source(unit: Any, matches: list[dict[str, Any]]) -> bool:
