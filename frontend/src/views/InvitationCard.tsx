@@ -7,7 +7,7 @@ import { toast } from "../components/Toast";
 import { dropInviteLink as drop, keptInviteLink, type InviteLink, takeInviteLink } from "../lib/inviteLink";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
-import { isCollectionName, NAMESPACE_NAME } from "../lib/namespace";
+import { isCollectionName, isReferenceKind, NAMESPACE_NAME } from "../lib/namespace";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 
@@ -71,14 +71,15 @@ export function InvitationCard() {
       setLink((shown) => (shown?.secret === current.secret ? null : shown));
       toast(`Joined ${out.namespace} as ${out.role}`, "ok");
       invalidateShared("mine:");
-      // Opened where the invitation's email links it: a collection in the Library, a
-      // repository among repositories, a tracker on its board. Only a memory namespace is
-      // saved as the pick, so a reference one never becomes the memory views' default.
+      // A collection, a repository or a tracker opens where a notice of the grant links it
+      // (the Library, Repositories, the tracker's board); any other namespace becomes the one
+      // in use and the saved pick. A tracker is in use for its board but never saved, so it
+      // never becomes the memory views' default.
       if (isCollectionName(out.namespace)) navigate("knowledge", { query: { collection: out.namespace } });
       else if (out.kind === "code") navigate("code", { query: { repo: out.namespace } });
       else if (identity && identity.org === current.org) {
         setIdentity({ ...identity, namespace: out.namespace });
-        if (out.kind === "tracker") navigate("graph", { query: { mode: "patterns" } });
+        if (isReferenceKind(out.kind)) navigate("graph", { query: { mode: "patterns" } });
         else setSavedNamespace(out.namespace);
       }
     } catch (e) {

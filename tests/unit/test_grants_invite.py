@@ -184,9 +184,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             pending_since=None,
         )
 
-    async def no_ceiling(*_a: Any, **_k: Any) -> None:
-        return None
-
     @contextlib.asynccontextmanager
     async def claimed(*_a: Any) -> AsyncIterator[None]:
         await anyio.lowlevel.checkpoint()  # the lease's own round trip, where a cancel lands
@@ -219,7 +216,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "creator_account_active", account_active)
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
-    monkeypatch.setattr(mod, "enforce_code_ceiling", no_ceiling)
     monkeypatch.setattr(mod, "invite_change", claimed)
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
     monkeypatch.setattr(mod.invite_mail, "send_notice", notice)
@@ -620,22 +616,6 @@ async def test_the_accepter_again_is_not_answered_a_lower_role_as_done(world: Wo
 
 
 @pytest.mark.asyncio
-async def test_the_code_ceiling_is_read_as_the_active_check_reads(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Past a namespace just registered as a repository's: a lagging read would take it
-    for a memory namespace and store a writer link no accept can grant."""
-    seen: list[bool] = []
-
-    async def ceiling(*_a: Any) -> None:
-        seen.append(sequential_reads_active())
-
-    monkeypatch.setattr(mod, "enforce_code_ceiling", ceiling)
-    await invite("robin@example.com")
-    assert seen == [True]
-
-
-@pytest.mark.asyncio
 async def test_the_makers_grant_is_read_as_the_gate_reads_it(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -680,6 +660,18 @@ async def test_an_accept_answers_the_kind_so_a_repository_opens_among_repositori
     assert (await accept(secret)).kind == "code"
     # The accepter again, after a lost reply.
     assert (await accept(secret)).kind == "code"
+
+
+@pytest.mark.asyncio
+async def test_an_accepter_opening_the_link_again_is_refused_once_the_namespace_is_deleted(
+    world: World,
+) -> None:
+    secret = secret_of((await invite("robin@example.com")).link_path)
+    signed_in("robin")
+    await accept(secret)
+    world.active = False
+    with pytest.raises(NotFoundError, match="its namespace is deleted"):
+        await accept(secret)
 
 
 @pytest.mark.asyncio
@@ -940,13 +932,12 @@ async def test_a_repository_takes_only_its_own_roles_by_invitation(
 ) -> None:
     """A repository's roles are viewer and admin: a writer invitation is refused before
     any link is made, and a viewer one is accepted as viewer."""
-    from server.identity.app import grants as grants_app
 
-    class _Repo:
+    class _Repo:  # the accept's grant reads the kind for grants.create's ceiling
         async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
             return {"kind": "code"}
 
-    monkeypatch.setattr(mod, "enforce_code_ceiling", grants_app.enforce_code_ceiling)
+    world.kinds["ns"] = "code"
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Repo())
     if role == "writer":
         with pytest.raises(ValidationError) as refused:
@@ -964,13 +955,12 @@ async def test_a_collection_is_invited_to_and_accepted_on_as_a_namespace_is(
 ) -> None:
     """A shared collection takes a writer invitation under the real ceiling, and its link
     grants on the collection; a personal one is refused before any link is made."""
-    from server.identity.app import grants as grants_app
 
-    class _Collection:
+    class _Collection:  # the accept's grant reads the kind for grants.create's ceiling
         async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
             return {"kind": "collection"}
 
-    monkeypatch.setattr(mod, "enforce_code_ceiling", grants_app.enforce_code_ceiling)
+    world.kinds.update({"col-me-ann": "collection", "col-team": "collection"})
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Collection())
     with pytest.raises(ValidationError, match="personal collection"):
         await mod.handle_grants_invite(
@@ -1010,10 +1000,9 @@ async def test_the_held_handle_reads_see_another_replicas_write() -> None:
 
     await mod.namespaces_repo.account_handle("acme", "robin", ch=_CH())  # type: ignore[arg-type]
     await mod.grants_repo.granted_spelling("acme", "robin", ch=_CH())  # type: ignore[arg-type]
-    await mod.namespaces_repo.is_active("acme", "team", ch=_CH())  # type: ignore[arg-type]
     await mod.namespaces_repo.active_kind("acme", "team", ch=_CH())  # type: ignore[arg-type]
     await aliases.verified_owner("acme", "robin@corp.example", ch=_CH())
-    assert seen == [True, True, True, True, True]
+    assert seen == [True, True, True, True]
 
 
 @pytest.mark.asyncio

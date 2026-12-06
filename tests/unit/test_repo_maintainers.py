@@ -1234,7 +1234,7 @@ def _handler_env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(grants_repo, "find_active_grant", _find)
     monkeypatch.setattr(grants_repo, "insert_row", _insert)
-    monkeypatch.setattr(grants_mod, "enforce_code_ceiling", _no_ceiling)
+    monkeypatch.setattr(grants_mod, "_enforce_code_ceiling", _no_ceiling)
     monkeypatch.setattr(maintainers, "sync_quietly", _sync)
     monkeypatch.setattr(maintainers, "revoke_repo_maintainer", _revoke)
     return calls

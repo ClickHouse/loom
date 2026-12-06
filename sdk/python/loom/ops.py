@@ -11199,7 +11199,7 @@ class GrantsAcceptInviteBody(TypedDict, total=False):
 class GrantsAcceptInviteOutput(TypedDict, total=False):
     namespace: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
-    kind: NotRequired[str]
+    kind: Required[str]
 
 
 class GrantsApproveInput(TypedDict, total=False):

@@ -69,13 +69,10 @@ from server.identity.api.models_grants import (
     _InviteEntry,
 )
 from server.identity.app import invite_mail
-from server.identity.app.grants import (
-    enforce_code_ceiling,
-    enforce_principal_target,
-    store_grant,
-)
+from server.identity.app.grants import enforce_principal_target, store_grant
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
+from server.identity.domain.join_policy import code_role_ceiling_violation
 from server.identity.store import grants as grants_repo
 from server.identity.store import invites as invites_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -174,15 +171,17 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         raise ValidationError(f"{person!r} is not an email address")
     if settings.oauth_login_provider == "oidc":
         return await _granted(input, person)
-    # Read as the active check reads, past a repository's namespace just registered: a
-    # lagging read takes it for a memory one and stores a writer link no accept can grant.
-    with own_write_reads():
-        await enforce_code_ceiling(input.org, input.namespace, input.role)
-    if await namespaces_repo.active_kind(input.org, input.namespace) is None:
+    # Read past a repository's namespace just registered: a lagging read takes it for a
+    # memory one and stores a writer link no accept can grant.
+    kind = await namespaces_repo.active_kind(input.org, input.namespace)
+    if kind is None:
         raise NotFoundError(
             f"{input.org}/{input.namespace} is not an active namespace: register or restore it "
             "before inviting anyone"
         )
+    ceiling = code_role_ceiling_violation(kind, input.role)
+    if ceiling:
+        raise ValidationError(ceiling, code="ROLE_CEILING")
     return await _invite(input, person.lower(), maker)
 
 
@@ -208,11 +207,8 @@ async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
     if not invite_mail.can_send():
         return False
     try:
-        # Read before a mail limit counts this email, so a failed read spends none; a
-        # collection's path needs no kind.
-        kind = None
-        if not is_collection(input.namespace):
-            kind = await namespaces_repo.active_kind(input.org, input.namespace)
+        # Read before a mail limit counts this email, so a failed read spends none.
+        kind = await namespaces_repo.active_kind(input.org, input.namespace)
         if not await _may_mail(input.org, maker, to):
             return False
         return await invite_mail.send_notice(
@@ -430,8 +426,10 @@ async def handle_grants_accept_invite(input: GrantsAcceptInviteInput) -> GrantsA
                 if current is None or grant_rank(current.role) < grant_rank(role):
                     raise NotFoundError(_GONE)
                 kind = await namespaces_repo.active_kind(input.org, input.namespace)
+                if kind is None:
+                    raise NotFoundError(_GONE)
                 return GrantsAcceptInviteOutput(
-                    namespace=input.namespace, role=current.role, kind=kind or "memory"
+                    namespace=input.namespace, role=current.role, kind=kind
                 )
             if not invite.is_open(int(time.time())):
                 raise NotFoundError(_GONE)

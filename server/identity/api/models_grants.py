@@ -302,4 +302,4 @@ class GrantsAcceptInviteOutput(BaseModel):
     role: GrantRoleStr
     # The namespace's kind (`memory`, `code`, `tracker`, `collection`, ...), so a client opens
     # it where it is shown: a repository among repositories, a tracker on its board.
-    kind: str = "memory"
+    kind: str

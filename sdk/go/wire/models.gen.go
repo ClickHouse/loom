@@ -4723,7 +4723,7 @@ type GrantsAcceptInviteOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Namespace   string             `json:"namespace"`
 	Role        string             `json:"role"`
-	Kind        *string            `json:"kind,omitempty"`
+	Kind        string             `json:"kind"`
 }
 
 // GrantsApproveInput is the request to grants.approve.

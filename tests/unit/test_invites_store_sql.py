@@ -1,7 +1,7 @@
-"""The invitation store's reads, and the two reads that say a person is held, on
-clickhouse-local against the real tables: the newest state of an invitation wins, the
-open list and an erasure's read find what they promise, and a held handle comes back in
-the spelling it is stored under."""
+"""The invitation store's reads, the reads that say a person is held, and a namespace's
+kind, on clickhouse-local against the real tables: the newest state of an invitation
+wins, the open list and an erasure's read find what they promise, a held handle comes
+back in the spelling it is stored under, and only an active namespace answers its kind."""
 
 from __future__ import annotations
 
@@ -114,3 +114,20 @@ async def test_a_login_email_is_held_by_an_active_password_account_of_the_org(
     # grants at once.
     for email in ("old@corp.example", "sso@corp.example", "team@corp.example"):
         assert await held("acme", email, ch=ch) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_an_active_namespace_answers_its_kind_and_any_other_none(tmp_path: Path) -> None:
+    ch = KeptCH(
+        tmp_path,
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, active, created_at, updated_at)"
+        " VALUES ('acme', 'api', 'code', 1, now(), now()),"
+        " ('acme', 'blank', '', 1, now(), now()),"
+        " ('acme', 'gone', 'code', 0, now(), now())",
+    )
+    kind = namespaces_repo.active_kind
+    assert await kind("acme", "api", ch=ch) == "code"  # type: ignore[arg-type]
+    assert await kind("acme", "blank", ch=ch) == "memory"  # type: ignore[arg-type]
+    assert await kind("acme", "gone", ch=ch) is None  # type: ignore[arg-type]
+    assert await kind("other", "api", ch=ch) is None  # type: ignore[arg-type]

@@ -78,7 +78,7 @@ async def adopt_namespace(
     return now
 
 
-async def enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
+async def _enforce_code_ceiling(org: str, namespace: str, role: str) -> None:
     """On a code namespace `writer` does not exist; a reader (viewer) or maintainer (admin)
     may be granted or approved by anyone the transport's ADMIN gate let through: an org
     admin or a current maintainer of that repository."""
@@ -215,7 +215,7 @@ async def store_grant(
     Returns when it was granted and the subject the row is stored under, which
     `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
     caller: the maker of an invitation the caller accepts."""
-    await enforce_code_ceiling(input.org, input.namespace, input.role)
+    await _enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
         return await _create_grant(input, may_replace, issuer)
@@ -670,7 +670,7 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     target_role = input.role or pending_role or row.role
     if input.decision == "approve" and not no_base_access:
         _refuse_approval_below(row.role, str(target_role), input)
-    await enforce_code_ceiling(input.org, input.namespace, str(target_role))
+    await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
     from server.auth.context import current_auth

@@ -100,6 +100,7 @@ describe("InvitationCard", () => {
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
     expect(acceptInvite).toHaveBeenCalledWith(expect.objectContaining({ org: "dev", namespace: "alerts" }), "s3cret");
     expect(useStore.getState().identity?.namespace).toBe("alerts");
+    expect(getSavedNamespace()).toBe("alerts");
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
     expect(screen.queryByRole("region", { name: "Invitation" })).toBeNull();
     // The new grant is read at once, not after the shared list_mine read's 30 s.
@@ -108,7 +109,7 @@ describe("InvitationCard", () => {
   });
 
   it("opens an accepted collection in the Library, keeping the namespace in use", async () => {
-    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "col-runbooks", role: "viewer", kind: "memory" });
+    vi.mocked(acceptInvite).mockResolvedValue({ namespace: "col-runbooks", role: "viewer", kind: "collection" });
     const real = useStore.getState().navigate;
     const navigate = vi.fn();
     useStore.setState({ navigate });

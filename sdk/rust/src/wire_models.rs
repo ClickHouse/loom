@@ -23043,7 +23043,6 @@ pub enum GrantsAcceptInviteOutputRole {
 pub struct GrantsAcceptInviteOutput {
     pub namespace: String,
     pub role: GrantsAcceptInviteOutputRole,
-    #[serde(default = "default_grants_accept_invite_output_kind")]
     pub kind: String,
 }
 
@@ -71720,9 +71719,6 @@ fn default_facts_traverse_output_truncated() -> bool {
 }
 fn default_facts_traverse_output_hubs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
-}
-fn default_grants_accept_invite_output_kind() -> String {
-    serde_json::from_str("\"memory\"").expect("schema default")
 }
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")

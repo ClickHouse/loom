@@ -80,27 +80,26 @@ def claimed_row(
 
 
 async def is_active(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Is (org, namespace) a registered, active namespace? A soft-deleted one is not.
-    Read past a namespace another replica just registered."""
-    with own_write_reads():
-        row = await (ch or _default_client()).query_one(
-            """
-            SELECT 1 AS one FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND active
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+    """Is (org, namespace) a registered, active namespace? A soft-deleted one is not."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT 1 AS one FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND active
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
     return row is not None
 
 
 async def active_kind(org: str, namespace: str, *, ch: _CHClient | None = None) -> str | None:
-    """The kind of (org, namespace) when it is registered and active (`memory` when the row
-    names none); None otherwise. Read past a namespace another replica just registered."""
+    """The kind of (org, namespace) when it is registered and active (`memory` for a row
+    whose kind is empty); None otherwise. Read past a namespace another replica just registered."""
     with own_write_reads():
         row = await (ch or _default_client()).query_one(
             """
-            SELECT ifNull(kind, 'memory') AS kind FROM loom.namespaces FINAL
+            SELECT kind FROM loom.namespaces FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND active
             LIMIT 1
             """,

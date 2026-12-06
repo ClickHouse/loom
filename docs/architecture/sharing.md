@@ -265,25 +265,26 @@ made, and its link is the inviter's to pass on; a grant is made without its noti
 handle they sign in with, stamped `granted_by` the invitation's maker. Only a person's
 token accepts: a service account, a grant principal, a trusted caller acting for someone
 (the person opens the link signed in themselves) or a token of another org is refused. A
-namespace-scoped token (one with `ns_roles`) is answered 400 `IDENTITY_INCOMPLETE` at the
-gate, as for every op that checks no namespace role there: the person accepts signed in,
-or with a token that carries no namespace roles. Under a lease per invitation
+namespace-scoped token (one with `ns_roles`) is answered 400 `IDENTITY_INCOMPLETE` at
+the gate, as for every op that checks no namespace role there: the person accepts signed
+in, or with a token that carries no namespace roles. Under a lease per invitation
 (`grant_claims.invite_change`) it checks that the link is open, the namespace active and
 the maker still an admin, and marks the invitation accepted. It answers the namespace's
-kind, so the dashboard opens it on the same page as the notice. It grants after leaving the
-lease, so the grant's own claims, and an admin grant's fan-out to a repository's branches,
-are never taken under it. One link never admits two people: after a failed grant the link
-opens again only when no grant at or above its role stands, so a failure after the grant
-row landed (a lost reply, a step after the write) leaves it used. A higher role the
-caller holds already stands. Its accepter opening the link again, as after a reply that
-was lost, is answered the role they hold now and writes nothing, while that role is at
-least the invitation's, even after an admin cancelled the used link. A lower role or
-none is answered as used: the grant failed and the link could not be reopened, or it was
-lowered or revoked since. So is a retry that lands while the first accept's grant is
-still being written, as the grant runs in that request right after the spend: the server
-has no request deadline to tell a grant still running from one that is gone. The
-dashboard sends one accept per link at a time, so its own second press never lands
-there.
+kind, so the dashboard opens a collection, a repository or a tracker where a notice
+links it. It grants after leaving the lease, so the grant's own claims, and an admin
+grant's fan-out to a repository's branches, are never taken under it. One link never
+admits two people: after a failed grant the link opens again only when no grant at or
+above its role stands, so a failure after the grant row landed (a lost reply, a step
+after the write) leaves it used. A higher role the caller holds already stands. Its
+accepter opening the link again, as after a reply that was lost, is answered the role
+they hold now and writes nothing, while that role is at least the invitation's, even
+after an admin cancelled the used link. Once the namespace is deleted it is answered as
+gone, as a first accept is. A lower role or none is answered as used: the grant failed
+and the link could not be reopened, or it was lowered or revoked since. So is a retry
+that lands while the first accept's grant is still being written, as the grant runs in
+that request right after the spend: the server has no request deadline to tell a grant
+still running from one that is gone. The dashboard sends one accept per link at a time,
+so its own second press never lands there.
 
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to
