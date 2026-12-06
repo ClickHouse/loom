@@ -622,3 +622,16 @@ async def test_conditional_refresh_preserves_discovery_sources_and_reader(world)
     assert initial_reader.emails == frozenset({"lee@example.com"})
     plan.discovery_sources.clear()
     assert plan.discovery_sources == {(MIRROR, SID): "docs"}
+
+
+async def test_serves_matches_a_source_by_its_own_namespace_and_id(world):
+    plan = await app.prepare("acme", ["docs"])
+    assert plan.serves("docs", SID)
+    # The same id under another namespace is another registration.
+    assert not plan.serves("notes", SID)
+    # The plan's keys carry the mirror's name, which no caller names a source by.
+    assert not plan.serves(MIRROR, SID)
+    assert not plan.serves("docs", "22222222-2222-4222-8222-222222222222")
+    # A source whose listing aged out of the bound is dropped, so it is not served.
+    world["listings"].return_value[0]["started_at"] = NOW - timedelta(seconds=3601)
+    assert not (await app.prepare("acme", ["docs"])).serves("docs", SID)

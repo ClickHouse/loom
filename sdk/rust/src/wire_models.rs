@@ -28246,6 +28246,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents: Vec<KnowledgeSourceDocument>,
     #[serde(default = "default_knowledge_source_inspect_output_access_rule")]
     pub access_rule: Option<KnowledgeSourceAccessRule>,
+    #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
+    pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_inspect_output_reader")]
@@ -46009,6 +46011,8 @@ pub struct SearchTraceLogRow {
 #[non_exhaustive]
 pub struct SearchTraceLogOutput {
     pub rows: Vec<SearchTraceLogRow>,
+    #[serde(default = "default_search_trace_log_output_empty_reason")]
+    pub empty_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71033,6 +71037,9 @@ fn default_knowledge_source_inspect_output_documents() -> Vec<KnowledgeSourceDoc
 fn default_knowledge_source_inspect_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_permission_evidence() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_worker_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -73206,6 +73213,9 @@ fn default_memory_search_trace_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_search_trace_log_row_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_search_trace_log_output_empty_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_set_from_messages_output_written() -> Vec<BulkSetResult> {

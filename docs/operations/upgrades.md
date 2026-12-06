@@ -441,7 +441,7 @@ cases, when the rollback is to a build without `knowledge.suites.submit_results`
 without `knowledge.suites.add_draft` (rule 86). A build that does not check a required
 suite accepts proposals on its keys unchecked; nothing is turned off before the
 rollback, and the stored requirement applies again once the newer build serves
-(rule 100). A publish that build serves writes no `knowledge.suites.requirement` audit
+(rule 101). A publish that build serves writes no `knowledge.suites.requirement` audit
 row: a key, a prefix or a case it removes from a required suite shows only in the
 counts of its `knowledge.suites.publish` row. A namespace erasure
 the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade

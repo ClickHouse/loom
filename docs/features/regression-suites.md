@@ -522,7 +522,7 @@ What a required suite does not hold:
   frees the key, and the audit row names what was removed.
 
 `required: true` answers 503 until every server runs a release that checks it
-([rule 100](../architecture/rolling-upgrades.md#the-rules)). There is nothing to turn off
+([rule 101](../architecture/rolling-upgrades.md#the-rules)). There is nothing to turn off
 before a rollback: a build a release behind accepts without the check, keeps the stored
 requirement through the revisions it publishes, and the check applies again once the
 newer build serves.

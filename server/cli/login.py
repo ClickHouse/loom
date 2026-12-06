@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule`:
+copy-rule | proposals`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -25,6 +25,8 @@ SDK_COMMANDS = {
     "(`loom skill --help`).",
     "copy-rule": "Preview a namespace's copy rule, or run it to propose each new match "
     "(`loom copy-rule --help`).",
+    "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
+    "by the hash of the text that was read (`loom proposals --help`).",
 }
 
 

@@ -806,6 +806,11 @@ fn memory_search_trace_log() {
         serde_json::from_str("{\"rows\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["empty_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.search_trace_log:empty_reason"
+    );
 }
 #[test]
 fn memory_exposure_summary() {
@@ -4272,6 +4277,11 @@ fn knowledge_source_inspect() {
         encoded["access_rule"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:access_rule"
+    );
+    assert_eq!(
+        encoded["permission_evidence"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:permission_evidence"
     );
     assert_eq!(
         encoded["worker_subject"],

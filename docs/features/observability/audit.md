@@ -56,7 +56,7 @@ the revision, beside the row the transport writes after it: a
 [required suite](../regression-suites.md#require-passing-results) is never turned on or
 lowered without its record. A build a release behind writes no such row: a publish it
 serves after a rollback is recorded by its `knowledge.suites.publish` row alone
-([rule 100](../../architecture/rolling-upgrades.md#the-rules)).
+([rule 101](../../architecture/rolling-upgrades.md#the-rules)).
 
 For an `audit=True` op the subject is its `audit_subject` when it declares one, else the
 validated input as `audit.input_subject` shapes it. Fields that name what the call acted
