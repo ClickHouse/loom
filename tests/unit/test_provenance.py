@@ -79,13 +79,14 @@ def test_capture_origin_is_signed_and_first_write_ignores_body_value(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("instance_ids", "expected"),
-    [(["legacy"], ""), (["ccp1-current"], "claude-code"), (["ccp1-current", "legacy"], "")],
+    ("instance_ids", "blocked"),
+    [(["legacy"], True), (["ccp1-current"], False), (["ccp1-current", "legacy"], True)],
 )
 async def test_capture_origin_waits_until_every_live_replica_reports_support(
-    monkeypatch: pytest.MonkeyPatch, instance_ids: list[str], expected: str
+    monkeypatch: pytest.MonkeyPatch, instance_ids: list[str], blocked: bool
 ) -> None:
     from server.core import instances
+    from server.core.errors import BackendUnavailableError
     from server.memory.app.provenance import capture_origin_for_write
     from server.settings import settings
 
@@ -96,8 +97,16 @@ async def test_capture_origin_waits_until_every_live_replica_reports_support(
         return [{"instance_id": instance_id, "schema_version": 128} for instance_id in instance_ids]
 
     monkeypatch.setattr(instances, "read_live", live_rows)
-    assert await capture_origin_for_write() == expected
-    set_current_auth(None)
+    try:
+        if blocked:
+            with pytest.raises(BackendUnavailableError) as exc:
+                await capture_origin_for_write()
+            assert exc.value.status_code == 503
+            assert exc.value.extra["retry_after_s"] == 5
+        else:
+            assert await capture_origin_for_write() == "claude-code"
+    finally:
+        set_current_auth(None)
 
 
 def test_instance_id_advertises_capture_provenance_capability() -> None:

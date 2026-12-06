@@ -39,25 +39,35 @@ def capture_origin() -> str:
 
 
 async def capture_origin_for_write() -> str:
-    """Enable captured-row provenance only after each live replica reports support."""
+    """Refuse captured writes until each live replica's resolver reports support."""
     from server.core import instances
     from server.core.ch import get_client
+    from server.core.errors import BackendUnavailableError
     from server.settings import settings
 
+    origin = capture_origin()
+    if not origin:
+        return ""
     if settings.deployment:
         try:
             live = await instances.read_live(get_client())
-        except Exception as e:  # noqa: BLE001 — unknown replica versions disable capture provenance
+        except Exception as e:  # unknown ClickHouse state must refuse captured writes
             log.warning("captured memory provenance disabled: replica versions unavailable: %s", e)
-            return ""
+            raise BackendUnavailableError(
+                "captured memory writes are paused until resolver support is known; retry",
+                retry_after_s=5,
+            ) from e
         if not live or any(
             not str(row.get("instance_id") or "").startswith(
                 instances.CAPTURED_CONFLICT_PROVENANCE_MARKER
             )
             for row in live
         ):
-            return ""
-    return capture_origin()
+            raise BackendUnavailableError(
+                "captured memory writes are paused while an unsupported resolver is live; retry",
+                retry_after_s=5,
+            )
+    return origin
 
 
 def revision_capture_origin(

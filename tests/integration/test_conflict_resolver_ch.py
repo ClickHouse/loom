@@ -730,11 +730,13 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
     from server.auth.context import set_current_auth
     from server.auth.jwt import mint_token, verify_token
     from server.core import instances
+    from server.core.errors import BackendUnavailableError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.insights.store.mentor import ProfileReads
     from server.memory.api.models_conflicts import ConflictsListInput
     from server.memory.app.conflicts import mark_peers_conflicted
     from server.memory.app.conflicts_ops import handle_conflicts_list
+    from server.memory.app.provenance import capture_origin_for_write
     from server.memory.store.conflicts import count_conflict_backlog
     from server.settings import settings
 
@@ -756,6 +758,11 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(
     await revocation.refresh()
     set_current_auth(verify_token(token, secret=settings.jwt_secret))
     try:
+        if not expected_origin:
+            with pytest.raises(BackendUnavailableError):
+                await capture_origin_for_write()
+            assert await _rows(ch, org) == {}
+            return
         await _pair(ch, org, "captured_old", "captured_new", 152, gap=False)
         rows = await _rows(ch, org)
         old, new = rows["captured_old"], rows["captured_new"]
