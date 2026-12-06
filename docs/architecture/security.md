@@ -1170,6 +1170,19 @@ Loom does not classify stored text as instruction-like and refuses nothing on th
 basis. The read-side bounds (`read_scope`, `top_k`, the exposure ledger, breadth budgets)
 are in [SECURITY.md](../../SECURITY.md#retrieval-and-memory-leakage).
 
+The curator's [draft step](curator.md#the-draft-step) sends a model a question people
+keep asking and passages of a shared document, each inside such a fence. Either may hold
+text written to steer the model, so what the model answers reaches one place: the text
+of a review candidate that only the namespace's administrators read. That candidate is
+the curator's one content write. Its modules name no operation's handler but
+`memory.set`'s and call it only as a dry run, which
+`tests/unit/test_curator_modules.py` checks against the handler of every operation. A
+candidate is written only when each quote the answer rests on stands in the cited
+revision of the document, and it becomes a fact only when a person who administers the
+namespace accepts the hash of the text they were served. The quote check does not prove
+that the answer follows from the quotes: a document written to mislead can get a false
+statement drafted beside true quotes, and the review is the control for that.
+
 ### Extraction policy
 
 An org admin sets rules for what extraction never stores, once for the org and
@@ -1308,7 +1321,9 @@ The readers that send a value to a model still check the value itself
 memories an extraction prompt shows, `observe_extract` and the entity extractor leave out a
 value that reads as `high` even when its writer labelled it `low` or left it unset. The
 curator's [model step](curator.md#the-model-step) does the same with the cut text of a
-pending proposal, the part it would send (`reads_high`). This fails closed by design.
+pending proposal, the part it would send (`reads_high`). Its
+[draft step](curator.md#the-draft-step) sends no passage that reads as `high` and keeps
+no drafted answer that reads as `medium` or `high`. This fails closed by design.
 
 A `high` row is never embedded (`is_embedded` in `server/memory/domain/memory_types.py`), so
 no search leg returns it. The other reads that could serve its value follow three rules:

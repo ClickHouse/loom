@@ -159,8 +159,8 @@ that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
-pass, with how many of the questions people keep asking a shared document could answer
-and why not the others, and then a budget line:
+pass, with how many of the questions people keep asking a shared document could answer,
+how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
 $ loom curator status --namespace support

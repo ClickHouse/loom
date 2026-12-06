@@ -1,16 +1,33 @@
-"""The curator's prompts: what the model step of an `assist` pass asks, and the closed
-sets its answer is read against.
+"""The curator's prompts: what the model step and the draft step of an `assist` pass
+ask, and what each answer is read against.
 
-The system text is a constant: no text of a namespace enters it. The namespace's guide
-and the proposal enter the user message, each inside a fence (`prompt_fence.fence`), so
-the model reads both as data. The answer is one JSON object of two codes. Anything else
-is no opinion: no word the model wrote is stored or shown.
+Each system text is a constant: no text of a namespace enters it. What the namespace
+holds enters the user message, each piece inside a fence (`prompt_fence.fence`), so the
+model reads it as data: the guide and the proposal for an opinion, the question and the
+passages of one document for a draft.
+
+An opinion is one JSON object of two codes from closed sets. Anything else is no
+opinion: no word the model wrote is stored or shown. A draft is one JSON object of an
+answer, a value and the quotes the value rests on. Anything else is no draft, and a code
+says why.
 """
 
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 
+from server.memory.domain.curator import (
+    DRAFT_QUOTE_MAX_CHARS,
+    DRAFT_QUOTE_MIN_CHARS,
+    DRAFT_QUOTES_MAX,
+    DRAFT_VALUE_MAX_CHARS,
+    QUESTION_ANSWER_NONE,
+    QUESTION_INVALID_OUTPUT,
+    QUESTION_UNQUOTED_LINK,
+)
 from server.memory.domain.prompt_fence import FENCE_NOTE, fence
 
 # Stored with every opinion's pass. A change to the system text or to the codes takes
@@ -57,6 +74,105 @@ def opinion_user(guide: str, proposal: str, nonce: str) -> str:
         f"GUIDE:\n{fence(GUIDE_LABEL, guide, nonce)}\n\n"
         f"PROPOSED FACT:\n{fence(PROPOSAL_LABEL, proposal, nonce)}"
     )
+
+
+# ---- the draft step ---------------------------------------------------------------------
+
+# Hashed into what a pass row keeps of a question's material. A change to the system
+# text or to the answer's shape takes the next number, so a question decided under an
+# earlier prompt is asked again.
+DRAFT_PROMPT_VERSION = 1
+
+_DRAFT_TASK = (
+    "Several people asked a team's knowledge base one question and found no answer. "
+    "You are given the question and numbered passages of one of the team's documents. "
+    "Write the answer as one fact for the team's shared memory, only if the passages "
+    "state it.\n"
+    "Answer with one JSON object and nothing else: "
+    '{"answer": "...", "value": "...", "quotes": [{"passage": 1, "text": "..."}]}.\n'
+    '"answer" is "fact" when the passages state the answer, else "none"; with "none", '
+    '"value" is "" and "quotes" is [].\n'
+    f'"value" is the fact in at most {DRAFT_VALUE_MAX_CHARS} characters, in your own '
+    "words, stating nothing the quotes do not state.\n"
+    f'"quotes" holds 1 to {DRAFT_QUOTES_MAX} quotes the fact rests on. "passage" is the '
+    'number of the passage a quote is copied from, and "text" is '
+    f"{DRAFT_QUOTE_MIN_CHARS} to {DRAFT_QUOTE_MAX_CHARS} characters copied from it "
+    "exactly, word for word.\n"
+    "Write a link in the fact only if a quote holds it. Use no other key and write no "
+    "explanation."
+)
+DRAFT_SYSTEM = f"{_DRAFT_TASK}\n\n{FENCE_NOTE}"
+
+# The labels of the fences of the draft's user message; a passage's is this and its
+# number.
+QUESTION_LABEL = "question"
+PASSAGE_LABEL = "passage"
+
+_LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class Draft:
+    """A drafted answer in the required form: its value, and each quote as (the number
+    of the passage it names, from 1, and its text)."""
+
+    value: str
+    quotes: tuple[tuple[int, str], ...]
+
+
+def draft_user(question: str, passages: Sequence[str], nonce: str) -> str:
+    """The user message for one question: the question, then each passage under its
+    number, each inside a fence closed by `nonce`. Nothing of either is outside its
+    fence."""
+    shown = "\n\n".join(
+        f"PASSAGE {n}:\n{fence(f'{PASSAGE_LABEL}_{n}', text, nonce)}"
+        for n, text in enumerate(passages, start=1)
+    )
+    return f"QUESTION:\n{fence(QUESTION_LABEL, question, nonce)}\n\n{shown}"
+
+
+def parse_draft(text: str, passages: int) -> Draft | str:
+    """The model's answer `text` to a question shown `passages` passages: the draft, or
+    the code of what the answer is instead. `answer_none` for an answer that says the
+    passages hold none. `invalid_output` for anything else that is not exactly one JSON
+    object of the three keys, with 1 to `DRAFT_QUOTES_MAX` quotes that each name a shown
+    passage and hold a text within the bounds, and a value within its bound.
+    `unquoted_link` for a value with a link no quote holds."""
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return QUESTION_INVALID_OUTPUT
+    if not isinstance(answer, dict) or set(answer) != {"answer", "value", "quotes"}:
+        return QUESTION_INVALID_OUTPUT
+    said, value, quotes = answer["answer"], answer["value"], answer["quotes"]
+    if not isinstance(value, str) or not isinstance(quotes, list):
+        return QUESTION_INVALID_OUTPUT
+    if said == "none":
+        return QUESTION_ANSWER_NONE if not value and not quotes else QUESTION_INVALID_OUTPUT
+    value = value.strip()
+    if said != "fact" or not value or len(value) > DRAFT_VALUE_MAX_CHARS:
+        return QUESTION_INVALID_OUTPUT
+    if not 1 <= len(quotes) <= DRAFT_QUOTES_MAX:
+        return QUESTION_INVALID_OUTPUT
+    read: list[tuple[int, str]] = []
+    for quote in quotes:
+        if not isinstance(quote, dict) or set(quote) != {"passage", "text"}:
+            return QUESTION_INVALID_OUTPUT
+        number, words = quote["passage"], quote["text"]
+        # A bool is an int to isinstance, and no passage number.
+        if type(number) is not int or not isinstance(words, str):
+            return QUESTION_INVALID_OUTPUT
+        if not 1 <= number <= passages:
+            return QUESTION_INVALID_OUTPUT
+        if not DRAFT_QUOTE_MIN_CHARS <= len(words) <= DRAFT_QUOTE_MAX_CHARS:
+            return QUESTION_INVALID_OUTPUT
+        read.append((number, words))
+    for link in _LINK.findall(value):
+        # A sentence's own punctuation after a link is not part of it.
+        address = link.rstrip(".,;:!?")
+        if not any(address in words for _, words in read):
+            return QUESTION_UNQUOTED_LINK
+    return Draft(value, tuple(read))
 
 
 def parse_opinion(text: str) -> tuple[str, str] | None:
