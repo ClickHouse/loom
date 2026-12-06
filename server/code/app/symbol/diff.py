@@ -792,7 +792,7 @@ class _SideText(NamedTuple):
     # by the first line of each run, the context line above the run
     above: dict[int, str]
     # by each added line, the prototypes its run replaces by the name they declare
-    # (`_prototypes`)
+    # (`_replaced`)
     replaces: dict[int, dict[str, list[str]]]
 
 
@@ -906,13 +906,12 @@ def place_lines(
         # does one of a side nobody read
         around = spans.around([b for h in by_lines for b in h.blocks if b.added])
         run_of = {b.new + k: b.new for h in by_lines for b in h.blocks for k in range(len(b.added))}
-        replaces = {
-            b.new + k: by_name
-            for h in hunks
-            for b in h.blocks
-            for by_name in [_prototypes(b.removed)]
-            for k in range(len(b.added))
-        }
+        replaces: dict[int, dict[str, list[str]]] = {}
+        for h in hunks:
+            for b in h.blocks:
+                replaced = _replaced(b)
+                for k in range(len(b.added)):
+                    replaces[b.new + k] = replaced
         for hunk in by_lines:
             loose += [
                 _Loose(m, around[run_of[m[0]]], True)
@@ -1060,6 +1059,15 @@ def _place_at_file_scope(
             name, types, lambda p: registration or _same_unit(p, path, stem)
         )
     ]
+
+
+def _replaced(block: Block) -> dict[str, list[str]]:
+    """The prototypes a run replaces one for one, by the name they declare: those of a
+    name the run removes as many of as it adds. A run that removes `f(int)` and adds it
+    back with another overload of `f` declared beside it (`f(long);`) replaces none, so
+    the new overload is not read as the one it removes."""
+    removed, added = _prototypes(block.removed), _prototypes(block.added)
+    return {n: lines for n, lines in removed.items() if len(lines) == len(added.get(n, []))}
 
 
 def _prototypes(lines: tuple[str, ...]) -> dict[str, list[str]]:

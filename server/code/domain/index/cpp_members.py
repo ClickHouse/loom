@@ -61,9 +61,11 @@ def member_line(text: str, *, owner: str = "") -> bool:
     `bool empty() const;`) or as the head of a special member of class `owner`
     (`Widget(int w);`), whole on the line: it ends with `;`, and every bracket it opens
     it closes and none it did not open, so it continues no prototype or template head
-    above it. Outside its string literals it holds no word that shapes a scope or opens
-    a statement (`_CPP_SCOPE_WORDS`), no `#`, `/*` or `*/`, no raw string (it may span
-    lines) and no `"` a string literal does not close."""
+    above it, and it declares one thing (no `;` or `,` outside brackets before its
+    end: `int x = 0; void f(int y = 1);` and `int a, f(int);` hold two). Outside its
+    string literals it holds no word that shapes a scope or opens a statement
+    (`_CPP_SCOPE_WORDS`), no `#`, `/*` or `*/`, no raw string (it may span lines) and no
+    `"` a string literal does not close."""
     s = text.rstrip()
     if s.endswith(("\\", "??/")):
         return False
@@ -78,13 +80,21 @@ def member_line(text: str, *, owner: str = "") -> bool:
         return False
     if not code.rstrip().endswith(";"):
         return False
+    body = code.replace("->", "")
     for opens, closes in ("()", "[]", "{}", "<>"):
         depth = 0
-        for c in code.replace("->", ""):
+        for c in body:
             depth += 1 if c == opens else -1 if c == closes else 0
             if depth < 0:
                 return False
         if depth:
+            return False
+    # one declaration: no `;` or `,` outside brackets before the last `;`
+    # (`int x = 0; void f(int y = 1);`, `int a, f(int);`)
+    depth = 0
+    for c in body.rstrip()[:-1]:
+        depth += 1 if c in "([{<" else -1 if c in ")]}>" else 0
+        if depth == 0 and c in ";,":
             return False
     return True
 

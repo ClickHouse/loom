@@ -394,31 +394,33 @@ uncovered one answers `gaps`.
   holds on the class that holds the run's lines and the line on each side of it in the
   index; in Python a run below a class that ends at the line above it or in the lines
   the run replaces is placed on no class, since no line closes a Python class and the
-  run may continue the one above it. In C++ that is a member line, a declaration whole
-  on one line: a member, a static constant, a method prototype or a constructor, ending
-  with `;`, with every bracket it opens closed on the line and none closed it did not
-  open. Any other line stays a change: a brace, a class head or its base clause, an
-  access specifier, a `using` declaration, a `friend` declaration without a body (a
-  friend defined in the class body is a function of its own, below), a namespace or
-  preprocessor line, a line of a prototype or a template head spread over lines (the
-  head they continue may be `virtual`), a macro call, a statement (`return x;`), a line
-  holding `virtual`, `override` or `final` (they change which function a call through a
-  base reaches, an override no claim on the class covers), a line that holds one of
-  those words after a member, `/*`, `*/`, a raw string's opener or a quote no literal
-  closes, and a line below one that does not end a declaration or a scope's head (a
-  `virtual` or a `template <...>` alone on the line above). The words are read as the
-  line spells them: an override declared without `override` reads as a member, and a
-  claim on the class then decides it. In Python an attribute (`retries = 3`,
-  `name: str`) of a class body outside its methods is placed when it leaves no bracket
-  open and the line above it is code that leaves none open either, and a string line (a
-  docstring) when it sits right below the class's head, whole on its line. Any other
-  line stays a change: a `class` or `def` head, a decorator, a compound statement's
-  head, a `return` line, a line with an odd count of `"""` or `'''` (it opens or closes
-  a string around lines the diff leaves), a decorator's argument, which belongs to the
-  method below it, a string line below any other line (an argument's or a value's, below
-  a dict key's `:` too), a line below a blank or comment line, where the brackets open
-  above are not known, and a line below one that leaves a quote open (the last line of a
-  string spread over lines), whose code is not known either.
+  run may continue the one above it. In C++ that is a member line, one declaration whole
+  on one line (a second after a `;` or a `,` outside brackets, as in
+  `int x = 0; void f(int y = 1);`, keeps it a change): a member, a static constant, a
+  method prototype or a constructor, ending with `;`, with every bracket it opens closed
+  on the line and none closed it did not open. Any other line stays a change: a brace, a
+  class head or its base clause, an access specifier, a `using` declaration, a `friend`
+  declaration without a body (a friend defined in the class body is a function of its
+  own, below), a namespace or preprocessor line, a line of a prototype or a template
+  head spread over lines (the head they continue may be `virtual`), a macro call, a
+  statement (`return x;`), a line holding `virtual`, `override` or `final` (they change
+  which function a call through a base reaches, an override no claim on the class
+  covers), a line that holds one of those words after a member, `/*`, `*/`, a raw
+  string's opener or a quote no literal closes, and a line below one that does not end a
+  declaration or a scope's head (a `virtual` or a `template <...>` alone on the line
+  above). The words are read as the line spells them: an override declared without
+  `override` reads as a member, and a claim on the class then decides it. In Python an
+  attribute (`retries = 3`, `name: str`) of a class body outside its methods is placed
+  when it leaves no bracket open and the line above it is code that leaves none open
+  either, and a string line (a docstring) when it sits right below the class's head,
+  whole on its line. Any other line stays a change: a `class` or `def` head, a
+  decorator, a compound statement's head, a `return` line, a line with an odd count of
+  `"""` or `'''` (it opens or closes a string around lines the diff leaves), a
+  decorator's argument, which belongs to the method below it, a string line below any
+  other line (an argument's or a value's, below a dict key's `:` too), a line below a
+  blank or comment line, where the brackets open above are not known, and a line below
+  one that leaves a quote open (the last line of a string spread over lines), whose code
+  is not known either.
 - A C++ prototype is placed also on the function it declares, when it is a member line
   by the rules above and the diff's files outside tests hold definitions of one
   qualified name for it: in a class body the function whose qualified name is the
@@ -427,33 +429,34 @@ uncovered one answers `gaps`.
   registration function by the index's registration rule (`registerWidgets`), which is
   often declared beside the call that runs it. Of those it is placed on the definitions
   whose parameter types are the prototype's, names and defaults aside, or those of a
-  prototype of its name that its run replaces: the index holds the old side's
-  definitions, so a changed signature (`resize(int w, int h);` replacing
-  `resize(int w);`) declares the `resize(int)` the index holds. A prototype whose types
-  match no definition there declares another overload, whose claim says nothing of it,
-  and stays a change; so does one whose parameter the two sides spell differently
-  (`unsigned` and `unsigned int`). A compiler-tier row names its overload by a hash, so
-  its types are read off the parser tier's row of the same definition. A free function
-  is one at global scope or in a scope the index shows to be a namespace: a scope that
-  holds a class or struct row and neither is one nor sits in one (a class whose own row
-  sits outside the diff's files, with a nested class's row in them, reads as one). A
-  function in a scope the diff's files show nothing about may be a method of a class
-  declared elsewhere, so a file-scope prototype is not placed on it, nor on a free
-  function of its name when those files also define a function of the name not known to
-  be free, a method of a class the index holds included (the line may sit in the body of
-  a class whose head the parser does not read, and so has no row, declaring that
-  method), and one the compiler tier names in an anonymous namespace is not placed
-  either. A prototype whose function the diff's files do not define stays a change, in a
-  class body too: its defaults and parameters reach the function's callers, which a
-  claim on the class does not decide. So does a prototype in a class body when a
-  function of its name sits in a scope nested in the class, which it may declare
-  instead, and a class-body line that names something before a `(` but is not read as a
-  prototype (a default argument written with braces). A trailing `//` comment is not
-  read, unless it holds a `#`, `/*`, `*/` or an odd count of `"`, which keep the line a
-  change. The namespace a file-scope prototype sits in is not read either: a free
-  function of its name in another namespace of the same-stem file is its candidate as
-  well. Definitions under two qualified names leave it a change, and so does a
-  file-scope line whose parentheses start with a literal
+  prototype of its name that its run replaces one for one (the run removes as many
+  prototypes of the name as it adds; one that keeps `f(int)` and declares `f(long);`
+  beside it replaces none): the index holds the old side's definitions, so a changed
+  signature (`resize(int w, int h);` replacing `resize(int w);`) declares the
+  `resize(int)` the index holds. A prototype whose types match no definition there
+  declares another overload, whose claim says nothing of it, and stays a change; so does
+  one whose parameter the two sides spell differently (`unsigned` and `unsigned int`). A
+  compiler-tier row names its overload by a hash, so its types are read off the parser
+  tier's row of the same definition. A free function is one at global scope or in a
+  scope the index shows to be a namespace: a scope that holds a class or struct row and
+  neither is one nor sits in one (a class whose own row sits outside the diff's files,
+  with a nested class's row in them, reads as one). A function in a scope the diff's
+  files show nothing about may be a method of a class declared elsewhere, so a
+  file-scope prototype is not placed on it, nor on a free function of its name when
+  those files also define a function of the name not known to be free, a method of a
+  class the index holds included (the line may sit in the body of a class whose head the
+  parser does not read, and so has no row, declaring that method), and one the compiler
+  tier names in an anonymous namespace is not placed either. A prototype whose function
+  the diff's files do not define stays a change, in a class body too: its defaults and
+  parameters reach the function's callers, which a claim on the class does not decide.
+  So does a prototype in a class body when a function of its name sits in a scope nested
+  in the class, which it may declare instead, and a class-body line that names something
+  before a `(` but is not read as a prototype (a default argument written with braces).
+  A trailing `//` comment is not read, unless it holds a `#`, `/*`, `*/` or an odd count
+  of `"`, which keep the line a change. The namespace a file-scope prototype sits in is
+  not read either: a free function of its name in another namespace of the same-stem
+  file is its candidate as well. Definitions under two qualified names leave it a
+  change, and so does a file-scope line whose parentheses start with a literal
   (`static const std::regex re("a+");`), a constant built by a constructor. A
   registration statement inside a registration function's body is that function's line
   already.
@@ -483,9 +486,10 @@ uncovered one answers `gaps`.
   the class body by the rows, so a line of its body shaped as an attribute is placed on
   the class. The rules are as good as the rows of the running parser: while the ingest
   re-extracts after a parser change, `code.impact` places no line (the namespace's
-  recorded `symbol` stage stamp is not the running one, or the state cannot be read).
-  With `code_extractor_rechunk_enabled` off the stamp never moves, so a namespace
-  indexed by an older parser places no line until it is re-extracted.
+  recorded `symbol` stage stamp is not the running one, or the state cannot be read, or
+  a re-extraction of the symbol stage is under way, as one an older build starts during
+  an upgrade). With `code_extractor_rechunk_enabled` off the stamp never moves, so a
+  namespace indexed by an older parser places no line until it is re-extracted.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.

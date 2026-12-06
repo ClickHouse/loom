@@ -392,14 +392,20 @@ class _ClassRepo(_Repo):
     header; its rows come from the symbol extraction `stamp` names, the running one by
     default."""
 
-    def __init__(self, filler: int = 0, stamp: str = "", structs: int = 0) -> None:
+    def __init__(
+        self, filler: int = 0, stamp: str = "", structs: int = 0, detail: str = ""
+    ) -> None:
         super().__init__()
         self.filler = filler
         self.structs = structs
+        self.detail = detail
         self.stamp = stamp or stage_stamps()["symbol"]
 
     async def all_state(self, org, ns):
-        return {"extractor_stamp_symbol": {"value": self.stamp}}
+        return {
+            "extractor_stamp_symbol": {"value": self.stamp},
+            "extractor_stamp": {"value": "x", "detail": self.detail},
+        }
 
     async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=(), **_kw):
         if "struct" in kinds:  # the parser tier's rows placement reads
@@ -472,10 +478,11 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
         structs: int = 0,
         unread: bool = False,
         cached: bool = False,
+        detail: str = "",
     ) -> list[str]:
         if not cached:
             impact._SYMBOL_STAGE_CACHE.clear()
-        repo = _ClassRepo(filler, stamp, structs)
+        repo = _ClassRepo(filler, stamp, structs, detail)
         if unread:
             repo.all_state = unreadable  # type: ignore[method-assign]
         out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
@@ -489,6 +496,11 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     assert await causes(member, structs=2000) == ["unmapped_changes"]
     assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
     assert await causes(member, unread=True) == ["unmapped_changes"]
+    # a re-extraction of the symbol stage under way (an older build's, during an upgrade)
+    # rewrites rows under the recorded stamp; one of another stage does not
+    migrating = '{"target": "t", "cursor": 3, "stages": ["%s"]}'
+    assert await causes(member, detail=migrating % "symbol") == ["unmapped_changes"]
+    assert await causes(member, detail=migrating % "chunk") == []
     # an unreadable state's answer is kept `PROBE_ERROR_TTL_S`, the state read again after
     # it; a readable one is kept for the cache's own TTL
     monkeypatch.setattr(impact, "PROBE_ERROR_TTL_S", 0.0)

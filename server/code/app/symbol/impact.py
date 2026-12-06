@@ -5,6 +5,7 @@ linked to it, owners and the verdict of what the radius can vouch for.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -163,12 +164,29 @@ _ROWS_LIMIT = 2000
 _SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
 
 
+def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
+    """Whether a re-extraction of the symbol stage is under way: the `extractor_stamp`
+    row names a target and the stages it re-runs. The recorded stage stamp moves only
+    when one completes, so a build of another parser that starts one (an older build
+    still running during an upgrade) rewrites rows under the stamp of this one."""
+    try:
+        detail = json.loads(str((state.get("extractor_stamp") or {}).get("detail") or "{}"))
+    except ValueError:
+        return True
+    return (
+        isinstance(detail, dict)
+        and bool(detail.get("target"))
+        and ("symbol" in (detail.get("stages") or []))
+    )
+
+
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
     """Whether the namespace's recorded `symbol` stage stamp is the running one. While
     the ingest re-extracts after a parser change, the index's rows are the old parser's:
     a type or a method it gave no row reads as part of the class around it, so a line is
-    placed only on rows of the running parser. One state read per namespace per five
-    minutes; an unreadable state places nothing, and that answer is kept only
+    placed only on rows of the running parser, and none while a re-extraction of the
+    symbol stage is under way (`_symbol_stage_migrating`). One state read per namespace
+    per five minutes; an unreadable state places nothing, and that answer is kept only
     `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
     hit = _SYMBOL_STAGE_CACHE.get((org, ns))
     if hit is None:
@@ -180,7 +198,8 @@ async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
             hit, ttl = (False, caller_text(e)), PROBE_ERROR_TTL_S
         else:
             recorded = state_value(state, "extractor_stamp_symbol")
-            hit = (bool(recorded) and recorded == stage_stamps()["symbol"], "")
+            current = bool(recorded) and recorded == stage_stamps()["symbol"]
+            hit = (current and not _symbol_stage_migrating(state), "")
         _SYMBOL_STAGE_CACHE.put((org, ns), hit, ttl_s=ttl)
     if hit[1]:
         degradations.partial("code_index", "symbol_stage_unread", hit[1])

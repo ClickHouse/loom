@@ -920,6 +920,10 @@ def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
         ),
         ("    int w = 0;\n", '    int w = 0;\n    const char * help = R"(\n'),
         ("    int w = 0;\n", '    int w = 0;\n    std::string s = "a" "b;\n'),
+        # two declarations on one line: the second may be a prototype no claim decides
+        ("    int w = 0;\n", "    int w = 0; void fill(int v = 1);\n"),
+        ("    int w = 0;\n", "    int w = 0, fill(int);\n"),
+        ("    void resize(int w);\n", "    void resize(int w); int fill(int v = 1);\n"),
     ],
 )
 def test_a_line_that_shapes_a_scope_or_names_no_definition_stays_unmapped(
@@ -1031,6 +1035,15 @@ def test_a_prototype_is_placed_only_on_the_overload_of_its_parameter_types(
                 before.replace("int w)", "int w = 1)"),
                 header,
                 [(10, 10, "removed"), (10, 10, "added")],
+            ),
+            # the defined overload kept and another declared beside it in one run
+            (
+                before.replace(
+                    "    void resize(int w);\n",
+                    "    void resize(int w = 0);\n    void resize(long w);\n",
+                ),
+                [*header, *_rows("src/ui/widget.cpp", WIDGET_CPP)],
+                [(11, 11, "added")],
             ),
             # an overload added beside the defined one
             (
