@@ -3323,3 +3323,101 @@ def test_a_reader_is_served_only_what_was_published_of_a_skill(
         assert refused.status_code == 403, f"{op}: {refused.status_code}"
         assert not any(n in refused.text for n in nonces.values()), op
     assert ok(viewer, "skill.get", name=name)["revision"] == 2
+
+
+def test_a_viewers_skill_usage_names_no_draft_and_no_unpublished_revision(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """One skill serves revision 1 and holds a draft saved 15 days ago; a second holds a
+    draft alone; a third was published and archived. A writer's `skill.usage` lists the
+    three and `draft_waiting` on the first. A viewer's lists the first alone, with no
+    code of its draft and no entry for the draft's hash, and for the draft-only and the
+    archived name the answer of a name that does not exist. Who fetched is refused to
+    the viewer and the writer, and the whole op to a principal outside the namespace."""
+    from datetime import UTC, datetime, timedelta
+
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("skill-usage"), f"skills-{uuid.uuid4().hex[:8]}"
+    name, drafted, gone = (f"{label}-{uuid.uuid4().hex[:8]}" for label in ("notes", "wip", "old"))
+    at = {"org": org, "namespace": ns}
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="sa:w")
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="sa:v")
+    outsider = mint_test_token(org=org, namespaces=["elsewhere"], roles=["admin"], subject="sa:o")
+    reviewer = mint_token(
+        subject="reviewer@example.test",
+        org=org,
+        namespaces=[ns],
+        roles=["admin"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    nonce = _canary()
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, {**at, **body})
+        assert r.status_code == 200, f"{op}: {r.text[:300]}"
+        return r.json()
+
+    def save(skill: str, body: str, after: int = 0) -> dict[str, Any]:
+        text = f"---\nname: {skill}\ndescription: Deploys.\n---\n\n{body}\n"
+        files = [{"path": "SKILL.md", "text": text}]
+        saved = ok(writer, "skill.save", files=files, expected_revision=after)
+        assert saved["written"] is True, saved
+        return saved
+
+    def publish(skill: str, saved: dict[str, Any]) -> None:
+        approved = {"revision": saved["revision"], "approved_sha256": saved["content_sha256"]}
+        ok(reviewer, "skill.decide", name=skill, decision="publish", **approved)
+
+    live = save(name, "Run the served text.")
+    publish(name, live)
+    draft = save(name, f"Run {nonce}.", 1)
+    # A later draft saved 15 days ago: the one fact no op can write.
+    aged = datetime.now(UTC) - timedelta(days=15)
+    ch_client.insert(
+        "loom.skills",
+        [[org, ns, name, 9, "save", 3, "e" * 64, "Deploys.", "process:sa:w", "asserted", aged]],
+        column_names=[
+            "org",
+            "namespace",
+            "name",
+            "seq",
+            "act",
+            "revision",
+            "content_sha256",
+            "description",
+            "actor",
+            "source_class",
+            "at",
+        ],
+    )
+    save(drafted, f"Draft {nonce}.")
+    publish(gone, save(gone, "Retired text."))
+    ok(reviewer, "skill.decide", name=gone, decision="archive")
+    # The writer reads a draft: its hash was never published, so it is no fetch.
+    assert ok(writer, "skill.get", name=name, revision=2)["revision_state"] == "draft"
+
+    # Positive control: the writer is reported the three skills and the waiting draft.
+    seen = {s["name"]: s for s in ok(writer, "skill.usage", days=90)["skills"]}
+    assert sorted(seen) == sorted([name, drafted, gone])
+    assert seen[name]["stale"] == ["draft_waiting"], seen[name]
+
+    whole = ok(viewer, "skill.usage", days=90)
+    [reported] = whole["skills"]
+    assert (reported["name"], reported["published_revision"]) == (name, 1)
+    assert reported["stale"] == [] and reported["subjects"] == []
+    assert {f["content_sha256"] for f in reported["fetches"]} <= {live["content_sha256"]}
+    secrets = (nonce, draft["content_sha256"], "e" * 64, drafted, gone, "draft")
+    assert not any(s in json.dumps(whole["skills"]) for s in secrets)
+    absent = ok(viewer, "skill.usage", name="no-such-skill")
+    assert absent["skills"] == []
+    for skill in (drafted, gone):
+        assert ok(viewer, "skill.usage", name=skill) == absent, skill
+    for who, token in (("viewer", viewer), ("writer", writer)):
+        named = _post(control_plane_url, token, "skill.usage", {**at, "by_subject": True})
+        assert named.status_code == 403, f"{who}: {named.status_code} {named.text[:200]}"
+    for body in ({}, {"name": name}, {"by_subject": True}):
+        refused = _post(control_plane_url, outsider, "skill.usage", {**at, **body})
+        assert refused.status_code == 403, f"{body}: {refused.status_code}"
+        assert not any(s in refused.text for s in (nonce, live["content_sha256"]))

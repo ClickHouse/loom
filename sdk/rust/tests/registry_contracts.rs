@@ -14154,6 +14154,22 @@ fn skill_decide() {
     );
 }
 #[test]
+fn skill_usage() {
+    let value: clickhouse_loom::SkillUsageInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SkillUsageOutput =
+        serde_json::from_str("{\"window_days\":1,\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["skills"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.usage:skills"
+    );
+}
+#[test]
 fn stewardship_assign() {
     let value: clickhouse_loom::StewardshipAssignInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\"}",

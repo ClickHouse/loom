@@ -3133,6 +3133,7 @@ async def test_rationale_reads_source_paths_first_and_the_rows_its_settings_allo
     test_path, src_path = "tests/queries/0_stateless/03999_x.sql", "src/Core/Settings.cpp"
     paths = [{"path": test_path, "class": "test"}, {"path": src_path, "class": "src"}]
     payload = {
+        "v": rb.PAYLOAD_VERSION,
         "pr_number": 117354,
         "merge_sha": SHA,
         "sections": {"paths": rb.section(rb.SERVED, verdict="src", rows=paths)},
@@ -3255,7 +3256,9 @@ async def test_a_stored_path_list_that_may_be_cut_is_never_clear(
         },
     }
     wired["repo"] = _HandlerRepo(stored={"payload": json.dumps(payload)})
-    out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354))
+    # a read that does not store serves an older version's stored brief as it is
+    out = await h.handle_code_review_brief(CodeReviewBriefInput(pr_number=117354, store=False))
+    assert out.source == "precomputed"
     sec = out.sections["rationale"]
     assert sec["rows"][0]["verdict"] == "clear" and sec["verdict"] == verdict
     assert sec["causes"] == (["paths_maybe_cut"] if verdict == "unknown" else [])
@@ -3293,6 +3296,7 @@ async def test_rationale_is_unknown_when_the_brief_stores_no_changed_path(
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
     monkeypatch.setattr(code_plane_reads, "decisions_for_paths", _decisions)
     payload = {
+        "v": rb.PAYLOAD_VERSION,
         "pr_number": 117354,
         "merge_sha": SHA,
         "sections": {"paths": rb.section(rb.SERVED, verdict="no_paths", rows=[])},
