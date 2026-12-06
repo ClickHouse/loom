@@ -26,7 +26,9 @@ from server.identity.api.models_instance import (
     InstanceExportInput,
     InstanceImportInput,
     Transfer,
+    TransferDeleteInput,
     TransferGetInput,
+    TransferListInput,
 )
 from server.identity.app import instance_transfers as h
 from server.identity.store import instance_transfers as store
@@ -135,6 +137,16 @@ async def _erase(ch: Any, org: str) -> None:
     )
 
 
+async def _versions(ch: Any, ids: list[str]) -> dict[str, list[int]]:
+    """Every stored version of each transfer, read without FINAL."""
+    rows = await ch.query_all(
+        "SELECT id, groupArray(version) AS v FROM loom.instance_transfers "
+        "WHERE id IN {ids:Array(String)} GROUP BY id",
+        params={"ids": ids},
+    )
+    return {r["id"]: sorted(r["v"]) for r in rows}
+
+
 async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(ch: Any) -> None:
     src, dst = unique_org("xsrc"), unique_org("xdst")
     alice = await _account(ch, src, "alice")
@@ -193,6 +205,13 @@ async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(c
         "updated_at": landed[0]["updated_at"],
     }
 
+    # A list reads no map or result; a delete leaves only its own version.
+    listed = {t.id: t for t in (await h.handle_list(TransferListInput(limit=200))).transfers}
+    assert (listed[applied.id].map_yaml, listed[applied.id].result) == ("", {})
+    assert (await h.handle_get(TransferGetInput(transfer_id=applied.id))).map_yaml == mapping
+    await h.handle_delete(TransferDeleteInput(transfer_id=applied.id))
+    assert await _versions(ch, [applied.id]) == {applied.id: [2**64 - 1]}
+
 
 async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any) -> None:
     """The bundles that carry the org, and the import whose map and plan name its subjects
@@ -226,6 +245,8 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
         assert row is not None and row["status"] == "deleted", t.id
         assert (row["map_yaml"], row["result"], row["error"]) == ("", "", "")
         assert row["version"] == 2**64 - 1
+    ids = [exported.id, uploaded.id, planned.id]
+    assert await _versions(ch, ids) == {i: [2**64 - 1] for i in ids}  # no older version
     assert (
         await ch.query_all(
             "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",

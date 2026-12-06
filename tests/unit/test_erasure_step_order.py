@@ -193,8 +193,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "instance_transfers.drop",
         (
-            (D, "loom.instance_transfer_parts"),
-            (D, "loom.instance_transfers"),
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
@@ -338,8 +338,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "instance_transfers.drop",
         (
-            (D, "loom.instance_transfer_parts"),
-            (D, "loom.instance_transfers"),
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
@@ -488,8 +488,8 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "instance_transfers.drop",
         (
-            (D, "loom.instance_transfer_parts"),
-            (D, "loom.instance_transfers"),
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
@@ -691,8 +691,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "instance_transfers.drop",
         (
-            (D, "loom.instance_transfer_parts"),
-            (D, "loom.instance_transfers"),
+            (L, "loom.instance_transfer_parts"),
+            ("OTHER", "INSERT"),  # each transfer's deleted version
             (D, "loom.instance_transfer_orgs"),
         ),
     ),

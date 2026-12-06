@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 
@@ -103,11 +104,15 @@ async def write(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
 
 
 async def get(transfer_id: str, *, ch: _CHClient | None = None) -> dict[str, Any] | None:
+    """The transfer's latest version. Read with sequential consistency, as every read of a
+    transfer's rows here is: the write it follows (a part, an export queued, a delete) may
+    have landed on another replica."""
     ch = ch or _default_client()
-    row: dict[str, Any] | None = await ch.query_one(
-        f"SELECT {', '.join(COLUMNS)} FROM {LEDGER} FINAL WHERE id = {{id:String}} LIMIT 1",
-        params={"id": transfer_id},
-    )
+    with own_write_reads():
+        row: dict[str, Any] | None = await ch.query_one(
+            f"SELECT {', '.join(COLUMNS)} FROM {LEDGER} FINAL WHERE id = {{id:String}} LIMIT 1",
+            params={"id": transfer_id},
+        )
     return row
 
 
@@ -160,21 +165,23 @@ async def part(transfer_id: str, seq: int, *, ch: Any = None) -> bytes:
     """One part's bytes, the copy the bundle's SHA-256 was taken over; empty when the
     transfer holds no such part (a stored part never is)."""
     ch = ch or _default_client()
-    data: bytes = await ch.raw_bytes(
-        f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} "
-        "AND seq = {seq:UInt32} LIMIT 1 FORMAT RawBLOB",
-        {"id": transfer_id, "seq": seq},
-    )
+    with own_write_reads():
+        data: bytes = await ch.raw_bytes(
+            f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} "
+            "AND seq = {seq:UInt32} LIMIT 1 FORMAT RawBLOB",
+            {"id": transfer_id, "seq": seq},
+        )
     return data
 
 
 async def held_parts(transfer_id: str, *, ch: _CHClient | None = None) -> list[int]:
     """The part numbers a transfer holds, in order."""
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        f"SELECT DISTINCT seq FROM {PARTS} WHERE transfer_id = {{id:String}} ORDER BY seq",
-        params={"id": transfer_id},
-    )
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT seq FROM {PARTS} WHERE transfer_id = {{id:String}} ORDER BY seq",
+            params={"id": transfer_id},
+        )
     return [int(r["seq"]) for r in rows]
 
 
@@ -182,12 +189,14 @@ async def held_parts(transfer_id: str, *, ch: _CHClient | None = None) -> list[i
 async def bundle_bytes(transfer_id: str, *, ch: Any = None) -> AsyncIterator[AsyncIterator[bytes]]:
     """The stored bundle's bytes, its parts in order, as one stream."""
     ch = ch or _default_client()
-    async with ch.raw_stream(
-        f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} ORDER BY seq "
-        "FORMAT RawBLOB",
-        {"id": transfer_id},
-    ) as raw:
-        yield raw
+    with own_write_reads():
+        stream = ch.raw_stream(
+            f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} ORDER BY seq "
+            "FORMAT RawBLOB",
+            {"id": transfer_id},
+        )
+        async with stream as raw:
+            yield raw
 
 
 async def index_orgs(
@@ -209,6 +218,16 @@ async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
     ch = ch or _default_client()
     await ch.execute(
         f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
+    )
+
+
+async def drop_older_versions(transfer_id: str, *, ch: _CHClient | None = None) -> None:
+    """Delete every version of a deleted transfer but the deleted one: an older one holds
+    the map and the result until a merge would collapse them."""
+    ch = ch or _default_client()
+    await ch.execute(
+        f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{deleted:UInt64}}",
+        params={"id": transfer_id, "deleted": _DELETED_VERSION},
     )
 
 

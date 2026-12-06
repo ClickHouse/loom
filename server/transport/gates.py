@@ -608,11 +608,10 @@ def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
 
 @dataclass(frozen=True, slots=True)
 class Replay:
-    """The idempotency decision for one admitted call. `scope` and
-    `body_hash` ride to the row stored after the handler (None: no key, or
-    the op is not idempotent, is read-only or keeps no replay); `conflict` means the key
-    was used with other
-    arguments, and `hit` is the stored answer to replay."""
+    """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
+    the row stored after the handler (None: no key, or the op is not idempotent, is
+    read-only or keeps no replay); `conflict` means the key was used with other arguments,
+    and `hit` is the stored answer to replay."""
 
     scope: Scope | None = None
     body_hash: str | None = None
@@ -631,15 +630,14 @@ async def idempotency_check(
     *,
     unset: tuple[str, ...] = (),
 ) -> Replay:
-    """For an idempotent op sent with a key, once the call is admitted: the
-    replay cache holds nothing for a read-only op (its retry just reads
-    again) or one with `replays=False` (its answer must not outlive what it names), so
-    neither costs a lookup or an in-progress claim. Otherwise the
-    key scoped to the verified caller (an anonymous call to the target's org)
-    and the op, the validated input's hash — `unset` names fields the
-    transport filled for the caller — and what the replay cache holds for
-    them. Under the ClickHouse authority the cache fails open (a failed read is a
-    miss); under Postgres, `loom.idempotency` fails closed (503)."""
+    """For an idempotent op sent with a key, once the call is admitted: the replay cache
+    holds nothing for a read-only op (its retry just reads again) or one with
+    `replays=False` (its answer must not outlive what it names), so neither costs a lookup
+    or an in-progress claim. Otherwise the key scoped to the verified caller (an anonymous
+    call to the target's org) and the op, the validated input's hash — `unset` names
+    fields the transport filled for the caller — and what the replay cache holds for them.
+    Under the ClickHouse authority the cache fails open (a failed read is a miss); under
+    Postgres, `loom.idempotency` fails closed (503)."""
     from server.core import idempotency, pg
 
     idempotency.unbind()

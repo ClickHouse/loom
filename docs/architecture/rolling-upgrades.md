@@ -1744,18 +1744,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 105. **Instance transfers** (`loom.instance_transfers`, `instance_transfer_parts` and
      `instance_transfer_orgs`, migration `140_instance_transfers.sql`): N-1's erasure
      saga has no step for a stored bundle, nor for an import's map and plan, which name
-     subjects. So while any live replica, in every
-     deployment sharing the database, has a schema version below 140, or no heartbeat
-     has been read, `instance.export` and an upload's first part answer 503, as
-     knowledge reports do under rule 101, and N's worker stores no bundle: an export or
-     upload waits, with no run counted. N-1 serves no `instance.*` op and runs no
-     transfer worker, so a transfer queued before a rollback waits for N. A bundle an
-     erasure of its orgs was requested for since its transfer began is dropped before N
-     serves or imports any part of it, whichever build ran the erasure; before a
-     rollback, delete every transfer (`instance.transfer.delete`). The
-     `loom instance` commands are N's and need no server.
-     `tests/unit/test_instance_transfers.py` checks the refusal; the mixed-version gate
-     does not.
+     subjects. So while any live replica, in every deployment sharing the database, has
+     a schema version below 140, or no heartbeat has been read, `instance.export`,
+     `instance.import` and an upload's first part answer 503, as knowledge reports do
+     under rule 101, and N's worker runs no transfer: it waits, with no run counted, and
+     one under way, or cut off, goes back to the queue. N-1 serves no `instance.*` op
+     and runs no transfer worker, so a transfer queued before a rollback waits for N. A
+     bundle an erasure of its orgs was requested for since its transfer began is dropped
+     before N serves or imports any part of it, whichever build ran the erasure; before
+     a rollback, delete every transfer (`instance.transfer.delete`). The `loom instance`
+     commands are N's and need no server. `tests/unit/test_instance_transfers.py` checks
+     the refusal; the mixed-version gate does not.
 
 ## What checks them
 

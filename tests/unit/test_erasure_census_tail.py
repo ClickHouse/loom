@@ -630,6 +630,8 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.code_summaries",
         "loom.conversation_embeddings",
         "loom.embedding_cache",  # deleted org-wide, uncounted: traffic refills it
+        "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
+        "loom.instance_transfers",
     }:
         assert t in erasure_census.census_tables("namespace"), t
 

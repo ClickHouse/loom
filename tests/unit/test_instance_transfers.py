@@ -36,7 +36,6 @@ from server.identity.api.models_instance import (
     InstanceImportInput,
     TransferDeleteInput,
     TransferGetInput,
-    TransferListInput,
 )
 from server.identity.app import instance_transfers as h
 from server.identity.store import instance_transfers as store
@@ -59,6 +58,7 @@ class _Store:
         self.erased: dict[str, Any] = {}  # erasure id: when it was requested
         self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
         self.held: set[str] = set()  # the leases another process holds
+        self.pruned: set[str] = set()  # transfers whose older versions were deleted
 
     async def write(self, row: dict[str, Any]) -> None:
         assert set(row) == set(store.COLUMNS)
@@ -71,7 +71,8 @@ class _Store:
         return dict(row) if row else None
 
     async def recent(self, limit: int) -> list[dict[str, Any]]:
-        return [r for r in self.rows.values() if r["status"] != "deleted"][:limit]
+        listed = [r for r in self.rows.values() if r["status"] != "deleted"][:limit]
+        return [{**r, "map_yaml": "", "result": ""} for r in listed]
 
     async def open_transfers(self, limit: int, idle_before: Any) -> list[dict[str, Any]]:
         rows = [
@@ -105,6 +106,9 @@ class _Store:
     async def drop_parts(self, transfer_id: str) -> None:
         self.parts = {k: v for k, v in self.parts.items() if k[0] != transfer_id}
 
+    async def drop_older_versions(self, transfer_id: str) -> None:
+        self.pruned.add(transfer_id)
+
     async def erased_since(self, orgs: list[str], since: Any) -> list[str]:
         return sorted(e for e, at in self.erased.items() if at >= since - timedelta(minutes=5))
 
@@ -126,6 +130,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
         "bundle_bytes",
         "index_orgs",
         "drop_parts",
+        "drop_older_versions",
         "erased_since",
     ):
         monkeypatch.setattr(store, name, getattr(fake, name))
@@ -403,6 +408,34 @@ async def test_a_part_stored_as_its_upload_is_deleted_is_dropped(
     assert ledger.rows[t.id]["status"] == "deleted" and ledger.parts == {}
 
 
+async def test_a_part_stored_after_a_delete_dropped_the_parts_is_refused(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete writes the deleted version before it drops the parts: a part that comes
+    after the drop finds the upload deleted."""
+    one = base64.b64encode(b"x").decode()
+    t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    dropped = ledger.drop_parts
+    answers: list[Any] = []
+
+    async def drop_parts(tid: str) -> None:
+        await dropped(tid)
+        if not answers:  # the part, sent while the delete runs
+            try:
+                answers.append(
+                    await h.handle_put_part(
+                        BundlePutPartInput(transfer_id=tid, seq=1, data_b64=one)
+                    )
+                )
+            except NotFoundError as e:
+                answers.append(e)
+
+    monkeypatch.setattr(store, "drop_parts", drop_parts)
+    await h.handle_delete(TransferDeleteInput(transfer_id=t.id))
+    assert isinstance(answers[0], NotFoundError) and ledger.parts == {}
+    assert ledger.rows[t.id]["status"] == "deleted" and t.id in ledger.pruned
+
+
 async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _Store) -> None:
     one = base64.b64encode(b"x").decode()
     t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
@@ -576,6 +609,31 @@ async def test_a_run_whose_transfer_an_erasure_ended_writes_no_outcome(
     assert ledger.rows[t.id]["status"] == "deleted" and ledger.parts == {}
 
 
+async def test_a_run_an_erasure_ended_keeps_no_part_when_it_then_fails(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure's step ends the export while it stores parts, and the run then meets an
+    outage: the parts stored since the step are dropped, and nothing runs again."""
+    from server.cli import instance_export
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    stored = ledger.put_part
+
+    async def put_part(tid: str, seq: int, data: bytes, expires_at: Any) -> None:
+        await store.write(store.next_row(ledger.rows[tid], status="deleted"))  # the step
+        await stored(tid, seq, data, expires_at)
+        raise ConnectionError("ClickHouse went away")
+
+    monkeypatch.setattr(instance_export, "export", export)
+    monkeypatch.setattr(store, "put_part", put_part)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    assert await _pass() == 1
+    assert ledger.rows[t.id]["status"] == "deleted" and ledger.parts == {}
+    assert t.id in ledger.pruned and await _pass() == 0
+
+
 def test_an_erasure_ends_a_transfer_at_the_version_a_delete_writes() -> None:
     from server.erasure.store import steps_ledgers
 
@@ -611,16 +669,6 @@ async def test_a_part_the_ttl_took_is_not_found_rather_than_empty(
     del ledger.parts[(tid, 1)]
     with pytest.raises(NotFoundError, match="part 1 .* is gone"):
         await h.handle_get_part(BundleGetPartInput(transfer_id=tid, seq=1))
-
-
-async def test_a_list_leaves_out_maps_and_results(
-    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    row = await _imported(ledger, monkeypatch, tmp_path, _planned([]))
-    listed = {t.id: t for t in (await h.handle_list(TransferListInput())).transfers}
-    assert (listed[row["id"]].map_yaml, listed[row["id"]].result) == ("", {})
-    whole = await h.handle_get(TransferGetInput(transfer_id=row["id"]))
-    assert whole.map_yaml == "orgs: {a: t}" and whole.result["digest"] == "d1"
 
 
 def test_no_transfer_answer_is_kept_in_the_replay_cache() -> None:
@@ -679,48 +727,62 @@ def test_the_rollout_gate_waits_for_the_migration_that_adds_the_tables() -> None
     assert (migrations / f"{h.TRANSFERS_MIGRATION:03d}_instance_transfers.sql").exists()
 
 
-async def test_no_bundle_is_stored_while_a_replica_predates_the_erasure_step(
-    ledger: _Store,
+async def test_no_transfer_is_queued_while_a_replica_predates_the_erasure_step(
+    ledger: _Store, tmp_path: Path
 ) -> None:
-    """An older replica's erasure saga has no step for the transfer tables."""
+    """An older replica's erasure saga has no step for the transfer tables: no bundle is
+    stored, and no import's map is."""
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    held = dict(ledger.parts)
     ledger.fleet = h.TRANSFERS_MIGRATION - 1
     one = base64.b64encode(b"x").decode()
     with pytest.raises(OverloadedError, match="rollout"):
         await h.handle_export(InstanceExportInput(orgs=["acme"]))
     with pytest.raises(OverloadedError, match="rollout"):
         await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
-    assert ledger.rows == {} and ledger.parts == {}
+    with pytest.raises(OverloadedError, match="rollout"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}"))
+    assert set(ledger.rows) == {bundle} and ledger.parts == held
 
 
 async def test_a_rollback_during_a_run_puts_it_back_and_the_queue_moves_on(
-    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """While a replica older than the tables serves, an export waits with no run counted,
-    and an import queued behind it runs; one that appears while the export runs puts the
-    export back in the queue with its attempt undone, where a delete can reach it."""
-    from server.cli import instance_export, instance_import
-
-    async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
-        return _planned([])
+    """While a replica older than the tables serves, a transfer waits with no run counted,
+    and the pass moves on to an upload left behind it; a rollback that appears while an
+    export runs puts it back in the queue with its attempt undone, where a delete can
+    reach it."""
+    from server.cli import instance_export
 
     async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
         ledger.fleet = h.TRANSFERS_MIGRATION - 1  # a rollback, mid-run
         return _bundle(out, orgs)
 
-    monkeypatch.setattr(instance_import, "plan_import", plan_import)
     monkeypatch.setattr(instance_export, "export", export)
-    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
-    await _pass()
     t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
-    planned = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=""))
+    one = base64.b64encode(b"x").decode()
+    left = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    ledger.rows[left.id]["updated_at"] -= timedelta(hours=2)
     ledger.fleet = h.TRANSFERS_MIGRATION - 1
-    assert await _pass() == 1  # the import, behind the export the rollout holds
-    assert ledger.rows[planned.id]["status"] == "done"
+    assert await _pass() == 1  # the upload, behind the export the rollout holds
+    assert ledger.rows[left.id]["status"] == "failed"
     assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
     ledger.fleet = h.TRANSFERS_MIGRATION
     assert await _pass() == 0  # the export ran into the rollback and went back
     assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 0)
-    assert not any(tid == t.id for tid, _seq in ledger.parts)
+    assert ledger.parts == {}
+    assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
+
+
+async def test_a_run_cut_off_before_a_rollback_goes_back_to_the_queue(ledger: _Store) -> None:
+    """A transfer a dead process left running, which the rollout then holds, goes back to
+    the queue with that run counted, where a delete can reach it before the rollback."""
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    await store.write(store.next_row(ledger.rows[t.id], status="running", attempts=1))
+    ledger.fleet = h.TRANSFERS_MIGRATION - 1
+    assert await _pass() == 0
+    assert (ledger.rows[t.id]["status"], ledger.rows[t.id]["attempts"]) == ("queued", 1)
     assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
 
 

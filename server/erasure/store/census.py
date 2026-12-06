@@ -407,6 +407,7 @@ _CENSUS: tuple[Substrate, ...] = (
         "instance_transfers.drop",
         "instance_transfers.drop",
         ns_pred="1",
+        sequential=True,  # a transfer indexed after the step's read must fail the census
     ),
     Substrate(
         "loom.code_search_trace",

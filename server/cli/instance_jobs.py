@@ -39,7 +39,7 @@ _SCAN = 20  # not a setting: open transfers are a platform admin's few
 
 
 class _Held(Exception):
-    """A replica predates the erasure step for a stored bundle: the transfer waits, with
+    """A replica predates the erasure step for a transfer's rows: the transfer waits, with
     no run counted, for the rollout."""
 
 
@@ -75,10 +75,7 @@ async def run_pass() -> int:
 async def _run(transfer_id: str) -> bool:
     """Run or end the transfer; False when it was left as it was: gone, deleted, still
     taking parts, or held by the rollout."""
-    from server.core.ch import sequential_reads
-
-    with sequential_reads():  # a delete or an erasure that ended before the claim
-        row = await store.get(transfer_id)
+    row = await store.get(transfer_id)  # after the claim: a delete before it is seen
     if row is None:
         return False
     if row["status"] == "receiving":
@@ -90,8 +87,7 @@ async def _run(transfer_id: str) -> bool:
         return False  # deleted, or run by another process since the scan read it
     claimed = row
     try:
-        if row["kind"] in BUNDLES:
-            await _hold_for_rollout()
+        await _hold_for_rollout()
         if row["attempts"] >= _ATTEMPTS:
             error = f"stopped {_ATTEMPTS} times before it ended"
             await _end(row, {"status": "failed", "error": error})
@@ -102,7 +98,9 @@ async def _run(transfer_id: str) -> bool:
             changes = await _KINDS[row["kind"]](row, Path(tmp))
     except _Held:
         log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
-        if row is not claimed:  # a rollback since the run began: undo its attempt
+        # A rollback since this run began undoes its attempt; one cut off before it, which
+        # a delete would refuse as running, goes back to the queue too.
+        if row is not claimed or claimed["status"] == "running":
             await _end(row, {"status": "queued", "attempts": claimed["attempts"]})
         return False
     except Exception as e:  # one failing transfer must not stop the others
@@ -112,7 +110,7 @@ async def _run(transfer_id: str) -> bool:
             or (isinstance(e, LoomServerError) and e.status_code < 500)
         ):
             log.exception("instance transfer %s failed; it runs again", transfer_id)
-            await store.write(store.next_row(row, error=caller_text(e)[:2000]))
+            await _end(row, {"error": caller_text(e)[:2000]})
             return True
         changes = {"status": "failed", "error": str(e)}
     await _end(row, changes)
@@ -123,11 +121,16 @@ async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
     """Write the transfer's outcome; a failed one, or one deleted meanwhile (by
     `instance.transfer.delete` or an erasure), keeps no bundle and gets no outcome."""
     current = await store.get(row["id"])
+    if current is not None and current["status"] != "deleted":
+        await store.write(store.next_row(current, **changes))
+        # An erasure takes no claim: one that ended the transfer since the read finds this
+        # version when it drops the older ones, or this read finds its deleted one.
+        current = await store.get(row["id"])
     gone = current is None or current["status"] == "deleted"
+    if current is not None and gone:
+        await store.drop_older_versions(row["id"])
     if (gone or changes.get("status") == "failed") and row["kind"] in BUNDLES:
         await store.drop_parts(row["id"])
-    if current is not None and not gone:
-        await store.write(store.next_row(current, **changes))
 
 
 def _summary(manifest: dict[str, Any]) -> str:

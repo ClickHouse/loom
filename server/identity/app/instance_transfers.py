@@ -69,11 +69,9 @@ def status_of(row: dict[str, Any]) -> str:
     return str(row["status"])
 
 
-def transfer(row: dict[str, Any], *, full: bool = True) -> Transfer:
-    """The wire form; without `full`, as a list shows it: no map and no result."""
-    result = json.loads(row["result"] or "{}") if full else {}
-    fields = {**row, "status": status_of(row), "result": result}
-    return Transfer.model_validate(fields if full else {**fields, "map_yaml": ""})
+def transfer(row: dict[str, Any]) -> Transfer:
+    result = json.loads(row["result"] or "{}")
+    return Transfer.model_validate({**row, "status": status_of(row), "result": result})
 
 
 async def _get(transfer_id: str) -> dict[str, Any]:
@@ -149,6 +147,7 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
 async def handle_import(inp: InstanceImportInput) -> Transfer:
     """Queue an import of a stored bundle: a plan, or with `apply` the plan `expect_plan` names."""
     actor = _admin()
+    await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
     row = _new_row(
@@ -180,7 +179,7 @@ async def handle_list(inp: TransferListInput) -> TransferListOutput:
     """The newest transfers first, without their maps and results (`instance.transfer.get`)."""
     _admin()
     rows = await store.recent(inp.limit)
-    return TransferListOutput(transfers=[transfer(r, full=False) for r in rows])
+    return TransferListOutput(transfers=[transfer(r) for r in rows])
 
 
 async def handle_delete(inp: TransferDeleteInput) -> Transfer:
@@ -195,17 +194,18 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
     async with leases.holding(lease_name(inp.transfer_id), ttl_s=120.0, wait_s=2.0) as held:
         if not held:
             raise running
-        with ch.sequential_reads():
-            row = await store.get(inp.transfer_id)
+        row = await store.get(inp.transfer_id)
         if row is None:
             raise NotFoundError(f"no transfer {inp.transfer_id!r}")
         if row["status"] == "deleted":
             return transfer(row)  # a retried delete
         if row["status"] == "running":
             raise running  # a run cut off, which the worker runs again
-        await store.drop_parts(row["id"])
+        # Deleted first: a part stored after the drop finds it and drops itself.
         deleted = store.next_row(row, status="deleted", map_yaml="", result="", error="")
         await store.write(deleted)
+        await store.drop_older_versions(row["id"])
+        await store.drop_parts(row["id"])
     return transfer(deleted)
 
 
