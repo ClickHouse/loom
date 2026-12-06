@@ -1417,6 +1417,15 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     s11 = redact_secrets("Bearer\nsafe-line")
     assert "safe-line" in s11
 
+    s12 = redact_secrets('api_key="first-line\nsecond-line-secret", ok=1')
+    assert "first-line" not in s12
+    assert "second-line-secret" not in s12
+    assert "ok=1" in s12
+
+    s13 = redact_secrets("password=prefix\\remaining-secret next=ok")
+    assert "remaining-secret" not in s13
+    assert "next=ok" in s13
+
 
 def test_max_timestamp_followed_by_undated_reply_in_zip_and_large_tree_perf(
     tmp_path: Path,
@@ -1612,3 +1621,23 @@ async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing
         await h.handle_conversation_save_message(save_req.model_copy(update={"user_id": "alice"}))
     assert save_exc.value.status_code == 409
     assert conv_writes == []
+
+    # _append_turn clamps extreme UTC-overflowing timestamps without raising OverflowError.
+    from datetime import timezone
+
+    async def no_other_emb(*_a: Any, **_kw: Any) -> StoredEmbedding:
+        return StoredEmbedding(current=0, unsaved=0, foreign=0)
+
+    async def not_exists(*_a: Any, **kw: Any) -> bool:
+        return bool(kw.get("live_only"))
+
+    async def noop_append(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(conversation_repo, "embedding_state", no_other_emb)
+    monkeypatch.setattr(conversation_repo, "message_exists", not_exists)
+    monkeypatch.setattr(conversation_repo, "append", noop_append)
+    overflow_ts = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-2)))
+    out_overflow = await h._append_turn(req, ts=overflow_ts, source_class="imported")
+    assert out_overflow.stored is True
+    assert out_overflow.ts <= datetime.now(UTC).replace(tzinfo=None)

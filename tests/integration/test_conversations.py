@@ -815,3 +815,11 @@ async def test_conversation_import_persists_ts_provenance_dedupes_and_enforces_r
         parameters=params,
     ).result_rows
     assert sorted(r[0] for r in emb_rows) == ["imp-1", "imp-concurrent"]
+
+    expired_emb_rows = ch_client.query(
+        "SELECT count() FROM loom.conversation_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "AND msg_id = 'imp-expired'",
+        parameters=params,
+    ).result_rows
+    assert expired_emb_rows[0][0] == 0

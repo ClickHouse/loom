@@ -327,6 +327,17 @@ async def _replay_import_turn(
     return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
 
 
+def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
+    if ts is None:
+        return now
+    try:
+        msg_ts = to_naive_utc(ts)
+    except OverflowError:
+        offset = ts.utcoffset()
+        msg_ts = datetime.min if offset is not None and offset > timedelta(0) else now
+    return min(msg_ts, now)
+
+
 async def _append_turn(
     input: ConversationAppendInput,
     *,
@@ -338,9 +349,7 @@ async def _append_turn(
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
-    msg_ts = to_naive_utc(ts) if ts is not None else now
-    if msg_ts > now:
-        msg_ts = now
+    msg_ts = _resolve_append_ts(ts, now)
 
     msg_id = (
         input.msg_id
