@@ -560,6 +560,8 @@ def test_an_abstention_on_a_question_with_no_reference_is_out_of_the_gate_denomi
     assert (strong["n"], strong["graded"], strong["abstained"]) == (10, 8, 2)
     assert strong["accuracy_abstain_wrong"] == round(gate["accuracy_a"], 3) == 0.889
     assert cheap["accuracy_abstain_wrong"] == round(gate["accuracy_b"], 3) == 1.0
+    # The denominator saved beside the number says which abstentions it holds.
+    assert "abstained on a question the gate reads" in strong["accuracy_abstain_wrong_denominator"]
     # With judging off no question is judged: an abstention is counted, and no
     # accuracy is read from it.
     asked = {**dict.fromkeys(_QIDS[:10], ""), "q03": "abstained"}

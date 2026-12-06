@@ -683,7 +683,10 @@ def cite_metrics(
 
 
 ACCURACY_DENOMINATOR = "graded = correct + wrong; abstained and errored asks are left out"
-GATE_DENOMINATOR = "correct + wrong + abstained; an abstention counts wrong, as in the gate"
+GATE_DENOMINATOR = (
+    "correct + wrong + abstained on a question the gate reads; "
+    "an abstention counts wrong, as in the gate"
+)
 
 
 def _accuracy_fields(
