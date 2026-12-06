@@ -378,8 +378,8 @@ async def _rebuild(
         # merge commit), and its version plus one, below any build's, which is stamped with
         # the time it is stored: a rebuild another replica stores after this read wins.
         marked["merge_sha"] = sha_text(row.get("merge_sha"))
-        marked["built_at"] = row.get("built_at") or marked["built_at"]
-        marked["version"] = int(row.get("version") or 0) + 1
+        marked["built_at"] = row["built_at"]
+        marked["version"] = int(row["version"]) + 1
         await repo.insert_rows("code_review_briefs", [marked])
     except Exception as e:  # noqa: BLE001 — unmarked, the next read builds it again
         logger.warning("code.review_brief: rebuild of PR %s not recorded: %s", pr_number, e)
