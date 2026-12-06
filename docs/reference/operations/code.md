@@ -1454,7 +1454,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (its source lines are all blank lines in no function) \| covered_no_gaps (never on a coverage claim that… |
+| `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (each source line it changes is in no function and one the brief exempts: a blank line or a C++ `//`, prose… |
 | `verdict_causes` | `list[str]` | The gaps (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`, `rationale_check`), or each check that did not run in full, decide or rest on more than a co-change, as `<section>:<verdict or cause>` (`tests:not_claimed:3`… |
 | `pr_number` | `int` | The PR the brief is of (from the stored brief when the request named only `merge_sha`). |
 | `merge_sha` | `str` | The PR's merge commit; '' on an open brief or when no brief was found. |
@@ -1730,6 +1730,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 | `review_comments` | `list[dict[str, Any]]` | inline review comments inside the symbol's span, newest first (≤5) |
 | `open_issues_naming` | `list[dict[str, Any]]` | open issues whose text names the function (QA), most severe first (≤5) |
 | `summary` | `dict[str, Any]` | {prs_total, named_prs, fix_prs, named_fix_prs, reverts, caused_issues[], open_issues_naming, last_touched, oldest_in_window, authors[], note} |
+| `regression_prs` | `list[dict[str, Any]]` | Up to 3 PRs behind named_fix_prs, reverts and caused_issues, strongest first, each with its title, merge date, kinds and a code.test_gate query for the tests it changed. |
 | `tracker_namespace` | `str` | The tracker namespace that answered the QA side; "" when none is bound or its read failed. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

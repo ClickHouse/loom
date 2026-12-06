@@ -1,5 +1,6 @@
-"""Copy-rule rows (`loom.memory_copy_rules`): one live or tombstoned row a rule id, and
-the read of the source memories a rule's conditions select.
+"""Copy-rule rows (`loom.memory_copy_rules`): one live or tombstoned row a rule id, the
+read of the source memories a rule's conditions select, and the read of the copies a
+rule's runs proposed.
 
 Every read of a rule is `FINAL` on the full sort-key prefix with sequential consistency
 and is never cached, so a pause or a delete holds at the next call on every replica.
@@ -7,6 +8,7 @@ and is never cached, so a pause or a delete holds at the next call on every repl
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -14,6 +16,7 @@ from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.memory.domain.copy_rules import CopyRuleConditions, updated_since
+from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, attested_sql
@@ -175,6 +178,63 @@ async def candidates(
         params=params,
     )
     return [_hydrate(r) for r in rows]
+
+
+async def copies(
+    org: str,
+    namespace: str,
+    rule_id: str,
+    from_namespace: str,
+    candidate_ids: Sequence[str],
+    *,
+    listed: int,
+    ch: _CHClient | None = None,
+) -> dict[str, Any]:
+    """What `namespace` holds of the copies the runs of `rule_id` proposed from
+    `from_namespace`, in one aggregate over the identity a copy is filed under: the live
+    rows whose `source_trace` names the rule and whose lineage names the source
+    namespace. `pending` counts the undecided ones. `stopped` counts the accepted ones
+    whose source memory is not in `candidate_ids`, the ids one evaluation selected, and
+    `stopped_rows` lists the first `listed` of them by key as `(memory_key, memory_id,
+    source memory id)`. Sequentially consistent: a run's bound is judged from `pending`.
+    ClickHouse's rows under either authority."""
+    with sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"""
+            SELECT countIf(status = 'proposed') AS pending,
+                   countIf(gone) AS stopped,
+                   arraySlice(
+                       arraySort(
+                           groupArrayIf((memory_key, toString(memory_id), source_id), gone)),
+                       1, {{listed:UInt32}}) AS stopped_rows
+            FROM (
+                SELECT memory_key, memory_id, status,
+                       ifNull(toString(cross_promoted_from_memory_id), '') AS source_id,
+                       status NOT IN ('proposed', 'rejected')
+                           AND NOT has({{candidates:Array(String)}}, source_id) AS gone
+                FROM loom.memory FINAL
+                WHERE {_AT}
+                  AND agent = '-' AND user_id = '-' AND session_id = '-'
+                  AND tombstoned_at IS NULL
+                  AND startsWith(source_trace, {{trace:String}})
+                  AND cross_promoted_from_namespace = {{source:String}}
+            )
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "trace": copy_rule_trace(rule_id),
+                "source": from_namespace,
+                "candidates": list(candidate_ids),
+                "listed": listed,
+            },
+        )
+    row = row or {}
+    return {
+        "pending": int(row.get("pending") or 0),
+        "stopped": int(row.get("stopped") or 0),
+        "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],
+    }
 
 
 async def next_rule_version(org: str, namespace: str, rule_id: str) -> int:

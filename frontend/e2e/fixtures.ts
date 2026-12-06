@@ -1082,6 +1082,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         });
       case "/v1/audit.list":
         calls.audit.push(body);
+        // The Copy rules page's Past runs asks for one event type.
+        if (body.event_type === "memory.copy_rule.run") return json({ rows: COPY_RULE_RUNS, next_cursor: null });
         return json({ rows: auditRowsFixture(options.auditRows ?? 0), next_cursor: null });
       case "/v1/namespace.browse": {
         calls.browse.push(body);
@@ -1178,6 +1180,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
       case "/v1/skill.list":
+        // The built-in skills hold no draft: the Review queue's count of the drafts that
+        // wait is zero here.
+        if (body.open_draft_only) return json({ skills: [], total: 0, next_cursor: "" });
         return json({
           skills: ["loom", "loom-code", "loom-memory"].map((name) => ({
             namespace: "",
@@ -1192,6 +1197,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
         return json(suiteFixture(String(body.suite ?? "")));
+      case "/v1/memory.copy_rule.list":
+        return json({ rules: COPY_RULES });
+      case "/v1/memory.copy_rule.run":
+        return json(body.dry_run === false ? COPY_RULE_RAN : COPY_RULE_PREVIEW);
       case "/v1/run.list":
         if (!options.runRows) break;
         return json(runListFixture(runRowsFixture(options.runRows, ns), body));
@@ -1925,10 +1934,110 @@ function suiteFixture(suite: string): Record<string, unknown> {
   };
 }
 
+/** `memory.copy_rule.list` as the server answers it, ordered by id: the signed-in person's
+ *  own rule, enabled, and another person's, paused. */
+export const COPY_RULES = [
+  {
+    rule_id: "decisions",
+    from_namespace: "platform",
+    conditions: { memory_type: "decision", updated_within_days: 30 },
+    enabled: false,
+    revision: 1,
+    owner: "alice@example.com",
+    created_at: "2026-09-10T08:00:00",
+    updated_at: "2026-09-10T08:00:00",
+    readable: true,
+  },
+  {
+    rule_id: "runbooks",
+    from_namespace: "ops",
+    conditions: { key_prefix: "runbooks/", tags_all: ["reviewed"], pinned: true },
+    enabled: true,
+    revision: 3,
+    owner: WHOAMI.subject,
+    created_at: "2026-09-12T09:30:00",
+    updated_at: "2026-09-18T09:30:00",
+    readable: true,
+  },
+];
+
+const copyRuleRow = (key: string, status: string, reason: string, hash: string) => ({
+  memory_key: key,
+  agent: "planner",
+  session_id: "-",
+  memory_id: `mem-${key}`,
+  content_sha256: hash,
+  status,
+  reason,
+  target_memory_id: "",
+});
+
+/** `memory.copy_rule.run` as the server answers a preview of the `runbooks` rule: two
+ *  memories to propose, one whose key is taken, one whose hash the server withholds. */
+export const COPY_RULE_PREVIEW = {
+  rule_id: "runbooks",
+  revision: 3,
+  from_namespace: "ops",
+  conditions_sha256: "c".repeat(64),
+  matched: 5,
+  would_apply: 2,
+  noop: 0,
+  refused: 2,
+  already_copied: 1,
+  truncated: false,
+  reasons: { collision: 1, sensitive: 1 },
+  rows: [
+    copyRuleRow("runbooks/deploy", "would_apply", "", "a1b2c3d4".repeat(8)),
+    copyRuleRow("runbooks/rollback", "would_apply", "", "e5f6a7b8".repeat(8)),
+    copyRuleRow("runbooks/paging", "refused", "collision", "0f1e2d3c".repeat(8)),
+    copyRuleRow("runbooks/keys", "refused", "sensitive", ""),
+  ],
+  dry_run: true,
+  applied: 0,
+  failed: 0,
+  pending: 0,
+};
+
+/** The same rule after its owner ran it: both memories are proposals now. */
+export const COPY_RULE_RAN = {
+  ...COPY_RULE_PREVIEW,
+  would_apply: 0,
+  dry_run: false,
+  applied: 2,
+  rows: COPY_RULE_PREVIEW.rows.map((row) => (row.status === "would_apply" ? { ...row, status: "applied" } : row)),
+};
+
+/** The run records `audit.list` answers for that rule, newest first: the run, then the
+ *  preview it followed. */
+export const COPY_RULE_RUNS = [
+  { dry_run: false, applied: 2, would_apply: 0, ts: "2026-09-19T10:05:00Z", request_id: "req-run" },
+  { dry_run: true, applied: 0, would_apply: 2, ts: "2026-09-19T10:04:00Z", request_id: "req-preview" },
+].map(({ ts, request_id, ...counts }) => ({
+  ts,
+  actor: WHOAMI.subject,
+  subject: JSON.stringify({
+    rule_id: "runbooks",
+    revision: 3,
+    conditions_sha256: "c".repeat(64),
+    from_namespace: "ops",
+    matched: 5,
+    failed: 0,
+    noop: 0,
+    refused: 2,
+    already_copied: 1,
+    pending: 0,
+    truncated: false,
+    reasons: { collision: 1, sensitive: 1 },
+    ...counts,
+  }),
+  request_id,
+}));
+
 /** Every dashboard route, for the specs that sweep them all. */
 export const ROUTES = [
   "/memories",
   "/recall",
+  "/copy-rules",
   "/settings",
   "/settings/connected-accounts",
   "/repositories",

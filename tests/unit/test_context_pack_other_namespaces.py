@@ -560,9 +560,11 @@ def test_the_section_is_in_the_stable_prefix(world: _World) -> None:
 
 def test_context_pack_section_positions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the stack or the passages are read from another section's result, a
-    section has no producer, or `other_namespaces` leaves the head of the order."""
-    assert _DEFAULT_SECTION_ORDER[0] == "other_namespaces"
+    section has no producer, or the two sections served on top of `token_budget` leave
+    the head of the order."""
+    assert _DEFAULT_SECTION_ORDER[:2] == ["skills", "other_namespaces"]
     producers = {
+        "skills": "_pack_skills",
         "other_namespaces": "_pack_other_namespaces",
         "working_memory": "_pack_working_memory",
         "profile": "_pack_profile",

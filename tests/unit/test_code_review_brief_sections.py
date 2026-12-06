@@ -618,6 +618,7 @@ class _Calls:
                     "open_issues_naming": 0,
                     "last_touched": "2026-09-01",
                 },
+                "regression_prs": [{"pr_number": 117000, "kinds": ["fix"]}] if named else [],
                 "tracker_namespace": "",
                 "tracker_unavailable": False,
             }
@@ -813,6 +814,9 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert secs["history"]["verdict"] == "regressions"
     assert secs["history"]["rows"][0]["qualified_name"] == "DB::MergeTreeData::loadDataParts"
     assert secs["history"]["rows"][0]["named_fix_prs"] == 1
+    # the row that makes `regressions` names the PRs behind its counts; a clean one does not
+    assert secs["history"]["rows"][0]["regression_prs"] == [{"pr_number": 117000, "kinds": ["fix"]}]
+    assert "regression_prs" not in secs["history"]["rows"][1]
     assert {r["qualified_name"] for r in secs["history"]["rows"]} == {
         "DB::MergeTreeData::loadDataParts",
         "DB::Settings::dump",
@@ -1871,12 +1875,12 @@ async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> 
 
 @pytest.mark.parametrize("open_pr", [False, True])
 @pytest.mark.asyncio
-async def test_a_pr_whose_source_changes_are_blank_lines_has_nothing_to_check(
+async def test_a_pr_whose_source_changes_are_blank_or_comment_lines_has_nothing_to_check(
     open_pr: bool,
 ) -> None:
-    """Blank lines above the class, in no function, merged or open: no function is
-    touched, no cause is left, and there is nothing to check."""
-    diff = _file_diff(_SHIFT, "@@ -0,0 +1,2 @@\n+\n+    \n")
+    """Blank lines and line comments above the class, in no function, merged or open:
+    no function is touched, no cause is left, and there is nothing to check."""
+    diff = _file_diff(_SHIFT, "@@ -0,0 +1,4 @@\n+\n+    \n+/// Shifts.\n+// By one step.\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=open_pr)
     payload = await review_brief_build.build_brief(
         inp,
@@ -1924,7 +1928,8 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         # a shell script's environment
         _file_diff(_RUN, "@@ -1,0 +2 @@\n+export PATH=/opt/bin:$PATH\n"),
         # an access specifier, a member with no value, a static with one, a value behind a
-        # block comment, an initializer's continuation, a block comment
+        # block comment, an initializer's continuation, a block comment, which can end one
+        # the diff leaves as it was
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+  private:\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int b;\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+static Int64 counter(0);\n"),
@@ -1942,15 +1947,15 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         _file_diff(_SHIFT, "@@ -33,0 +34 @@\n+    int k();\n"),
         # a call in a class body, which a macro can expand to a member
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    check(table);\n"),
-        # whole-line comments: one the compiler reads (a Go build constraint, an export, a
-        # cgo preamble, a TypeScript reference), and any other
+        # whole-line comments outside C++: one the compiler reads (a Go build constraint,
+        # an export, a cgo preamble, a TypeScript reference), a shell one, and a Python one,
+        # which may sit inside a module's string
+        _file_diff(_CONF, "@@ -2 +2,2 @@\n import os\n+# why\n"),
         _file_diff(_GO, "@@ -1 +1 @@\n-//go:build linux\n+//go:build linux || darwin\n"),
         _file_diff(_GO, "@@ -1,0 +2 @@\n+// +build linux\n"),
         _file_diff(_GO, "@@ -8,0 +9 @@\n+//export Run\n"),
         _file_diff(_GO, '@@ -2,0 +3,2 @@\n+// #include <stdio.h>\n+import "C"\n'),
         _file_diff(_TS, '@@ -1,0 +2 @@\n+/// <reference path="./globals.d.ts" />\n'),
-        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    // the step\n"),
-        _file_diff(_CONF, "@@ -1,0 +2 @@\n+# why\n"),
         _file_diff(_RUN, "@@ -2 +2 @@\n-# old note\n+    # new note\n"),
         # an interpreter, an import the PR inserts, a future statement
         _file_diff(_RUN, "@@ -1 +1 @@\n-#!/bin/bash\n+#!/bin/sh\n"),
@@ -1960,25 +1965,35 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
-    """A line in no function that is not blank stays `unmapped_changes`, and the brief
-    cannot settle: a comment can be one the compiler reads, and a prototype or a call in a
-    class body can change what the class holds."""
+    """A line in no function that is neither blank nor a C++ `//`, prose or doxygen
+    comment line stays `unmapped_changes`, and the brief cannot settle: a comment in
+    another language can be one the compiler reads or sit inside a string, and a
+    prototype or a call in a class body can change what the class holds."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert sym["causes"] == ["unmapped_changes"]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        # blank and whitespace lines in a C++, a Python, a shell and a Go file
+        _file_diff(_SHIFT, "@@ -17 +27,3 @@\n \n+\n+    \n"),
+        _file_diff(_CONF, "@@ -2 +2,3 @@\n import os\n+\n+\t\n"),
+        _file_diff(_RUN, "@@ -1,2 +1,2 @@\n #!/bin/sh\n-\n+  \n"),
+        _file_diff(_GO, "@@ -1 +1,2 @@\n package main\n+\n"),
+        # a C++ line comment, and a prose and a doxygen line inside a block comment the
+        # diff leaves open
+        _file_diff(_SHIFT, "@@ -17 +27,2 @@\n \n+    // the step\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /* the step\n+ * per call\n */\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /** Doc.\n+ * @param step the step\n */\n"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_blank_line_in_no_function_is_no_change() -> None:
-    """The controls of the test above: blank and whitespace lines in a C++, a Python, a
-    shell and a Go file leave no cause."""
-    diff = (
-        _SHIFT_DIFF
-        + _file_diff(_SHIFT, "@@ -17,0 +28,2 @@\n+\n+    \n")
-        + _file_diff(_CONF, "@@ -1,0 +2,2 @@\n+\n+\t\n")
-        + _file_diff(_RUN, "@@ -2 +2 @@\n-\n+  \n")
-        + _file_diff(_GO, "@@ -1,0 +2 @@\n+\n")
-    )
-    sym = await _shift_symbols(diff, _LaneRepo(ts_rows=True))
+async def test_a_line_in_no_function_that_holds_no_code_is_no_change(change: str) -> None:
+    """The controls of the test above, one change each below a line the hunk shows:
+    blank lines in any language, and a C++ `//`, prose or doxygen comment line,
+    leave no cause."""
+    sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
 
 
@@ -2043,7 +2058,7 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
     lists and folds: a read of them that raised is a cause and a failed read, so the brief
     is `unsettled` and not stored, and the next read builds it again. (The callers of a
     factory or constructor: in the wiring test.)"""
-    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -1,0 +2 @@\n+\n")
+    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -2,0 +3 @@\n+\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT, _CONF])
 
     async def sections(down: str) -> dict[str, Any]:
@@ -3602,3 +3617,104 @@ async def test_a_mirror_built_brief_whose_tracker_read_failed_names_it_and_is_se
         assert degradations.current() == ["code.review_brief: reviewers_unread (TimeoutError)"]
     assert payload["provenance"]["tracker"] == rb.FAILED
     assert payload["stored"] is False and repo.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bound", "read", "closed"),
+    [
+        ("open", "", False),
+        ("restricted", "", True),  # the record's tracker side raised: the binding decides
+        ("unclassified", "", True),
+        ("open", "restricted", True),  # the binding moved off the tracker the record read
+        ("restricted", "open", True),
+        ("open", "open", False),
+    ],
+)
+async def test_history_rows_name_no_pr_a_restricted_tracker_read(
+    monkeypatch: pytest.MonkeyPatch, bound: str, read: str, closed: bool
+) -> None:
+    """A stored brief is read by every viewer of the code namespace, so a record that may
+    rest on a restricted tracker (or one whose classification is unread), the bound one
+    or the one the record says it read, names no PR in it, as that tracker stays out of
+    its `qa` section."""
+    import server.identity.app.namespace_classification as nc
+    import server.tracker.app.binding as binding_mod
+    from server.auth.directory import ClassificationUnavailable
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        if ns == "unclassified":
+            raise ClassificationUnavailable("directory unread")
+        return ns == "restricted"
+
+    async def refresh() -> None:
+        return None
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: bound)
+    evidence = [
+        {"pr_number": 3, "kinds": ["fix", "caused_issue"], "caused_issues": [9]},
+        {"pr_number": 2, "kinds": ["revert"]},
+    ]
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "verdict": "history",
+            "symbol": {"path": "app/counter.py"},
+            "summary": {"named_fix_prs": 1, "reverts": 1, "caused_issues": [9]},
+            "regression_prs": evidence,
+            "tracker_namespace": read,
+        }
+
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("app.counter::bump", "app/counter.py")]
+    )
+    # the counts and the verdict stand either way
+    assert hist["verdict"] == "regressions" and hist["rows"][0]["named_fix_prs"] == 1
+    if closed:
+        # a tracker match or link may be all a fix entry rests on: none is copied
+        assert "regression_prs" not in hist["rows"][0]
+    else:
+        assert hist["rows"][0]["regression_prs"] == evidence
+    # an unread classification keeps the brief unstored, deciding no verdict
+    unread = "unclassified" in (bound, read)
+    assert rb.failed_reads({"history": hist}) == (
+        ["history:tracker_classification_unread"] if unread else []
+    )
+    assert hist["causes"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_of_another_file_reads_no_tracker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record whose symbol is another file's is discarded, so its tracker does not keep
+    the brief unstored."""
+    import server.identity.app.namespace_classification as nc
+    import server.tracker.app.binding as binding_mod
+    from server.auth.directory import ClassificationUnavailable
+
+    async def is_restricted(org: str, ns: str) -> bool:
+        raise ClassificationUnavailable("directory unread")
+
+    async def refresh() -> None:
+        return None
+
+    monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: "qa")
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "verdict": "history",
+            "symbol": {"path": "app/other.py"},
+            "summary": {"named_fix_prs": 1},
+            "regression_prs": [{"pr_number": 3, "kinds": ["fix"]}],
+            "tracker_namespace": "qa",
+        }
+
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("app.counter::bump", "app/counter.py")]
+    )
+    assert hist["rows"][0]["verdict"] == "unknown"
+    assert "regression_prs" not in hist["rows"][0]
+    assert rb.failed_reads({"history": hist}) == []

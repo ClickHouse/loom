@@ -276,6 +276,7 @@ Fetch a single document by source_uri.
 | `format` | `str \| None` | For a file Loom extracted (knowledge.ingest): the format it was extracted as. |
 | `parser` | `str \| None` | For an extracted file: the extractor's parser and version that read it. |
 | `coverage` | `dict[str, Any] \| None` | For an extracted file: what was extracted (unit, total, extracted, failed, lost). |
+| `content_sha256` | `str \| None` | The hash the document's row stores for its title and text, unchanged by an edit to spacing or line breaks alone. |
 
 ## `knowledge.ingest`
 
@@ -570,6 +571,118 @@ How often agents opened each document over the last `days` (`knowledge.get` ledg
 | `window_days` | `int` | The look-back window the counts cover, in days, after clamping to 1-30. |
 | `reads` | `list[dict[str, Any]]` | [{source_uri, reads, agents, last_read_at}], most read first |
 
+## `knowledge.reports.evidence`
+
+The reporter adds evidence to their own report, for example after a maintainer asked for it.
+
+`POST /v1/knowledge.reports.evidence` · MCP `loom_knowledge_reports_evidence` · role `writer` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `report_id` | `str` | required |  |
+| `evidence` | `list[str]` | required | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
+| `version` | `int` |  |
+
+## `knowledge.reports.get`
+
+One report, with the problem, the suggested correction and the evidence, when you can read its target.
+
+`POST /v1/knowledge.reports.get` · MCP `loom_knowledge_reports_get` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `report_id` | `str` | required |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` |  |
+| `report` | `KnowledgeReportDetail \| None` |  |
+
+## `knowledge.reports.list`
+
+The namespace's report queue for maintainers, newest change first.
+
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `admin` · write · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `states` | `list[Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']]` | *(computed)* |  |
+| `kinds` | `list[Literal['missing', 'incorrect', 'outdated']]` | *(computed)* |  |
+| `target_kind` | `Literal['', 'memory', 'document']` | `''` |  |
+| `target_key` | `str` | `''` |  |
+| `assignee` | `str` | `''` |  |
+| `reporter` | `str` | `''` |  |
+| `limit` | `int` | `50` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `reports` | `list[KnowledgeReport]` |  |
+
+## `knowledge.reports.submit`
+
+Report that a memory claim or a document passage is incorrect or outdated, or that knowledge is missing.
+
+`POST /v1/knowledge.reports.submit` · MCP `loom_knowledge_reports_submit` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run that hit the problem. |
+| `kind` | `Literal['missing', 'incorrect', 'outdated']` | required |  |
+| `target_kind` | `Literal['', 'memory', 'document']` | `''` | memory or document; empty for a missing-knowledge report. |
+| `target_key` | `str` | `''` | The memory key, or the document's source URI. |
+| `target_version` | `int \| str` | `0` | The memory version or document revision you read; a decimal string keeps a memory version exact in JavaScript. |
+| `target_sha256` | `str` | `''` | The content_sha256 an op returned for the target, empty when you have none: memory.get's for a memory, the document row's for a document. |
+| `target_doc_id` | `str` | `''` | For a document: the doc_id knowledge.get returned for the copy you read; required for a document. |
+| `problem` | `str` | required | What is wrong or missing. |
+| `suggested_correction` | `str` | `''` |  |
+| `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id> or run:<id>. |
+| `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
+| `version` | `int` |  |
+
+## `knowledge.reports.update`
+
+A maintainer takes, releases, asks for evidence on, resolves, dismisses or reopens a report, or links related reports. dismiss, request_evidence and reopen need a reason. resolve names the published…
+
+`POST /v1/knowledge.reports.update` · MCP `loom_knowledge_reports_update` · role `admin` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `report_id` | `str` | required |  |
+| `action` | `Literal['take', 'release', 'request_evidence', 'resolve', 'dismiss', 'reopen'] \| None` | `None` |  |
+| `reason` | `str` | `''` |  |
+| `resolution_revision` | `str` | `''` |  |
+| `related` | `list[str]` | *(computed)* | Report ids to link. |
+| `expected_version` | `int \| None` | `None` | Refuse when the report changed since this version. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `report_id` | `str` |  |
+| `state` | `Literal['open', 'taken', 'needs_evidence', 'resolved', 'dismissed']` |  |
+| `version` | `int` |  |
+
 ## `knowledge.restore`
 
 Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
@@ -714,6 +827,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents, most recently ingested first, at most 200. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
+| `permission_evidence` | `str` | To a connected source's owner whose standing holds, whether the read check holds a current listing of the provider's permissions: `fresh`, `stale` (none, so nobody reads the copies) or `unknown` (it could not be read); '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
 | `managed_by` | `str` | The subject that assigned the source, which alone changes it; '' for every other source. |
@@ -800,6 +914,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.push_confirm`
 
@@ -828,6 +943,7 @@ Activate the exact pending setup.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.push_status`
 
@@ -854,6 +970,7 @@ Read push setup as a namespace admin.
 | `verification_token` | `str` |  |
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
+| `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
 
 ## `knowledge.source.remove`
 
@@ -1238,9 +1355,43 @@ Unlink a reader's worker account from a worker source.
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the name; `overloaded`: another write to the link landed first, so retry… |
 
+## `knowledge.suites.add_draft`
+
+File a draft case for the regression suite that covers a memory key.
+
+`POST /v1/knowledge.suites.add_draft` · MCP `loom_knowledge_suites_add_draft` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The memory key the case is about. |
+| `case` | `SuiteCaseDraft` | required | The case, without an id. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `case_id` | `str` | The id the server issued for the draft: `draft-` and 12 hex characters. |
+
+## `knowledge.suites.dismiss_drafts`
+
+Dismiss pending drafts of one suite.
+
+`POST /v1/knowledge.suites.dismiss_drafts` · MCP `loom_knowledge_suites_dismiss_drafts` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite whose drafts are dismissed. |
+| `case_ids` | `list[str]` | required | The drafts to dismiss, by the id `add_draft` answered, at most 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `dismissed` | `int` | How many of the named drafts were pending and are now dismissed. |
+
 ## `knowledge.suites.get`
 
-One revision of a suite with its cases; the current one by default.
+One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts.
 
 `POST /v1/knowledge.suites.get` · MCP `loom_knowledge_suites_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
 
@@ -1260,10 +1411,11 @@ One revision of a suite with its cases; the current one by default.
 | `cases` | `list[SuiteCase]` | The revision's cases, sorted by id. |
 | `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
 | `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
+| `drafts` | `list[SuiteDraft]` | The suite's pending drafts, oldest first: filed by `add_draft`, not dismissed and in no revision. |
 
 ## `knowledge.suites.list`
 
-The current revision of every suite of the namespace, with no case text or id.
+The current revision of every suite of the namespace and how many drafts of it are pending, with no case text or id.
 
 `POST /v1/knowledge.suites.list` · MCP `loom_knowledge_suites_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
 

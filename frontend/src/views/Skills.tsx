@@ -68,6 +68,7 @@ import { ChangesTab } from "./skills/ChangesTab";
 import { CheckFolder } from "./skills/CheckFolder";
 import { ChecksTab } from "./skills/ChecksTab";
 import { DeleteSkillButton, DeleteSkillDialog, type DeleteTarget } from "./skills/DeleteSkill";
+import { DownloadFile, GetItTab } from "./skills/GetIt";
 import { HistoryTab } from "./skills/HistoryTab";
 import { ImportFolder } from "./skills/ImportFolder";
 import { NotServed } from "./skills/NotServed";
@@ -83,6 +84,7 @@ import {
   STAYS_DRAFT,
 } from "./skills/revision";
 import { DECISION_HEADING_ID, hasDecision, ReviewBar } from "./skills/ReviewBar";
+import { hasListing, NotListedNamespaces, SessionListing } from "./skills/SessionListing";
 import { SkillEditor } from "./skills/SkillEditor";
 
 const SEARCH_DEBOUNCE_MS = 250;
@@ -135,6 +137,8 @@ interface ListRead {
   total: number | null;
   /** How many of the caller's namespaces the read left out. */
   skipped: number;
+  /** The namespaces read whose skills no session of the caller is listed. */
+  notListed: string[];
   error: unknown;
 }
 
@@ -182,10 +186,11 @@ function SkillList() {
           // A count the server did not send is no count, never zero.
           total: typeof answer.total === "number" ? answer.total : null,
           skipped: (answer.namespaces_skipped ?? []).length,
+          notListed: answer.namespaces_not_listed ?? [],
           error: null,
         });
       } catch (e) {
-        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, error: e });
+        if (live()) setRead({ ...asked, skills: [], total: null, skipped: 0, notListed: [], error: e });
       }
     },
     [identity.org, identity.namespace, builtinOnly, within, state, draftOnly, query, reads],
@@ -299,12 +304,16 @@ function SkillList() {
       )}
     </>
   );
-  // A namespace's skill opens at its latest revision, which the address then names.
+  // A namespace's skill opens at its latest revision, which the address then names. A draft
+  // that waits opens on Changes for a caller who decides on it in the row's namespace.
   const open = (row: SkillRow) =>
     navigate("skills", {
       query: {
         skill: addressOf(row),
         ...(row.kind !== "builtin" && row.latest_revision ? { revision: String(row.latest_revision) } : {}),
+        ...(row.open_draft && callReason("skill.decide", roleOn(row.namespace), whoami, row.namespace) === null
+          ? { revision: String(row.open_draft.revision), tab: "changes" }
+          : {}),
       },
       back: "Skills",
     });
@@ -359,6 +368,7 @@ function SkillList() {
         </div>
       )}
 
+      {current && current.error === null && <NotListedNamespaces namespaces={current.notListed} />}
       {error !== null && <ListState kind="error" things="skills" error={error} onRetry={reload} />}
       {/* Also the read in flight after an answer with no rows: there are no rows to mark busy. */}
       {error === null && current === null && (shown === null || shown.skills.length === 0) && (
@@ -515,13 +525,14 @@ interface SkillRead {
   error: unknown;
 }
 
-const SKILL_TABS = ["files", "changes", "checks", "history"] as const;
+const SKILL_TABS = ["files", "changes", "checks", "history", "get"] as const;
 type SkillTab = (typeof SKILL_TABS)[number];
 const TAB_LABEL: Record<SkillTab, string> = {
   files: "Files",
   changes: "Changes",
   checks: "Checks",
   history: "History",
+  get: "Get it",
 };
 
 function SkillPage({ address }: { address: string }) {
@@ -601,7 +612,10 @@ function SkillPage({ address }: { address: string }) {
       : team && detail.revision_state === "superseded" && detail.state === "published"
         ? { from: revision, to: 0 }
         : null;
-  const offered = (t: SkillTab) => t === "files" || (t === "changes" ? sides !== null : reviewable);
+  // The routes to a skill are those to its published revision: a skill that serves none has no tab for them.
+  const served = team && detail?.state === "published";
+  const offered = (t: SkillTab) =>
+    t === "files" || (t === "changes" ? sides !== null : t === "get" ? served : reviewable);
   const shown = offered(tab) ? tab : "files";
   const selectTab = (t: SkillTab) => {
     setTab(t);
@@ -702,6 +716,7 @@ function SkillPage({ address }: { address: string }) {
               text={<span>{notice ? inline(notice) : "Not reviewed."}</span>}
             />
           )}
+          {hasListing(detail) && <SessionListing detail={detail} org={identity.org} namespace={namespace} />}
           {team && (
             <MetaList>
               <MetaRow label="State">
@@ -710,6 +725,9 @@ function SkillPage({ address }: { address: string }) {
                   <span className="block text-xs text-text-muted">
                     Waits for an administrator other than its author, signed in as a person.
                   </span>
+                )}
+                {detail.state === "archived" && (
+                  <span className="block text-xs text-text-muted">Pulled copies stay where they are.</span>
                 )}
               </MetaRow>
               <MetaRow label="Revision">
@@ -757,10 +775,12 @@ function SkillPage({ address }: { address: string }) {
               )}
             </MetaList>
           )}
-          {detail.description && <p className="m-0 text-sm wrap-anywhere">{detail.description}</p>}
+          {detail.description && !hasListing(detail) && (
+            <p className="m-0 text-sm wrap-anywhere">{detail.description}</p>
+          )}
           <section aria-labelledby="skill-text">
             <SectionHeading id="skill-text" level={2} label="SKILL.md" />
-            <div className="mb-2">
+            <div className="mb-2 flex flex-wrap items-center gap-x-3">
               <ButtonGroup
                 aria-label="Show the text"
                 options={[
@@ -769,6 +789,14 @@ function SkillPage({ address }: { address: string }) {
                 ]}
                 selected={view}
                 onClick={(v) => setView(v === "rendered" ? "rendered" : "raw")}
+              />
+              <DownloadFile
+                namespace={namespace}
+                name={detail.name}
+                kind={team ? "team" : "builtin"}
+                revision={revision}
+                path="SKILL.md"
+                text={text.content}
               />
             </div>
             {/* The rendered view draws emphasis, lists, tables and code as text nodes: a link
@@ -787,6 +815,7 @@ function SkillPage({ address }: { address: string }) {
               {sides && <TabTrigger value="changes">{TAB_LABEL.changes}</TabTrigger>}
               {reviewable && <TabTrigger value="checks">{TAB_LABEL.checks}</TabTrigger>}
               {reviewable && <TabTrigger value="history">{TAB_LABEL.history}</TabTrigger>}
+              {served && <TabTrigger value="get">{TAB_LABEL.get}</TabTrigger>}
             </Tabs.TriggersList>
             <Tabs.Content value="files">
               <SkillFiles
@@ -820,6 +849,11 @@ function SkillPage({ address }: { address: string }) {
                 />
               </Tabs.Content>
             )}
+            {served && (
+              <Tabs.Content value="get">
+                <GetItTab namespace={namespace} name={detail.name} />
+              </Tabs.Content>
+            )}
           </Tabs>
           {hasSection && (
             <ReviewBar
@@ -835,6 +869,9 @@ function SkillPage({ address }: { address: string }) {
               onDecided={() => {
                 setToDecision(true);
                 setRefused(null);
+                // The sidebar's Review queue badge counts the drafts that wait: it reads
+                // again now, as after a decision in the queue.
+                useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
                 readAgain();
               }}
               onRefused={(e) => {
@@ -953,6 +990,7 @@ function SkillFiles({
                 <span className="min-w-0 break-all">{f.path}</span>
               </button>
               <span className="text-xs tabular-nums text-text-muted">{formatBytesShort(f.bytes)}</span>
+              <DownloadFile namespace={namespace} name={name} kind={kind} revision={revision} path={f.path} />
             </div>
             {open && (
               <div id={panel} className="mt-1">

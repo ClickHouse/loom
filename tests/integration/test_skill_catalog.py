@@ -39,6 +39,7 @@ MISSING = {
     "name": "",
     "kind": "",
     "description": "",
+    "listing_line": "",
     "frontmatter": {},
     "notice": "",
     "binding": {"namespace": "", "writable": False},
@@ -101,6 +102,7 @@ def test_the_list_answers_the_three_built_in_skills(control_plane_url: str, view
         "total": 0,
         "next_cursor": "",
         "namespaces_skipped": [],
+        "namespaces_not_listed": [],
     }
 
 
@@ -109,7 +111,13 @@ def test_a_query_a_count_and_a_page_agree_on_the_total(control_plane_url: str, v
     assert [s["name"] for s in matched["skills"]] == ["loom-code", "loom-memory"]
     assert matched["total"] == 2
     counted = _ok(control_plane_url, viewer, "skill.list", query="LOOM-", count_only=True)
-    assert counted == {"skills": [], "total": 2, "next_cursor": "", "namespaces_skipped": []}
+    assert counted == {
+        "skills": [],
+        "total": 2,
+        "next_cursor": "",
+        "namespaces_skipped": [],
+        "namespaces_not_listed": [],
+    }
     first = _ok(control_plane_url, viewer, "skill.list", limit=2)
     assert [s["name"] for s in first["skills"]] == BUILTINS[:2] and first["total"] == 3
     rest = _ok(control_plane_url, viewer, "skill.list", limit=2, cursor=first["next_cursor"])

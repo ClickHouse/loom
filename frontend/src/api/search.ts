@@ -135,7 +135,13 @@ export interface SearchTraceLogRow {
 export async function listSearchTraceLog(
   id: Identity,
   opts: { since_hours?: number; agent?: string; run_id?: string; limit?: number } = {},
-): Promise<{ rows: SearchTraceLogRow[] }> {
+): Promise<{
+  rows: SearchTraceLogRow[];
+  /** Why `rows` is empty: `log_off` (the deployment does not record searches),
+   *  `own_rows_only` (the caller is not an admin of the namespace and sees only its own
+   *  searches) or "". A server one build behind sends none. */
+  empty_reason?: string;
+}> {
   const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,

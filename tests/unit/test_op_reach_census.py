@@ -205,6 +205,22 @@ def test_the_census_sources_add_no_reach(tmp_path):
     assert derive_static_reach(tmp_path) == {}
 
 
+def test_the_copy_rules_page_calls_the_four_ops_it_gives_no_reason_to_be_off():
+    """The Copy rules page lists, saves, deletes, previews and runs a rule
+    (frontend/src/api/copyRules.ts). Fails when one of the four still names a reason for
+    having no dashboard control, or when the page no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in (
+        "memory.copy_rule.set",
+        "memory.copy_rule.list",
+        "memory.copy_rule.delete",
+        "memory.copy_rule.run",
+    ):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 def test_manifest_finds_the_known_reach_paths():
     # SDK wrapper: sdk/python/loom/memory.py posts /v1/memory.pin
     assert "sdk_method" in op_reach("memory.pin")
@@ -224,6 +240,16 @@ def test_the_skills_page_decides_so_skill_decide_gives_no_reason_to_be_off_it():
 
     assert "dashboard" in op_reach("skill.decide")
     assert "skill.decide" not in NOT_IN_DASHBOARD
+
+
+def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The Ask AI panel's worklist card posts `namespace.worklist`
+    (frontend/src/api/assistant.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.worklist")
+    assert "namespace.worklist" not in NOT_IN_DASHBOARD
 
 
 # ------------------------------------------------------------------ the exposed verbs

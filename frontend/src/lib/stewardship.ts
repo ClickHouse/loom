@@ -1,5 +1,8 @@
+import type { KnowledgeCoverage } from "../api/knowledge";
+import type { ItemTarget } from "../api/stewardship";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
+import { fmtInt } from "./format";
 import { isOpAbsent } from "./opAbsent";
 
 // The words of stewardship, one place for the Review queue's tab and the item dialog.
@@ -25,6 +28,33 @@ export const PROBLEM_LABEL: Record<string, string> = {
   group_inactive: "Group inactive",
 };
 
+/** One label per result a review records. */
+export const RESULT_LABEL: Record<string, string> = {
+  confirmed: "Confirmed",
+  correction_requested: "Correction requested",
+  needs_evidence: "Needs evidence",
+};
+export const resultLabel = (result: string) => RESULT_LABEL[result] ?? result;
+
+/** How a state is drawn. A state is about attention, never about truth: what waits on a
+ *  person warns, what is coming is information, and nothing reads as failed or as passed. */
+const STATE_TONE: Record<string, "neutral" | "info" | "warning"> = {
+  missing: "neutral",
+  never_reviewed: "neutral",
+  out_of_date: "warning",
+  correction_requested: "warning",
+  needs_evidence: "warning",
+  overdue: "warning",
+  due: "info",
+  current: "neutral",
+};
+export const stateTone = (state: string) => STATE_TONE[state] ?? "neutral";
+
+/** The states the register filters by, in the order the server lists them. */
+export const FILTER_STATES = ["out_of_date", "overdue", "due", "current"] as const;
+
+export const NEEDS_PERSON = "A review needs an authenticated person.";
+
 /** A value this build has no words for is shown as the server sends it. */
 export const stateLabel = (state: string) => STATE_LABEL[state] ?? state;
 export const problemLabel = (problem: string) => PROBLEM_LABEL[problem] ?? problem;
@@ -32,6 +62,29 @@ export const problemLabel = (problem: string) => PROBLEM_LABEL[problem] ?? probl
 /** Why an item reads as unavailable: the server names no single cause. */
 export const UNAVAILABLE_WHY =
   "The memory was deleted, renamed, replaced by another, marked as wrong or sensitive, or grew past 16 KiB.";
+export const DOCUMENT_UNAVAILABLE_WHY =
+  "The document was deleted or moved, was written again by one user, or is stored without a content hash.";
+
+/** The name an item is shown under: a memory's key, a document's address. */
+export const targetName = (target: ItemTarget) => (target.kind === "document" ? target.uri : target.key);
+
+/** What a review of a document covers, under the text. */
+export const DOCUMENT_REVIEW_COVERS =
+  "A review covers the title and the extracted text shown here. An edit to spacing or line breaks alone keeps the review.";
+
+/** What the extraction left out of a document's text, or null when it read all of it: a
+ *  reviewer of a partial text is told so. */
+export function coverageLine(coverage: KnowledgeCoverage | null | undefined): string | null {
+  if (!coverage) return null;
+  const { total, extracted, unit } = coverage;
+  const counted = typeof total === "number" && typeof extracted === "number";
+  const lost = coverage.lost ?? [];
+  if (!(counted && extracted < total) && !coverage.failed?.length && lost.length === 0) return null;
+  const read = counted
+    ? `The extraction read ${fmtInt(extracted)} of ${fmtInt(total)} ${unit || "units"}`
+    : "The extraction did not read the whole file";
+  return `${read}${lost.length ? `; not kept: ${lost.join(", ")}` : ""}. The text shown is what was read.`;
+}
 
 export const ABSENT = "Stewardship is not available on this deployment yet.";
 
@@ -63,13 +116,17 @@ export interface AssignRefusal {
  *  goes beside that field; a memory that is not live, a deployment without stewardship and
  *  every other refusal (a sensitive or oversized memory, the namespace's ceiling, a rollout
  *  in progress, a role the server refuses) go over the form. `groups` is false for the
- *  fallback steward, which is a person: its line does not suggest a group. */
-export function assignRefusal(e: unknown, groups = true): AssignRefusal {
+ *  fallback steward, which is a person: its line does not suggest a group. `document` says
+ *  the target is a document, which is not found when one user owns it or when it is a copy
+ *  from a connected source, which the Library lists with the namespace's own. */
+export function assignRefusal(e: unknown, groups = true, document = false): AssignRefusal {
   if (!(e instanceof ApiError)) return { field: null, text: errorLine(e) };
   if (e.code === "RESOURCE_NOT_FOUND")
     return {
       field: null,
-      text: "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
+      text: document
+        ? "This document takes no steward: it is not live any more, it belongs to one user, or it is a copy from a connected source."
+        : "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
     };
   if (isOpAbsent(e)) return { field: null, text: ABSENT };
   if (e.status !== 422) return { field: null, text: errorLine(e) };

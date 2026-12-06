@@ -115,6 +115,9 @@ alone (no fusion, assembly or reranker), returning, per hit, `similarity`, `dist
 per search: `returned_keys`, `returned_scores`, `abstain`, `retrieval_risk`,
 `latency_ms`, and the `query` when `LOOM_LANGFUSE_CAPTURE_IO_LEVEL` is not `off` (its
 default is `off`, so by default the rows carry keys and scores without the question).
+An empty answer names its reason in `empty_reason`: `log_off` when the deployment does
+not record searches, `own_rows_only` when the caller is not an admin of the namespace
+and so sees only its own searches.
 
 ## Diagnose coding-agent overhead
 

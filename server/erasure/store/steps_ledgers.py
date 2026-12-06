@@ -21,6 +21,7 @@ from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_then_mutate,
     delete_scoped,
     namespaces_of,
     ns_list_predicate,
@@ -37,12 +38,18 @@ from server.erasure.store.predicates import (
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
+    REPORT_FILED,
+    REPORT_MAINTAINED,
+    REPORT_REASON_BY,
+    REPORT_TAKEN,
+    REPORT_WRITER,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.knowledge.domain.reports import writer_lease_name as report_writer_lease_name
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
@@ -434,6 +441,66 @@ async def delete_knowledge_gaps_by_user(
     )
 
 
+# Knowledge reports: the reporter's words, and what a maintainer wrote on them. Each
+# column is cleared only where it names the user; every assignment reads the old row. A
+# target's resolution is a checked revision number and stays; one with no target is words.
+_REPORT_SCRUB = (
+    f"UPDATE assignee = if({REPORT_TAKEN}, '', assignee),"
+    f" reason = if({REPORT_REASON_BY}, '', reason),"
+    f" resolution_revision = if(target_kind = '' AND {REPORT_REASON_BY}, '', resolution_revision),"
+    f" reason_by = if({REPORT_REASON_BY}, '', reason_by),"
+    f" actor = if({REPORT_WRITER}, '', actor),"
+    f" written_by = if({REPORT_WRITER}, '', written_by)"
+)
+
+
+async def delete_knowledge_reports_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the reports the user filed. On a report the user maintained, every
+    version loses the user's name as assignee or writer and the reason they gave; the
+    reporter's words stay. Runs inside the reports' write fence, after any write in flight,
+    and counts in sequence: a replica behind an acknowledged report counts none."""
+    params = {"spellings": list(spellings)}
+    where = f"org = {{org:String}} AND {REPORT_MAINTAINED}"
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.knowledge_reports", org=org, scope_where=REPORT_FILED, params=params, ch=ch
+            )
+            n += await count_then_mutate(
+                "loom.knowledge_reports",
+                count_where=where,
+                mutation=_REPORT_SCRUB,
+                mutation_where=where,
+                params={"org": org, **params},
+                final=False,
+                ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
+async def delete_knowledge_reports_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Runs inside the reports' write fence, after any write in flight, and counts in
+    sequence, as the user step does."""
+    async with lease_writes.fenced(report_writer_lease_name(org), ch=ch) as uncertain:
+        uncertain(True)
+        with sequential_reads():
+            n = await delete_scoped(
+                "loom.knowledge_reports",
+                org=org,
+                scope_where=NS_EQ,
+                params={"ns": namespace},
+                ch=ch,
+            )
+        uncertain(False)
+        return n
+
+
 async def delete_knowledge_gaps_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -596,11 +663,16 @@ async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every revision of the namespace's regression suites, whose cases hold the expected
-    answers its administrators wrote, and every result set recorded for them. Mutations,
-    whose rewrite costs each table's size: a suite is a few rows, and a result set is one
-    row a run."""
+    answers its administrators wrote, every result set recorded for them and every draft
+    case filed for them, dismissed ones included. Mutations, whose rewrite costs each
+    table's size: a suite is a few rows, a result set is one row a run, and a draft is
+    one row and one more when dismissed."""
     total = 0
-    for table in ("loom.knowledge_suites", "loom.knowledge_suite_results"):
+    for table in (
+        "loom.knowledge_suites",
+        "loom.knowledge_suite_results",
+        "loom.knowledge_suite_drafts",
+    ):
         total += await delete_scoped(
             table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
         )

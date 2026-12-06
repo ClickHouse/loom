@@ -1915,6 +1915,7 @@ export interface CodeSymbolHistoryOutput {
   review_comments?: Array<Record<string, unknown>>;
   open_issues_naming?: Array<Record<string, unknown>>;
   summary?: Record<string, unknown>;
+  regression_prs?: Array<Record<string, unknown>>;
   tracker_namespace?: string;
   tracker_unavailable?: boolean;
   trace_run_id?: string;
@@ -2435,7 +2436,7 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills">;
   include_decisions?: boolean;
   deadline_ms?: number;
 }
@@ -4056,6 +4057,7 @@ export interface KnowledgeGetOutput {
   format?: string | null;
   parser?: string | null;
   coverage?: Record<string, unknown> | null;
+  content_sha256?: string | null;
 }
 
 export interface KnowledgeIngestOptions {
@@ -4594,6 +4596,139 @@ export interface KnowledgeReadsOutput {
   reads?: Array<Record<string, unknown>>;
 }
 
+export interface KnowledgeReportsEvidenceInput {
+  org: string;
+  namespace: string;
+  report_id: string;
+  /** References only, never copied text: gap:<id>, reflection:<id> or run:<id>. */
+  evidence: string[];
+}
+
+export interface KnowledgeReportsEvidenceOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  version: number;
+}
+
+export interface KnowledgeReportsGetInput {
+  org: string;
+  namespace: string;
+  report_id: string;
+}
+
+export interface KnowledgeReportDetail {
+  report_id: string;
+  version: number;
+  kind: "missing" | "incorrect" | "outdated";
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  target_kind?: "" | "memory" | "document";
+  target_key?: string;
+  target_version?: number;
+  target_version_text?: string;
+  reporter: string;
+  assignee?: string;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+  target_changed?: boolean;
+  problem: string;
+  suggested_correction?: string;
+  run_id?: string;
+  evidence?: string[];
+  related?: string[];
+  reason?: string;
+  resolution_revision?: string;
+  target_readable?: boolean;
+}
+
+export interface KnowledgeReportsGetOutput {
+  found: boolean;
+  report?: KnowledgeReportDetail | null;
+}
+
+export interface KnowledgeReportsListInput {
+  org: string;
+  namespace: string;
+  states?: Array<"open" | "taken" | "needs_evidence" | "resolved" | "dismissed">;
+  kinds?: Array<"missing" | "incorrect" | "outdated">;
+  target_kind?: "" | "memory" | "document";
+  target_key?: string;
+  assignee?: string;
+  reporter?: string;
+  limit?: number;
+}
+
+export interface KnowledgeReport {
+  report_id: string;
+  version: number;
+  kind: "missing" | "incorrect" | "outdated";
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  target_kind?: "" | "memory" | "document";
+  target_key?: string;
+  target_version?: number;
+  target_version_text?: string;
+  reporter: string;
+  assignee?: string;
+  created_at: string; // date-time
+  updated_at: string; // date-time
+}
+
+export interface KnowledgeReportsListOutput {
+  reports?: KnowledgeReport[];
+}
+
+export interface KnowledgeReportsSubmitInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  /** The run that hit the problem. */
+  run_id?: string;
+  kind: "missing" | "incorrect" | "outdated";
+  /** memory or document; empty for a missing-knowledge report. */
+  target_kind?: "" | "memory" | "document";
+  /** The memory key, or the document's source URI. */
+  target_key?: string;
+  /** The memory version or document revision you read; a decimal string keeps a memory version exact in JavaScript. */
+  target_version?: number | string;
+  /** The content_sha256 an op returned for the target, empty when you have none: memory.get's for a memory, the document row's for a document. */
+  target_sha256?: string;
+  /** For a document: the doc_id knowledge.get returned for the copy you read; required for a document. */
+  target_doc_id?: string;
+  /** What is wrong or missing. */
+  problem: string;
+  suggested_correction?: string;
+  /** References only, never copied text: gap:<id>, reflection:<id> or run:<id>. */
+  evidence?: string[];
+  /** Other report ids about the same problem. */
+  related?: string[];
+}
+
+export interface KnowledgeReportsSubmitOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  version: number;
+}
+
+export interface KnowledgeReportsUpdateInput {
+  org: string;
+  namespace: string;
+  report_id: string;
+  action?: "take" | "release" | "request_evidence" | "resolve" | "dismiss" | "reopen" | null;
+  reason?: string;
+  resolution_revision?: string;
+  /** Report ids to link. */
+  related?: string[];
+  /** Refuse when the report changed since this version. */
+  expected_version?: number | null;
+}
+
+export interface KnowledgeReportsUpdateOutput {
+  report_id: string;
+  state: "open" | "taken" | "needs_evidence" | "resolved" | "dismissed";
+  version: number;
+}
+
 export interface KnowledgeRestoreInput {
   org: string;
   namespace: string;
@@ -4792,6 +4927,8 @@ export interface KnowledgeSourceSync {
   status?: string;
   reason?: string;
   verified_at?: string;
+  /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
+  copies_expired_at?: string;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;
@@ -4843,6 +4980,7 @@ export interface KnowledgeSourceInspectOutput {
   sync?: KnowledgeSourceSync;
   documents?: KnowledgeSourceDocument[];
   access_rule?: KnowledgeSourceAccessRule | null;
+  permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
   managed_by?: string;
@@ -4971,6 +5109,8 @@ export interface PushStatusOutput {
   verification_token?: string;
   channels?: number;
   expires_at?: number;
+  /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
+  last_delivery_at?: string;
 }
 
 export interface KnowledgeSourcePushConfirmInput {
@@ -5540,6 +5680,41 @@ export interface KnowledgeSourceWorkerUnlinkOutput {
   status: "ok" | "denied" | "overloaded" | "unavailable";
 }
 
+export interface SuiteCaseDraft {
+  kind: "expect" | "decline" | "must_not_state";
+  prompt: string;
+  expectation?: string;
+  withdrawn?: string;
+  origin?: SuiteOrigin[];
+}
+
+export interface SuiteOrigin {
+  namespace: string;
+  run_id: string;
+}
+
+export interface KnowledgeSuitesAddDraftInput {
+  org: string;
+  namespace: string;
+  memory_key: string;
+  case: SuiteCaseDraft;
+}
+
+export interface KnowledgeSuitesAddDraftOutput {
+  case_id: string;
+}
+
+export interface KnowledgeSuitesDismissDraftsInput {
+  org: string;
+  namespace: string;
+  suite: string;
+  case_ids: string[];
+}
+
+export interface KnowledgeSuitesDismissDraftsOutput {
+  dismissed: number;
+}
+
 export interface KnowledgeSuitesGetInput {
   org: string;
   namespace: string;
@@ -5556,9 +5731,11 @@ export interface SuiteCase {
   origin?: SuiteOrigin[];
 }
 
-export interface SuiteOrigin {
-  namespace: string;
-  run_id: string;
+export interface SuiteDraft {
+  case_id: string;
+  case: SuiteCase;
+  drafted_by: string;
+  drafted_at: string; // date-time
 }
 
 export interface KnowledgeSuitesGetOutput {
@@ -5569,6 +5746,7 @@ export interface KnowledgeSuitesGetOutput {
   cases?: SuiteCase[];
   written_by?: string;
   written_at?: string | null;
+  drafts?: SuiteDraft[];
 }
 
 export interface KnowledgeSuitesListInput {
@@ -5584,6 +5762,7 @@ export interface SuiteHead {
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string; // date-time
+  pending_drafts?: number;
 }
 
 export interface KnowledgeSuitesListOutput {
@@ -6515,6 +6694,8 @@ export interface MemoryCopyRuleRunInput {
   namespace: string;
   rule_id: string;
   limit?: number;
+  dry_run?: boolean;
+  revision?: number | null;
 }
 
 export interface CopyRuleRow {
@@ -6523,7 +6704,7 @@ export interface CopyRuleRow {
   session_id: string;
   memory_id: string;
   content_sha256: string;
-  status: "would_apply" | "noop" | "refused";
+  status: "would_apply" | "applied" | "noop" | "refused" | "failed";
   reason?: string;
   target_memory_id?: string;
 }
@@ -6541,6 +6722,10 @@ export interface MemoryCopyRuleRunOutput {
   truncated: boolean;
   reasons?: Record<string, number>;
   rows?: CopyRuleRow[];
+  dry_run?: boolean;
+  applied?: number;
+  failed?: number;
+  pending?: number;
 }
 
 export interface CopyRuleConditions {
@@ -7897,11 +8082,23 @@ export interface MemoryProposal {
   conflict_with?: string[];
   advice?: "" | "accept" | "reject";
   advice_reasons?: ProposalAdviceReason[];
+  checks?: ProposalChecks | null;
+  copied_from?: string;
+  copy_rule?: string;
 }
 
 export interface ProposalAdviceReason {
   code: string;
   title: string;
+}
+
+export interface ProposalChecks {
+  suite: string;
+  revision: number;
+  state: "satisfied" | "failed" | "missing" | "outdated";
+  passed: number;
+  failed: number;
+  unavailable: number;
 }
 
 export interface ProposalPolicy {
@@ -8477,6 +8674,7 @@ export interface SearchTraceLogRow {
 
 export interface MemorySearchTraceLogOutput {
   rows: SearchTraceLogRow[];
+  empty_reason?: string;
 }
 
 export interface Message {
@@ -10999,6 +11197,7 @@ export interface SkillCheckOutput {
   findings?: SkillNote[];
   name?: string;
   description?: string;
+  listing_line?: string;
   content_sha256?: string;
   bytes?: number;
   file_count?: number;
@@ -11095,6 +11294,7 @@ export interface SkillGetOutput {
   name?: string;
   kind?: "" | "team" | "builtin";
   description?: string;
+  listing_line?: string;
   frontmatter?: Record<string, unknown>;
   notice?: string;
   binding?: SkillBinding;
@@ -11149,6 +11349,7 @@ export interface SkillListOutput {
   total?: number;
   next_cursor?: string;
   namespaces_skipped?: string[];
+  namespaces_not_listed?: string[];
 }
 
 export interface SkillSaveInput {
@@ -11183,7 +11384,7 @@ export interface SkillSaveOutput {
 export interface StewardshipAssignInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
   steward?: string | null;
@@ -11191,7 +11392,7 @@ export interface StewardshipAssignInput {
 }
 
 export interface StewardshipItem {
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key: string;
   agent?: string;
   steward?: string;
@@ -11221,7 +11422,7 @@ export interface StewardshipAssignOutput {
 export interface StewardshipGetInput {
   org: string;
   namespace: string;
-  target_kind: "memory" | "namespace";
+  target_kind: "memory" | "document" | "namespace";
   target_key?: string;
   agent?: string;
 }
@@ -11263,6 +11464,20 @@ export interface StewardshipListOutput {
   counts?: StewardshipCounts;
   fallback_steward?: string;
   fallback_problem?: "unassigned" | "steward_revoked" | "steward_no_grant" | "group_inactive" | null;
+}
+
+export interface StewardshipReviewInput {
+  org: string;
+  namespace: string;
+  target_kind: "memory" | "document" | "namespace";
+  target_key?: string;
+  agent?: string;
+  result: "confirmed" | "correction_requested" | "needs_evidence";
+  if_match_sha256: string;
+}
+
+export interface StewardshipReviewOutput {
+  item: StewardshipItem;
 }
 
 export interface TaskAcceptInput {
@@ -12333,6 +12548,11 @@ export type OpName =
   | "knowledge.query_history.list"
   | "knowledge.query_history.remove"
   | "knowledge.reads"
+  | "knowledge.reports.evidence"
+  | "knowledge.reports.get"
+  | "knowledge.reports.list"
+  | "knowledge.reports.submit"
+  | "knowledge.reports.update"
   | "knowledge.restore"
   | "knowledge.search"
   | "knowledge.source.add"
@@ -12361,6 +12581,8 @@ export type OpName =
   | "knowledge.source.worker_profiles"
   | "knowledge.source.worker_register"
   | "knowledge.source.worker_unlink"
+  | "knowledge.suites.add_draft"
+  | "knowledge.suites.dismiss_drafts"
   | "knowledge.suites.get"
   | "knowledge.suites.list"
   | "knowledge.suites.publish"
@@ -12544,6 +12766,7 @@ export type OpName =
   | "stewardship.assign"
   | "stewardship.get"
   | "stewardship.list"
+  | "stewardship.review"
   | "task.accept"
   | "task.block"
   | "task.cancel"
@@ -12754,6 +12977,11 @@ export interface OpMap {
   "knowledge.query_history.list": { input: KnowledgeQueryHistoryListInput; output: KnowledgeQueryHistoryListOutput };
   "knowledge.query_history.remove": { input: KnowledgeQueryHistoryRemoveInput; output: KnowledgeQueryHistoryRemoveOutput };
   "knowledge.reads": { input: KnowledgeReadsInput; output: KnowledgeReadsOutput };
+  "knowledge.reports.evidence": { input: KnowledgeReportsEvidenceInput; output: KnowledgeReportsEvidenceOutput };
+  "knowledge.reports.get": { input: KnowledgeReportsGetInput; output: KnowledgeReportsGetOutput };
+  "knowledge.reports.list": { input: KnowledgeReportsListInput; output: KnowledgeReportsListOutput };
+  "knowledge.reports.submit": { input: KnowledgeReportsSubmitInput; output: KnowledgeReportsSubmitOutput };
+  "knowledge.reports.update": { input: KnowledgeReportsUpdateInput; output: KnowledgeReportsUpdateOutput };
   "knowledge.restore": { input: KnowledgeRestoreInput; output: KnowledgeRestoreOutput };
   "knowledge.search": { input: KnowledgeSearchInput; output: KnowledgeSearchOutput };
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
@@ -12782,6 +13010,8 @@ export interface OpMap {
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
   "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
+  "knowledge.suites.add_draft": { input: KnowledgeSuitesAddDraftInput; output: KnowledgeSuitesAddDraftOutput };
+  "knowledge.suites.dismiss_drafts": { input: KnowledgeSuitesDismissDraftsInput; output: KnowledgeSuitesDismissDraftsOutput };
   "knowledge.suites.get": { input: KnowledgeSuitesGetInput; output: KnowledgeSuitesGetOutput };
   "knowledge.suites.list": { input: KnowledgeSuitesListInput; output: KnowledgeSuitesListOutput };
   "knowledge.suites.publish": { input: KnowledgeSuitesPublishInput; output: KnowledgeSuitesPublishOutput };
@@ -12965,6 +13195,7 @@ export interface OpMap {
   "stewardship.assign": { input: StewardshipAssignInput; output: StewardshipAssignOutput };
   "stewardship.get": { input: StewardshipGetInput; output: StewardshipGetOutput };
   "stewardship.list": { input: StewardshipListInput; output: StewardshipListOutput };
+  "stewardship.review": { input: StewardshipReviewInput; output: StewardshipReviewOutput };
   "task.accept": { input: TaskAcceptInput; output: TaskOutput };
   "task.block": { input: TaskBlockInput; output: TaskOutput };
   "task.cancel": { input: TaskReasonInput; output: TaskOutput };
@@ -13175,6 +13406,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.query_history.list", group: "knowledge", method: "queryHistoryList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "knowledge.query_history.remove", group: "knowledge", method: "queryHistoryRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.reads", group: "knowledge", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
+  { name: "knowledge.reports.evidence", group: "knowledge", method: "reportsEvidence", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "knowledge.reports.get", group: "knowledge", method: "reportsGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
+  { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
@@ -13203,6 +13439,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.add_draft", group: "knowledge", method: "suitesAddDraft", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "knowledge.suites.dismiss_drafts", group: "knowledge", method: "suitesDismissDrafts", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.get", group: "knowledge", method: "suitesGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.list", group: "knowledge", method: "suitesList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -13229,7 +13467,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false },
   { name: "memory.copy_rule.delete", group: "memory", method: "copyRuleDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_rule.list", group: "memory", method: "copyRuleList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
-  { name: "memory.copy_rule.run", group: "memory", method: "copyRuleRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
+  { name: "memory.copy_rule.run", group: "memory", method: "copyRuleRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false },
   { name: "memory.copy_rule.set", group: "memory", method: "copyRuleSet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.copy_to", group: "memory", method: "copyTo", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.cross_promote", group: "memory", method: "crossPromote", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -13386,6 +13624,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "stewardship.review", group: "stewardship", method: "review", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "task.accept", group: "task", method: "accept", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.block", group: "task", method: "block", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "task.cancel", group: "task", method: "cancel", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
@@ -13443,4 +13682,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 418;
+export const GENERATED_OP_COUNT = 426;

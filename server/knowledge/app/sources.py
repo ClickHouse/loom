@@ -134,6 +134,13 @@ def _request_stamp() -> str:
     return utc_now().isoformat(timespec="microseconds")
 
 
+def _asked(*, full: bool) -> dict[str, Any]:
+    """A person's sync request, as the change to a sync state: its stamp, and the hold an
+    empty turn left (`domain.prompt_not_before`) cleared, so the request waits the gap
+    only."""
+    return {"requested_at": _request_stamp(), "full": full, "request_idle_at": ""}
+
+
 def credential_of(src: KnowledgeSource, *, warn: bool = True) -> str:
     """The source's credential, '' when it no longer opens."""
     if src.credential_mode != "shared":
@@ -653,6 +660,16 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, False
 
 
+def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> str:
+    """A connected source's listing state as its owner reads it, from the plan the request
+    prepared: `unknown` when the plan was not read, failed or bound no mirror; `fresh` when
+    it holds a current listing for the source; else `stale`, one code for any cause, since
+    a plan that dropped the source admits nobody to its copies."""
+    if not plan.marked or plan.unread or plan.failed:
+        return "unknown"
+    return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
+
+
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
@@ -756,6 +773,9 @@ async def handle_knowledge_source_inspect(
             ]
             for title in titles:
                 source_publication.retain(title.proof)
+            if src.credential_mode == "connected" and owned:
+                # After the titles: a plan that failed while they were read is not `fresh`.
+                output.permission_evidence = _permission_evidence(plan, src)
         elif domain.served(src):
             docs = await store.source_documents(src.org, src.namespace, domain.source_tag(src.name))
             output.documents = [
@@ -1143,7 +1163,7 @@ async def handle_knowledge_source_update(
             await store.insert_source(_with_credential(updated, _stored_credential(fresh)))
             # A fresh full request, so the next turn lists the added items' older files.
             state = await _read_state(updated)
-            await _update_state(updated, state, {"requested_at": _request_stamp(), "full": True})
+            await _update_state(updated, state, _asked(full=True))
             await start_soon(updated, state)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
@@ -1466,9 +1486,7 @@ async def handle_knowledge_source_sync_now(
         # A full request waiting (an update's) already asks for more: a plain sync now
         # leaves it as it is, neither narrowed nor started over.
         if input.full or not _full_request_waiting(state):
-            await _update_state(
-                fresh, state, {"requested_at": _request_stamp(), "full": bool(input.full)}
-            )
+            await _update_state(fresh, state, _asked(full=bool(input.full)))
         starts_after = await start_soon(fresh, state)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
@@ -1499,9 +1517,9 @@ async def start_soon(src: KnowledgeSource, state: dict[str, str]) -> str:
         await request_markers.write(src.org, src.namespace, src.name, pending=True)
     now = utc_now()
     gap_s = settings.knowledge_source_sync_request_gap_seconds
-    return max(now, domain.prompt_not_before(detail, gap_s=gap_s) or now).isoformat(
-        timespec="seconds"
-    )
+    # `sync_now` alone reads the answer, and its request is never held: the gap only.
+    not_before = domain.prompt_not_before(detail, gap_s=gap_s, hold_s=0.0)
+    return max(now, not_before or now).isoformat(timespec="seconds")
 
 
 async def erasure_open(org: str, namespace: str) -> bool:
@@ -1563,7 +1581,9 @@ async def request_full_sync(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, as `sync_now(full=true)` does, unless
     one is already waiting: `loom knowledge sync --full` run again while a turn
     has not finished the request goes on with it rather than starting over. It
-    records nothing when the source is gone, replaced or a worker source."""
+    records nothing when the source is gone, replaced or a worker source. Like every
+    person's request it clears the hold an empty turn left: a plain `sync_now` over a
+    waiting full request writes no state, so it could not clear the hold itself."""
     async with sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await current_native_source(src)
@@ -1572,7 +1592,7 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         state = await _read_state(fresh)
         if _full_request_waiting(state):
             return
-        await _update_state(fresh, state, {"requested_at": _request_stamp(), "full": True})
+        await _update_state(fresh, state, _asked(full=True))
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:

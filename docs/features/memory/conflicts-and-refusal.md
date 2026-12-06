@@ -370,6 +370,14 @@ that is, or contains, the deleted one. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 
+A copy rule's run writes copies, not `memory.set` writes
+([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
+(the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
+with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
+it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
+detection or the pinned-peer check: the copy is a proposal, and the administrator who
+accepts it judges it against what the namespace holds.
+
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pattern`      | Up to 4,096 characters.                                                            |
@@ -447,9 +455,16 @@ bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it e
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
 still accept a newly refused value.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) manages patterns, and each
-pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a person's
-data, use [erasure](./retention-and-erasure.md#erasure).
+The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
+section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+**Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
+and after each add) or as **Regular expression** (`regex`), and each listed pattern names
+its type in the same words. The patterns Settings suggests are regular expressions, and
+choosing one sets that type. Two notes under the form state the matching rule above: text
+matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
+most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
+person's data, use [erasure](./retention-and-erasure.md#erasure).
 
 ## Settings
 

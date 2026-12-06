@@ -28,6 +28,7 @@ MISSING = {
     "name": "",
     "kind": "",
     "description": "",
+    "listing_line": "",
     "frontmatter": {},
     "notice": "",
     "binding": {"namespace": "", "writable": False},

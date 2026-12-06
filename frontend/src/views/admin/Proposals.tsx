@@ -36,6 +36,7 @@ import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
 import { ProposalChecks } from "./ProposalChecks";
+import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 
 const HEADERS = [
   { label: "Fact" },
@@ -119,6 +120,8 @@ export function ProposalsPanel() {
   const scope = { org: identity.org, namespace: identity.namespace };
   const [rows, setRows] = useState<MemoryProposal[] | null>(null);
   const [total, setTotal] = useState(0);
+  // Whether the list answer says the server could not read the suite checks.
+  const [unreadChecks, setUnreadChecks] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -188,6 +191,7 @@ export function ProposalsPanel() {
           }
           setRows(r.proposals);
           setTotal(r.total);
+          setUnreadChecks(checksUnread(r.degraded));
           setListed(order);
         })
         .catch((e) => live() && setError(e))
@@ -351,6 +355,8 @@ export function ProposalsPanel() {
     setReading(true);
     setReload((n) => n + 1);
   };
+  // The column is drawn only when a listed row has checks to show, or they could not be read.
+  const checksColumn = hasChecksColumn(rows ?? [], unreadChecks);
   // The rows are one tab stop; the dialog over them owns the keys while it is open.
   const rowNav = useRowNav({ enabled: review === null && batch === null && (rows?.length ?? 0) > 0 });
 
@@ -389,11 +395,12 @@ export function ProposalsPanel() {
           </pre>
         )}
         {/* For the hash read with the text above, which is the hash a decision sends. */}
-        {review?.row?.content_sha256 && !review.error && (
+        {review?.proposal.checks && review.row?.content_sha256 && !review.error && (
           <ProposalChecks
             scope={scope}
             memoryKey={review.proposal.memory_key}
             contentSha256={review.row.content_sha256}
+            checks={review.proposal.checks}
           />
         )}
         <div className="mt-4">
@@ -518,7 +525,7 @@ export function ProposalsPanel() {
                 aria-busy={rows === null || reading || undefined}
                 noDataMessage={rows === null ? <TableSkeleton label="Loading proposals" /> : undefined}
                 size="sm"
-                headers={canDecide ? SELECT_HEADERS : HEADERS}
+                headers={withChecksHeader(canDecide ? SELECT_HEADERS : HEADERS, checksColumn)}
                 rows={(rows ?? []).map((p) => ({
                   id: p.memory_id,
                   isActive: selected.has(p.memory_id),
@@ -578,6 +585,7 @@ export function ProposalsPanel() {
                         </span>
                       ),
                     },
+                    ...(checksColumn ? [{ label: <ChecksCell checks={p.checks} unread={unreadChecks} /> }] : []),
                     { label: <ListTime time={p.created_at} quiet /> },
                   ],
                 }))}
@@ -621,9 +629,20 @@ function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
   );
 }
 
-/** What the reviewer weighs before the text: the key a decision names, who proposed it,
- *  through which agent, since when, how the graded runs that used its key went, the
- *  advice on it and, for an administrator, the model's opinion. */
+/** Where the text a copy rule's run proposed came from: the source namespace, the rule and
+ *  its revision, which the server answers as `<rule_id>@<revision>`. Null unless the answer
+ *  names both: the server names a source only with the rule whose run wrote the text. */
+function copySource(proposal: MemoryProposal): string | null {
+  const rule = proposal.copy_rule ?? "";
+  const at = rule.lastIndexOf("@");
+  if (!proposal.copied_from || at < 1) return null;
+  return `${proposal.copied_from} by copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
+}
+
+/** What the reviewer weighs before the text: the key a decision names, the namespace and
+ *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
+ *  when, how the graded runs that used its key went, the advice on it and, for an
+ *  administrator, the model's opinion. */
 function ProposalFacts({
   proposal,
   reader,
@@ -635,11 +654,13 @@ function ProposalFacts({
 }) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
+  const source = copySource(proposal);
   return (
     <MetaList className="mb-4">
       <MetaRow label="Key" mono>
         {proposal.memory_key}
       </MetaRow>
+      {source && <MetaRow label="Copied from">{source}</MetaRow>}
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />

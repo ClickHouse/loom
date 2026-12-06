@@ -88,30 +88,35 @@ a section the unit of retrieval, and the breadcrumb tells a hit where it came fr
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
 the operations reference.
 
-| Operation                   | Role   | Does                                                                                   |
-| --------------------------- | ------ | -------------------------------------------------------------------------------------- |
-| `knowledge.add`             | writer | Store one document and its chunks.                                                     |
-| `knowledge.bulk_add`        | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.       |
-| `knowledge.upsert`          | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.          |
-| `knowledge.search`          | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                             |
-| `knowledge.get`             | viewer | One document's full text and metadata by `source_uri`.                                 |
-| `knowledge.list`            | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix. |
-| `knowledge.outline`         | viewer | A document's table of contents, and optionally one section's assembled text.           |
-| `knowledge.synthesize`      | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.        |
-| `knowledge.citations.check` | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).  |
-| `knowledge.update_metadata` | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.    |
-| `knowledge.delete`          | writer | Supersede a document and its chunks.                                                   |
-| `knowledge.bulk_delete`     | writer | The same for up to 500 `source_uris`.                                                  |
-| `knowledge.restore`         | writer | Undo a delete: the document's last version and its chunks are live again.              |
-| `knowledge.reads`           | viewer | How often agents opened each document over the last `days` (1–30).                     |
-| `knowledge.inspect`         | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).   |
-| `knowledge.dedup_list`      | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.    |
-| `knowledge.dedup_resolve`   | admin  | Supersede one side of a duplicate pair.                                                |
-| `knowledge.ingest`          | writer | Extract an uploaded file and publish it as a document revision (a job).                |
-| `knowledge.ingest_status`   | viewer | A job's state, stage, coverage, warnings, failure and published revision.              |
-| `knowledge.ingest_cancel`   | writer | Stop a job before it publishes.                                                        |
-| `knowledge.formats`         | viewer | The formats an ingest reads, the names that select each, and the upload's limits.      |
-| `knowledge.gaps.list`       | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).        |
+| Operation                    | Role   | Does                                                                                                           |
+| ---------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`              | writer | Store one document and its chunks.                                                                             |
+| `knowledge.bulk_add`         | writer | Store up to 500 documents in one call; the same per-document behaviour as `add`.                               |
+| `knowledge.upsert`           | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                  |
+| `knowledge.search`           | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                     |
+| `knowledge.get`              | viewer | One document's full text and metadata by `source_uri`.                                                         |
+| `knowledge.list`             | viewer | Documents of one or more namespaces in cursor pages, filterable by tag and URI prefix.                         |
+| `knowledge.outline`          | viewer | A document's table of contents, and optionally one section's assembled text.                                   |
+| `knowledge.synthesize`       | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                |
+| `knowledge.citations.check`  | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                          |
+| `knowledge.update_metadata`  | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context.                            |
+| `knowledge.delete`           | writer | Supersede a document and its chunks.                                                                           |
+| `knowledge.bulk_delete`      | writer | The same for up to 500 `source_uris`.                                                                          |
+| `knowledge.restore`          | writer | Undo a delete: the document's last version and its chunks are live again.                                      |
+| `knowledge.reads`            | viewer | How often agents opened each document over the last `days` (1–30).                                             |
+| `knowledge.inspect`          | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                           |
+| `knowledge.dedup_list`       | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                            |
+| `knowledge.dedup_resolve`    | admin  | Supersede one side of a duplicate pair.                                                                        |
+| `knowledge.ingest`           | writer | Extract an uploaded file and publish it as a document revision (a job).                                        |
+| `knowledge.ingest_status`    | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                      |
+| `knowledge.ingest_cancel`    | writer | Stop a job before it publishes.                                                                                |
+| `knowledge.formats`          | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                              |
+| `knowledge.gaps.list`        | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                |
+| `knowledge.reports.submit`   | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)). |
+| `knowledge.reports.get`      | viewer | One report, for its reporter or an admin.                                                                      |
+| `knowledge.reports.list`     | admin  | The namespace's report queue, without anyone's words.                                                          |
+| `knowledge.reports.update`   | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                       |
+| `knowledge.reports.evidence` | writer | The reporter adds evidence references to their own report.                                                     |
 
 `knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
 `loom_op` refuses them too. An agent reaches the knowledge plane through
@@ -229,6 +234,28 @@ source added to another place than the one in view is reported with the place's 
 and an **Open** action. A repository's card keeps its fixed destination. The dialog
 decides no access: the server authorizes every call on the place it names, and a
 collection revoked between Check and Add answers as a missing one does.
+
+A person's own Library holds no source, so its header's **Add a source** opens the
+dialog with no destination picked. The page reads no source list there; the dialog reads
+that place's list once, for whether the deployment adds sources: with self-service
+adding off, or on a server that does not serve the op, it says so in place of the form,
+and a failed read has **Retry**. Otherwise the Destination shows "Pick a collection" and
+Check stays off until one is picked. **New collection**, beside the Destination wherever
+the Library opens the dialog, opens the collection create dialog, at the top level
+unless another parent is picked; under its Inside field it says who will see the
+collection: everyone who can see the parent picked, in the header's words, or at the top
+level only the members the person adds. Cancel there makes nothing and keeps the pick
+and its check. After Create the new collection is the pick, and a title that already
+names a collection picks that one with its own audience. A collection made at the top
+level is a private destination: the person alone reads the copies until they share it.
+One made inside a shared collection, or a team's collection picked from the list, is a
+team destination: everyone the dialog names under the pick reads what a shared
+credential imports. While the server still refuses the grants or the source list of a
+collection the dialog just made, or names no grant on it, the dialog reads them again a
+second later, three times in all; Check stays off until both answer, and a read that
+still fails shows as failed with **Retry**. Closing the dialog with no source added says that the collection
+it made stays in the Library, with no source; a failed Add keeps the pick and the form.
+A source added from a person's own Library is always reported with **Open**.
 
 The dashboard words who reads a source's copies from the server's `access_rule`
 ([who reads a source's copies](#who-reads-a-sources-copies)) and states no rule of its
@@ -402,6 +429,12 @@ source's documents are the sync worker's. A namespace claimed at sign-up is refu
 same way, a person's or an agent's: its directory row's owner is the namespace itself.
 The name forms are refused by form alone, so a shared namespace registered under such a
 name is refused too, and so is one registered with its own name as `owner_email`.
+
+A user erasure revokes the person's grants, so each connected source they own stops and
+its copies are retired, while a shared-credential source keeps syncing, and in a
+collection only that person read its documents stay until the collection is erased: by
+`collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
+it or an org admin requests.
 
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps
@@ -583,6 +616,62 @@ An assigned source's `sync.status` says who acts next:
 `sync.next_due_at` when its next turn is due, empty while the source waits for a person
 or is paused.
 
+#### How long an unverified source's copies are served
+
+An assigned source's copies are served for a bounded time after `sync.verified_at`, or
+after the source was created when no turn ever ended without an error:
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`, seven days (604,800 seconds) at the
+default and never under one hour. Past it the retirement worker
+(`knowledge_source_retire`) retires the copies the source wrote, and only those: a
+document a member of the namespace wrote is never retired, whatever its address or tags.
+The source stays in the namespace with its name and status, and `sync.copies_expired_at`
+says when its copies went. The dashboard's row says "Copies removed" with how long the
+connection went unchecked, until a turn ends after it.
+
+The bound covers three cases:
+
+- A worker that stopped: nothing ends a turn, so nothing renews `verified_at`.
+- A connection that waits for a person (`needs_reconnect`). An upstream that withdraws
+  the account's access reaches Loom as `needs_reconnect`, so the bound is how long those
+  copies are served.
+- A source blocked by a changed mapping (`blocked`, `mapping_changed`): every source of
+  that connection expires together when the mapping is not approved within the bound.
+
+An agent that is parked, or a source that is paused, for longer than the bound loses its
+copies the same way. A source at its document limit whose turns end without an error
+keeps them: `over_cap` and `over_budget` are counts, not errors.
+
+What an expiry costs is one import: the worker subject's next turn lists everything, and
+each document is converted and embedded again. Nothing else is lost, and nobody has to
+act in Loom. No turn starts while the retirement worker still holds the expiry, which it
+clears as it does a removal: once no copy is live and the expiry is older than one sync
+turn's bound plus 60 seconds. After that the next turn starts as soon as the worker runs
+and the connection works. The retirement worker queues a source's expiry within the
+bound plus one sweep of the assigned sources, which reads up to 1,000 of them a pass. It
+retires the copies when its queue reaches the source, at most 40 sources a pass, so
+sources that expire together lose their copies over several passes,
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` apart.
+
+Seven days means that access withdrawn upstream, which the worker never observes as
+such, is served for about a week, and that an agent parked over a weekend keeps its
+copies. Lowering the setting expires, on the retirement worker's next sweep, every
+source not verified within the new value, and each of them is imported again.
+
+Keep the bound above `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (one day at its
+default) plus one turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one
+sweep. A source with `selection: listed` and `changed_since: false` lists its container
+whole in one turn per full interval, and only a turn that ends without an error renews
+`verified_at`. At a bound equal to that interval or under it, such a source expires
+although nothing is wrong, and it holds no copy until its next turn imports everything
+again. So a bound of one day suits a deployment whose workers never stop only with the
+full interval set under it, and a full interval raised to the bound needs the bound
+raised first.
+
+Change the value on the deployment's own counts, which the worker logs each pass:
+`expired_silent` (the worker stopped), `expired_waiting` (a person must act) and
+`silent_over_day` (sources inside the bound that nobody verified for a day)
+([how the scan works](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
+
 #### Removing an assigned source
 
 `knowledge.source.remove` (`loom knowledge source remove`) takes an assigned source and
@@ -668,6 +757,41 @@ refusal a collection that does not exist gives, and a refused `add` answers no r
 `loom knowledge source list` and `loom knowledge source add --dry-run` print the answer
 whole, and `loom call knowledge.source.inspect` reads one source.
 
+### Whether a source's permissions are current
+
+A `source_permission_checked` or `owner_only` source admits a reader only while the read
+check holds a current listing of the provider's permissions for it: a complete listing no
+older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. `knowledge.source.inspect` answers
+that state in `permission_evidence`, for a connected source, to its owner while their
+standing on it holds:
+
+| `permission_evidence` | Means                                                                                                                                                                                                                        |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fresh`               | The read check holds a current listing for the source.                                                                                                                                                                       |
+| `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, or the owner's connection not confirmed for the request. |
+| `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                      |
+
+Every other case answers `""`: a source added with a shared credential or a crawl, a
+collection-wide source, a caller who is not the owner (an administrator of the
+collection included), a token that reads as no person, an owner whose standing lapsed,
+and a deployment with sign-in or permission-checked sources off. `""` is also what a
+source with no such state answers, so it confirms nothing. A source that has not
+finished its first sync has no listing yet and reads `stale`; a sync that completes its
+listing makes it current. `knowledge.source.list` does not answer the state.
+`loom call knowledge.source.inspect` prints it, and a source's details in the dashboard
+word it in a **Permissions** row.
+
+When a source's copies cannot be read, the cause is answered by its own field, to the
+callers entitled to it:
+
+| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                   |
+| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                            |
+| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                            |
+| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details |
+| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | The source's owner                    |
+
 ### Syncing a source
 
 Every `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` (default 900) the worker first
@@ -677,8 +801,9 @@ rest from where the previous pass stopped. A source whose namespace is inactive 
 skipped. Each turn holds a lease of its own, so two copies of the worker never sync one
 source at once.
 
-A request does not wait for that pass. `sync_now`, and an `update` that asks for a full
-sync, leave a marker beside the request, and the `knowledge_source_requests` worker,
+A request does not wait for that pass. `sync_now`, an `update` that asks for a full
+sync and a verified [change notification](#change-notifications) leave a marker beside
+the request, and the `knowledge_source_requests` worker,
 which looks for markers every 60 seconds, starts the source's turn: the same turn, under
 the same lease, with the same result in `sync`. It does so for a source shown to every
 reader of its namespace whose last turn ended `ok`; any other source's request waits for
@@ -857,6 +982,81 @@ complete full listing lacks it and a lookup finds it gone, in the trash, or unde
 of the listed pages, the listed databases and the pages that listing had; a child moved
 out from under them, and its own children, are retired this way. A database query the
 store marks incomplete is an incomplete listing (`listing: incomplete result`).
+
+### Change notifications
+
+A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have
+its provider notify Loom of a change, so an edit is searchable after one gap at most and
+the turn that reads it, without waiting for the next pass. A source under a hold, which
+the bounds below describe, waits for the hold's end instead. A notification is a hint:
+it asks for the source's turn, writes no content, and chooses nothing the turn reads.
+The pass every sync interval stays behind every source and serves a notification that
+was missed ([design](../architecture/source-push.md)).
+
+An operator turns notifications on with two switches and a public address:
+
+| Setting                                   | What it does                                                                                                                                                                                 |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true` | Runs the sync worker and the `knowledge_source_requests` worker, which starts the turn a notification asks for.                                                                              |
+| `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true` | Allows setup, answers the providers' callbacks and renews `gdrive` channels. While it is off a callback is refused and every source keeps polling.                                           |
+| `LOOM_PUBLIC_BASE_URL`                    | The deployment's HTTPS origin, with no path. A provider posts to `<origin>/hooks/knowledge/<namespace>/<source id>/<setup>?org=<org>`, so that path must reach the server from the provider. |
+
+A namespace administrator then sets up each source, from its **Push notifications**
+menu item in the dashboard or with the three operations:
+
+| Source kind | Setup                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
+| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects, then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                     |
+| `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
+
+[Event types to subscribe to](../architecture/source-push.md#event-types-to-subscribe-to)
+lists each event and what the turn it asks for does. Issue and comment events ask for
+nothing.
+
+To check that it works, edit a document of the source at the provider.
+`knowledge.source.push_status` then answers a `last_delivery_at` within seconds: the
+time a verified notification last recorded a sync request for the source. Once the turn
+has run, `sync.last_synced_at` of `knowledge.source.inspect` moves and the edit is
+searchable. A notification that arrives while a request already waits joins that request
+and leaves `last_delivery_at` as it is, so under a run of notifications the time is that
+of the first.
+
+| `status` of `push_status`  | Meaning                                                                                 | Remedy                                                                                                        |
+| -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `disabled`                 | The source has no setup: none was made, or a rotation, an update or a removal ended it. | Call `push_configure`.                                                                                        |
+| `pending`                  | The provider's side is not confirmed yet.                                               | Finish the kind's steps above. `push_configure` again starts over with a new address.                         |
+| `active`                   | Verified notifications ask for the source's turn.                                       | None.                                                                                                         |
+| `expired`                  | A `gdrive` channel passed its expiry without a renewal.                                 | Call `push_configure` again, and check in the worker status that `knowledge_source_push` runs.                |
+| `obsolete`                 | The source's credential or items changed after the setup.                               | Call `push_configure` again; for `linear` and `notion`, give the provider the new address.                    |
+| any, with `enabled: false` | The deployment's switch is off: no callback is answered.                                | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
+
+Three bounds limit the turns and the documents that notifications cost, however many a
+provider sends:
+
+- A source gets one turn per `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` (default
+  120). A notification that arrives while a request waits adds nothing, and one that
+  arrives during the turn asks for one more turn. That turn starts after the gap when
+  the turn before it wrote or retired a document, and after the hold when it did not.
+- A turn a request started that ended `ok` and neither wrote nor retired a document
+  holds the source's next such turn for one sync interval
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`), so notifications about items outside
+  the source cost one turn per interval. A turn that writes or retires a document ends
+  the hold, and so does a person's request (`sync_now`, `update`,
+  `loom knowledge sync --full`), which is never held.
+- All the turns requests start handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS`
+  documents per sync interval between them, and a source whose last turn did not end
+  `ok` gets no turn from a notification: its request waits for the pass.
+
+These bounds limit turns and documents, not callbacks. The callback route has no rate
+limit: each notification costs the check of its proof and, once the proof holds, a few
+point reads.
+
+A deployment with no public address keeps polling. A job that learns of a change, such
+as a hook in the provider's own automation, can call `knowledge.source.sync_now` for the
+source instead: it leaves the same marker under the same gap and document bounds. Its
+token needs the administrator role on the namespace of a source shared with that
+namespace.
 
 ### Mining decisions
 
@@ -1120,8 +1320,10 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 a sheet and its rows), so a caller opens the passage in the source.
 
 **Imported copies.** A hit of a document the worker of an
-[assigned source](#a-source-assigned-to-a-worker-subject) uploaded also carries
-`synced_from`; every other hit carries `null`:
+[assigned source](#a-source-assigned-to-a-worker-subject) uploaded, or of the private
+copy an MCP worker source's turn keeps for its owner
+([stored copies](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)),
+also carries `synced_from`; every other hit carries `null`:
 
 | Field         | Meaning                                                                                                                                |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1129,27 +1331,35 @@ a sheet and its rows), so a caller opens the passage in the source.
 | `title`       | The document's title.                                                                                                                  |
 | `link`        | The https link to the document at the host; `""` when the copy has none, or the stored link is not https with a host and no user name. |
 | `document_id` | The host's id of the document: the host's own read tool takes it.                                                                      |
-| `synced_at`   | When the source's worker last completed a turn without an error; `""` when no turn has.                                                |
-| `uploaded_by` | The worker subject that uploaded the copy.                                                                                             |
+| `synced_at`   | How old the copy's text is at most (below); `""` when unknown.                                                                         |
+| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy.                                                                |
 
-The copy is a snapshot: `synced_at` is the last time the source's connection was
-verified, so every copy of the source is at most that old, and `ingested_at` is when
-this copy was written. To read the document as it is now, open `link` or pass
-`document_id` to the host's own read tool. A removed source's copies keep the time of
-its last verified turn until they are retired. Only a document the sync wrote gets the
-object: a member's own document that carries the same metadata keys has `null`, and no
-other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
-object costs one read of the documents at the page's imported hits whose address is a
-copy's (`source-doc:<source id>:…`) and one read of the sources' sync state per
-namespace, and nothing when the page holds no such hit; when that state cannot be read,
-`synced_at` is `""` and the response's `degraded` lists `knowledge: synced_at_unread`.
+For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
+a turn last read that resource's text and the copy matched it (an access check reads no
+text, so it does not move it), and `uploaded_by` is `""`: the owner's worker account
+reads the copy, and no worker subject uploads it.
+
+The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source it is
+the last time the source's connection was verified, so every copy of the source is at most
+that old; for an MCP worker copy it is that copy's own last read that matched its text.
+`ingested_at` is when this copy was written. To read the document as it is now, open `link`
+or pass `document_id` to the host's own read tool. A removed assigned source's copies keep
+the time of its last verified turn until they are retired. Only a document the sync wrote
+gets the object: a member's own document that carries the same metadata keys has `null`, and
+no other writer's re-save changes the keys the sync recorded (`SOURCE_METADATA_LOCKED`). The
+object costs one read of the documents at the page's imported hits whose address is a copy's
+(`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
+`mcp-resource:<digest>#<source id>`) and one read of the sources' sync state per namespace
+(an MCP worker source's is under the mirror and the source's id), and nothing when the page
+holds no such hit; when that state cannot be read, `synced_at` is `""` and the response's
+`degraded` lists `knowledge: synced_at_unread`.
 
 `loom_search` prints one line under such a hit in its knowledge section,
 `imported from <name>, checked <age>; current document: <link> (id <document_id>)`
 (`last check unknown` when `synced_at` is empty), and its structured hit keeps the
 object and `source_class` `imported`: the text is a copy of what the host holds, to be
 read as data. In the Library, a passage of an imported copy is headed by the document's
-title, says which source it is from and when that source was last checked, and links to
+title, says which source it is from and when its text was last checked, and links to
 the document at the host.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
@@ -1267,7 +1477,12 @@ Search finds a passage; three other reads cover the rest of the work with a long
   the outline, pick the section, read that. A document with no headings reports
   `structured=false`.
 - **`knowledge.get`** returns the full stored text. `include_superseded=true` reads a
-  deleted or replaced version.
+  deleted or replaced version. `content_sha256` is the hash the document's row stores
+  for its title and text, the value `knowledge.dedup_list` groups by. An edit to
+  spacing or line breaks alone leaves it unchanged, and so does writing the same title
+  and text again. Treat it as opaque: send it back as `if_match_sha256` of a
+  [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
+  it with no other hash. It is null on a row stored without one.
 - **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
@@ -2275,6 +2490,10 @@ groups the last 7. Once a day the `knowledge_gaps` worker groups a namespace's m
 their normalised text, drops every query fewer than `LOOM_KNOWLEDGE_GAPS_MIN_ASKERS`
 askers asked in that form, and merges the alike ones.
 
+With auth on, a `knowledge.search` or `loom_search` over a namespace with an active source
+whose access follows the store's permissions records no miss, so gaps there form from
+`memory.search`.
+
 ```bash
 curl -s localhost:7777/v1/knowledge.gaps.list -H "Authorization: Bearer $LOOM_API_KEY" \
   -H 'content-type: application/json' -d '{"org":"dev","namespace":"local"}'
@@ -2282,6 +2501,24 @@ curl -s localhost:7777/v1/knowledge.gaps.list -H "Authorization: Bearer $LOOM_AP
 
 How misses are recorded and grouped, their erasure and their rolling-upgrade notes are in
 [knowledge gaps](../architecture/knowledge-gaps.md).
+
+## Knowledge reports
+
+An agent or client that finds a memory claim or a document wrong or outdated, or finds
+knowledge missing, files a report with `knowledge.reports.submit`. A report never edits
+its target. The namespace's admins read the queue with `knowledge.reports.list`, open a
+report with `knowledge.reports.get`, and take, resolve with the revision that fixed the
+target, or dismiss it with `knowledge.reports.update`. A reporter adds evidence to their
+own report with `knowledge.reports.evidence`.
+
+```bash
+curl -s localhost:7777/v1/knowledge.reports.submit -H "Authorization: Bearer $LOOM_API_KEY" \
+  -H 'content-type: application/json' \
+  -d '{"org":"dev","namespace":"local","agent":"cli","kind":"outdated","target_kind":"memory","target_key":"pricing/plan","problem":"The plan price changed."}'
+```
+
+The reporter, the read checks, the states and their erasure are in
+[knowledge reports](../architecture/knowledge-reports.md).
 
 ## Settings
 
@@ -2334,6 +2571,8 @@ How misses are recorded and grouped, their erasure and their rolling-upgrade not
   section.
 - [Search and ask](./memory/search-and-ask.md) — how `memory.ask` cites documents.
 - [Retention and erasure](./memory/retention-and-erasure.md) — what erasure removes.
+- [Stewardship](./memory/history-and-provenance.md#stewardship) — who answers for a
+  document, and a person's review of the text `knowledge.get` returned.
 - [The dashboard](./dashboard.md) — the Library page lists the documents of one place or
   of every place the person reads (`knowledge.list` with `namespaces`), uploads and
   downloads them, and finds a passage inside them, cited by revision and place.

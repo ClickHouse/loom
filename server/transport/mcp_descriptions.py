@@ -516,6 +516,20 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "memory_id, or namespace + memory_key. Returns verification state "
         "human | process | stale | none."
     ),
+    "stewardship.review": (
+        "Record the signed-in person's review of a memory or a document under "
+        "stewardship: `confirmed`, `correction_requested` or `needs_evidence`. Call it "
+        "only when the user read the content in this conversation and said so — "
+        "never on your own judgement. For a memory under stewardship use it "
+        "instead of memory.verify: a confirm also verifies the memory and sets "
+        "the next review date; the other two results remove its verification "
+        "and change no value. A document's review verifies nothing. Send "
+        "if_match_sha256, the content_sha256 memory.get returned with the text "
+        "the user read (knowledge.get for target_kind `document`, whose "
+        "target_key is the source_uri). A 409 means the "
+        "content changed: read it again, show the current text and ask again, "
+        "never resend the returned hash unseen. A service account is refused."
+    ),
     "memory.for_file": (
         "What Loom knows about ONE file, shaped for the moment before an edit: "
         "memories whose files[] facet names the path (the path itself, a tail of "
@@ -926,6 +940,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "passes for a person to review, `reject` = at the fail limit. "
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "
+        "Each proposal lists the state of its regression suite's checks "
+        "(`checks`), when a suite covers its key. "
         "`actor` is the proposer; `memory_keys` lists named keys only; "
         "`order` is `newest` (default) or `oldest`, the longest waiting first; "
         "`count_only` only counts."
@@ -939,16 +955,21 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.copy_rule.run": (
         "Preview what a copy rule (`rule_id`, from memory.copy_rule.list) would "
-        "propose into this namespace; nothing is written. Counts every source "
-        "memory the rule selects: `would_apply` (would be proposed), "
-        "`already_copied`, `noop` and `refused`, with `reasons` counting each "
-        "cause. `rows` lists up to `limit` of them by key with `status` and "
-        "`reason`: `collision` = another memory holds the key; `removed` / "
-        "`rejected` = a person deleted or rejected this copy; `pending` = "
-        "awaiting review; `diverged` = the source or the copy changed since it "
-        "was copied. "
+        "propose into this namespace; by default nothing is written. Counts "
+        "every source memory the rule selects: `would_apply` (would be "
+        "proposed), `already_copied`, `noop` and `refused`, with `reasons` "
+        "counting each cause. `rows` lists up to `limit` of them by key with "
+        "`status` and `reason`: `collision` = another memory holds the key; "
+        "`removed` / `rejected` = a person deleted or rejected this copy; "
+        "`pending` = awaiting review; `diverged` = the source or the copy "
+        "changed since it was copied; `deferred` = waits for room under the "
+        "rule's 25 undecided proposals; `stopped_matching` = a copy whose "
+        "source the rule no longer selects. "
         "`truncated` = more than 1000 matched. No memory text is returned. "
-        "Needs read access to the rule's source namespace."
+        "Needs read access to the rule's source namespace. "
+        "`dry_run: false` writes each new match as a proposal (`applied`) for "
+        "another administrator to decide: it needs the rule owner's token, an "
+        "enabled rule and `revision`, the revision previewed."
     ),
     "memory.proposal_decide": (
         "Accept (→ active, served by default) or reject one pending proposal "
@@ -1205,6 +1226,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.dedup_resolve": (
         "Resolve a flagged knowledge dedup pair (keep one, keep both, "
         "delete). Call when the user reviews dedup queue entries."
+    ),
+    "knowledge.suites.add_draft": (
+        "File a draft test case when an answer about a memory key was wrong in a way a "
+        "later change must not repeat. Name the `memory_key` the case is about; the "
+        "answer is the draft's id alone, and a 404 means no regression suite covers "
+        "that key. Write the case in your own words: never paste a run's or a user's "
+        "text. A maintainer decides whether it joins the suite."
     ),
     # ---- Conversation (transcript storage + recall) ----
     "conversation.create": (
@@ -2028,7 +2056,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.search_trace_log": (
         "Recall telemetry of a namespace: past queries with the keys and "
-        "scores they returned, abstain/risk and latency (needs telemetry on)."
+        "scores they returned, abstain/risk and latency; an empty answer says "
+        "why in `empty_reason`."
     ),
     "memory.ask": (
         "A question answered from the caller's memories: a grounded answer "

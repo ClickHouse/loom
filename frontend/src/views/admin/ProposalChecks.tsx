@@ -7,7 +7,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
-import type { Scope } from "../../api";
+import type { Scope, SuiteChecks } from "../../api";
 import { getSuiteAt, readSuiteResults, type SuiteCaseResult, type SuiteResults } from "../../api/suiteResults";
 import type { SuiteCase } from "../../api/suites";
 import { NameBadge } from "../../components/AgentBadge";
@@ -24,6 +24,7 @@ import { useStore } from "../../lib/state";
 import { actorName } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+import { checksWords } from "./ProposalChecksCell";
 import { KINDS, kindLabel } from "./SuiteCase";
 
 /** The cases drawn before Show more. */
@@ -42,6 +43,9 @@ interface Read {
   error: unknown;
 }
 
+/** A state's words and the badge state that carries them. */
+type Words = { text: string; state: BadgeState };
+
 /** A case of the deciding set with its text, when the suite's revision holds it. */
 interface Row {
   result: SuiteCaseResult;
@@ -56,33 +60,30 @@ function rank({ change, candidate }: SuiteCaseResult): number {
   return change === "fixed" ? 3 : 4;
 }
 
-/** The state in one badge. A satisfied state is neutral, never a success: a pass says
- *  nothing about the questions the suite does not ask. */
-function headline(r: SuiteResults): { text: string; state: BadgeState } {
-  if (r.state === "satisfied") {
-    const all = r.passed + r.failed + r.unavailable;
-    return { text: `${fmtInt(r.passed)} of ${fmtInt(all)} passed · revision ${fmtInt(r.revision)}`, state: "neutral" };
-  }
-  if (r.state === "failed") return { text: `${fmtInt(r.failed)} failed`, state: "danger" };
-  if (r.state === "outdated") return { text: "Results are for other content or an earlier revision", state: "warning" };
-  if (r.state === "missing")
-    return { text: r.unavailable > 0 ? `${fmtInt(r.unavailable)} could not run` : "No results yet", state: "warning" };
-  // A state this build does not hold: the server's word for it.
-  return { text: r.state, state: "neutral" };
+/** The state in one badge: the list's words for it, with the revision a pass is of and
+ *  what an outdated result is for. */
+function headline(r: SuiteResults): Words {
+  const words = checksWords(r);
+  if (r.state === "satisfied") return { ...words, text: `${words.text} · revision ${fmtInt(r.revision)}` };
+  if (r.state === "outdated") return { ...words, text: "Results are for other content or an earlier revision" };
+  return words;
 }
 
 /** How the regression suite that covers `memoryKey` went for the content `contentSha256`
  *  names: the hash the review read with the text it shows, which an accept sends. It reads
- *  the results, then the cases of the revision they answer for. A role below admin gets no
- *  panel and no call, and a server that does not serve the results draws none. */
+ *  the results, then the cases of the revision they answer for. A role below admin sends
+ *  no call: it reads `checks`, the state the list served on the row. A server that does not
+ *  serve the results draws no panel. */
 export function ProposalChecks({
   scope,
   memoryKey,
   contentSha256,
+  checks,
 }: {
   scope: Scope;
   memoryKey: string;
   contentSha256: string;
+  checks: SuiteChecks;
 }) {
   const reason = useOpReason("knowledge.suites.results", scope.namespace);
   const [read, setRead] = useState<Read | null>(null);
@@ -107,8 +108,18 @@ export function ProposalChecks({
     [scope.org, scope.namespace, memoryKey, contentSha256, reason],
   );
 
+  // The comparison is an administrator's read; the state is every reader's, from the row.
+  if (reason)
+    return (
+      <section aria-labelledby={heading} className="mt-4">
+        <SectionHeading id={heading} level={3} label="Suite checks" />
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <Headline words={checksWords(checks)} suite={checks.suite} revision={checks.revision} />
+        </div>
+      </section>
+    );
   // A server a build behind does not serve the results: the review is as it was there.
-  if (reason || (read?.error != null && isOpAbsent(read.error))) return null;
+  if (read?.error != null && isOpAbsent(read.error)) return null;
   const results = read?.results ?? null;
   return (
     // The heading and the section's space come with the answer. Until then only the
@@ -124,7 +135,7 @@ export function ProposalChecks({
             <SuitesLink />
           </>
         )}
-        {results?.covered && <Headline results={results} />}
+        {results?.covered && <Headline words={headline(results)} suite={results.suite} revision={results.revision} />}
       </div>
       {/* The loader takes its space when it shows, 300 ms into the wait. */}
       {read === null && <Loading layout="inline" label="Loading suite checks" className="mt-4 empty:mt-0" />}
@@ -139,14 +150,12 @@ export function ProposalChecks({
 }
 
 /** The state's badge, then the suite and the revision the state is of. */
-function Headline({ results }: { results: SuiteResults }) {
-  const { text, state } = headline(results);
+function Headline({ words, suite, revision }: { words: Words; suite: string; revision: number }) {
   return (
     <>
-      <Badge text={text} state={state} size="sm" ellipsisContent={false} />
+      <Badge text={words.text} state={words.state} size="sm" ellipsisContent={false} />
       <span className="min-w-0 text-xs text-text-muted">
-        Suite <span className="break-all font-mono text-text">{results.suite}</span>, revision{" "}
-        {fmtInt(results.revision)}
+        Suite <span className="break-all font-mono text-text">{suite}</span>, revision {fmtInt(revision)}
       </span>
     </>
   );
