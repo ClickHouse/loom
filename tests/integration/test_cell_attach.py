@@ -198,10 +198,21 @@ async def cell_stores(
         rows = await real_recent(ch, window_s=window_s, since=since)
         return [r for r in rows if r["instance_id"] in ids]
 
+    stores = {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
     # These assertions inspect only the heartbeat identities created by this fixture.
     if not genuine_cell_processes:
         monkeypatch.setattr(instances, "read_live", read_live)
         monkeypatch.setattr(instances, "read_recent", read_recent)
+        real_durable = cell_attach.Run.durable
+
+        async def durable(self: Any) -> int:
+            # The prepared process rereads the mode, as a live one does, once attach's mode
+            # commit lands.
+            xmax = await real_durable(self)
+            await _beat(stores, stores["pid"], mode="enforced")
+            return xmax
+
+        monkeypatch.setattr(cell_attach.Run, "durable", durable)
     try:
         await pg.close_pool()
         await ch.connect()
@@ -223,7 +234,7 @@ async def cell_stores(
             ],
         )
         cell.set_deployment_id(deployment)
-        yield {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
+        yield stores
     finally:
         cell.set_deployment_id("")
         await _close_cell_stores(
@@ -421,10 +432,10 @@ async def test_a_refusal_after_step_3_leaves_enforced_and_a_rerun_resumes(
     org = stores["tag"] + "a"
     await pg.execute("INSERT INTO loom.scope_generations (org, scope) VALUES ($1, '*')", org)
     # A process with LOOM_CELL unset appears once the mode is committed: refused at once.
-    real = cell_attach.Run.durable
+    fixture_durable = cell_attach.Run.durable
 
     async def durable_then_unset(self: Any) -> int:
-        xmax = await real(self)
+        xmax = await fixture_durable(self)
         await _beat(stores, f"it-unset-{uuid.uuid4().hex[:6]}", cell_name="")
         return xmax
 
@@ -435,11 +446,10 @@ async def test_a_refusal_after_step_3_leaves_enforced_and_a_rerun_resumes(
     row = await _row()
     assert (row.state, row.mode) == ("attaching", "enforced")
     # Placed live once enforced; the rerun resumes from the durable read.
-    monkeypatch.setattr(cell_attach.Run, "durable", real)
+    monkeypatch.setattr(cell_attach.Run, "durable", fixture_durable)
     for i in list(stores["ids"]):
         if i.startswith("it-unset-"):
             await _beat(stores, i, cell_name="first", mode="enforced")
-    await _beat(stores, stores["pid"], mode="enforced")
     assert await _attach(stores, network) == 0
     assert org in await _placed()
     assert (await _row()).state == "serving"
