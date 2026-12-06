@@ -473,22 +473,22 @@ none of the five, and `must_run_left_out` how many of them say `must_run`. A fil
 200 rows and a lead the gate cut are counted whatever their run command, and the gate's
 count of cut leads is a lower bound. The row says `cut: true` when the gate did not read the
 whole change, or read a changed source file on another revision: a changed file is missing
-from the gate's `changed_files` (one it was not sent, past the first 50, whose hunks the
-diff it reads does not carry, or one past the 200 changed paths it reads), the diff is
-longer than 200,000 characters, the gate's causes say `truncated` (its call-graph walk or
-coverage read was cut), or a changed source file is drifted (the index holds it at another
-revision than the diff's old side, so its lines may map onto other definitions) or the drift
-read failed, or the brief was built with no diff (from its changed paths alone), when its
-list may name a file the PR deletes. Its list and counts are then of what it read. The gate
-reads test links at the revision the index holds, as the claim rows do, so the brief of a
-merged PR built after the index moved past it can name a test added since. A test file the
-PR deletes or renames away is no test to run: with the diff, its row among those the brief
-reads is neither listed nor counted. The row is advice no verdict rests on: a read of the
-gate that raised keeps the brief unstored, and a refused read, or a gate that lists and
-counts no test, leaves the row out. A gate that names no test, or only deleted ones, but
-counts other tests or the leads it cut gives a row with no tests and their count in
-`left_out`. A brief stored with no `run_first` row says nothing of the tests to run first:
-`code.test_gate` lists them.
+from the gate's `changed_files` (one past the first 50 it is sent whose hunks the diff it
+reads does not carry, or one past the 200 changed paths it reads), the diff is longer than
+200,000 characters, the gate's causes say `truncated` (its call-graph walk or coverage read
+was cut), or a changed source file is drifted (the index holds it at another revision than
+the diff's old side, so its lines may map onto other definitions) or the drift read failed,
+or the brief was built with no diff (from its changed paths alone), when its list may name a
+file the PR deletes. Its list and counts are then of what it read. The gate reads test links
+at the revision the index holds, as the claim rows do, so the brief of a merged PR built
+after the index moved past it can name a test added since. A test file the PR deletes or
+renames away is no test to run: with the diff, its row among those the brief reads is
+neither listed nor counted. The row is advice no verdict rests on: a read of the gate that
+raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
+test, leaves the row out. A gate that names no test, or only deleted ones, but counts other
+tests or the leads it cut gives a row with no tests and their count in `left_out`. A brief
+stored with no `run_first` row says nothing of the tests to run first: `code.test_gate`
+lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
