@@ -280,7 +280,7 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
 @pytest.mark.asyncio
 async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> None:
     async def read() -> list[beats.Beat]:
-        return [_beat("a", cell_name=None), _beat("b", mode="open")]
+        return [_beat("a", cell_name=None), _beat("b", mode="open", value=_value(router=None))]
 
     with pytest.raises(Refused) as e:
         await beats.settle(read, _judge, apg.Wait(0, clock), until="the final checks")
@@ -847,7 +847,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
     run.own_fp = (CURRENT, NEXT)
 
     async def read(_ch: Any) -> list[beats.Beat]:
-        return [_beat("a", cell_name=None), _beat("b", mode="open")]
+        return [_beat("a", cell_name=None), _beat("b", mode="open", value=_value(router=None))]
 
     monkeypatch.setattr(beats, "read_beats", read)
 
@@ -1138,11 +1138,8 @@ async def test_the_final_checks_wait_for_every_live_process_to_read_enforced(
     assert events == ["recording", "enforced", "scim"]
 
 
-@pytest.mark.asyncio
-async def test_the_final_checks_outwait_a_long_mode_cache(
-    monkeypatch: pytest.MonkeyPatch, clock: _Clock
-) -> None:
-    # The boot allowance is 2 * 10 + 5 = 25 s; the process reports `enforced` 65 s in.
+def _long_cache_run(monkeypatch: pytest.MonkeyPatch, clock: _Clock, enforced_at: float) -> Any:
+    # The boot allowance is 2 * 10 + 5 = 25 s; one refresh and one beat, 70 s.
     for name, value in (
         ("tenancy_mode_cache_s", 60.0),
         ("instance_heartbeat_seconds", 10.0),
@@ -1154,11 +1151,32 @@ async def test_the_final_checks_outwait_a_long_mode_cache(
     run.wait = apg.Wait(0)
 
     async def read(*_a: Any, **_kw: Any) -> list[beats.Beat]:
-        return [_beat("a", mode="enforced" if clock.now >= 65 else "recording")]
+        return [_beat("a", mode="enforced" if clock.now >= enforced_at else "recording")]
 
     monkeypatch.setattr(beats, "read_beats", read)
+    return run
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_outwait_a_long_mode_cache(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    run = _long_cache_run(monkeypatch, clock, enforced_at=65)
     await run.final_checks(beats.Watch(None, "", "first"))
     assert 65 <= clock.now <= 70
+
+
+@pytest.mark.asyncio
+async def test_the_final_checks_refuse_a_process_still_on_recording_at_the_floor(
+    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+) -> None:
+    run = _long_cache_run(monkeypatch, clock, enforced_at=float("inf"))
+    with pytest.raises(Refused) as e:
+        await run.final_checks(beats.Watch(None, "", "first"))
+    assert [str(r) for r in e.value.refusals] == [
+        f"process a: {beats.STALE_RECORDING.format(until='the final checks')}"
+    ]
+    assert clock.now == 70
 
 
 @pytest.mark.asyncio
