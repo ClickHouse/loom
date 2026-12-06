@@ -136,6 +136,14 @@ dialog with nothing picked, and **New collection** beside the Destination create
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
+While sync is on, a source added to the place in view is reported with "The first sync
+runs at the next scheduled pass." and, when everyone who can see the place reads its
+copies, a **Sync now** action. **Sync now**, there and in a source's row menu, records a
+request and says when the sync starts: within a minute; at a time, for a source synced a
+moment ago; at the next scheduled pass, or for an assigned source at its worker's next
+check; or not until sync is on, where it is off on the deployment. See
+[syncing a source](knowledge.md#syncing-a-source).
+
 A source's details show a **Permissions** row under Access for a connected source whose
 copies the provider's permissions decide. Its owner reads there whether a current
 listing of those permissions stands behind the copies: current; not listed yet, until

@@ -132,7 +132,8 @@ describe("connected account to document source", () => {
       screen.getByText("This preview identifies content. It does not check access or import documents."),
     ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Add source" }));
-    await waitFor(() => expect(added).toHaveBeenCalledWith("selected"));
+    // The provider's permissions decide who reads the copies: not shared with the whole place.
+    await waitFor(() => expect(added).toHaveBeenCalledWith("selected", undefined, false));
     const bodies = vi
       .mocked(addKnowledgeSource)
       .mock.calls.map(([id, form, dry]) => sourceAddBody(id.org, id.namespace, form, dry));
@@ -336,7 +337,7 @@ describe("connected account to document source", () => {
     await userEvent.keyboard("{Escape}");
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     await act(async () => resolve(result(false)));
-    expect(onAdded).toHaveBeenCalledWith("selected");
+    expect(onAdded).toHaveBeenCalledWith("selected", undefined, false);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
