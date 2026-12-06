@@ -897,16 +897,10 @@ async def _held_uris(ch: Any, org: str, namespace: str, uris: list[str]) -> set[
 
 async def _memories(run: _Run) -> None:
     """Each source head the run keeps (`_kept`). A created namespace takes them as a
-    restore does: of two heads of one key, the first lands. A merged one writes, of the
-    rows a write of one would retire, the newest by `valid_at` (its `created_at` where it
-    has none), then the first in the bundle, and counts the others as
-    `memories_superseded`: the rows of one key under one agent, user and session, and
-    under `newest_wins`, where a same-key write reaches past its own agent and session,
-    one user's rows of a key, and the rows of a key with no user. There a write with no
-    user also retires the named rows of its key written before it, and a named write
-    retires none with no user, so the rows with no user are written first and both land,
-    as the source served them. The rows of one identity compete first: a namespace
-    definition that wins, which no other write of its key retires, is written before them."""
+    restore does, the first head of a key landing; a merged one, of the rows one write
+    would retire, the one "Rows of one key" in docs/operations/consolidation.md names,
+    counting the others as `memories_superseded`. The rows of one identity compete first,
+    and a namespace definition that wins is written before them."""
     await _load_held(run)
     batch: dict[tuple[str, str], list[Any]] = {}
     exact: dict[tuple[Any, ...], tuple[tuple[datetime, int], _Ref, bool]] = {}

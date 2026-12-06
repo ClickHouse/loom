@@ -195,14 +195,11 @@ async def _table(
 
 async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
     """The deployment's outright revocations of `keys` (lower-cased), and each email
-    among them its single sign-on refuses, revoked or deactivated by SCIM, read as its
-    sign-in reads them (`server.auth.oauth._account_for`): one SCIM deactivated, whatever
-    account it reaches; one whose active account, the row naming it as its contact, is
-    revoked by its name or owner; and, with no active row naming it, one a revoked row
-    (by its name or owner) names, deleted ones too (`jit._provision_jit`, which reads the
-    org it provisions in, one the export cannot know, so it reads all). The export carries
-    the source's (`_revocation_keys`): the target would refuse none of them, so no grant to
-    one lands there. The import reads the target's, so no map names one."""
+    among them its single sign-on refuses, read as its sign-in reads them
+    (`server.auth.oauth._account_for`); "Revoked accounts" in
+    docs/operations/consolidation.md lists the cases. Every org is read: single sign-on
+    may make the account in one the export cannot know (`jit._provision_jit`). The export
+    carries the source's (`_revocation_keys`); the import reads the target's."""
     from server.auth.scim import user_id
     from server.cli.instance_plan import is_email
     from server.core.ch_params import chunks
@@ -629,31 +626,32 @@ async def export(
     if missing:
         raise SystemExit(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_unpublished_documents(content)
-    w = BundleWriter(out)
-    rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
-    grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
-    _write(w, "namespaces", rows)
-    _write(w, "grants", grants)
-    writers = await _identity_sections(w, ch, orgs, selected, content)
-    counts: Counts = {}
-    users, actors = await _memories(w, ch, content, counts)
-    await _documents(w, ch, content, counts)
-    await _deletion_refusals(w, ch, content)
-    # No grant of a subject the source revoked lands, and an account it revoked lands with
-    # no password (`instance_import._grants`, `_land`).
-    keys = _revocation_keys(rows, grants, users, actors | writers)
-    _write(w, "revoked", await revocations(ch, keys))
-    return w.finish(
-        {
-            "source": {
-                "deployment_id": source,
-                "authority": "postgres" if pg.enabled() else "clickhouse",
-            },
-            "exported_at": datetime.now(UTC).isoformat(),
-            "orgs": orgs,
-            "namespaces": selected,
-            "content": content,  # the namespaces whose content moves; the rest are rows only
-            "counts": counts,
-            "left_behind": await _left_behind(ch, orgs, None if namespaces is None else content),
-        }
-    )
+    with BundleWriter(out) as w:
+        rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
+        grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]
+        _write(w, "namespaces", rows)
+        _write(w, "grants", grants)
+        writers = await _identity_sections(w, ch, orgs, selected, content)
+        counts: Counts = {}
+        users, actors = await _memories(w, ch, content, counts)
+        await _documents(w, ch, content, counts)
+        await _deletion_refusals(w, ch, content)
+        # No grant of a subject the source revoked lands, and an account it revoked lands with
+        # no password (`instance_import._grants`, `_land`).
+        keys = _revocation_keys(rows, grants, users, actors | writers)
+        _write(w, "revoked", await revocations(ch, keys))
+        left = await _left_behind(ch, orgs, None if namespaces is None else content)
+        return w.finish(
+            {
+                "source": {
+                    "deployment_id": source,
+                    "authority": "postgres" if pg.enabled() else "clickhouse",
+                },
+                "exported_at": datetime.now(UTC).isoformat(),
+                "orgs": orgs,
+                "namespaces": selected,
+                "content": content,  # the namespaces whose content moves; the rest are rows only
+                "counts": counts,
+                "left_behind": left,
+            }
+        )

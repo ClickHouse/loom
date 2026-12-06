@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -75,7 +76,9 @@ class _Section:
 
 @dataclass
 class BundleWriter:
-    """Writes one bundle into `out`, an absent or empty directory."""
+    """Writes one bundle into `out`, an absent or empty directory. As a context manager
+    it removes what it wrote when the export fails: a part bundle holds password hashes
+    and `high` memories, and no manifest a reader would accept."""
 
     out: Path
     _sections: dict[str, _Section] = field(default_factory=dict)
@@ -90,10 +93,22 @@ class BundleWriter:
         self.out.chmod(0o700)
         (self.out / ORIGINALS).mkdir(mode=0o700)
 
+    def __enter__(self) -> BundleWriter:
+        return self
+
+    def __exit__(self, failed: type[BaseException] | None, *_: Any) -> None:
+        if failed is None:
+            return
+        for p in self.out.iterdir():  # `out` was empty: everything in it is the writer's
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+
     @contextmanager
     def section(self, name: str) -> Iterator[_SectionSink]:
         """A sink for `name`'s records; the file is renamed into place when the block
-        ends without an error, so a failed export leaves no section and no manifest."""
+        ends without an error, so a section cut off never reads as written."""
         if name in self._sections:
             raise BundleError(f"section {name!r} written twice")
         final = self.out / f"{name}.jsonl.gz"

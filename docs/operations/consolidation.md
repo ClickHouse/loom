@@ -17,6 +17,7 @@ run, with their settings. To move a whole deployment onto new hosts, see
 | Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas and dataset approvals: the manifest counts them per namespace for the owners to set up again |
 | Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                            |
 | Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                        |
+|                                                                                                                                                                   | A memory's earlier versions and its deleted memories: on the target, its history and a rollback start at the imported version                                                                                                                |
 |                                                                                                                                                                   | Embeddings, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                   |
 
 A namespace's settings move except those naming the source's services or rows:
@@ -53,8 +54,9 @@ search once the embedding worker's next full pass embeds them
    export refuses the export.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
-   owner only, and is copied to the target whole, the way a database dump is. Like a
-   dump, the export writes no audit row per memory it reads.
+   owner only, and is copied to the target whole, the way a database dump is. An export
+   that fails removes what it wrote. Like a dump, the export writes no audit row per
+   memory it reads.
 
 4. Plan, on the target. The dry run reads the target, prints each decision and refuses
    the plan while anything is unresolved:

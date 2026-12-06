@@ -149,6 +149,15 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     (out / "manifest.json").unlink()
     with pytest.raises(BundleError, match="did not finish"):
         Bundle.open(out)
+    # A failed export leaves nothing it wrote: a part bundle holds password hashes.
+    failed = tmp_path / "failed"
+    with pytest.raises(RuntimeError, match="cut off"), BundleWriter(failed) as w:
+        with w.section("namespaces") as sink:
+            sink.write({"password_hash": "$argon2id$x"})
+        w.original(b"bytes")
+        with w.section("memories"):
+            raise RuntimeError("cut off")
+    assert list(failed.iterdir()) == []
 
 
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
