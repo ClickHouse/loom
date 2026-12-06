@@ -3,7 +3,9 @@
 The text is that of the page's `<main>` elements, of its `<article>` elements when it
 has no `<main>`, and of its body otherwise. Scripts, styles, navigation, page headers
 and footers, asides and forms leave no text. Headings, list items, code blocks, table
-rows and link texts stay; an address a link points to does not.
+rows and link texts stay; an address a link points to does not. A table row is one line
+with ` | ` between its cells: inside a row a paragraph, a line break and a list read as
+a space.
 """
 
 from __future__ import annotations
@@ -37,6 +39,10 @@ _BLOCKS = frozenset(
         "table",
     }
 )
+# Elements that end no line inside a table row: there each reads as a space, so a cell
+# of paragraphs or of a list leaves the row one line. A heading and a code block still
+# start their own.
+_IN_ROW = (_BLOCKS - {"table"}) | {"li", "ol", "ul"}
 _BACKTICKS = re.compile(r"`+")
 # The deepest indent of a list item, in lists around it. An item below it reads as one
 # at this depth, so the text grows with the page and not with the square of its depth.
@@ -66,6 +72,8 @@ class _Converter(HTMLParser):
         self._pre: list[str] | None = None
         # One number an open list: the last item's for an ordered list, -1 otherwise.
         self._lists: list[int] = []
+        # Whether a table row is open, and the cells it has so far.
+        self._row = False
         self._cells = 0
         # Per region: how many are open, where the outermost began, and the line
         # ranges of those that closed.
@@ -100,6 +108,10 @@ class _Converter(HTMLParser):
             self._title = []
         if self._in_head:
             return
+        if tag in ("tr", "table"):
+            # A row is open from its `<tr>` to the next one. A table inside a cell
+            # ends the row around it: its rows are lines of their own.
+            self._row = tag == "tr"
         if tag in _REGIONS:
             self._break()
             if not self._open[tag]:
@@ -108,6 +120,8 @@ class _Converter(HTMLParser):
         elif tag in _HEADINGS:
             self._break()
             self._prefix = "#" * _HEADINGS[tag] + " "
+        elif self._row and tag in _IN_ROW:
+            self._inline.append(" ")
         elif tag in ("ul", "ol"):
             self._flush()
             self._lists.append(0 if tag == "ol" else -1)
@@ -141,6 +155,8 @@ class _Converter(HTMLParser):
     def _newline(self) -> None:
         if self._pre is not None:
             self._pre.append("\n")
+        elif self._row:
+            self._inline.append(" ")
         else:
             self._flush()
 
@@ -150,6 +166,9 @@ class _Converter(HTMLParser):
             return
         if self._dropped:
             return
+        if tag in ("tr", "table"):
+            # A page may leave `</tr>` out: a table's end ends its last row.
+            self._row = False
         if tag == "title" and self._title is not None:
             self.title = " ".join("".join(self._title).split())
             self._title = None
@@ -160,6 +179,8 @@ class _Converter(HTMLParser):
             self._open[tag] -= 1
             if not self._open[tag]:
                 self._ranges[tag].append((self._began[tag], len(self._lines)))
+        elif self._row and tag in _IN_ROW:
+            self._inline.append(" ")
         elif tag in ("ul", "ol"):
             self._flush()
             self._prefix = ""

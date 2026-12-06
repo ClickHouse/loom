@@ -98,6 +98,54 @@ def test_headings_lists_code_and_tables_survive() -> None:
     assert fenced == "````\n```\nnested\n```\n````"
 
 
+def test_a_table_row_is_one_line_whatever_its_cells_hold() -> None:
+    """Fails when a paragraph, a `<div>`, a line break or a list inside a table cell
+    ends the row's line, when a table without them reads otherwise, or when a block
+    after a row or after the table no longer starts its own."""
+    wrapped = (
+        "<table>"
+        "<tr><th><p>Flag</p></th><th><div>Meaning</div></th></tr>"
+        "<tr><td><p>--yes</p></td><td><p>No prompt.</p><p>Runs as root.</p></td></tr>"
+        "<tr><td><div><code>--dir</code></div></td>"
+        "<td>Where to<br>unpack<ul><li>a path</li><li>or <code>-</code></li></ul></td></tr>"
+        "</table>"
+    )
+    assert to_markdown(wrapped).text.split("\n") == [
+        "Flag | Meaning",
+        "--yes | No prompt. Runs as root.",
+        "--dir | Where to unpack a path or -",
+    ]
+
+    plain = (
+        "<table><tr><th>Flag</th><th>Meaning</th></tr>"
+        "<tr><td>--yes</td><td>No prompt</td></tr></table>"
+    )
+    assert to_markdown(plain).text == "Flag | Meaning\n--yes | No prompt"
+
+    # A row ends at `</tr>`, at the next `<tr>` and at `</table>`: what follows it is
+    # a block, a list or a row of its own, also on a page that leaves `</tr>` out.
+    after = (
+        "<table><tr><td><p>a</p></td><td><p>b</p></td></tr><div>Between rows.</div>"
+        "<tr><td><p>c</p><td><ol><li>d</li></ol><tr><td>e<td>f</table>"
+        "<p>After.</p><ol><li>one</li><li>two</li></ol><p>Last.</p>"
+    )
+    assert to_markdown(after).text.split("\n") == [
+        "a | b",
+        "",
+        "Between rows.",
+        "",
+        "c | d",
+        "e | f",
+        "",
+        "After.",
+        "",
+        "1. one",
+        "2. two",
+        "",
+        "Last.",
+    ]
+
+
 def test_lists_inside_lists_keep_the_text_near_the_pages_size() -> None:
     """Fails when the indent of a list item deepens with every list around it, so the
     text of a page of lists inside lists grows with the square of the page's size."""
