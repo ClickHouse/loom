@@ -95,23 +95,23 @@ test("a run is a simple command that starts a program by its bare name, or a mod
   ]);
 });
 
-test("a run after a cd names the folder it changed to, and no other change of folder is followed", () => {
-  assert.deepEqual(runs(`cd pkg && mypy ${FLAG} t.py; cd sub; mypy t.py`), [
-    run("mypy", [FLAG, "t.py"], [FLAG], "pkg"),
-    run("mypy", ["t.py"], [], "pkg/sub"),
+test("a run after the cd that starts a call names its folder, and no other change of folder is read", () => {
+  for (const end of [" && ", "; ", "\n", " ;\n"]) {
+    assert.deepEqual(
+      runs(`cd pkg${end}mypy ${FLAG} t.py; mypy t.py`),
+      [run("mypy", [FLAG, "t.py"], [FLAG], "pkg"), run("mypy", ["t.py"], [], "pkg")],
+      end,
+    );
+  }
+  // After a comment, to an absolute path, with a redirect that writes no file.
+  assert.deepEqual(runs("# first\n  cd /tmp/v2 2>/dev/null && mytool a | tail -3"), [
+    run("mytool", ["a"], [], "/tmp/v2"),
   ]);
-  // A cd whose failure ends the list is one that ran, and a comment's backslash joins no line.
-  assert.deepEqual(runs("cd pkg || exit 1\nmytool b"), [
-    run("exit", ["1"], [], "pkg"),
-    run("mytool", ["b"], [], "pkg"),
-  ]);
-  assert.deepEqual(runs("# in pkg \\\ncd pkg\nmytool b"), [run("mytool", ["b"], [], "pkg")]);
-  assert.deepEqual(runs("mytool a; cd /tmp/scratch && mytool b; cd .. && mytool c"), [
-    run("mytool", ["a"]),
-    run("mytool", ["b"], [], "/tmp/scratch"),
-    run("mytool", ["c"], [], "/tmp"),
-  ]);
-  // The rest of the call is not read after a cd that is not to one plain path, a pushd or a popd.
+  // The digits that end a word are no descriptor's.
+  assert.deepEqual(runs("cd v2>/dev/null; mytool b"), [run("mytool", ["b"], [], "v2")]);
+  // A quoted cd joined to the next piece is a program of that name.
+  assert.deepEqual(runs('"cd"pkg; mytool b'), [run("cdpkg", []), run("mytool", ["b"])]);
+  // A call with any other cd, a pushd, a popd or a chdir is not read: at its start or later.
   for (const change of [
     "cd",
     "cd -",
@@ -119,33 +119,50 @@ test("a run after a cd names the folder it changed to, and no other change of fo
     "cd $HOME",
     "cd a b",
     "cd 'my folder'",
+    'cd p"k"g',
     "cd pkg > log.txt",
+    "cd>log pkg",
+    "cd<in pkg",
+    "A=1 cd pkg",
     // A stage of a pipeline runs in a shell of its own: its cd changes no folder.
     "cd pkg | cat",
     "cd pkg|cat",
     "cd pkg |& cat",
-    // The plugin's walk of a list follows a cd that is `cd` and one word, with no quote inside it.
-    "A=1 cd pkg",
-    'cd p"k"g',
+    "ls | cd pkg",
     "pushd pkg",
     "popd",
+    "popd>&-",
+    // zsh's cd.
+    "chdir pkg",
     // The word changes the folder wherever it stands in its simple command.
     "sleep 9 & cd pkg",
     "sleep 9 & pushd pkg",
     "sleep 9 & popd",
     'sleep 9 & "cd" pkg',
     "cat log.txt | sort &cd pkg",
-    "ls | cd pkg",
     "builtin cd pkg",
     "command cd pkg",
     "! cd pkg",
-    "cd>log pkg",
-    "cd<in pkg",
-    "popd>&-",
-    // zsh's cd.
-    "chdir pkg",
   ]) {
-    assert.deepEqual(runs(`mytool a; ${change}; mytool b`), [run("mytool", ["a"])], change);
+    assert.deepEqual(runs(`${change}; mytool b`), [], change);
+    assert.deepEqual(runs(`mytool a; ${change}; mytool b`), [], change);
+  }
+  for (const call of [
+    // A cd to one plain path that does not start the call may not have run.
+    "mytool a; cd pkg; mytool b",
+    "cd pkg && cd sub && mytool c",
+    "true || cd pkg; mytool b",
+    "true && cd pkg; mytool b",
+    "make &&\ncd pkg\nmytool b",
+    // Nor one that starts it and ends in a `||`, a `&` or a `|`.
+    "cd pkg || exit 1\nmytool b",
+    "cd pkg ||\ncd web\nmytool b",
+    "cd pkg &\nmytool b",
+    // A list in the background runs in a shell of its own, its cd with it.
+    "cd pkg && mytool a &\nmytool b",
+    "cd pkg; sleep 9 & mytool b",
+  ]) {
+    assert.deepEqual(runs(call), [], call);
   }
 });
 
@@ -233,15 +250,9 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
-    // A cd that runs only where the command before it failed or passed: the walk follows one as run.
-    "cd pkg || cd web",
-    "true || cd pkg",
-    "true && cd pkg",
-    "cd pkg && true && pushd web",
     // A line that ends in a backslash: the call holds a backslash outside quotes.
     "mytool --pretty \\\n  b",
-    // After a cd that ends the read, too, and behind a lone `&`.
-    "cd $D; for f in b c; do mytool --pretty $f; done",
+    // Behind a lone `&`.
     "true & while read f & do true; mytool --pretty $f; wait & done",
   ]) {
     assert.deepEqual(runs(`mytool a; ${rest}\nmytool z`), [], rest);
@@ -1547,7 +1558,7 @@ test("a run in a folder outside the checkout of the row is not noted", { skip: W
   // A folder of the checkout is in it, as the command's own or after a cd.
   fs.mkdirSync(path.join(box.cwd, "pkg"));
   await afterCommand(box, "mypy t.py", { cwd: path.join(box.cwd, "pkg") });
-  await afterCommand(box, `cd pkg && mypy t.py; cd ${box.home}; mypy t.py`);
+  await afterCommand(box, `cd pkg && mypy t.py`);
   await afterCommand(box, `cd ${box.cwd} && mypy ${FLAG} t.py`, { cwd: box.home });
   assert.equal(kept(box).programs.mypy.length, 3);
   // A run in a folder outside it is another repository's: in the command's own folder, or after a cd.
