@@ -175,6 +175,7 @@ reproduction command.
 | [`code.ask` cache threshold](#codeask-answer-cache-threshold)                         | Determine whether paraphrased questions can share an answer without sharing across materially different questions.                                                                                                         | 42 paraphrase pairs, 43 different-question pairs, 22 one-identifier near-misses and 2 unlabelled pairs.                                                                                                                                                                                                                                                                                                                                                                        | About 130 embedding calls for each tested embedding model; cosine sweep with and without the identifier guard.                                                                                                                                                                                                 | Paraphrase hits versus false hits at each threshold; the shipped threshold requires zero false hits on the 65 labelled different pairs.                                                                                                                                                                                                                                                                                      |
 | [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm. | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                                                                                                                                                                                                                                       | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                 | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                                                                                           |
 | [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                 | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits.                                                                                                                                                                                                             | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run. | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files.                                                                    |
+| [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                   | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                               | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                         | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; fake 3072-dimension embedder.                               | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                   | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                   | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 
@@ -1123,6 +1124,113 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.docparse run --extractor <text-layer t
 PYTHONPATH=$PWD .venv/bin/python -m bench.docparse artifacts bench/results/docparse_parses/baseline.jsonl --out art/baseline
 PYTHONPATH=$PWD .venv/bin/python -m bench.docparse downstream text_layer=art/text_layer layout_ocr=art/layout_ocr baseline=art/baseline --base-url <loom> --token <the stub's token> --out downstream.json
 ```
+
+### Document search with and without a model reranker
+
+`bench/knowledge_retrieval.py` asks `knowledge.search` 81 questions about a committed
+synthetic corpus (`bench/fixtures/knowledge_retrieval/`, written for this repository with
+no third-party text): 21 knowledge documents about fictional products, runbooks, policies,
+design notes and meeting notes, ingested as 97 chunks. 76 queries name their relevant
+passages and are scored, in five kinds and 36 clusters of queries whose results move
+together; 5 have no answer in the corpus. Every search is hybrid, reads the fixture's
+namespace alone and asks for 10 hits. The baseline arm sends `rerank: "none"`. The rerank
+arm sends `rerank: "builtin:openai"`: the server's `llm_model` reorders the first 30 fused
+hits (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`). Both arms search one ingest. A hit is relevant
+when it comes from the gold document and holds the gold text. There is no reader and no
+judge: the run measures retrieval, not answers.
+
+The harness's `recall@k` counts a query when any of its relevant passages is in the first
+`k`, which is hit@k as this page defines it. All-gold@10 needs every listed passage in the
+first 10 (18 queries list two or three), and nDCG@10 is computed over passages.
+
+The table holds the baseline, three passes of the rerank arm, and per query the mean of the
+three passes minus the baseline: in percentage points, with its 95% paired bootstrap
+interval over the 36 clusters (10,000 resamples, seed 7) and the number of queries whose
+mean is above, equal to and below the baseline.
+
+| Metric      | No reranker | Reranked, pass 1 | Pass 2 | Pass 3 | Mean of passes minus baseline |   95% interval | Up / same / down |
+| ----------- | ----------: | ---------------: | -----: | -----: | ----------------------------: | -------------: | ---------------: |
+| Hit@1       |       0.645 |            0.974 |  0.987 |  0.974 |                         +33.3 | +20.1 to +47.0 |      26 / 50 / 0 |
+| Hit@5       |       0.908 |            0.974 |  0.987 |  0.987 |                          +7.5 |  +2.5 to +14.0 |       6 / 70 / 0 |
+| Hit@10      |       0.961 |            0.987 |  0.987 |  0.987 |                          +2.6 |   +0.0 to +7.2 |       2 / 74 / 0 |
+| All-gold@10 |       0.895 |            0.987 |  0.987 |  0.987 |                          +9.2 |  +3.8 to +15.5 |       7 / 69 / 0 |
+| MRR         |       0.769 |            0.975 |  0.987 |  0.977 |                         +21.1 | +12.8 to +29.7 |      26 / 50 / 0 |
+| nDCG@10     |       0.783 |            0.978 |  0.987 |  0.979 |                         +19.8 | +13.1 to +26.8 |      36 / 40 / 0 |
+
+Hit@1, hit@5, all-gold@10, MRR and nDCG@10 have a lower bound above zero. Hit@10 is
+unresolved: two queries gain and its lower bound is +0.0. No pass scores a query below the
+baseline on any metric. The three passes are within 0.013 of each other on every metric,
+which is one query of 76, and the second baseline report scores every query as the first.
+
+By query kind, each cell is the same delta with its interval:
+
+| Kind       | Queries (clusters) |                  Hit@1 |                 Hit@5 |                Hit@10 |           All-gold@10 |                    MRR |                nDCG@10 |
+| ---------- | -----------------: | ---------------------: | --------------------: | --------------------: | --------------------: | ---------------------: | ---------------------: |
+| Context    |            38 (10) | +36.8 (+14.6 to +58.5) |   +2.6 (+0.0 to +6.5) |   +0.0 (+0.0 to +0.0) |  +5.3 (+0.0 to +11.1) |  +21.1 (+7.4 to +33.8) |  +17.3 (+6.5 to +27.0) |
+| Freshness  |              3 (2) | +66.7 (+0.0 to +100.0) |   +0.0 (+0.0 to +0.0) |   +0.0 (+0.0 to +0.0) |   +0.0 (+0.0 to +0.0) |  +33.3 (+0.0 to +50.0) |  +24.6 (+0.0 to +36.9) |
+| Identifier |            14 (10) |  +28.6 (+9.1 to +41.2) |  +7.1 (+0.0 to +21.4) |   +0.0 (+0.0 to +0.0) | +14.3 (+0.0 to +33.3) |  +20.2 (+6.1 to +29.4) | +24.3 (+11.3 to +36.4) |
+| Multi      |              5 (4) |    +0.0 (+0.0 to +0.0) |   +0.0 (+0.0 to +0.0) |   +0.0 (+0.0 to +0.0) | +20.0 (+0.0 to +75.0) |    +0.0 (+0.0 to +0.0) |  +13.7 (+1.1 to +39.8) |
+| Paraphrase |            16 (15) | +33.3 (+13.3 to +54.9) | +22.9 (+6.2 to +41.7) | +12.5 (+0.0 to +27.8) | +12.5 (+0.0 to +27.8) | +26.0 (+10.0 to +43.1) |  +22.8 (+7.9 to +38.9) |
+
+A kind rests on 2 to 15 clusters, too few for its interval to be more than a direction
+([paired, clustered bootstrap](./methodology.md#paired-clustered-bootstrap)). The seeded
+bootstrap draws clusters by position, so a bound moves with the order of the queries: the
+comparison sorts them by id, and the files give one interval.
+
+**The treatment ran.** Each report records what its arm sent (`params`). The harness sends
+`rerank` on every search and writes no report for an arm whose answers contradict it: a
+search that ignores an argument, a baseline answer that names a reranker, or a rerank arm
+in which no answer names one (`check_reranked`). The run's answers and the server's event
+ledger, which are not committed, show a model call on every search of the rerank arm, each
+pass making its own, none on a baseline search, and no answer with the degradation note
+that a failed or late rerank call leaves.
+
+**What the result does not show.**
+
+- The rerank arm is at the fixture's ceiling: its second pass misses one query on every
+  metric. The fixture cannot rank this reranker against another one.
+- The fixture is small, synthetic and written by the people who tune the search
+  ([sources of bias](./methodology.md#sources-of-bias)). The 30 hits the reranker reads are
+  almost a third of the 97 chunks, so the run says nothing about a relevant chunk outside
+  that head, or about a corpus in which the head is a small share.
+- An unanswerable query looks more answerable after the rerank, not less. The mean
+  similarity of the top hit rises on both groups and the gap between them narrows, which
+  leaves a similarity floor less room to abstain:
+
+  | Mean similarity of the top hit | No reranker | Reranked, pass 1 | Pass 2 | Pass 3 |
+  | ------------------------------ | ----------: | ---------------: | -----: | -----: |
+  | 76 answerable                  |       0.539 |            0.568 |  0.568 |  0.568 |
+  | 5 unanswerable                 |       0.355 |            0.398 |  0.398 |  0.401 |
+
+- Not every answer of the rerank arm is reordered. In each pass some answers name no
+  reranker (`reranked_by` is empty). The same uncommitted records show for each of them a
+  model call that returned the order it was given: the answer holds the baseline's ten hits
+  in the baseline's order. Every scored query among them has a full baseline score, so
+  none could gain. The reports do not record which answers named a reranker, so the
+  committed files give no count of them, and the model's replies are not kept.
+- Latency is not measured. The rerank arm adds one model call to every search.
+- The server refused some requests as rate limited, during the ingest and the second
+  baseline pass. The harness waits and sends a refused request again (`bench/_http.py`),
+  and each then succeeded: every report scores all 76 queries and counts no search without
+  hits (`no_hits`). No query is excluded.
+
+**Artifacts and reproduction.** `bench/results/knowledge_retrieval_baseline_1.json` and
+`knowledge_retrieval_baseline_2.json` are the baseline arm's reports, and
+`knowledge_retrieval_rerank_1.json` to `knowledge_retrieval_rerank_3.json` the rerank
+arm's: the files the harness writes with `--out`, unchanged. Each holds its `instrument`
+(the embedder `text-embedding-3-large` at 3072 dimensions, the server's `llm_model`
+`gpt-6-luna`, the fixture and query digests, the chunk count and the server build), the
+arm's `params`, the means by kind and every query's scores. The run calls those two models
+and no other, and `bench/results/models.json` names the same two. The comparison reads the
+reports and asks no server; it prints the numbers of the three tables:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/results/knowledge_retrieval_baseline_1.json bench/results/knowledge_retrieval_rerank_1.json bench/results/knowledge_retrieval_rerank_2.json bench/results/knowledge_retrieval_rerank_3.json
+```
+
+`tests/unit/test_knowledge_retrieval_compare.py` fails when a row of these tables is not
+what the comparison gives for the committed reports. The
+[run commands](./running.md#document-search) are in the running page.
 
 ### Memory at scale
 
