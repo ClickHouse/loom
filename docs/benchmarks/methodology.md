@@ -190,25 +190,47 @@ that carry no plan, so two files that hold different questions are withheld.
 file; for a file that saved none it reads the union of the arms' rows and prints
 that the plan was not recorded.
 
-| Harness                                | Inventory                                                                           | Receipt of a broken run, and its reason                                                                                                                                                                                                            |
-| -------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `locomo_qa.py --compare`               | The union of the two files' questions                                               | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          |
-| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                  | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label |
-| `membench.py --compare`                | The union of the two files' `qid`s                                                  | `error` on the row (`execution_error`)                                                                                                                                                                                                             |
-| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row (`request_error`)                                                                                                                                                                                                    |
-| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                        | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        |
-| `relied_on_sweep.py`                   | Every question of the dataset                                                       | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              |
+| Harness                                | Inventory                                                                           | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                  |
+| -------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locomo_qa.py --compare`               | The union of the two files' questions                                               | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
+| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                  | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
+| `membench.py --compare`                | The union of the two files' `qid`s                                                  | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
+| `pi_llm.py --gate`                     | Each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row (`request_error`)                                                                                                                                                                                                    | None: a failed write is its `request_error`                                                                                                                |
+| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                        | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
+| `relied_on_sweep.py`                   | Every question of the dataset                                                       | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
 
-No harness has a field that is read as evidence evaluated; the gate accepts a
-`zero_evidence` reason from a harness that records one. `membench.py`'s
+An item is a broken run with the reason `zero_evidence` when the run built its
+namespace, its history had something to ingest, and the build wrote no memory:
+the item is answered from an empty namespace. The three harnesses that ingest
+record it, each in the field the table names:
+
+- The reason is recorded where the build is: on each arm of
+  `longmemeval.py --ask-arms`, which share one ingest, and under `--compare` in
+  the file of the run that built the namespace. The item leaves both arms'
+  denominators either way.
+- A row on a reused namespace (`--reuse-csv`, `--namespaces-json`,
+  `--namespace-json`) is never a `zero_evidence` receipt: that run did not
+  build the namespace, and the file of the run that did holds the build.
+  `locomo_qa.py` and `membench.py` leave its `memories_written` empty, not 0;
+  `longmemeval.py` leaves `built` empty beside a `memories_written` of 0.
+- A history with nothing to ingest, no session or no turn, is not a broken
+  run: it had no evidence to write.
+- An item has one reason. A failed ingest or a run that raised keeps its own
+  (`failed_ingest`, `item_error`, `execution_error`), whatever the count.
+
+The receipt reads what the build wrote, not what a search recalled: an arm that
+recalls nothing has a wrong answer, not a broken run. The count is the rows the
+build's `memory.set_from_messages` calls returned as written. A deferred call
+returns none, so a build whose calls were all deferred reads as having written
+no memory: the harness asks without waiting for the queue. `membench.py`'s
 `evidence_sessions` counts the evidence steps the dataset annotates for the
-item: it is equal in both arms, and 0 is an item with no evidence to score.
-`longmemeval.py`'s `memories_written` is filled on the first row of an item that
-built, and is 0 on a reused namespace. Zero evidence recalled, zero build tokens
-and zero annotated evidence do not establish a broken run, and accuracy, recall
-and token counts are not receipts. A conversation CSV with no `ingest_errors`
-column reads as no failed ingest: a summary's ingest failures cannot be
-attributed to individual questions.
+item: it is equal in both arms, and 0 is an item with no evidence to score. Zero
+evidence recalled, zero build tokens and zero annotated evidence do not
+establish a broken run, and accuracy, recall and token counts are not receipts.
+A `locomo_qa.py` or `membench.py` result file with no `memories_written` column
+reads as no count, and a conversation CSV with no `ingest_errors` column reads
+as no failed ingest: a summary's totals cannot be attributed to individual
+questions.
 
 An item unusable in either arm leaves both accuracy denominators. `excluded`
 counts distinct excluded item keys, not the sum of the arms' error counts.

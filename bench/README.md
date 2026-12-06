@@ -43,8 +43,8 @@ The rules every quoted number follows:
 - **Run health.** `bench/_gate.py` checks every paired comparison before it reads a
   verdict. An arm with an item that has no result, or with more broken runs than
   `--gate-failure-limit` allows, gives `withheld` and no accuracy or delta. Otherwise
-  the items a failed ingest, request or judge call left unusable leave both arms, and
-  the excluded count prints with the result.
+  the items a failed ingest, a build that wrote no memory, or a failed request or judge
+  call left unusable leave both arms, and the excluded count prints with the result.
 - **The null band.** Two identical single-trial runs of a judged bench differ by
   ±3–4 points on ~160 questions; `bench/_gate.py` (`--repeats`, the paired bootstrap
   in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved
