@@ -622,7 +622,7 @@ class CodeSymbolHistoryOutput(BaseModel):
     # (date), kinds[] (fix | revert | caused_issue), fix_by (with fix: title, when the
     # title says fix, crash, regression and the like, or linked_issue, when it only closes
     # an issue), caused_issues[] (with caused_issue), test_files[] (≤4: the test files the
-    # PR changed, as the ledger lists them, those code.test_gate has a run recipe for first),
+    # PR changed: those code.test_gate has a run recipe for, then those named as tests),
     # test_query ({op: code.test_gate, args: {files}}, only when test_files is not empty)}
     regression_prs: list[dict[str, Any]] = Field(default_factory=list)
     # The tracker namespace that answered the QA side; "" when none is bound or

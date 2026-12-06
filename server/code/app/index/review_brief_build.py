@@ -948,10 +948,10 @@ async def _history_section(
             "tracker": not bool(res.get("tracker_unavailable"))
             and bool(res.get("tracker_namespace")),
         }
-        if row["named_fix_prs"] or row["reverts"] or row["caused_issues"]:
-            # the PRs behind the counts that make `regressions`, each with its title
-            # and the test files it changed
-            row["regression_prs"] = list(res.get("regression_prs") or [])
+        if prs := list(res.get("regression_prs") or []):
+            # the PRs behind the counts that make `regressions` (the op names none on a
+            # row without them), each with its title and the test files it changed
+            row["regression_prs"] = prs
         rows.append(row)
         # the tracker is bound and its read failed: the issues it traces are unread
         unavailable += bool(res.get("tracker_unavailable"))

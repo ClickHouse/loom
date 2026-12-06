@@ -182,7 +182,7 @@ def test_regression_prs_name_the_rows_behind_the_counts_strongest_first() -> Non
             "2026-09-03",
             is_fix=True,
             touches_symbol="true",
-            test_files=["tests/fixtures/items.json", "tests/test_items.py"],
+            files=["app/items.py", "tests/fixtures/items.json", "tests/test_items.py"],
         ),
         row(30, 'Revert "Load items"', "2026-09-02", is_revert=True, is_fix=True),
         row(20, "Load items in parallel", "2026-09-01", tracker={"caused": [100, 101]}),
@@ -222,7 +222,7 @@ def test_regression_test_files_follow_the_deployments_run_recipes() -> None:
         merged_at="2026-09-01T00:00:00",
         is_fix=True,
         touches_symbol="true",
-        test_files=["spec/tally.expected", "spec/tally.case"],
+        files=["spec/tally.expected", "spec/tally.case"],
     )
     plain = sh.regression_prs([row])
     assert plain[0]["test_files"] == ["spec/tally.expected", "spec/tally.case"]
@@ -239,7 +239,7 @@ def test_regression_prs_keep_four_test_files_runnable_first() -> None:
         merged_at="2026-09-01T00:00:00",
         is_fix=True,
         touches_symbol="true",
-        test_files=[*fixtures, "tests/test_pool.py", "tests/test_pool_reuse.py"],
+        files=[*fixtures, "tests/test_pool.py", "tests/test_pool_reuse.py"],
     )
     out = sh.regression_prs([row])[0]
     assert out["test_files"] == [
@@ -250,7 +250,49 @@ def test_regression_prs_keep_four_test_files_runnable_first() -> None:
     ]
 
 
-def test_build_rows_keep_the_test_files_a_pr_changed() -> None:
+def test_a_layout_without_a_run_recipe_keeps_its_named_tests_before_fixtures() -> None:
+    # a C++ and a Java layout no built-in recipe runs: the file named as a test survives the cap
+    def fix(n: int, files: list[str]) -> sh.PrRow:
+        return sh.PrRow(
+            pr_number=n,
+            title="Fix overflow",
+            merged_at=f"2026-09-0{n}T00:00:00",
+            is_fix=True,
+            touches_symbol="true",
+            files=files,
+        )
+
+    data = [f"lib/tests/data/{c}.txt" for c in "abcd"]
+    java = [f"core/src/test/fixtures/{c}.json" for c in "abcd"]
+    out = sh.regression_prs(
+        [
+            fix(2, [*data, "lib/tests/gtest_counter.cpp"]),
+            fix(1, [*java, "core/src/test/java/app/CounterTest.java"]),
+        ]
+    )
+    assert out[0]["test_files"][0] == "lib/tests/gtest_counter.cpp"
+    assert out[1]["test_files"][0] == "core/src/test/java/app/CounterTest.java"
+    assert all(len(e["test_files"]) == 4 for e in out)
+
+
+def test_regression_prs_break_ties_on_the_newest_and_match_the_counts() -> None:
+    def row(n: int, at: str, touch: str) -> sh.PrRow:
+        return sh.PrRow(
+            pr_number=n, title="Fix leak", merged_at=at, is_fix=True, touches_symbol=touch
+        )
+
+    rows = [
+        row(1, "2026-07-01T00:00:00", "true"),
+        row(2, "2026-09-01T00:00:00", "named"),
+        # a fix that touched only the file is no named fix: neither counted nor named
+        row(3, "2026-10-01T00:00:00", "unknown"),
+    ]
+    assert [e["pr_number"] for e in sh.regression_prs(rows)] == [2, 1]
+    summary = sh.summarize(rows, window_prs=10, open_issues=0, qa_ok=True)
+    assert summary["named_fix_prs"] == 2 and summary["fix_prs"] == 3
+
+
+def test_build_rows_keep_the_files_a_pr_changed() -> None:
     rows = sh.build_rows(
         [{"pr_number": 1, "title": "t", "files": ["app/items.py", "tests/test_items.py"]}],
         issue_facts={},
@@ -261,7 +303,7 @@ def test_build_rows_keep_the_test_files_a_pr_changed() -> None:
         frames=[],
         qa_ok=False,
     )
-    assert rows[0].test_files == ["tests/test_items.py"]
+    assert rows[0].files == ["app/items.py", "tests/test_items.py"]
 
 
 def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:

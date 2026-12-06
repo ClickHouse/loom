@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.domain.index.blame_range import sha_text
-from server.code.domain.index.test_gate import is_test_path, run_command_for
+from server.code.domain.index.test_gate import is_test_named, is_test_path, run_command_for
 
 HISTORY = "history"
 NO_HISTORY = "no_history"
@@ -53,8 +53,8 @@ class PrRow:
     # false (QA diff does not) | unknown
     touches_symbol: str = "unknown"
     tracker: dict[str, Any] = field(default_factory=dict)
-    # the test files among the PR's changed files, as the ledger lists them
-    test_files: list[str] = field(default_factory=list)
+    # the PR's changed files, as the ledger lists them
+    files: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -156,7 +156,7 @@ def build_rows(
             is_backport=bool(_BACKPORT_RE.match(title)),
             linked_issues=linked,
             comments_on_symbol=by_pr_comments.get(n, 0),
-            test_files=[str(f) for f in (r.get("files") or []) if is_test_path(str(f))],
+            files=[str(f) for f in r.get("files") or []],
         )
         # loom's own function-level hint: the PR's title or description
         # names the function (a review comment inside the span counts too)
@@ -201,9 +201,11 @@ def summarize(
     touching = [r for r in rows if r.touches_symbol != "false"]
     named = [r for r in touching if r.touches_symbol in ("true", "named")]
     fixes = [r for r in touching if r.is_fix and not r.is_revert]
-    named_fixes = [r for r in named if r.is_fix and not r.is_revert]
-    reverts = [r for r in touching if r.is_revert]
-    caused = sorted({i for r in touching for i in (r.tracker.get("caused") or [])})
+    # the counts that make `regressions`, by the rule `regression_prs` names them with
+    kinds = [(r, _evidence_kinds(r)) for r in touching]
+    named_fixes = [r for r, k in kinds if "fix" in k]
+    reverts = [r for r, k in kinds if "revert" in k]
+    caused = sorted({i for r, k in kinds if "caused_issue" in k for i in r.tracker["caused"]})
     authors: dict[str, int] = {}
     for r in touching:
         if r.author and not r.author.endswith("[bot]") and not r.author.startswith("robot-"):
@@ -270,28 +272,37 @@ def _evidence_kinds(row: PrRow) -> list[str]:
     return kinds
 
 
+def _fix_by(row: PrRow, kinds: list[str]) -> str:
+    """How a named fix was recognized: `title` (its title says fix, crash, regression and the
+    like) or `linked_issue` (it closes an issue, which a feature PR may do too); '' when
+    the row is no named fix."""
+    if "fix" not in kinds:
+        return ""
+    return "title" if _FIX_RE.search(row.title) else "linked_issue"
+
+
+def _test_files(row: PrRow, run_templates: str) -> list[str]:
+    """The PR's test files, those code.test_gate has a run recipe for first, then those
+    named as tests before fixtures that are tests only by their directory."""
+    tests = [f for f in row.files if is_test_path(f)]
+    tests.sort(key=lambda p: (run_command_for(p, run_templates)[1], not is_test_named(p)))
+    return tests[:EVIDENCE_TEST_FILES]
+
+
 def regression_prs(rows: list[PrRow], run_templates: str = "") -> list[dict[str, Any]]:
     """The PRs behind `named_fix_prs`, `reverts` and `caused_issues`, strongest first: a
     PR behind more of the counts, then a named fix before a revert before a PR issues
-    trace back to, a fix its title names before one counted only for closing an issue
-    (`fix_by`), then the newest. Each carries its title as the one-line cause and the
-    test files it changed, runnable ones first, with the `code.test_gate` query that
-    lists how to run them; no query when it changed none. `run_templates` is the
-    deployment's run recipes, as code.test_gate reads them."""
-
-    def strength(rk: tuple[PrRow, list[str]]) -> tuple[int, int, bool]:
-        row, kinds = rk
-        by_title = "fix" in kinds and bool(_FIX_RE.search(row.title))
-        return -len(kinds), _KIND_ORDER[kinds[0]], not by_title
-
-    picked = [(r, k) for r in rows if (k := _evidence_kinds(r))]
-    picked.sort(key=lambda rk: rk[0].merged_at, reverse=True)
-    picked.sort(key=strength)
+    trace back to, a `title` fix before a `linked_issue` one (`_fix_by`), then the
+    newest. Each carries its title as the one-line cause and the test files it changed
+    (`_test_files`), with the `code.test_gate` query that lists how to run them; no query
+    when it changed none. `run_templates` is the deployment's run recipes, as
+    code.test_gate reads them."""
+    picked = [(r, k, _fix_by(r, k)) for r in rows if (k := _evidence_kinds(r))]
+    picked.sort(key=lambda p: p[0].merged_at, reverse=True)
+    picked.sort(key=lambda p: (-len(p[1]), _KIND_ORDER[p[1][0]], p[2] == "linked_issue"))
     out: list[dict[str, Any]] = []
-    for row, kinds in picked[:EVIDENCE_PRS]:
-        # a file with a known run recipe (a test) before one without (its fixture)
-        tests = sorted(row.test_files, key=lambda p: run_command_for(p, run_templates)[1])
-        tests = tests[:EVIDENCE_TEST_FILES]
+    for row, kinds, fix_by in picked[:EVIDENCE_PRS]:
+        tests = _test_files(row, run_templates)
         item: dict[str, Any] = {
             "pr_number": row.pr_number,
             "title": row.title[:160],
@@ -299,8 +310,8 @@ def regression_prs(rows: list[PrRow], run_templates: str = "") -> list[dict[str,
             "kinds": kinds,
             "test_files": tests,
         }
-        if "fix" in kinds:
-            item["fix_by"] = "title" if _FIX_RE.search(row.title) else "linked_issue"
+        if fix_by:
+            item["fix_by"] = fix_by
         if "caused_issue" in kinds:
             item["caused_issues"] = list(row.tracker["caused"])
         if tests:

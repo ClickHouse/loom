@@ -107,6 +107,12 @@ def is_test_path(path: str) -> bool:
     return bool(_TEST_DIR_RE.search(p) or _TEST_FILE_RE.search(p))
 
 
+def is_test_named(path: str) -> bool:
+    """A file whose own name marks it a test (test_x.py, x_test.go, XTest.java,
+    gtest_x.cpp), as against a fixture that is a test path only by its directory."""
+    return bool(_TEST_FILE_RE.search((path or "").strip().lstrip("./")))
+
+
 def _stem(path: str) -> str:
     name = PurePosixPath(path).stem.lower()
     # 02345_foo_bar.sql -> foo_bar; test_foo -> foo; foo_test -> foo
