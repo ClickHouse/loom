@@ -40,7 +40,13 @@ def _row(
 
 
 def _memory(*rows: str) -> LocalCH:
-    return LocalCH(ddl("memory"), f"INSERT INTO loom.memory ({_COLUMNS}) VALUES " + ", ".join(rows))
+    """loom.memory with `rows`, in a namespace that holds no regression suite: no
+    proposal lists checks."""
+    return LocalCH(
+        ddl("memory"),
+        ddl("knowledge_suites"),
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES " + ", ".join(rows),
+    )
 
 
 @pytest.fixture

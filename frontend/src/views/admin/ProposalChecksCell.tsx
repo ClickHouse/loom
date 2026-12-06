@@ -39,15 +39,10 @@ export function checksWords(c: Pick<SuiteChecks, "state" | "passed" | "failed" |
   return { text: c.state, state: "neutral" };
 }
 
-/** A row's state as one badge. */
-export function ChecksBadge({ checks }: { checks: SuiteChecks }) {
+/** The Suite checks cell of one row: its state as one badge, nothing for a key no suite
+ *  covers, and plain words when the server could not read the checks. */
+export function ChecksCell({ checks, unread }: { checks: SuiteChecks | null | undefined; unread: boolean }) {
+  if (!checks) return unread ? <span className="text-xs text-text-muted">Checks unavailable</span> : null;
   const { text, state } = checksWords(checks);
   return <Badge text={text} state={state} size="sm" ellipsisContent={false} />;
-}
-
-/** The Suite checks cell of one row: its state, nothing for a key no suite covers, and
- *  plain words when the server could not read the checks. */
-export function ChecksCell({ checks, unread }: { checks: SuiteChecks | null | undefined; unread: boolean }) {
-  if (checks) return <ChecksBadge checks={checks} />;
-  return unread ? <span className="text-xs text-text-muted">Checks unavailable</span> : null;
 }

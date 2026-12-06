@@ -10,8 +10,7 @@ reviewer reads the outcome with `knowledge.suites.results`.
 
 Only an administrator of the namespace reads or publishes a suite, or records its results
 or reads them case by case, so the agents under test cannot read the expected answers or
-state their own outcome. A reader of the namespace sees the state of a pending proposal's
-checks and no case ([What others can see](#what-others-can-see)):
+state their own outcome:
 
 - The five operations need the `admin` role on the namespace. A writer, a viewer and a
   token narrowed to one user or session are refused.
@@ -20,6 +19,9 @@ checks and no case ([What others can see](#what-others-can-see)):
   not pull a case into its context that way.
 - Case text is in no memory row, embedding or search index. Search, recall, context
   packs and exports do not return it.
+
+A reader of the namespace sees the state of a pending proposal's checks and no case
+([What others can see](#what-others-can-see)).
 
 A token with `admin` on every namespace (`*`) reads the cases of every suite of its org.
 
