@@ -4,9 +4,9 @@
 an active namespace of the org (an account's own, or one registered for that owner) or
 holds a live grant there, or an email verified for an account, is granted at once.
 An email no account holds gets an invitation link, of which Loom keeps only the
-secret's hash. The server emails only someone in the org, whatever the domain: the
-link to an address a password account of it signs in with, and a notice to a person
-granted by a verified email. The link gives its role once, to whoever opens it, under
+secret's hash. The server emails only an address an account of the org signs in with,
+whatever its domain: the link to a password account's, and a notice to a person granted
+by a verified email. The link gives its role once, to whoever opens it, under
 the account they sign in with. A password account's email is never verified, so this is
 how a person is reached by email on a server without single sign-on. Where sign-in is
 single sign-on only (`oauth_login_provider = "oidc"`), every account's email is verified
@@ -86,10 +86,10 @@ log = logging.getLogger(__name__)
 
 # The open invitations a namespace lists.
 _LISTED = 200
-# Invitation emails, so that the server's mail is no relay for a namespace admin (whom any
-# sign-up can make): per org, which more sign-ups do not multiply, per inviter, and per
-# mailbox invited. Past any of them the invitation is still made, and its link is the
-# inviter's to pass on.
+# Invitation and notice emails, so that the server's mail is no relay for a namespace admin
+# (whom any sign-up can make): per org, which more sign-ups do not multiply, per inviter,
+# and per mailbox. Past any of them the invitation is still made, and its link is the
+# inviter's to pass on; a grant is made without its notice.
 _mail_by_org = Attempts("invite.mail.org", 100, 3600)
 _mail_by_inviter = Attempts("invite.mail.inviter", 20, 3600)
 _mail_by_address = Attempts("invite.mail.address", 3, 86400)
@@ -199,16 +199,22 @@ async def _granted(
         )
     )
     maker = _maker()
-    emailed = bool(notify and maker) and await _may_mail(input.org, maker, notify.lower())
-    if emailed:
-        emailed = await invite_mail.send_notice(
-            notify.lower(),
+    emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
+    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored, emailed=emailed)
+
+
+async def _notify(input: GrantsInviteInput, maker: str, to: str) -> bool:
+    try:
+        return await _may_mail(input.org, maker, to) and await invite_mail.send_notice(
+            to,
             inviter=_inviter(maker),
             namespace=input.namespace,
             role=input.role,
             url=invite_mail.link_base() + _opens(input.namespace),
         )
-    return GrantsInviteOutput(outcome="granted", role=input.role, subject=stored, emailed=emailed)
+    except Exception as e:  # noqa: BLE001 — the grant is written; its notice must not fail it
+        log.warning("invite notice: not sent: %s", type(e).__name__)
+        return False
 
 
 def _opens(namespace: str) -> str:
@@ -267,11 +273,14 @@ async def _invite(input: GrantsInviteInput, email: str, maker: str) -> GrantsInv
         created_at=now,
         expires_at=int(now.timestamp()) + settings.invite_ttl_seconds,
     )
-    # Mail goes only to someone in the org: an address a password account of it signs in
-    # with. Anyone else gets the link from the inviter. Asked before the row: a read or a
-    # limit that fails fails the invitation, not a link left listed that nobody was given.
-    may_mail = await namespaces_repo.holds_login_email(input.org, email) and await _may_mail(
-        input.org, maker, email
+    # Mail goes only to an address a password account of the org signs in with, as its
+    # sign-up typed it. Anyone else gets the link from the inviter. Asked before the row: a
+    # read or a limit that fails fails the invitation, not a link left listed that nobody
+    # was given.
+    may_mail = (
+        invite_mail.can_send()
+        and await namespaces_repo.holds_login_email(input.org, email)
+        and await _may_mail(input.org, maker, email)
     )
     await invites_repo.put(invite)
     path = domain.link_path(input.org, input.namespace, secret)
@@ -306,9 +315,9 @@ def _mailbox(email: str) -> str:
 
 
 async def _may_mail(org: str, maker: str, email: str) -> bool:
-    """Whether this invitation may be emailed: the server sends mail, and neither the org,
-    the maker (keyed by subject, not by the name the mail shows) nor the mailbox is past
-    its limit."""
+    """Whether an invitation or notice may be emailed: the server sends mail, and neither
+    the org, the maker (keyed by subject, not by the name the mail shows) nor the mailbox
+    is past its limit."""
     if not invite_mail.can_send():
         return False
     mailbox = _mailbox(email)

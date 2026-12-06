@@ -166,9 +166,9 @@ email, or a service account `sa:<name>`. A collection's **Share** also takes a g
 namespace and holds no live grant is refused. An email is granted at once only when it
 is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
-copy. When the server sends mail, it emails only someone in the org: the link to an
-address a password account of the org signs in with, and a notice to a person granted by
-a verified email. The members dialog and a repository's
+copy. When the server sends mail, it emails only an address an account of the org signs
+in with: the link to a password account's, and a notice to a person granted by a
+verified email. The members dialog and a repository's
 Access tab list it under **Invited**, with who made it and **Cancel**, until it is
 accepted, cancelled or expired. One whose maker's admin, account or tokens no longer
 stand behind it admits nobody now, is marked stopped, and holds the name until it is

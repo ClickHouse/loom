@@ -506,14 +506,16 @@ class AuthSettings(BaseModel):
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
 
-    # The mail server invitations go through: `smtps://user:password@host:465`, or `smtp://`
-    # on 587, which must offer STARTTLS. Empty: no email, and the inviter passes the link on.
+    # The mail server invitation and notice emails go through:
+    # `smtps://user:password@host:465`, or `smtp://` on 587, which must offer STARTTLS. Empty:
+    # no email, and the inviter passes the link on.
     smtp_url: Annotated[str, AfterValidator(_mail_server)] = ""
-    # The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII address
-    # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
+    # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one
+    # ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends
+    # none.
     mail_from: Annotated[str, AfterValidator(_one_mailbox)] = ""
-    # Seconds an invitation email's whole send may take, at most 30; past it the email is
-    # reported not sent and the link is shown to pass on, inside the dashboard's 60 s request.
+    # Seconds one email's whole send may take, at most 30; past it the email is reported not
+    # sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request.
     smtp_timeout_seconds: float = Field(default=10.0, gt=0, le=30)
     # Seconds an invitation link stays valid, from one hour to 30 days: it admits whoever
     # opens it.
@@ -6705,7 +6707,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "grants.approve": 80,
     "grants.cancel_invite": 80,
     "grants.create": 50,
-    # A mail server's round trip when the invitation is emailed.
+    # A mail server's round trip when an invitation or notice is emailed.
     "grants.invite": 3000,
     "grants.list": 80,
     "grants.list_invites": 80,

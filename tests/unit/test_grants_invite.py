@@ -20,6 +20,7 @@ from typing import Any, ClassVar
 from urllib.parse import parse_qs, urlsplit
 
 import anyio
+import idna
 import pytest
 
 from server.auth import aliases, fail_closed, revocation
@@ -77,6 +78,8 @@ class World:
         self.notices: list[dict[str, Any]] = []
         # Addresses a password account of the org signs in with: the only ones a link is mailed to.
         self.login_emails = {"robin@example.com"}
+        self.login_reads: list[str] = []
+        self.can_send = True
         self.may_mail = True
         self.mail_asked: list[tuple[Any, ...]] = []
         self.mail_error: BaseException | None = None
@@ -193,6 +196,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         return True
 
     async def holds_login_email(org: str, email: str, **_: Any) -> bool:
+        w.login_reads.append(email)
         return email.lower() in w.login_emails
 
     monkeypatch.setattr(mod.invites_repo, "put", put)
@@ -214,6 +218,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod.invite_mail, "send_invite", send)
     monkeypatch.setattr(mod.invite_mail, "send_notice", notice)
     monkeypatch.setattr(mod.namespaces_repo, "holds_login_email", holds_login_email)
+    monkeypatch.setattr(mod.invite_mail, "can_send", lambda: w.can_send)
 
     async def may_mail(*a: Any) -> bool:
         if w.mail_error is not None:
@@ -458,6 +463,27 @@ async def test_an_email_verified_for_someone_in_the_org_is_granted_and_told(
     world.may_mail = True
     assert (await invite("robin")).emailed is False
     assert len(world.notices) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [BackendUnavailableError("down"), idna.IDNAError("bad label")])
+async def test_a_grant_stands_when_its_notice_cannot_be_sent(
+    world: World, error: Exception
+) -> None:
+    """A mail limit that cannot be read, or an address whose domain IDNA refuses, after the
+    grant is written: the answer is the grant, untold."""
+    world.mail_error = error
+    out = await invite("sso@example.com")
+    assert (out.outcome, out.subject, out.emailed) == ("granted", "sso-handle", False)
+    assert [g.subject for g, _ in world.grants] == ["sso-handle"] and world.notices == []
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_sends_no_mail_reads_no_membership(world: World) -> None:
+    world.can_send = False
+    out = await invite("robin@example.com")
+    assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
+    assert world.login_reads == [] and world.mail == []
 
 
 @pytest.mark.asyncio
@@ -1203,6 +1229,31 @@ async def test_the_mail_carries_the_link(monkeypatch: pytest.MonkeyPatch) -> Non
     assert sent[1]["To"] == "info@xn--bcher-kva.example"
     # A header with a line break is refused by the email library: reported as not sent.
     assert await invite_mail.send_invite("m@example.com\nBcc: x@y.z", **args) is False
+
+
+@pytest.mark.asyncio
+async def test_the_notice_says_where_the_role_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    monkeypatch.setattr(invite_mail, "_send", sent.append)
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    url = "https://x/library?collection=col-q3"
+    args = {"namespace": "col-q3", "role": "viewer", "url": url}
+    assert await invite_mail.send_notice("m@bücher.example", inviter="ann", **args)
+    msg = sent[0]
+    assert (msg["To"], msg["Subject"]) == (
+        "m@xn--bcher-kva.example",
+        "ann added you to col-q3 on Loom",
+    )
+    assert msg.get_content() == (
+        f"ann added you to the Loom namespace col-q3, with the role viewer.\n\nOpen it:\n{url}\n"
+    )
+    assert msg["Date"] and msg["Message-ID"].endswith("@example.com>")
+    # No person to name, and a namespace registered under a sentence, which it does not print.
+    assert await invite_mail.send_notice(
+        "m@example.com", **{**args, "inviter": "", "namespace": "Q3 plan"}
+    )
+    assert sent[1]["Subject"] == "You were added to a namespace on Loom"
+    assert "You were added to a Loom namespace, with the role viewer." in sent[1].get_content()
 
 
 @pytest.mark.asyncio

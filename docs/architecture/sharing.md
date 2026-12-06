@@ -248,9 +248,9 @@ address a password account of the org signs in with (its `contact_email`,
 `namespaces.holds_login_email`); a person granted at once by a verified email is sent a
 notice that links to the namespace (`/memories?namespace=…`, or the Library for a
 collection). Any other address gets no email: Loom knows no one there, and the inviter
-passes the link on. A password account's address is whatever its sign-up typed, so
-whoever did that can receive invitations meant for it; they still accept under their
-own account, and the limits below bound the mail.
+passes the link on. A password account's address is whatever its sign-up typed,
+unchecked: where sign-up is open, anyone can make an outside address count by signing up
+under it, and the limits below, not membership, then bound the mail that address gets.
 
 The server's mail is no relay for a namespace admin, whom any sign-up can make: it sends
 at most 100 emails an hour per org, which more sign-ups do not multiply, 20 an hour

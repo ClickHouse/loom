@@ -4138,7 +4138,7 @@
         "mail_from": {
           "default": "",
           "type": "string",
-          "description": "The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
+          "description": "The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
         "max_request_bytes": {
           "default": 33554432,
@@ -6979,7 +6979,7 @@
           "exclusiveMinimum": 0,
           "maximum": 30,
           "type": "number",
-          "description": "Seconds an invitation email's whole send may take, at most 30; past it the email is reported not sent and the link is shown to pass on, inside the dashboard's 60 s request."
+          "description": "Seconds one email's whole send may take, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s request."
         },
         "storage_authority": {
           "default": "clickhouse",

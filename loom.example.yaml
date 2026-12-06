@@ -891,13 +891,13 @@ settings:
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
 
-  # The From address of an invitation email, e.g. `Loom <loom@example.com>`: one ASCII
-  # address (quote a display name with `,` or `;`), else refused at load. Empty sends
-  # none. [restart]
+  # The From address of invitation and notice emails, e.g. `Loom <loom@example.com>`:
+  # one ASCII address (quote a display name with `,` or `;`), else refused at load.
+  # Empty sends none. [restart]
   # mail_from: ""
 
-  # Seconds an invitation email's whole send may take, at most 30; past it the email is
-  # reported not sent and the link is shown to pass on, inside the dashboard's 60 s
+  # Seconds one email's whole send may take, at most 30; past it the email is reported
+  # not sent (an invitation's link is shown to pass on), inside the dashboard's 60 s
   # request. [restart]
   # smtp_timeout_seconds: 10.0
 

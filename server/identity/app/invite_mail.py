@@ -1,7 +1,7 @@
 """The emails `grants.invite` sends over SMTP when `smtp_url`, `mail_from` and
 `public_base_url` are set: an invitation link, and a notice to a person granted at once.
 A failed send is logged and reported as not sent: the invitation stands, and whoever made
-it copies the link instead."""
+it copies the link instead, or the grant stands untold."""
 
 from __future__ import annotations
 
