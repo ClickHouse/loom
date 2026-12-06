@@ -419,9 +419,11 @@ draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per secon
 namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
 burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
-names no namespace, so its handler draws the poll's buckets on the caller's home
-namespace before it reads anything; the other three are drawn by the transport, as for
-any op that names a namespace.
+names no namespace, so its handler draws the poll's buckets before it reads anything.
+An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
+a subject that is no agent's draws it on a slot per subject, `source-worker:<subject>`,
+a name no namespace can have, so one worker's polls spend no other's. The other three
+ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 

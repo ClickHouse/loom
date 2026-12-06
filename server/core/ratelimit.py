@@ -182,9 +182,9 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     # One mutation per delete. The burst covers an administrator who removes several
     # revisions in a row; the sustained rate keeps queued rewrites of the table apart.
     "skill.delete": Limit(capacity=10, rate=1 / 60),  # 1/min
-    # One worker subject polls its own home namespace. A claim names no namespace, so
-    # its handler draws these buckets, not the transport; a fleet shares the org's
-    # (`DEFAULT_ORG_LIMITS`).
+    # One worker subject's polls: an agent's draw on its own namespace, any other
+    # subject's on a slot of its own. A claim names no namespace, so its handler draws
+    # these buckets, not the transport; a fleet shares the org's (`DEFAULT_ORG_LIMITS`).
     "source.worker.poll": Limit(capacity=20, rate=2),
     # A turn commits a checkpoint every few seconds at most and ends within its bound.
     "source.worker.write": Limit(capacity=40, rate=0.5),
@@ -197,8 +197,8 @@ DEFAULT_ORG_LIMITS: dict[str, Limit] = {
     op_class: Limit(capacity=lim.capacity * 3, rate=lim.rate * 3)
     for op_class, lim in DEFAULT_LIMITS.items()
 }
-# One org is a fleet of worker subjects, each in its own namespace: its buckets are
-# sized by the fleet, not by three namespaces. 40 polls a second serve 24,000 workers
+# One org is a fleet of worker subjects, each on a namespace bucket of its own: its
+# buckets are sized by the fleet, not by three namespaces. 40 polls a second serve 24,000 workers
 # that each poll every ten minutes.
 DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
 DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)

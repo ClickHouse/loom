@@ -211,10 +211,11 @@ server descriptions cannot expand the accepted operations or outbound addresses.
 Returned data is evidence for the requested resource only. An account host can
 implement this worker contract locally if it can resolve the exact requester
 and connection for the requested operation without an active agent session or
-credential export. A host connection gives authority for the host identity's own
-namespace only, and only when an administrator of that namespace, not the agent,
-assigned the source
-([assigned sources](document-sources.md#a-source-a-worker-syncs-for-an-agent)).
+credential export. A host connection gives authority only where an administrator of the
+namespace, not the worker subject, assigned the source: in the agent's own namespace
+for an agent's subject, or in a shared namespace for a service account that is no
+agent's
+([where an assigned source lives](document-sources.md#where-an-assigned-source-lives)).
 
 ## Live read statuses
 
