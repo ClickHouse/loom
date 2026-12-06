@@ -380,7 +380,7 @@ export function parseBashBulk(command) {
 }
 
 /** A command's list separators: `;`, `&&`, `||` and newlines. */
-const LIST_SEPARATORS = [";", "&&", "||", "\n"];
+export const LIST_SEPARATORS = [";", "&&", "||", "\n"];
 
 /** True when a command has more than one part: a `;` / `&&` / `||` / newline
  *  list or a pipeline, outside quotes. The shunt never refuses one: a refusal
@@ -484,7 +484,7 @@ export function parseBashBulkSegments(command) {
 // writes one or runs a program are among them only without it (READS_WITH),
 // and `git` only for the subcommands that read. `awk` is not: its script can
 // redirect to a file and run a command.
-const READ_PROGRAMS = new Set([
+export const READ_PROGRAMS = new Set([
   "basename",
   "cat",
   "cd",
@@ -555,14 +555,17 @@ const READS_WITH = {
   uniq: (rest) => rest.filter((w) => w === "-" || !w.startsWith("-")).length < 2,
 };
 // What a redirect that writes no file looks like: to the null device, or one
-// stream into another.
-const NO_FILE_REDIRECT = /\d*>>?\s*\/dev\/null(?![\w./-])|\d*>&\d+/g;
+// stream into another. The digits before it are a descriptor's only where
+// they start a word: `v2>/dev/null` redirects the output of a command given
+// `v2`. The digits after `>&` are one only where they end the word: `>&2out`
+// writes a file.
+export const NO_FILE_REDIRECT = /(?:(?<![^\s;&|])\d+)?(?:>>?[ \t]*\/dev\/null|>&\d+)(?=[\s;&|<>)]|$)/g;
 
 /** `command` without its quoted text, or null where it holds what the shell
  *  runs or what the quote rules here do not read: a substitution or an escape
  *  outside single quotes (an escaped quote inside double ones), and a quote
  *  left open. */
-function unquotedText(command) {
+export function unquotedText(command) {
   let out = "";
   let quote = "";
   for (let i = 0; i < command.length; i++) {
@@ -579,6 +582,13 @@ function unquotedText(command) {
   }
   return quote ? null : out;
 }
+
+/** The words of `part`, one simple command or one stage of a pipeline: a word
+ *  is what the shell joins of its quoted and bare pieces. */
+export const shellWords = (part) =>
+  splitOutsideQuotes(part, [" ", "\t"])
+    .filter(Boolean)
+    .map((word) => word.replace(/["']/g, ""));
 
 /**
  * True when `command` reads as one that wrote no file: every part of it,
@@ -603,12 +613,8 @@ export function readsOnly(command) {
   if (bare === null || /[>(){}]|&(?!&)/.test(bare.replace(/&&/g, " "))) return false;
   return splitOutsideQuotes(c, [...LIST_SEPARATORS, "|"]).every((part) => {
     if (/^\s*["']/.test(part)) return false;
-    // A word is what the shell joins of its quoted and bare pieces. A leading
-    // `VAR=value` sets the environment of the program after it.
-    const words = splitOutsideQuotes(part, [" ", "\t"])
-      .filter(Boolean)
-      .map((w) => w.replace(/["']/g, ""))
-      .filter((w, i, all) => !all.slice(0, i + 1).every((x) => /^\w+=/.test(x)));
+    // A leading `VAR=value` sets the environment of the program after it.
+    const words = shellWords(part).filter((w, i, all) => !all.slice(0, i + 1).every((x) => /^\w+=/.test(x)));
     if (!words.length) return !part.trim();
     const [program, ...rest] = words;
     return READ_PROGRAMS.has(program) && (READS_WITH[program]?.(rest) ?? true);

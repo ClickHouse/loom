@@ -35,11 +35,9 @@ from server.transport.mcp_op import OP_MENTION
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses
 
-# The requests the plugin's test cost hooks send (the plugin's tests hold the hooks to it).
-_TEST_COST_WIRE = (
-    Path(__file__).resolve().parents[2]
-    / "integrations/claude-code-plugin/tests/fixtures/test-cost-wire.json"
-)
+# The requests the plugin's hooks send for their two rows (the plugin's tests hold the hooks
+# to them).
+_HOOK_WIRE = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
 
 
 class _CH:
@@ -539,12 +537,15 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_hooks_read_of_a_test_cost_row_is_not_one_of_the_agents_exact_key_reads() -> None:
+def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() -> None:
     call = _ledger_call
     cost = "repo:315f533aed/test-cost/pytest"
+    flags = "repo:315f533aed/command-flags/shell"
     rows = [
-        # One read a session over HTTP, the key in the column: no row yet, so each misses.
-        *(call("memory.get", cost, out_found="false") for _ in range(50)),
+        # One read of each row a session over HTTP, the key in the column: no row yet, so
+        # each misses.
+        *(call("memory.get", cost, out_found="false") for _ in range(25)),
+        *(call("memory.get", flags, out_found="false") for _ in range(25)),
         # Another repository's row answers.
         *(call("memory.get", "repo:9f3c2a71be/test-cost/pytest", out_found="true") for _ in "ab"),
         # The same key over MCP, which records it in `args`.
@@ -575,11 +576,12 @@ def test_a_hooks_read_of_a_test_cost_row_is_not_one_of_the_agents_exact_key_read
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_hooks_write_of_a_test_cost_row_is_not_a_write_about_tests() -> None:
-    """The session-end hook stores the row under the session's agent, with the tags of the
+@pytest.mark.parametrize("name", ["test-cost-wire.json", "command-flags-wire.json"])
+def test_a_hooks_write_of_its_row_is_not_a_write_about_tests(name: str) -> None:
+    """The session-end hook stores each row under the session's agent, with the tags of the
     fixture the plugin's tests hold it to. A tag the plugin changes to one the mentor reads
     as a test tag fails here: one stored row would advise the agent to ask the tracker."""
-    sent = json.loads(_TEST_COST_WIRE.read_text())["requests"]["memory.set"]
+    sent = json.loads((_HOOK_WIRE / name).read_text())["requests"]["memory.set"]
 
     def profile(body: dict[str, Any]) -> tuple[int, set[str]]:
         # The ledger's row of the request: its key, and its arguments as the ledger keeps them.
@@ -591,7 +593,7 @@ def test_a_hooks_write_of_a_test_cost_row_is_not_a_write_about_tests() -> None:
         return counted["tracker_tagged_sets"], {h.code for h in hints}
 
     assert profile(sent) == (0, set())
-    # The same write under a tag that holds the word, as the row's key does.
+    # The same write under a tag that holds the word, as the test cost row's key does.
     assert profile({**sent, "tags": [*sent["tags"], "test-cost"]}) == (1, {"tracker_unused"})
 
 
