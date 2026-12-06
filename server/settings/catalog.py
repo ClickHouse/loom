@@ -6720,6 +6720,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one memory key.
     "knowledge.suites.submit_results": 800,
     "knowledge.suites.results": 400,
+    # A draft reads what the namespace's suites cover and one suite's pending count and
+    # inserts one row; a dismissal reads which of the named ids are pending and inserts
+    # one row for each.
+    "knowledge.suites.add_draft": 400,
+    "knowledge.suites.dismiss_drafts": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,

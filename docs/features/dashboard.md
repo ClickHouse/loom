@@ -884,6 +884,17 @@ revision the page read:
   over 256. **Publish** is unavailable, with the reason, for a suite that covers a key but
   holds no case, or that holds more than 200 memory keys, 50 key prefixes or 200 cases.
 
+Below the cases, **Draft cases** lists the suite's pending
+[drafts](regression-suites.md#file-a-draft-case-from-an-agent), the cases agents filed
+for it: each draft's prompt, its kind, who drafted it and when, and the origin runs the
+server served the reader. A suite with none says **Agents file cases here for a
+maintainer to take.**, and the list of suites counts each suite's drafts under its cases.
+**Add to suite** on a draft makes it an unpublished **Added** case under the draft's id,
+which is fixed; the case opens in the case form like any other and is sent with
+**Publish**. Removing it before the publish returns it to **Draft cases** as it was
+drafted. **Dismiss…** in a draft's menu asks first, saying that a dismissed draft cannot
+be restored, then dismisses the draft at once: a dismissal is not an unpublished change.
+
 Unpublished changes are kept in the open page only. The page's Back link, a navigation
 to another page, the browser's Back and a namespace switch ask before they discard them,
 and the browser asks before a reload or a closed tab. Text typed into the case form or

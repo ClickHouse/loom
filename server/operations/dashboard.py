@@ -109,6 +109,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "help.search",
             "knowledge.outline",
             "knowledge.query",
+            # an agent files a draft case; the suite's page lists it under Draft cases
+            "knowledge.suites.add_draft",
             "knowledge.synthesize",
             "memory.aggregate",
             "memory.ask",

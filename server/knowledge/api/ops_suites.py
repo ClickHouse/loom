@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 from server.knowledge.api.models_suites import (
+    KnowledgeSuitesAddDraftInput,
+    KnowledgeSuitesAddDraftOutput,
+    KnowledgeSuitesDismissDraftsInput,
+    KnowledgeSuitesDismissDraftsOutput,
     KnowledgeSuitesGetInput,
     KnowledgeSuitesGetOutput,
     KnowledgeSuitesListInput,
@@ -14,6 +18,12 @@ from server.knowledge.api.models_suites import (
     KnowledgeSuitesResultsOutput,
     KnowledgeSuitesSubmitResultsInput,
     KnowledgeSuitesSubmitResultsOutput,
+)
+from server.knowledge.app.suite_drafts import (
+    add_draft_audit_subject,
+    dismiss_drafts_audit_subject,
+    handle_knowledge_suites_add_draft,
+    handle_knowledge_suites_dismiss_drafts,
 )
 from server.knowledge.app.suite_results import (
     handle_knowledge_suites_results,
@@ -63,6 +73,35 @@ knowledge_suites_list = Operation(
     required_role=Role.ADMIN,
 )
 
+# Writer: an agent files a case for the suite that covers a key and reads nothing of the
+# suite back. The answer is the draft's id alone.
+knowledge_suites_add_draft = Operation(
+    name="knowledge.suites.add_draft",
+    maturity="experimental",
+    input_model=KnowledgeSuitesAddDraftInput,
+    output_model=KnowledgeSuitesAddDraftOutput,
+    handler=handle_knowledge_suites_add_draft,
+    # Each call files one draft; a retry under one `Idempotency-Key` replays the answer.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=add_draft_audit_subject,
+)
+
+# Admin: a maintainer decides what joins the suite, and a dismissal cannot be undone.
+knowledge_suites_dismiss_drafts = Operation(
+    name="knowledge.suites.dismiss_drafts",
+    maturity="experimental",
+    input_model=KnowledgeSuitesDismissDraftsInput,
+    output_model=KnowledgeSuitesDismissDraftsOutput,
+    handler=handle_knowledge_suites_dismiss_drafts,
+    # A repeat finds the drafts dismissed and writes nothing.
+    idempotent=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=dismiss_drafts_audit_subject,
+)
+
 # Admin on both: a result names the suite's case ids, and a result set a writer could
 # record would let the agent under test state its own outcome.
 knowledge_suites_submit_results = Operation(
@@ -92,6 +131,8 @@ OPERATIONS = [
     knowledge_suites_publish,
     knowledge_suites_get,
     knowledge_suites_list,
+    knowledge_suites_add_draft,
+    knowledge_suites_dismiss_drafts,
     knowledge_suites_submit_results,
     knowledge_suites_results,
 ]

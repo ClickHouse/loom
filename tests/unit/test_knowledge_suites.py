@@ -86,6 +86,16 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> _Suites:
     async def _every_run(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
         return set(pairs)
 
+    # No draft is filed in these tests (tests/unit/test_knowledge_suite_drafts.py holds
+    # the ones with drafts): the suite has none pending.
+    async def _no_drafts(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def _no_counts(*a: Any, **k: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(suites_app.drafts_repo, "pending", _no_drafts)
+    monkeypatch.setattr(suites_app.drafts_repo, "pending_counts", _no_counts)
     monkeypatch.setattr(suites_app.leases, "holding", _held)
     monkeypatch.setattr(suites_app.machines, "fleet_at", _fleet)
     monkeypatch.setattr(suites_app, "get_client", lambda: object())
@@ -578,7 +588,11 @@ def test_the_suite_ops_are_kept_off_mcp() -> None:
         assert op.required_role is Role.ADMIN and op.idempotent
         refusal = mcp_op.hidden_refusal(name, None)
         assert refusal is not None and refusal["code"] == "OP_NOT_ON_MCP"
-        assert refusal["instead"].endswith("nothing to call")
+        # a publish is sent to the draft op; the two reads have nothing to call
+        assert ("add_draft" in refusal["instead"]) == (name == "knowledge.suites.publish")
+        assert refusal["instead"].endswith(
+            "a maintainer publishes it" if name.endswith("publish") else "nothing to call"
+        )
         # a token narrowed below the namespace is refused at the gate
         assert not honours_read_scope(name)
     assert OPERATIONS_BY_NAME["knowledge.suites.publish"].audit is True

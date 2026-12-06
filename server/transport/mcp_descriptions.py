@@ -1225,6 +1225,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Resolve a flagged knowledge dedup pair (keep one, keep both, "
         "delete). Call when the user reviews dedup queue entries."
     ),
+    "knowledge.suites.add_draft": (
+        "File a draft test case when an answer about a memory key was wrong in a way a "
+        "later change must not repeat. Name the `memory_key` the case is about; the "
+        "answer is the draft's id alone, and a 404 means no regression suite covers "
+        "that key. Write the case in your own words: never paste a run's or a user's "
+        "text. A maintainer decides whether it joins the suite."
+    ),
     # ---- Conversation (transcript storage + recall) ----
     "conversation.create": (
         "Start a conversation thread. Call once per session, before any "

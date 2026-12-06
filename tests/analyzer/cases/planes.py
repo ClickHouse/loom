@@ -1346,6 +1346,20 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_results.newest_counts(ORG, NS, ["billing/refunds", "billing/plans/pro"], ch=ch)
 
 
+async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a suite's pending drafts: one suite's with their text (all of them,
+    the ids a publish names), the count for every suite and for one, and the ids a
+    dismissal names."""
+    from server.knowledge.store import suite_drafts
+
+    ids = ["draft-0123456789ab", "draft-ba9876543210"]
+    await suite_drafts.pending(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending(ORG, NS, "billing", ids, ch=ch)
+    await suite_drafts.pending_counts(ORG, NS, ch=ch)
+    await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
+    await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
+
+
 def cases() -> list[Case]:
     out = [
         Case(
@@ -1555,6 +1569,7 @@ def cases() -> list[Case]:
         Case("source_push_repos", "server.knowledge.store.source_push", _source_push, {}),
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
+        Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

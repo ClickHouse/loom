@@ -2156,6 +2156,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.suites.add_draft",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "knowledge.suites.dismiss_drafts",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.suites.submit_results",
         true,
         false,
@@ -30727,6 +30741,187 @@ impl WorkerUnlinkInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesAddDraftOutput {
+    pub case_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuiteCaseDraftKind {
+    #[serde(rename = "expect")]
+    Expect,
+    #[serde(rename = "decline")]
+    Decline,
+    #[serde(rename = "must_not_state")]
+    MustNotState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuiteOrigin {
+    pub namespace: String,
+    pub run_id: String,
+}
+impl SuiteOrigin {
+    pub fn new(namespace: impl Into<String>, run_id: impl Into<String>) -> Self {
+        Self {
+            namespace: namespace.into(),
+            run_id: run_id.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuiteCaseDraft {
+    pub kind: SuiteCaseDraftKind,
+    pub prompt: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expectation: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub withdrawn: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub origin: Option<Vec<SuiteOrigin>>,
+}
+impl SuiteCaseDraft {
+    pub fn new(kind: SuiteCaseDraftKind, prompt: impl Into<String>) -> Self {
+        Self {
+            kind,
+            prompt: prompt.into(),
+            expectation: None,
+            withdrawn: None,
+            origin: None,
+        }
+    }
+    pub fn expectation(mut self, expectation: impl Into<String>) -> Self {
+        self.expectation = Some(expectation.into());
+        self
+    }
+    pub fn withdrawn(mut self, withdrawn: impl Into<String>) -> Self {
+        self.withdrawn = Some(withdrawn.into());
+        self
+    }
+    pub fn origin(mut self, origin: Vec<SuiteOrigin>) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesAddDraftInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub memory_key: String,
+    pub case: SuiteCaseDraft,
+}
+impl KnowledgeSuitesAddDraftInput {
+    pub fn new(memory_key: impl Into<String>, case: SuiteCaseDraft) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            memory_key: memory_key.into(),
+            case,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSuitesAddDraftOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.suites.add_draft", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesDismissDraftsOutput {
+    pub dismissed: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesDismissDraftsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub suite: String,
+    pub case_ids: Vec<String>,
+}
+impl KnowledgeSuitesDismissDraftsInput {
+    pub fn new(
+        suite: impl Into<String>,
+        case_ids: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            suite: suite.into(),
+            case_ids: case_ids.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSuitesDismissDraftsOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.suites.dismiss_drafts", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum SuiteCaseKind {
@@ -30740,7 +30935,7 @@ pub enum SuiteCaseKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct SuiteOrigin {
+pub struct KnowledgeSuitesGetOutputSuiteOrigin {
     pub namespace: String,
     pub run_id: String,
 }
@@ -30756,7 +30951,16 @@ pub struct SuiteCase {
     #[serde(default = "default_suite_case_withdrawn")]
     pub withdrawn: String,
     #[serde(default = "default_suite_case_origin")]
-    pub origin: Vec<SuiteOrigin>,
+    pub origin: Vec<KnowledgeSuitesGetOutputSuiteOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuiteDraft {
+    pub case_id: String,
+    pub case: SuiteCase,
+    pub drafted_by: String,
+    pub drafted_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30775,6 +30979,8 @@ pub struct KnowledgeSuitesGetOutput {
     pub written_by: String,
     #[serde(default = "default_knowledge_suites_get_output_written_at")]
     pub written_at: Option<String>,
+    #[serde(default = "default_knowledge_suites_get_output_drafts")]
+    pub drafts: Vec<SuiteDraft>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30840,6 +31046,8 @@ pub struct SuiteHead {
     pub case_counts: std::collections::HashMap<String, Integer>,
     pub written_by: String,
     pub written_at: String,
+    #[serde(default = "default_suite_head_pending_drafts")]
+    pub pending_drafts: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30916,21 +31124,6 @@ pub enum KnowledgeSuitesPublishInputSuiteCaseKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct KnowledgeSuitesPublishInputSuiteOrigin {
-    pub namespace: String,
-    pub run_id: String,
-}
-impl KnowledgeSuitesPublishInputSuiteOrigin {
-    pub fn new(namespace: impl Into<String>, run_id: impl Into<String>) -> Self {
-        Self {
-            namespace: namespace.into(),
-            run_id: run_id.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct KnowledgeSuitesPublishInputSuiteCase {
     pub case_id: String,
     pub kind: KnowledgeSuitesPublishInputSuiteCaseKind,
@@ -30952,7 +31145,7 @@ pub struct KnowledgeSuitesPublishInputSuiteCase {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub origin: Option<Vec<KnowledgeSuitesPublishInputSuiteOrigin>>,
+    pub origin: Option<Vec<SuiteOrigin>>,
 }
 impl KnowledgeSuitesPublishInputSuiteCase {
     pub fn new(
@@ -30977,7 +31170,7 @@ impl KnowledgeSuitesPublishInputSuiteCase {
         self.withdrawn = Some(withdrawn.into());
         self
     }
-    pub fn origin(mut self, origin: Vec<KnowledgeSuitesPublishInputSuiteOrigin>) -> Self {
+    pub fn origin(mut self, origin: Vec<SuiteOrigin>) -> Self {
         self.origin = Some(origin);
         self
     }
@@ -71094,7 +71287,7 @@ fn default_suite_case_expectation() -> String {
 fn default_suite_case_withdrawn() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_suite_case_origin() -> Vec<SuiteOrigin> {
+fn default_suite_case_origin() -> Vec<KnowledgeSuitesGetOutputSuiteOrigin> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_suites_get_output_cases() -> Vec<SuiteCase> {
@@ -71105,6 +71298,12 @@ fn default_knowledge_suites_get_output_written_by() -> String {
 }
 fn default_knowledge_suites_get_output_written_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_suites_get_output_drafts() -> Vec<SuiteDraft> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_suite_head_pending_drafts() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_suites_list_output_suites() -> Vec<SuiteHead> {
     serde_json::from_str("[]").expect("schema default")
