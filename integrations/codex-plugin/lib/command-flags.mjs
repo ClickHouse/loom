@@ -9,15 +9,14 @@
 // only while it holds the state its start wrote (`startFlags`): one whose
 // state is not there, or was removed, stores nothing. The launcher
 // (hooks/loom-record.mjs) notes the runs of each shell command in that state
-// (`noteRuns`), from the prompt that read the repository's row on. A
-// command adds one line to the state and rewrites none, so commands whose
-// hooks run at the same time are all noted, in the order their lines were
-// written.
-// hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a
-// bug report's search and prints a line for at most two of its pairs under
-// the pointers (`flagsLine`). At the session's end
-// hooks/loom-session-memory.mjs hands the row with the session's counts to
-// the flusher (`flagsPost`) and removes the session's state (`endFlags`).
+// (`noteRuns`), from the prompt that read the repository's row on. A command
+// adds one line to the state and rewrites none, so commands whose hooks run at
+// the same time are all noted, in the order their lines were written.
+// hooks/loom-prompt-pack.mjs reads that one memory row by its key beside a bug
+// report's search and prints a line for at most two of its pairs under the
+// pointers (`flagsLine`). At the session's end hooks/loom-session-memory.mjs
+// hands the row with the session's counts to the flusher (`flagsPost`) and
+// removes the session's state (`endFlags`).
 //
 // The reader refuses a shape it does not know: a missed convention costs
 // nothing, and a wrong line is read by every later session.
@@ -39,7 +38,8 @@
 // stands, so a call that holds any other `cd`, a `pushd`, a `popd` or a
 // `chdir` as a word of a simple command is not read. Neither is one with a
 // lone `&` after the `cd` that starts it: a list in the background runs in a
-// shell of its own.
+// shell of its own. Nor is one with the word `[[`: the `||` and `&&` inside
+// a test join no commands.
 //
 // A run is a simple command of the call, cut at `;`, `&&`, `||`, `|` and line
 // ends, that is no later stage of a pipeline, holds no `&`, `<` or `>`
@@ -108,7 +108,7 @@ const wordList = (...lines) => lines.join(" ").split(" ");
 
 // A call that holds a command starting with one of these is not read: the
 // commands of a loop, a condition or a function are not the call's own runs.
-export const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function [["));
+export const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function"));
 // A word that starts another command, an interpreter given a script, and a
 // module that runs one: the flags after it are not its own.
 export const OTHER_COMMAND = new Set(
@@ -320,11 +320,13 @@ function simpleCommands(text) {
   const lead = LEAD.exec(text);
   const cwd = lead ? lead[1] : "";
   const parts = splitOutsideQuotes(lead ? text.slice(lead[0].length) : text, LIST_SEPARATORS);
-  const moves = (part) =>
+  // A word that changes the folder, or opens a test: the `||` and `&&` inside
+  // one join no commands, after `!` or `time` too.
+  const refused = (part) =>
     splitOutsideQuotes(part, ["&", "|", "<", ">"])
       .flatMap(shellWords)
-      .some((word) => MOVES.has(word));
-  if (parts.some(moves) || (cwd && open.replaceAll("&&", "").includes("&"))) return null;
+      .some((word) => MOVES.has(word) || word === "[[");
+  if (parts.some(refused) || (cwd && open.replaceAll("&&", "").includes("&"))) return null;
   return parts.map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];
     return { words: commandWords(stage), read: !/[&<>]/.test(unquotedText(stage)), cwd };

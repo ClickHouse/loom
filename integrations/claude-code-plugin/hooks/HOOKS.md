@@ -1021,22 +1021,22 @@ they had already run; none had the flag on its first <program> run.` The
   last clause reads `<F> had the flag on their first <program> run` where
   some did (`renderFlag` in lib/command-flags.mjs). A pair is handed when
   the row names its flag by its word, three sessions or more converged on
-  it, and more converged on it than had the flag on their first run. A
-  pair counts 30 sessions at most, so those that converged are a tenth or
-  more of the sessions that ran the program. The counts
-  start at the first session that converged on the pair, and the line says
-  so. The two pairs with the most converged sessions are printed. The line
-  gives counts and no instruction. The row is a second `memory.get` by
-  key, sent, bounded, kept in the session's state and asked again as the
-  test cost row is, and the two reads share one resolution of the
-  checkout's scope. The line is made of the row's program, flag and counts
-  and never of its text: a value that is not the stored sentence prints
-  nothing. namespace.audit leaves reads of the row's key out of its
-  exact-key count (`exact_key_store` from rule version 4) and the mentor
-  out of the agent's exact-key reads, as with the test cost row
-  (`HOOK_READ_KEYS`); a server of an earlier release counts it in both, one
-  a session and checkout. The lines need the memory plane and a Claude Code
-  session on a POSIX host, with or without the test report.
+  it, and more converged on it than had the flag on their first run. A pair
+  counts 30 sessions at most, so those that converged are a tenth or more
+  of the sessions that ran the program. The counts start at the first
+  session that converged on the pair, and the line says so. The two pairs
+  with the most converged sessions are printed. The line gives counts and
+  no instruction. The row is a second `memory.get` by key, sent, bounded,
+  kept in the session's state and asked again as the test cost row is, and
+  the two reads share one resolution of the checkout's scope. The line is
+  made of the row's program, flag and counts and never of its text: a value
+  that is not the stored sentence prints nothing. namespace.audit leaves
+  reads of the row's key out of its exact-key count (`exact_key_store` from
+  rule version 4) and the mentor out of the agent's exact-key reads, as
+  with the test cost row (`HOOK_READ_KEYS`); a server of an earlier release
+  counts it in both, one a session and checkout. The lines need the memory
+  plane and a Claude Code session on a POSIX host, with or without the test
+  report.
   **The listwise pick.** For a request that reads as a bug report (twelve
   words or more, or the vocabulary of a failure, as the search reads it) the
   search carries `rerank: "builtin:pick"`. On a server that names a pick
@@ -1745,37 +1745,37 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
   POSIX host (`conventionsOn`), where a prompt can read the row, with the
   code plane on and the prompt pointers not off, and where its end can
   store them, with the memory plane on, LOOM_SESSION_MEMORY not off and a
-  credential. Any other
-  session notes no run, and its start writes no state. One whose prompts
-  are told still reads the row at a bug report and keeps its copy. The
-  session needs no test report. The reader refuses a shape it does not
-  know: a missed convention costs nothing, and a wrong line is read by
-  every later session. The lists named here are written out in the feature
-  page
+  credential. Any other session notes no run, and its start writes no state.
+  One whose prompts are told still reads the row at a bug report and keeps
+  its copy. The session needs no test report. The reader refuses a shape it
+  does not know: a missed convention costs nothing, and a wrong line is read
+  by every later session. The lists named here are written out in the
+  feature page
   ([command conventions](../../../docs/features/integrations/claude-code.md#command-conventions)).
   - **A call that is not read.** No run of a call is read where it holds a
     backquote, `$(` or `$'` outside single quotes, a backslash outside
     quotes or before a double quote inside double quotes, a quote left open
     (`unquotedText` in lib/shell-command.mjs), a backslash at a line's end
-    anywhere, a parenthesis or a brace
-    outside quotes, or a `|` at a line's end, whose pipeline goes on in the
-    next line (`OPEN_PIPE`). Nor is one with a simple command that starts
-    with a shell keyword (`KEYWORDS`), a keyword that starts a command
-    behind a lone `&` too. Nor is one with the word `cd`, `pushd`, `popd`
-    or `chdir` in a simple command (`MOVES`), but for one `cd` that starts
-    the call: `cd` and one plain path, ended by `&&`, `;` or a line end
-    (`LEAD`). A later one may not have run (`make && cd pkg`), and the word
-    changes the folder wherever it stands: after another word
-    (`builtin cd pkg`), in quotes, behind a `&` (`sleep 9 & cd pkg`),
-    before a redirect (`cd>log pkg`) or in a pipeline, where it may change
-    no folder. Nor is one with a lone `&` after a `cd` that starts it: a
-    list in the background runs in a shell of its own, and its `cd` with
-    it. Nor is one with a here-document whose word is not a plain word,
-    alone or in one pair of quotes, whose body has no end line, or whose
-    `<<` stands inside quotes or after a `#` that starts a word on its
-    line, or on a line that ends inside quotes. But for the backslash at a
-    line's end, these shapes are looked for outside the call's comments and
-    the bodies of its here-documents.
+    anywhere, a parenthesis or a brace outside quotes, or a `|` at a line's
+    end, whose pipeline goes on in the next line (`OPEN_PIPE`). Nor is one
+    with a simple command that starts with a shell keyword (`KEYWORDS`), a
+    keyword that starts a command behind a lone `&` too. Nor is one with the
+    word `cd`, `pushd`, `popd` or `chdir` in a simple command (`MOVES`), but
+    for one `cd` that starts the call: `cd` and one plain path, ended by
+    `&&`, `;` or a line end (`LEAD`). A later one may not have run
+    (`make && cd pkg`), and the word changes the folder wherever it stands:
+    after another word (`builtin cd pkg`), in quotes, behind a `&`
+    (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline,
+    where it may change no folder. Nor is one with the word `[[` in a simple
+    command, since the `||` and `&&` inside a test join no commands. Nor is
+    one with a lone `&` after a `cd` that starts it: a list in the
+    background runs in a shell of its own, and its `cd` with it. Nor is one
+    with a here-document whose word is not a plain word, alone or in one
+    pair of quotes, whose body has no end line, or whose `<<` stands inside
+    quotes or after a `#` that starts a word on its line, or on a line that
+    ends inside quotes. But for the backslash at a line's end, these shapes
+    are looked for outside the call's comments and the bodies of its
+    here-documents.
   - **A run.** The lines of a here-document's body and comments are left
     out. A run is a simple command of the call, which is cut at `;`, `&&`,
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a
@@ -1785,13 +1785,13 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     more than 24 words is no run.
   - **The folder.** A run is noted where its folder is in the checkout of
     the row the session read. Its folder is the payload's `cwd`, or the one
-    the `cd` that starts the call changed to. A run in
-    another checkout under that one is not noted: a folder that holds a
-    `.git`, and every folder below it, is a submodule's, a worktree's or
-    another clone's (`own`). The payload's `cwd` is the session's folder
-    before the command or after it. So after a `cd` to a relative path both
-    the `cwd` and the path from it are the checkout's own, and the run's
-    folder is named by the two (`place`).
+    the `cd` that starts the call changed to. A run in another checkout
+    under that one is not noted: a folder that holds a `.git`, and every
+    folder below it, is a submodule's, a worktree's or another clone's
+    (`own`). The payload's `cwd` is the session's folder before the command
+    or after it. So after a `cd` to a relative path both the `cwd` and the
+    path from it are the checkout's own, and the run's folder is named by
+    the two (`place`).
   - **The program.** The program is the first word after the variable
     assignments. It is a bare name of 40 characters at most, or the module
     of `python -m` or `pypy -m`, where the interpreter is named by its bare
@@ -1807,28 +1807,28 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     is a program, and a flag after the script it runs is counted as its
     own. A program that acts outside the checkout, moves or writes the
     files its operands name, or runs what a file of recipes names, is never
-    counted (`OUTSIDE`). The programs of
-    `READ_PROGRAMS` in lib/shell-command.mjs are left out by their names,
-    whatever their arguments.
+    counted (`OUTSIDE`). The programs of `READ_PROGRAMS` in
+    lib/shell-command.mjs are left out by their names, whatever their
+    arguments.
   - **The flag.** A flag is a word of the run that is two dashes, then a
     lower-case letter, then lower-case letters and digits in parts joined
     by single dashes, 5 to 40 characters. A flag written with its value
-    (`--name=value`) and a short flag are no flags. Nor is a
-    flag of one or two letters (`--lf`): it is an abbreviation, and no word
-    of `REFUSED` can be read in it. A flag is counted as added only before
-    the run's first bare word and before a lone `--`. A bare word starts
-    with no dash and holds no dot and no slash: it can be a subcommand, or
-    the command a wrapper runs, and the flags after it are that one's. A
-    run that holds the flag's word after that still carries the flag
-    (`entry`). A flag whose word holds one of `REFUSED` is never counted.
-    Such a flag forces or confirms, destroys or rewrites, turns a trial run
-    into a real one or back, skips, narrows or weakens a check, reaches
-    outside the checkout, waits for a person, or only prints what the
-    program is. A test holds the feature page's lists to the library's.
-    `OUTSIDE` and `REFUSED` are the whole of that rule: a flag of a program
-    that is on neither list can be counted, whatever it does. A flag
-    followed by its value is counted only where an earlier run held that
-    value as a word of its own; the value is never kept.
+    (`--name=value`) and a short flag are no flags. Nor is a flag of one or
+    two letters (`--lf`): it is an abbreviation, and no word of `REFUSED`
+    can be read in it. A flag is counted as added only before the run's
+    first bare word and before a lone `--`. A bare word starts with no dash
+    and holds no dot and no slash: it can be a subcommand, or the command a
+    wrapper runs, and the flags after it are that one's. A run that holds
+    the flag's word after that still carries the flag (`entry`). A flag
+    whose word holds one of `REFUSED` is never counted. Such a flag forces
+    or confirms, destroys or rewrites, turns a trial run into a real one or
+    back, skips, narrows or weakens a check, reaches outside the checkout,
+    waits for a person, or only prints what the program is. A test holds the
+    feature page's lists to the library's. `OUTSIDE` and `REFUSED` are the
+    whole of that rule: a flag of a program that is on neither list can be
+    counted, whatever it does. A flag followed by its value is counted only
+    where an earlier run held that value as a word of its own; the value is
+    never kept.
   - **What a session counts.** A session had a flag on its first run when
     its first run of the program carries it. It converged on the flag when
     its first run does not carry it, a run that carries it where it is
@@ -1849,13 +1849,13 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     is a word of letters, digits and `_+-`, alone or as the last part of a
     path, in any place of the command's text. A word of one dash and
     letters also names what follows its first `m` (`MODULE_OPTION`):
-    `python -mmypy` names `mypy`. A program is not counted when
-    a command names it before its first noted run, or names it more often
-    than it runs it in the command of that run: a run in a folder outside
-    the checkout only names its program. The state holds a hash of each
-    such name, 512 at most, and once it holds 512 no program the session
-    has not run yet is counted. A run the session starts another way, such
-    as through a script, is not seen.
+    `python -mmypy` names `mypy`. A program is not counted when a command
+    names it before its first noted run, or names it more often than it runs
+    it in the command of that run: a run in a folder outside the checkout
+    only names its program. The state holds a hash of each such name, 512 at
+    most, and once it holds 512 no program the session has not run yet is
+    counted. A run the session starts another way, such as through a script,
+    is not seen.
   - **A session that stores nothing.** A session is counted only while its
     state holds what its start wrote. `loom-session-start` writes it for a
     new session (`source` is `startup` or `clear`) whose shell commands are
@@ -1911,24 +1911,24 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     a convention that no longer holds leaves the row only by
     `memory.delete` on its key. A pair that a third pair overtakes is
     handed no more: the row names it by its hash again, and it counts
-    sessions again. A pair counts sessions until 30 have run
-    its program: one the row does not hand by then stays as it is, so no
-    later session writes the row for it, and it does not enter the row
-    again while the row holds it. The row holds eight pairs: a new pair
-    takes the place of a pair that one session converged on, or that counts
-    no more and is not handed, the one whose program the most sessions ran,
-    and is not stored where the row has no such pair. A pair that lost its
-    place enters again as any other does. The write revises the row the
-    session read (`if_match_sha256`), under the agent that wrote it, and is
-    create-only (`absent`) after a miss. A row that another session wrote
-    after this one read it refuses the write, and the session's counts are
-    dropped: a session reads the row at its first bug report, so a long
-    session loses its counts more often than a short one. A value that is
-    not that sentence is left as it is, and so is one with counts that no
-    sessions give, such as more than 30 that ran a program. A pair of the
-    row whose program or flag is not counted is read as not there
-    (`parseClaim`): a row written before a word joined a list prints no
-    line for it, and the next write of the row leaves it out.
+    sessions again. A pair counts sessions until 30 have run its program:
+    one the row does not hand by then stays as it is, so no later session
+    writes the row for it, and it does not enter the row again while the row
+    holds it. The row holds eight pairs: a new pair takes the place of a
+    pair that one session converged on, or that counts no more and is not
+    handed, the one whose program the most sessions ran, and is not stored
+    where the row has no such pair. A pair that lost its place enters again
+    as any other does. The write revises the row the session read
+    (`if_match_sha256`), under the agent that wrote it, and is create-only
+    (`absent`) after a miss. A row that another session wrote after this one
+    read it refuses the write, and the session's counts are dropped: a
+    session reads the row at its first bug report, so a long session loses
+    its counts more often than a short one. A value that is not that
+    sentence is left as it is, and so is one with counts that no sessions
+    give, such as more than 30 that ran a program. A pair of the row whose
+    program or flag is not counted is read as not there (`parseClaim`): a
+    row written before a word joined a list prints no line for it, and the
+    next write of the row leaves it out.
   - **What leaves the machine.** The program's name, three counts and the
     flag's word for a pair the row hands, or a hash of the program's name
     and that word for any other pair (`hidden`), under the repository's id.
@@ -1943,9 +1943,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
     shell commands is Claude Code's, and a Codex session reads no row and
     notes no run. It does nothing on Windows, where a `cd` can name a
     folder by a path the reader does not resolve (`/tmp/...`, a folder
-    under the shell's own root). The row is an
-    ordinary memory row, so recall can serve its sentence and the server's
-    conflict check reads it, as with the test cost row.
+    under the shell's own root). The row is an ordinary memory row, so
+    recall can serve its sentence and the server's conflict check reads it,
+    as with the test cost row.
   - **Switches and state.** LOOM_TEST_REPORT=off stops the note and the
     lines, LOOM_SESSION_MEMORY=off the note and the write, and a session
     in code-only mode notes, stores and prints nothing. A session with no

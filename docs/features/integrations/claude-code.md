@@ -2069,7 +2069,7 @@ here-documents:
 - a parenthesis or a brace outside quotes;
 - a `|` at a line's end. The pipeline goes on in the next line;
 - a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
-  `until`, `do`, `done`, `case`, `esac`, `select`, `function` or `[[`. A keyword that
+  `until`, `do`, `done`, `case`, `esac`, `select` or `function`. A keyword that
   starts a command behind a lone ampersand refuses the call too;
 - the word `cd`, `pushd`, `popd` or `chdir` in a simple command, but for one `cd` that
   starts the call: `cd` and one plain path, ended by `&&`, `;` or a line end. A later
@@ -2077,6 +2077,7 @@ here-documents:
   stands: after another word (`builtin cd pkg`), in quotes, behind a `&`
   (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline, where it may
   change no folder;
+- the word `[[` in a simple command: the `||` and `&&` inside a test join no commands;
 - a `&` outside quotes that is no half of a `&&`, after a `cd` that starts the call. A
   list in the background runs in a shell of its own, and its `cd` with it. The `&` of a
   redirect between descriptors (`2>&1`) is passed over;
@@ -2132,23 +2133,22 @@ In a call that is read:
   own;
 - a program of this list is never counted. It acts outside the checkout, as a release
   tool and a database client do, moves or writes the files its operands name, or runs
-  what a file of recipes names: `git`, `gh`,
-  `hg`, `svn`, `rm`, `rmdir`, `mv`, `cp`, `ln`, `install`, `dd`, `shred`, `truncate`,
-  `chmod`, `chown`, `chgrp`, `touch`, `mkdir`, `mktemp`, `unlink`, `link`, `tee`, `tar`,
-  `unzip`, `zip`, `gzip`, `gunzip`, `bzip2`, `xz`, `zstd`, `cpio`, `patch`, `kill`,
-  `pkill`, `killall`, `mount`, `umount`, `crontab`, `shutdown`, `reboot`, `ssh`, `scp`,
-  `sftp`, `ftp`, `rsync`, `nc`, `ncat`, `telnet`, `open`, `xdg-open`,
-  `docker`, `docker-compose`, `podman`, `kubectl`, `helm`, `terraform`, `pulumi`,
-  `ansible`, `ansible-playbook`, `aws`, `gcloud`, `az`, `vercel`, `netlify`, `heroku`,
-  `fly`, `flyctl`, `firebase`, `serverless`, `systemctl`, `service`, `launchctl`, `curl`,
-  `wget`, `pip`, `pip3`, `npm`, `pnpm`, `yarn`, `conda`, `brew`, `apt`, `apt-get`,
-  `twine`, `cargo`, `gem`, `composer`, `go`, `dnf`, `yum`, `semantic-release`,
-  `release-it`, `release-please`, `standard-version`, `np`, `lerna`, `changeset`,
-  `goreleaser`, `bumpversion`, `bump2version`, `cz`, `flit`, `maturin`, `vsce`, `psql`,
-  `mysql`, `sqlite3`, `mongosh`, `redis-cli`, `clickhouse`, `clickhouse-client`,
-  `clickhouse-local`, `dropdb`, `createdb`, `pg_dump`, `pg_restore`, `prisma`, `dbt`,
-  `alembic`, `django-admin`, `make`, `just`, `rake`, `tox`, `nox`, `invoke`, `ninja`,
-  `cmake`, `gradle`, `mvn` and `bazel`;
+  what a file of recipes names: `git`, `gh`, `hg`, `svn`, `rm`, `rmdir`, `mv`, `cp`,
+  `ln`, `install`, `dd`, `shred`, `truncate`, `chmod`, `chown`, `chgrp`, `touch`,
+  `mkdir`, `mktemp`, `unlink`, `link`, `tee`, `tar`, `unzip`, `zip`, `gzip`, `gunzip`,
+  `bzip2`, `xz`, `zstd`, `cpio`, `patch`, `kill`, `pkill`, `killall`, `mount`, `umount`,
+  `crontab`, `shutdown`, `reboot`, `ssh`, `scp`, `sftp`, `ftp`, `rsync`, `nc`, `ncat`,
+  `telnet`, `open`, `xdg-open`, `docker`, `docker-compose`, `podman`, `kubectl`, `helm`,
+  `terraform`, `pulumi`, `ansible`, `ansible-playbook`, `aws`, `gcloud`, `az`, `vercel`,
+  `netlify`, `heroku`, `fly`, `flyctl`, `firebase`, `serverless`, `systemctl`,
+  `service`, `launchctl`, `curl`, `wget`, `pip`, `pip3`, `npm`, `pnpm`, `yarn`, `conda`,
+  `brew`, `apt`, `apt-get`, `twine`, `cargo`, `gem`, `composer`, `go`, `dnf`, `yum`,
+  `semantic-release`, `release-it`, `release-please`, `standard-version`, `np`, `lerna`,
+  `changeset`, `goreleaser`, `bumpversion`, `bump2version`, `cz`, `flit`, `maturin`,
+  `vsce`, `psql`, `mysql`, `sqlite3`, `mongosh`, `redis-cli`, `clickhouse`,
+  `clickhouse-client`, `clickhouse-local`, `dropdb`, `createdb`, `pg_dump`,
+  `pg_restore`, `prisma`, `dbt`, `alembic`, `django-admin`, `make`, `just`, `rake`,
+  `tox`, `nox`, `invoke`, `ninja`, `cmake`, `gradle`, `mvn` and `bazel`;
 - the programs the plugin reads as writing no file are left out by their names,
   whatever their arguments: `cat`, `grep`, `ls`, `sed`, `find` and the others of that
   list.
@@ -2182,18 +2182,17 @@ In a call that is read:
   `disable`, `bypass`, `danger`, `bail`, `changed`, `quick`, `exclude`, `select`,
   `filter`, `partial`, `subset`, `sample`, `suppress`, `lenient`, `permi`, `loose`,
   `tolera`, `waive`, `exempt`, `implicit`, `isolat`, `exit`, `fail`, `never`, `warn`,
-  `quiet`, `silent`,
-  `fast`, `test`, `lint`, `valid`, `error`, `continue`, `keep`, `audit`, `sign`, `hook`,
-  `lock`, `lax`, `cov`, `sandbox`, `privileged`, `trust`, `install`, `grade`, `prod`,
-  `deploy`, `publish`, `push`, `upload`, `release`, `remote`, `global`, `send`,
-  `submit`, `download`, `fetch`, `pull`, `sync`, `public`, `share`, `expose`, `tunnel`,
-  `cloud`, `proxy`, `telemetry`, `notify`, `mail`, `sudo`, `admin`, `system`, `pdb`,
-  `watch`, `serve`, `daemon`, `follow`, `open`, `edit`, `wait`, `pause`, `shell`,
-  `reload`, `repl`, `browse`, `gui`, `attach`, `inspect`, `stdin`, `help`, `version`,
-  `verbose`, `debug`, `trace`, `usage`, `list`, `print` and `dump`. Such a flag forces or
-  confirms, destroys or rewrites, turns a trial run into a real one or back, skips,
-  narrows or weakens a check, reaches outside the checkout, waits for a person, or only
-  prints what the program is;
+  `quiet`, `silent`, `fast`, `test`, `lint`, `valid`, `error`, `continue`, `keep`,
+  `audit`, `sign`, `hook`, `lock`, `lax`, `cov`, `sandbox`, `privileged`, `trust`,
+  `install`, `grade`, `prod`, `deploy`, `publish`, `push`, `upload`, `release`,
+  `remote`, `global`, `send`, `submit`, `download`, `fetch`, `pull`, `sync`, `public`,
+  `share`, `expose`, `tunnel`, `cloud`, `proxy`, `telemetry`, `notify`, `mail`, `sudo`,
+  `admin`, `system`, `pdb`, `watch`, `serve`, `daemon`, `follow`, `open`, `edit`,
+  `wait`, `pause`, `shell`, `reload`, `repl`, `browse`, `gui`, `attach`, `inspect`,
+  `stdin`, `help`, `version`, `verbose`, `debug`, `trace`, `usage`, `list`, `print` and
+  `dump`. Such a flag forces or confirms, destroys or rewrites, turns a trial run into a
+  real one or back, skips, narrows or weakens a check, reaches outside the checkout,
+  waits for a person, or only prints what the program is;
 - the lists of programs and of words are the whole of that rule. A flag of a program
   that is on neither list can be counted, whatever it does: a session that reruns a
   command with one more flag may be making a trial run real. The line states what
