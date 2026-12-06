@@ -188,17 +188,25 @@ async def delete_idempotency_by_namespace(
     return n
 
 
+# A deleted instance transfer's version, as server.identity.store.instance_transfers writes
+# it: the largest UInt64, which no later write of the transfer reaches.
+_TRANSFER_DELETED = 2**64 - 1
+
+
 async def drop_instance_transfers(
     org: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every instance transfer that names the org, whatever the scope: a bundle is one tar
     of many namespaces' and users' rows, none of which can be taken out of it, and an
-    import's map and plan name its subjects, so any erasure in the org drops the transfer
-    whole. The parts first, the ledger rows next and the rows naming the transfers' orgs,
-    which the census counts, last: a step cut off part way finds the transfers again. The
-    DELETEs name the transfers read here as parameters (a mutation with a subquery is
-    refused on a replicated table), so a transfer named after the read keeps its org row
-    and fails the census. Returns the org rows deleted."""
+    import's map and plan name its subjects, so any erasure in the org ends the transfer
+    whole. Its parts are deleted, and its ledger row is left as `instance.transfer.delete`
+    leaves it: `deleted`, at the version no later write replaces (a run still under way
+    ends without an outcome), with no map, result or error. The rows naming the transfers'
+    orgs, which the census counts, go last: a step cut off part way finds the transfers
+    again. A transfer's ledger row is written before its org rows, and the statements name
+    the transfers read here as parameters (a mutation with a subquery is refused on a
+    replicated table), so a transfer named after the read keeps its org row and fails the
+    census. Returns the org rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
     found = await ch.query_all(
@@ -208,19 +216,23 @@ async def drop_instance_transfers(
     )
     total = 0
     for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
-        for table, column in (
-            ("loom.instance_transfer_parts", "transfer_id"),
-            ("loom.instance_transfers", "id"),
-        ):
-            named = f"{column} IN {{ids:Array(String)}}"
-            await count_then_mutate(
-                table,
-                count_where=named,
-                mutation="DELETE",
-                mutation_where=named,
-                params={"ids": ids},
-                final=False,
-                ch=ch,
+        named = "transfer_id IN {ids:Array(String)}"
+        await count_then_mutate(
+            "loom.instance_transfer_parts",
+            count_where=named,
+            mutation="DELETE",
+            mutation_where=named,
+            params={"ids": ids},
+            final=False,
+            ch=ch,
+        )
+        with sequential_reads():  # the latest row of each, whoever wrote it
+            await ch.execute(
+                "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
+                "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
+                "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
+                "WHERE id IN {ids:Array(String)})",
+                params={"ids": ids, "deleted": _TRANSFER_DELETED},
             )
         total += await delete_scoped(
             "loom.instance_transfer_orgs",

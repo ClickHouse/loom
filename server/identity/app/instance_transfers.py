@@ -13,7 +13,7 @@ from typing import Any
 from server.auth import machines, tenancy
 from server.auth.authz import is_own_platform_admin
 from server.auth.context import current_auth
-from server.core import ch
+from server.core import ch, leases
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
@@ -44,6 +44,11 @@ BUNDLES = ("export", "upload")
 # The migration that adds the transfer tables; an older replica's erasure saga has no step
 # for them, so no bundle is stored while one serves in any deployment kind.
 TRANSFERS_MIGRATION = 140  # tests/unit/test_instance_transfers.py ties it to the file
+
+
+def lease_name(transfer_id: str) -> str:
+    """The claim the worker holds while it runs the transfer, and a delete while it ends it."""
+    return f"instance-transfer:{transfer_id}"
 
 
 def _admin() -> str:
@@ -156,10 +161,11 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
         apply=inp.apply,
         expect_plan=inp.expect_plan,
     )
-    # The orgs first: the map and the plan name their subjects, so an erasure of one drops
-    # the transfer from now on. The worker adds the orgs the plan lands in.
-    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
+    # The row, then its orgs: the map and the plan name their subjects, and an erasure of
+    # one ends every transfer the org index names, or fails its census on one named after
+    # its read. The worker adds the orgs the plan lands in.
     await store.write(row)
+    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
     return transfer(row)
 
 
@@ -180,18 +186,25 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
     """Drop a transfer's stored bundle, map and result; its row stays, as `deleted`, until
     its TTL."""
     _admin()
-    row = await store.get(inp.transfer_id)
-    if row is None:
-        raise NotFoundError(f"no transfer {inp.transfer_id!r}")
-    if row["status"] == "deleted":
-        return transfer(row)  # a retried delete
-    if row["status"] == "running":
-        raise PreconditionFailedError(
-            f"transfer {inp.transfer_id} is running: delete it once it ends"
-        )
-    await store.drop_parts(row["id"])
-    deleted = store.next_row(row, status="deleted", map_yaml="", result="", error="")
-    await store.write(deleted)
+    running = PreconditionFailedError(
+        f"transfer {inp.transfer_id} is running: delete it once it ends"
+    )
+    # Under the worker's claim: no run starts between the read and the write, so a queued
+    # import deleted is never applied.
+    async with leases.holding(lease_name(inp.transfer_id), ttl_s=120.0, wait_s=2.0) as held:
+        if not held:
+            raise running
+        with ch.sequential_reads():
+            row = await store.get(inp.transfer_id)
+        if row is None:
+            raise NotFoundError(f"no transfer {inp.transfer_id!r}")
+        if row["status"] == "deleted":
+            return transfer(row)  # a retried delete
+        if row["status"] == "running":
+            raise running  # a run cut off, which the worker runs again
+        await store.drop_parts(row["id"])
+        deleted = store.next_row(row, status="deleted", map_yaml="", result="", error="")
+        await store.write(deleted)
     return transfer(deleted)
 
 

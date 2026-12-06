@@ -136,14 +136,18 @@ the transfer with what settles it; any other error runs it again, at most three 
 and a run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as one.
 
 `instance.transfer.list` leaves out each transfer's map and result, which
-`instance.transfer.get` has; `instance.transfer.delete` drops the stored bundle, the map
-and the result, and the transfer stays listed as `deleted`. No answer of these ops is
-kept in the replay cache. An erasure of any scope in an org drops every transfer whose
-bundle, map or plan names the org, ledger row and all. A bundle an erasure of its orgs
-was requested for since its transfer began is dropped before any part of it is served or
-imported, and an export waits a few minutes after an erasure of its orgs (503,
-`retry_after_s` 300). `instance.export`, `instance.import` and `instance.transfer.delete`
-each write an audit row; the map file stays out of it.
+`instance.transfer.get` has. `instance.transfer.delete` drops the stored bundle, the map
+and the result, and neither op shows the transfer again; it is refused while the transfer
+runs. No answer of these ops is kept in the replay cache. An erasure of any scope in an
+org deletes, in the same way, every transfer whose bundle, map or plan names the org, and
+a run under way ends with no outcome. A bundle an erasure of its orgs was requested for
+since its transfer began is dropped before any part of it is served or imported. An
+import is not applied once an erasure in an org its bundle or plan names was requested
+since it was queued, and an export waits a few minutes after an erasure of its orgs
+(503, `retry_after_s` 300). An import already applying when such an erasure is requested
+still writes the rest of its bundle, as any write after an erasure lands: the worker logs
+the erasures to request again. `instance.export`, `instance.import` and
+`instance.transfer.delete` each write an audit row; the map file stays out of it.
 
 ## The map
 

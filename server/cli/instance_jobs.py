@@ -21,6 +21,7 @@ from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
     BUNDLES,
     fleet_ready,
+    lease_name,
     refuse_erased,
     require_rollout,
     status_of,
@@ -49,7 +50,7 @@ async def run_pass() -> int:
     from server.core import leases
 
     for row in await store.open_transfers(_SCAN, _idle_before()):
-        lease = await leases.take(f"instance-transfer:{row['id']}", ttl_s=_LEASE_S)
+        lease = await leases.take(lease_name(row["id"]), ttl_s=_LEASE_S)
         if lease is None:
             continue
         async with lease.renewed():
@@ -59,7 +60,10 @@ async def run_pass() -> int:
 
 
 async def _run(transfer_id: str) -> None:
-    row = await store.get(transfer_id)
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():  # a delete or an erasure that ended before the claim
+        row = await store.get(transfer_id)
     if row is None:
         return
     if row["status"] == "receiving":
@@ -95,12 +99,13 @@ async def _run(transfer_id: str) -> None:
 
 
 async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
-    """Write the transfer's outcome; a failed one, or one deleted meanwhile, keeps no bundle."""
-    current = await store.get(row["id"]) or row
-    failed = changes.get("status") == "failed" or current["status"] == "deleted"
-    if failed and row["kind"] in BUNDLES:
+    """Write the transfer's outcome; a failed one, or one deleted meanwhile (by
+    `instance.transfer.delete` or an erasure), keeps no bundle and gets no outcome."""
+    current = await store.get(row["id"])
+    gone = current is None or current["status"] == "deleted"
+    if (gone or changes.get("status") == "failed") and row["kind"] in BUNDLES:
         await store.drop_parts(row["id"])
-    if current["status"] != "deleted":
+    if current is not None and not gone:
         await store.write(store.next_row(current, **changes))
 
 
@@ -212,8 +217,9 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # checks each value whole (no request waits on the run).
     with sequential_reads(), whole_checks():
         planned = await plan_import(ch, bundle, rules)
-        # The plan names the target orgs' subjects too: an erasure of one drops it.
-        await store.index_orgs(row["id"], planned.orgs, row["expires_at"])
+        # The plan names the target orgs' subjects too: an erasure of one ends the transfer.
+        orgs = sorted({*row["orgs"], *planned.orgs})
+        await store.index_orgs(row["id"], orgs, row["expires_at"])
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:
@@ -224,12 +230,27 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         if row["expect_plan"] != p.digest:
             error = f"expect_plan {row['expect_plan']!r} is not this plan ({p.digest}): review it"
             return {"status": "failed", "error": error, "result": json.dumps(result)}
+        # An erasure in an org asked for since: the bundle may carry what it deletes.
+        if erased := await store.erased_since(orgs, row["created_at"]):
+            raise TransferRefused(
+                f"erasures in {', '.join(orgs)} were requested since the import was queued "
+                f"({', '.join(erased)}): import it again once they complete"
+            )
         for org in planned.orgs:  # each target org held here, or placed as the cell allows
             await tenancy.ensure_held(org, None)
         try:
             result["receipt"] = await apply(ch, bundle, p, planned.targets)
         except BundleError as e:
             raise TransferRefused(f"{e}: the import stopped part way; import it again") from None
+        # One asked for while it ran ends the transfer, but what it wrote after the
+        # erasure's census stays, as any write after an erasure does: say so.
+        if erased := await store.erased_since(orgs, row["created_at"]):
+            log.warning(
+                "instance import %s ran while erasures in its orgs were requested (%s): "
+                "request them again to erase what it wrote after their census",
+                row["id"],
+                ", ".join(erased),
+            )
     return {"status": "done", "result": json.dumps(result, default=str)}
 
 

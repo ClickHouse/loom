@@ -8,6 +8,7 @@ import base64
 import hashlib
 import io
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -57,6 +58,7 @@ class _Store:
         self.orgs: set[tuple[str, str]] = set()
         self.erased: dict[str, Any] = {}  # erasure id: when it was requested
         self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
+        self.held: set[str] = set()  # the leases another process holds
 
     async def write(self, row: dict[str, Any]) -> None:
         assert set(row) == set(store.COLUMNS)
@@ -130,12 +132,19 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
 
     class _Lease:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.renewed_at = time.monotonic()
+
         @asynccontextmanager
         async def renewed(self) -> AsyncIterator[None]:
             yield
 
-    async def take(name: str, **_: Any) -> _Lease:
-        return _Lease()
+        async def release(self) -> None:
+            pass
+
+    async def take(name: str, **_: Any) -> _Lease | None:
+        return None if name in fake.held else _Lease(name)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return fake.fleet >= migration
@@ -412,9 +421,16 @@ def _planned(problems: list[str], digest: str = "d1") -> Any:
 
 
 async def _imported(
-    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, planned: Any, **inp: Any
+    ledger: _Store,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    planned: Any,
+    *,
+    erase: bool = False,
+    **inp: Any,
 ) -> dict[str, Any]:
-    """The import transfer of an uploaded bundle once the worker ran it."""
+    """The import transfer of an uploaded bundle once the worker ran it; with `erase`,
+    an erasure is requested between the queue and the run."""
     from server.auth import tenancy
     from server.cli import instance_import
 
@@ -439,6 +455,8 @@ async def _imported(
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}", **inp))
     assert t.orgs == ["a"] and t.bundle_id == bundle
     assert ("a", t.id) in ledger.orgs  # the map names the source's subjects
+    if erase:
+        ledger.erase("e1")
     await _pass()
     # The plan names the target's too: an erasure of either org drops the transfer.
     assert {("a", t.id), ("t", t.id)} <= ledger.orgs
@@ -460,6 +478,23 @@ async def test_an_import_plans_first_and_writes_only_the_plan_reviewed(
     refused = await _imported(ledger, monkeypatch, tmp_path, _planned(["x"]), apply=True)
     assert refused["status"] == "failed" and "1 problem(s)" in refused["error"]
     assert json.loads(refused["result"])["plan"]
+
+
+async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An erasure in an org the bundle or the plan names, requested since the import was
+    queued, refuses the apply: the bundle may carry what it deletes."""
+
+    async def unerased(row: dict[str, Any]) -> None:
+        return None  # the bundle's own check passes: the import's is the one under test
+
+    monkeypatch.setattr(instance_jobs, "refuse_erased", unerased)
+    row = await _imported(
+        ledger, monkeypatch, tmp_path, _planned([]), erase=True, apply=True, expect_plan="d1"
+    )
+    assert row["status"] == "failed" and row["result"] == ""
+    assert "requested since the import was queued (e1)" in row["error"]
 
 
 async def test_a_transfer_that_keeps_stopping_fails_after_three_runs(
@@ -508,6 +543,42 @@ async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
     # A write made from a read before the delete never brings it back.
     await store.write(store.next_row(before, status="failed"))
     assert ledger.rows[tid]["status"] == "deleted"
+
+
+async def test_a_delete_waits_out_a_run_the_worker_just_claimed(ledger: _Store) -> None:
+    """The worker's claim, taken before it writes `running`, refuses the delete: a queued
+    import deleted is never applied, and one being applied is never deleted."""
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    ledger.held.add(h.lease_name(t.id))
+    with pytest.raises(PreconditionFailedError, match="is running"):
+        await h.handle_delete(TransferDeleteInput(transfer_id=t.id))
+    assert ledger.rows[t.id]["status"] == "queued"
+    ledger.held.clear()
+    assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
+    assert await _pass() == 0  # nothing left to run
+
+
+async def test_a_run_whose_transfer_an_erasure_ended_writes_no_outcome(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An erasure's step leaves the transfer deleted while it runs: the run ends with no
+    outcome and no stored bundle."""
+    from server.cli import instance_export
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        await store.write(store.next_row(ledger.rows[t.id], status="deleted", map_yaml=""))
+        return _bundle(out, orgs)
+
+    monkeypatch.setattr(instance_export, "export", export)
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    assert await _pass() == 1
+    assert ledger.rows[t.id]["status"] == "deleted" and ledger.parts == {}
+
+
+def test_an_erasure_ends_a_transfer_at_the_version_a_delete_writes() -> None:
+    from server.erasure.store import steps_ledgers
+
+    assert steps_ledgers._TRANSFER_DELETED == store._DELETED_VERSION
 
 
 async def test_an_import_deleted_keeps_no_map_or_plan(

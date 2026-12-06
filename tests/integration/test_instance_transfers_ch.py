@@ -217,11 +217,15 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     assert await store.held_parts(exported.id) == []
     assert (await h.handle_get(TransferGetInput(transfer_id=exported.id))).status == "failed"
 
-    # The saga's step drops the upload too, and every ledger row naming the org.
+    # The saga's step drops the upload too, and leaves every transfer naming the org
+    # deleted, with no map, plan or result, at the version no later write replaces.
     await drop_instance_transfers(src, src, ch=ch)
     assert await store.held_parts(uploaded.id) == []
     for t in (exported, uploaded, planned):
-        assert await store.get(t.id) is None
+        row = await store.get(t.id)
+        assert row is not None and row["status"] == "deleted", t.id
+        assert (row["map_yaml"], row["result"], row["error"]) == ("", "", "")
+        assert row["version"] == 2**64 - 1
     assert (
         await ch.query_all(
             "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",

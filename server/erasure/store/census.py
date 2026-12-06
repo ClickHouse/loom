@@ -657,8 +657,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
     "idempotency.delete": ("loom.embedding_cache",),
-    # A stored bundle's bytes and the ledger rows of the transfers naming the org, found
-    # through the counted rows that name its orgs and deleted before them.
+    # A stored bundle's bytes, deleted, and the ledger rows of the transfers naming the
+    # org, left `deleted` with no map, plan or result: found through the counted rows that
+    # name its orgs, before those are deleted.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
 }
 
