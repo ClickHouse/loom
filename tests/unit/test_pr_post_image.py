@@ -201,16 +201,28 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
 def test_a_large_file_the_brief_places_no_lines_of_adds_no_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A lockfile or a test over the cap beside a small source change: no line of it would
-    be placed, so it leaves the note empty and the brief free to settle."""
+    """A file over the cap beside a small source change whose new side no brief places: a
+    lockfile, a test, a source file the PR only deletes lines from, or one sent without a
+    hunk. It leaves the note empty and the brief free to settle."""
     text = "".join(f'name = "pkg{i}"\n' for i in range(200))
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(text) - 1)
-    for big in ("uv.lock", "tests/data/test_big_case.py"):
+    for big, hunk in (
+        ("uv.lock", "@@ -1,0 +2 @@\n+x\n"),
+        ("tests/data/test_big_case.py", "@@ -1,0 +2 @@\n+x\n"),
+        (BIG, "@@ -5,2 +4,0 @@\n-x\n-y\n"),
+        (BIG, ""),
+    ):
         po.reset_cache_for_tests()
-        big_diff = f"diff --git a/{big} b/{big}\n--- a/{big}\n+++ b/{big}\n@@ -1,0 +2 @@\n+x\n"
+        big_diff = f"diff --git a/{big} b/{big}\n--- a/{big}\n+++ b/{big}\n{hunk}" if hunk else ""
         img = po.PostImage(pr_number=7, files={PATH: POST, big: text}, diff=DIFF + big_diff)
         ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))
-        assert ov.ok and ov.parsed == [PATH] and ov.note == "", big
+        assert ov.ok and ov.parsed == [PATH] and ov.note == "", (big, hunk)
+
+
+def test_adding_paths_names_the_files_a_diff_adds_lines_to() -> None:
+    assert po.adding_paths(DIFF + BIG_DIFF) == {PATH, BIG}
+    deletion = f"diff --git a/{BIG} b/{BIG}\n--- a/{BIG}\n+++ b/{BIG}\n@@ -5,2 +4,0 @@\n-x\n"
+    assert po.adding_paths(deletion) == set()
 
 
 def test_a_mirror_file_over_the_ingest_cap_is_counted_and_left_unparsed(

@@ -294,6 +294,22 @@ def new_side_hunks(diff: str) -> dict[str, list[tuple[int, int]]]:
     return ranges
 
 
+def adding_paths(diff: str) -> set[str]:
+    """The paths a unified diff adds lines to: a `+++ b/…` file with a hunk whose new-side
+    count is not 0 (a `-U0` deletion reads `@@ -5,2 +4,0 @@`)."""
+    out: set[str] = set()
+    path = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            p = line[4:].strip()
+            path = "" if p == "/dev/null" else p.removeprefix("b/")
+        elif path and line.startswith("@@"):
+            m = _HUNK_RE.match(line)
+            if m and m.group(2) != "0":
+                out.add(path)
+    return out
+
+
 def cut_diff(diff: str, max_bytes: int) -> tuple[str, bool]:
     """Cut at a file boundary when longer than `max_bytes` (the conventions diff's
     rule)."""
@@ -792,7 +808,7 @@ async def _parse_post_image(
     `table_at` names (`_table_at`; None: its answers are read, not kept). An overlay
     starts no parse once `code_pr_overlay_parse_window_s` have passed since it began. A
     file over `code_ingest_max_file_bytes` is not parsed, as the ingest parses none; the
-    note counts it when a brief would place its lines."""
+    note counts it when a brief would place its added lines (`_placed`)."""
     paths = parsable_paths(ov.changed_paths, path_prefixes, ov.hunks)
     if not paths:
         return
@@ -801,12 +817,11 @@ async def _parse_post_image(
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
     timed_out = failed = oversized = 0
+    adding = adding_paths(ov.diff)
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
         source, over_cap = await _capped_read(read, p)
-        # the files whose added lines a brief places (`impact._new_side`): a test or a
-        # file of another language left unparsed is no gap
-        oversized += over_cap and is_graphed_path(p) and not is_test_path(p)
+        oversized += over_cap and _placed(p, adding)
         if source is None:
             continue
         digest = _digest(source)
@@ -864,6 +879,13 @@ async def _parse_post_image(
             calls_failed.add(p)
         ov.edges.extend(found)
     _note_left_out(ov, timed_out, failed, len(calls_failed), oversized)
+
+
+def _placed(path: str, adding: set[str]) -> bool:
+    """Whether a brief places lines of `path` on its new side (`impact._new_side`): a
+    changed source file in a graphed language, no test, that the diff adds lines to. One
+    left unparsed otherwise is no gap."""
+    return path in adding and is_graphed_path(path) and not is_test_path(path)
 
 
 async def _capped_read(
