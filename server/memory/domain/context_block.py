@@ -364,6 +364,13 @@ def _seated(row: Any, score: float) -> Any:
     return row
 
 
+def _holds_newest_seat(hit: Any) -> bool:
+    """Whether `hit` holds a seat as its key's newest row (the mark `_seated` writes). The
+    row that gave up the seat has left the block, so a step that drops rows keeps this one:
+    dropped too, the key would show neither."""
+    return NEWEST_OF_KEY in (getattr(hit, "score_components", None) or {})
+
+
 def cap_rows_per_key(ranked: list[Any], cap: int) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
     best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
@@ -371,8 +378,9 @@ def cap_rows_per_key(ranked: list[Any], cap: int) -> list[Any]:
     cap of 1 the newest of the key's rows in `ranked` is always kept: when rank alone
     leaves it out, it takes the seat of the key's lowest-ranked kept row, with that seat's
     score (`_seated`). No other row moves; the list is never sorted by date. The seat is a
-    place in `ranked`: a window that ends before it does not serve the row. A cap of 1
-    keeps the top-ranked row, for a caller that reads one row a key.
+    place in `ranked`: a window that ends before it does not serve the row, and no later
+    step of `assemble_context_block` drops the row from it (`_holds_newest_seat`). A cap of
+    1 keeps the top-ranked row, for a caller that reads one row a key.
 
     Newest is the latest `hit_date_key`, the better-ranked row among equal dates; a key
     whose rows carry no date is capped by rank alone. A row the anchor pool added carries
@@ -441,23 +449,28 @@ def assemble_context_block(
          (token-set ~contained) with no unique signal, OR it is past budget and
          carries no unique number/date/proper-name (the sole-carrier guard /
          recall-safe floor — a sole carrier survives past budget).
-      6. Exact-duplicate excerpts always collapse (keep the higher-ranked).
+      6. Exact-duplicate excerpts collapse (keep the higher-ranked); a row seated as
+         its key's newest (step 7) stays beside the row it repeats.
       7. With ``per_key_cap`` > 0, at most that many tier-1 rows share one
          (namespace, memory_key); the rest of the key's rows yield their slot to the
          next key in rank order. Above a cap of 1 the key's newest row is one of those
          kept, in the seat and with the score of the lowest-ranked one when rank alone
-         leaves it out (`cap_rows_per_key`). Tier-0 rows and the timeline section are
-         not counted.
+         leaves it out (`cap_rows_per_key`). The row that gave up the seat has left the
+         block, so the dedup and budget of step 5, the collapse of step 6 and the caps
+         of steps 8 and 9 keep a row seated this way (`_holds_newest_seat`); the top_k
+         slice alone bounds it. Tier-0 rows and the timeline section are not counted.
       8. With ``per_session_cap`` > 0, at most that many tier-1 rows share one
          (namespace, session_id); the rest of the session's rows yield their
          slot to the next session in rank order. The session
          is the row's session_id, else the one a chunk or summary key encodes
-         (`session_of_hit`); rows with neither are never counted or capped.
-         The cap applies after the per-key cap and before the top_k slice, so
-         the block is filled from the ranked pool, never left short.
+         (`session_of_hit`); rows with neither are never counted or capped. A row
+         seated as its key's newest is served from a session at its cap and counts
+         toward it. The cap applies after the per-key cap and before the top_k slice,
+         so the block is filled from the ranked pool, never left short.
       9. With ``summary_cap`` > 0, at most that many digest rows (source
          summary / entity_summary) stay in the tier-1 slice, in rank order; the rest
-         step aside for the next fact. A digest that dates an event at its session date
+         step aside for the next fact, and a digest seated as its key's newest stays
+         and counts. A digest that dates an event at its session date
          otherwise outranks the anchored fact that dates it right (conversation-QA windows carry
          3–4 digests of 15). Tier-0 rows are not counted.
     """
@@ -496,7 +509,7 @@ def assemble_context_block(
         kept_rows: list[Any] = []
         for h in ranked:
             if _source_of(h) in _DIGEST_SOURCES:
-                if n_digests >= int(summary_cap):
+                if n_digests >= int(summary_cap) and not _holds_newest_seat(h):
                     continue
                 n_digests += 1
             kept_rows.append(h)
@@ -514,7 +527,7 @@ def assemble_context_block(
                 continue
             ident_s = (str(getattr(h, "namespace", "") or ""), sid)
             n = per_session.get(ident_s, 0)
-            if n >= int(per_session_cap):
+            if n >= int(per_session_cap) and not _holds_newest_seat(h):
                 continue
             per_session[ident_s] = n + 1
             spread.append(h)
@@ -536,8 +549,11 @@ def assemble_context_block(
     for h in ranked:
         excerpt = getattr(h, "content_excerpt", "") or ""
         exact = _norm(excerpt)
-        # Exact-duplicate excerpt always collapses (constraint #3 carve-out).
-        if exact and exact in seen_exact:
+        # A key's newest row in its seat is admitted whatever the checks below say; its
+        # text, tokens and cost still count for the rows after it.
+        seated = _holds_newest_seat(h)
+        # An exact-duplicate excerpt collapses (constraint #3 carve-out).
+        if exact and exact in seen_exact and not seated:
             continue
 
         # A summary served by its head (`summary_chars`, 0 = off) is judged and charged by
@@ -559,7 +575,7 @@ def assemble_context_block(
         # facts are never de-atomized; two distinct short facts that happen to
         # share most tokens ("fact about ev_a" / "fact about ev_b") are BOTH
         # kept.
-        if not is_dense:
+        if not is_dense and not seated:
             # Near-duplicate (token-set ~contained in an admitted item) with NO
             # unique signal is a pure distractor chunk — drop it. A sole carrier
             # of a unique number/date/proper-name is kept even when redundant in

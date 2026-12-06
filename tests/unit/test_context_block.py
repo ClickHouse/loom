@@ -9,6 +9,7 @@ import pytest
 
 from server.memory.domain.context_block import (
     DEFAULT_BLOCK_TOKEN_BUDGET,
+    NEWEST_OF_KEY,
     _normalize_summary_scores,
     _tokens_estimate,
     assemble_context_block,
@@ -380,6 +381,147 @@ def test_a_row_dated_after_the_read_is_the_newest_of_its_key() -> None:
     rows[3].valid_at = "2999-01-01"
     out = assemble_context_block(rows, top_k=10, per_key_cap=3)
     assert [h.session_id for h in out] == ["s1", "s2", "s4"]
+
+
+def _city_rows(texts: list[str], **newest: Any) -> list[Hit]:
+    """One row of `user_city` per text, each from its own session on its own day, the older
+    the better ranked; `newest` sets fields of the last one."""
+    rows = [
+        Hit(
+            "user_city",
+            text,
+            rank_score=0.90 - i * 0.01,
+            valid_at=f"2025-03-{i + 1:02d}",
+            session_id=f"s{i + 1}",
+        )
+        for i, text in enumerate(texts)
+    ]
+    for name, value in newest.items():
+        setattr(rows[-1], name, value)
+    return rows
+
+
+def _seated(out: list[Hit]) -> list[bool]:
+    return [NEWEST_OF_KEY in h.score_components for h in out]
+
+
+def test_a_value_changed_back_is_served_at_both_dates() -> None:
+    # The key's newest row repeats the text of its oldest. Collapsed as a duplicate of that
+    # row, the block would end at the second value, a reader would take it for the latest,
+    # and the third value already gave up its seat.
+    rows = _city_rows(["lives in Lisbon", "lives in Porto", "lives in Faro", "lives in Lisbon"])
+    # Unseated rows of another key with a served text still collapse.
+    echoes = [
+        Hit("user_home", "lives in Lisbon", rank_score=0.50),
+        Hit("user_base", "lives in Porto", rank_score=0.40),
+    ]
+    out = assemble_context_block([*rows, *echoes], top_k=10, per_key_cap=3)
+    assert [(h.session_id, h.content_excerpt) for h in out] == [
+        ("s1", "lives in Lisbon"),
+        ("s2", "lives in Porto"),
+        ("s4", "lives in Lisbon"),
+    ]
+    assert _seated(out) == [False, False, True]
+
+
+def test_the_text_of_a_keys_newest_row_collapses_the_rows_after_it() -> None:
+    rows = _city_rows(["lives in Lisbon", "lives in Porto", "lives in Faro", "lives in Braga"])
+    echo = Hit("user_home", "lives in Braga", rank_score=0.50)
+    out = assemble_context_block([*rows, echo], top_k=10, per_key_cap=3)
+    assert [(h.memory_key, h.session_id) for h in out] == [
+        ("user_city", "s1"),
+        ("user_city", "s2"),
+        ("user_city", "s4"),
+    ]
+
+
+def test_a_keys_newest_row_is_served_from_a_session_at_its_cap() -> None:
+    # Under a per-session cap the newest row's session can already hold its share of
+    # better-ranked rows. Dropped there, the key would show neither its newest row nor the
+    # row that gave up the seat.
+    team = Hit("user_team", "team", rank_score=0.95, session_id="s4")
+    role = Hit("user_role", "role", rank_score=0.50, session_id="s4")
+    out = assemble_context_block(
+        [team, *_key_rows(4), role], top_k=10, per_key_cap=3, per_session_cap=1
+    )
+    assert [(h.memory_key, h.session_id) for h in out] == [
+        ("user_team", "s4"),
+        ("user_city", "s1"),
+        ("user_city", "s2"),
+        ("user_city", "s4"),
+    ]
+    assert _seated(out) == [False, False, False, True]
+    # The newest row counts toward its session: an unseated row after it is past the cap.
+    out = assemble_context_block([*_key_rows(4), role], top_k=10, per_key_cap=3, per_session_cap=1)
+    assert [(h.memory_key, h.session_id) for h in out] == [
+        ("user_city", "s1"),
+        ("user_city", "s2"),
+        ("user_city", "s4"),
+    ]
+
+
+def test_a_digest_seated_as_its_keys_newest_row_is_kept_past_the_digest_cap() -> None:
+    # Each digest leg emits one row a key, so a digest is a key's newest row only beside
+    # fact rows stored under the digest's own key. Its seat is then the place of a fact
+    # row that already left the block.
+    facts = [
+        Hit("summary:s9", f"note {d}", rank_score=0.91 - d * 0.01, valid_at=f"2025-03-0{d}")
+        for d in (1, 2, 3)
+    ]
+    floor = Hit("user_team", "team", rank_score=0.50)
+    # Cosines the block maps into the facts' band: 0.896, 0.70 and 0.54.
+    first = Hit("summary:s1", "digest of session one", rank_score=0.99, source="summary")
+    newest = Hit(
+        "summary:s9",
+        "digest of session nine",
+        rank_score=0.50,
+        source="summary",
+        valid_at="2025-03-09",
+    )
+    spare = Hit("summary:s2", "digest of session two", rank_score=0.10, source="summary")
+    out = assemble_context_block(
+        [*facts, floor, first, newest, spare], top_k=10, per_key_cap=3, summary_cap=1
+    )
+    assert [(h.memory_key, h.source) for h in out] == [
+        ("summary:s9", "fact"),
+        ("summary:s1", "summary"),
+        ("summary:s9", "fact"),
+        ("summary:s9", "summary"),
+        ("user_team", "fact"),
+    ]
+    assert _seated(out) == [False, False, False, True, False]
+
+
+def test_a_keys_newest_row_is_not_cut_as_a_repeat_of_the_key() -> None:
+    # A row the key-match arm or the anchor pool added (source "anchor") is judged as a
+    # chunk is: a text that mostly repeats an admitted row and carries no number, date or
+    # name of its own is cut. A key's values across sessions are such texts.
+    texts = [f"the user lives in {city} these days" for city in ("lisbon", "porto", "faro")]
+    rows = _city_rows([*texts, "the user lives in braga these days"], source="anchor")
+    # An unseated row of that source that repeats an admitted row is still cut.
+    repeat = Hit("user_home", "the user lives in lisbon", rank_score=0.50, source="anchor")
+    out = assemble_context_block([*rows, repeat], top_k=10, per_key_cap=3)
+    assert [(h.memory_key, h.session_id) for h in out] == [
+        ("user_city", "s1"),
+        ("user_city", "s2"),
+        ("user_city", "s4"),
+    ]
+    assert _seated(out) == [False, False, True]
+
+
+def test_a_keys_newest_row_is_served_past_the_token_budget() -> None:
+    rows = _city_rows(
+        ["lives in lisbon", "lives in porto", "lives in faro", "moved north for work"],
+        source="anchor",
+    )
+    # An unseated row of that source past the budget, with no number, date or name, is cut.
+    late = Hit("user_drink", "prefers tea over coffee", rank_score=0.50, source="anchor")
+    out = assemble_context_block([*rows, late], top_k=10, per_key_cap=3, max_block_tokens=4)
+    assert [(h.memory_key, h.session_id) for h in out] == [
+        ("user_city", "s1"),
+        ("user_city", "s2"),
+        ("user_city", "s4"),
+    ]
 
 
 def test_summary_competes_for_top_k_slot() -> None:

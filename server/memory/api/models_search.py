@@ -387,7 +387,8 @@ class MemorySearchInput(BaseModel):
     # (LOOM_MEMORY_SEARCH_GRAPH_SEED). Graph mode only; seeds, never a filter.
     graph_seed: Literal["", "query", "recent", "both"] = ""
     # Evidence completion. "session": at most
-    # `diversify_session_cap` hits per source session in the block; the rest
+    # `diversify_session_cap` hits per source session in the block, past which
+    # only a row marked `newest_of_key` is served; the rest
     # of a session's rows yield their slot to the next session in rank order.
     # Without it, ranks 6–10 come from the same sessions again (Recall@5 62.5
     # → Recall@10 62.6 on multi-session conversations); spreading evidence across sessions is what
@@ -396,7 +397,8 @@ class MemorySearchInput(BaseModel):
     # Per-session cap for diversify="session"; None = max(2, top_k // 3).
     diversify_session_cap: int | None = Field(default=None, ge=1, le=50)
     # At most this many digest rows (source summary / entity_summary) in the
-    # final block; None or 0 = unbounded.
+    # final block, past which only one marked `newest_of_key` is served; None
+    # or 0 = unbounded.
     summary_cap: int | None = Field(default=None, ge=0, le=50)
     # Fact rows first: the largest share of the block that verbatim chunk
     # rows may hold; surplus slots go to the best unreached fact rows. None or

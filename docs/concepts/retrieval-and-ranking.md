@@ -154,7 +154,10 @@ unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept
 best-ranked ones, and with a cap above 1 the newest of the key's rows in the pool is one
 of them: when rank alone leaves it out, it takes the place and the `rank_score` of the
 key's lowest-ranked kept row, so a key whose value changed across sessions keeps a place
-for the latest value the search retrieved. The cap runs before the `top_k` cut, so a
+for the latest value the search retrieved. The steps after the cap that drop rows keep a
+row placed this way: it is served beside a row with the same text, from a session at its
+`diversify` cap, and past `summary_cap` and the block's token budget. The cap runs before
+the `top_k` cut, so a
 place past `top_k` is on a later page and not in the window. Newest is the latest
 `valid_at`, else the event date, else `created_at` (a row the entity and date anchor pool
 added carries none, and counts as undated without the other two); a key whose rows carry

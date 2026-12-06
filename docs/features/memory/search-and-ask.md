@@ -283,7 +283,12 @@ rows than the bound, the best-ranked keep their places; under a bound of 1 that 
 best-ranked row alone. Above 1, the newest of the rows the search ranked (the latest
 `valid_at`, else the event date, else `created_at`) takes the last of those places when
 rank alone leaves it out. It is served with that place's `rank_score`, so the list stays
-in score order, and `explain=true` marks it `newest_of_key`. The place is one in the
+in score order, and `explain=true` marks it `newest_of_key`. The row it replaced has left
+the block, so the steps that drop rows after this one keep it. The block serves rows
+with identical text once, and a row placed this way is served beside the row it repeats:
+a value that was changed back shows at its earlier date and again as the key's newest. It
+is also served from a session that `diversify` has filled, past `summary_cap`, and past
+the block's token budget. The place is one in the
 ranked list: when `top_k` ends before it, the first page serves the key's better-ranked
 rows and the newest is on a later page. Only rows in the search's pool are dated, so a
 newer row that no leg retrieved takes no place, and a row the entity and date anchor
