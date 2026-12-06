@@ -23,6 +23,10 @@ not a page. The server lists every change of a page: the page that was changed t
   listed last for the page, which is the older change.
 - The sync engine compares each item's revision with the stored copy's, so an older
   change of a page costs one more fetch in every listing that names it.
+- The engine reads the stored copies once a turn. In a turn that uploads the page, an
+  older change is compared with the copy from before the upload: unless that copy is
+  at the older change's revision, the change also sends one more `put` of the newest
+  revision, which counts toward the 40 uploads a turn sends at most.
 
 ## Repeat the recording
 
