@@ -819,6 +819,32 @@ part-way is finished by the sync worker's pass. They mine nothing: a document su
 turn writes is [mined](#mining-decisions) by the sync worker's next pass, which also
 updates `sync.pending_extract`.
 
+`loom knowledge source sync-now` records the request from the command line (`--full`
+asks for every document) and prints the source, whether the server runs the sync worker,
+and when the turn starts:
+
+```bash
+loom knowledge source sync-now --namespace docs --name design-docs
+```
+
+```text
+source: design-docs
+sync enabled on the server: yes
+starts: after 2026-01-01T00:02:00+00:00
+```
+
+| `starts`                             | The answer                                                            | What happens                                                                                                                                                         |
+| ------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `after <time>`                       | `starts_after` holds a time                                           | The request worker starts the turn within a minute of that time. A time that has passed is a turn about to start; a later one is the end of the gap described above. |
+| `at the sync worker's next pass`     | `starts_after` is empty, or an older server answers without the field | The sync worker's next pass starts the turn. For a source assigned to a worker subject, that subject's next claim does.                                              |
+| `once sync is enabled on the server` | `enabled` is `false`                                                  | The request is recorded, and nothing runs until `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` is on.                                                                          |
+
+The command exits 0 once the request is recorded. A refusal prints one line, as the
+other source commands print theirs, and exits 1. Sync now in the dashboard says the same
+after a request: that the sync starts within a minute, the time it starts at, that the
+sync worker starts it at its next pass (for an assigned source, its worker at its next
+check), or that sync is off on the deployment.
+
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and
 the first turn after `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` (default a day)

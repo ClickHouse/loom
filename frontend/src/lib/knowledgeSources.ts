@@ -156,10 +156,30 @@ export interface KnowledgeSourceRemoveResult {
 
 export interface KnowledgeSourceSyncNowResult {
   name: string;
+  /** Whether this deployment runs the sync worker; always true for an assigned source. */
   enabled: boolean;
+  /** The earliest time the source's turn starts, which it does within a minute of it; ""
+   *  when the request waits for the sync worker's next pass. Absent from an older server. */
+  starts_after?: string;
 }
 
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
+
+/** When the turn a recorded sync request asked for starts. `assigned`: a worker subject
+ *  syncs the source, so its next check starts the turn. No time, or one that does not
+ *  parse, is a request that waits for the sync worker's pass. */
+export function syncRequestWords(
+  out: Pick<KnowledgeSourceSyncNowResult, "enabled" | "starts_after">,
+  assigned = false,
+): string {
+  if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
+  if (assigned) return "Requested. Its worker starts it at its next check.";
+  const at = parseChTime(out.starts_after);
+  if (!at) return "Requested. The sync worker starts it at its next pass.";
+  return at.getTime() <= Date.now()
+    ? "Sync starts within a minute"
+    : `Sync starts at ${listTimeTitle(out.starts_after)}`;
+}
 
 /** What the copy calls the place a source lives on; a collection is never a namespace. */
 export type PlaceNoun = "repository" | "namespace" | "collection";
