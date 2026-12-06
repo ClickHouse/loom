@@ -162,10 +162,10 @@ def test_mcp_neither_deletes_nor_decides_a_skill_and_names_no_other_route(
 
 @pytest.mark.parametrize("name", sorted(mcp_op._INSTEAD))
 def test_a_readonly_refusal_says_read_only_only_for_a_write_alternative(name: str) -> None:
-    """On readonly, only bulk_set and delete_version (whose alternative is a write)
-    get the read-only text; every other refusal keeps its reason."""
+    """On readonly, only bulk_set, delete_version and a suite publish (whose alternative
+    is a write) get the read-only text; every other refusal keeps its reason."""
     instead = mcp_op.hidden_refusal(name, "readonly")["instead"]
-    expected = name in {"memory.bulk_set", "memory.delete_version"}
+    expected = name in {"memory.bulk_set", "memory.delete_version", "knowledge.suites.publish"}
     assert instead.startswith("this connection is read-only") == expected, (name, instead)
 
 

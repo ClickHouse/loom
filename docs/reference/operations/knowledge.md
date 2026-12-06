@@ -1239,9 +1239,43 @@ Unlink a reader's worker account from a worker source.
 | --- | --- | --- |
 | `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: none of the links the caller may end is active, whether or not one was removed; `denied`: the caller cannot unlink that reader here, or no worker source has the name; `overloaded`: another write to the link landed first, so retry… |
 
+## `knowledge.suites.add_draft`
+
+File a draft case for the regression suite that covers a memory key.
+
+`POST /v1/knowledge.suites.add_draft` · MCP `loom_knowledge_suites_add_draft` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_key` | `str` | required | The memory key the case is about. |
+| `case` | `SuiteCaseDraft` | required | The case, without an id. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `case_id` | `str` | The id the server issued for the draft: `draft-` and 12 hex characters. |
+
+## `knowledge.suites.dismiss_drafts`
+
+Dismiss pending drafts of one suite.
+
+`POST /v1/knowledge.suites.dismiss_drafts` · MCP `loom_knowledge_suites_dismiss_drafts` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `suite` | `str` | required | The suite whose drafts are dismissed. |
+| `case_ids` | `list[str]` | required | The drafts to dismiss, by the id `add_draft` answered, at most 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `dismissed` | `int` | How many of the named drafts were pending and are now dismissed. |
+
 ## `knowledge.suites.get`
 
-One revision of a suite with its cases; the current one by default.
+One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts.
 
 `POST /v1/knowledge.suites.get` · MCP `loom_knowledge_suites_get` · role `admin` · idempotent · not listed under the MCP `all` toolset
 
@@ -1261,10 +1295,11 @@ One revision of a suite with its cases; the current one by default.
 | `cases` | `list[SuiteCase]` | The revision's cases, sorted by id. |
 | `written_by` | `str` | The actor (`human:<subject>` or `process:<subject>`) that published the revision. |
 | `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
+| `drafts` | `list[SuiteDraft]` | The suite's pending drafts, oldest first: filed by `add_draft`, not dismissed and in no revision. |
 
 ## `knowledge.suites.list`
 
-The current revision of every suite of the namespace, with no case text or id.
+The current revision of every suite of the namespace and how many drafts of it are pending, with no case text or id.
 
 `POST /v1/knowledge.suites.list` · MCP `loom_knowledge_suites_list` · role `admin` · idempotent · not listed under the MCP `all` toolset
 
