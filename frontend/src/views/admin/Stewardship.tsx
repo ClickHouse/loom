@@ -6,6 +6,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import {
   assignStewardship,
   listStewardship,
+  type ItemTarget,
   type StewardTarget,
   type StewardshipItem,
   type StewardshipList,
@@ -25,6 +26,7 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
+  DOCUMENT_UNAVAILABLE_WHY,
   FILTER_STATES,
   NEEDS_PERSON,
   problemLabel,
@@ -60,15 +62,27 @@ const HEADERS = [
 // One empty list for every render before the first answer.
 const NONE: StewardshipItem[] = [];
 
-const rowKey = (i: StewardshipItem) => `${i.agent ?? "-"}/${i.target_key}`;
+// A memory key and a document address can be spelled alike: the kind is part of the key.
+const rowKey = (i: StewardshipItem) => `${i.target_kind}/${i.agent ?? "-"}/${i.target_key}`;
+const isDocument = (i: StewardshipItem) => i.target_kind === "document";
+/** What an item is, in a sentence about it. */
+const noun = (i: StewardshipItem) => (isDocument(i) ? "document" : "memory");
 const ROWS = {
   key: rowKey,
   rows: (box: HTMLDivElement | null): Array<[string, HTMLElement]> =>
     [...(box?.querySelectorAll<HTMLElement>("[data-row-open]") ?? [])].map((el) => [el.dataset.key ?? "", el]),
 };
 
-const targetOf = (i: StewardshipItem): MemoryTarget => ({ kind: "memory", key: i.target_key, agent: i.agent ?? "-" });
-type MemoryTarget = Extract<StewardTarget, { kind: "memory" }>;
+const targetOf = (i: StewardshipItem): ItemTarget =>
+  isDocument(i)
+    ? { kind: "document", uri: i.target_key }
+    : { kind: "memory", key: i.target_key, agent: i.agent ?? "-" };
+/** One dialog per target: a draft never carries over to another item. Two memories of one
+ *  key differ by their agent. */
+function targetKey(t: StewardTarget): string {
+  if (t.kind === "namespace") return "namespace";
+  return t.kind === "memory" ? `memory/${t.agent}/${t.key}` : `document/${t.uri}`;
+}
 
 const NONE_YET = <span className="text-text-muted">—</span>;
 
@@ -86,13 +100,15 @@ function countsLine(list: StewardshipList): string {
 }
 
 /**
- * Stewardship: who answers for each shared memory of the namespace, as a register. Each row
- * is an item, its steward, whether its review is current, its last and next review and what
- * keeps the steward from acting. A writer who is signed in as a person records a review from
+ * Stewardship: who answers for each shared memory and each document of the namespace, as a
+ * register. Each row is an item (a memory by its key, a document by its address), its
+ * steward, whether its review is current, its last and next review and what keeps the
+ * steward from acting. A writer who is signed in as a person records a review from
  * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
  * review needs a person. An admin changes or removes a steward and ends stewardship there, and
- * names the fallback steward; a first assignment is made from the memory's own menu. Every
- * other role sees the rows, and each control says the role it needs.
+ * names the fallback steward; a first assignment is made from the memory's own menu or the
+ * document's row in the Library. Every other role sees the rows, and each control says the
+ * role it needs.
  *
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
  * changes (every filter runs on the server) or the memory drawer over it writes. A deployment
@@ -122,7 +138,7 @@ export function StewardshipPanel() {
   const asked = `${mine}/${problemsOnly}/${states.join()}/${reload}/${memoriesVersion}`;
   const [answered, setAnswered] = useState<string | null>(null);
   const [editing, setEditing] = useState<StewardTarget | null>(null);
-  const [reviewing, setReviewing] = useState<MemoryTarget | null>(null);
+  const [reviewing, setReviewing] = useState<ItemTarget | null>(null);
   const scope = { org: identity.org, namespace: identity.namespace };
 
   useAbortableEffect(
@@ -174,7 +190,7 @@ export function StewardshipPanel() {
   const end = async (item: StewardshipItem) => {
     const sure = await confirmAction({
       title: `End stewardship of ${item.target_key}?`,
-      message: "The memory stays as it is. It leaves this list, and its steward and review interval are removed.",
+      message: `The ${noun(item)} stays as it is. It leaves this list, and its steward and review interval are removed.`,
       confirmLabel: "End stewardship",
       danger: true,
     });
@@ -230,8 +246,8 @@ export function StewardshipPanel() {
           title="No stewards yet"
           description={
             assignReason
-              ? "A namespace admin names a steward for a shared memory."
-              : "Name who answers for a shared memory and how often it is reviewed: open a memory and choose Stewardship from its More menu."
+              ? "A namespace admin names a steward for a shared memory or a document."
+              : "Name who answers for a shared memory or a document and how often it is reviewed: open a memory and choose Stewardship from its More menu, or choose it from a document's menu in the Library."
           }
         />
       ) : (
@@ -261,9 +277,10 @@ export function StewardshipPanel() {
                           >
                             {item.target_key}
                           </Link>
+                          {isDocument(item) && <Badge text="Document" state="neutral" size="sm" />}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
                           {item.state === "missing" && (
-                            <TipTarget tip={UNAVAILABLE_WHY}>
+                            <TipTarget tip={isDocument(item) ? DOCUMENT_UNAVAILABLE_WHY : UNAVAILABLE_WHY}>
                               <Badge text={stateLabel("missing")} state="neutral" size="sm" />
                             </TipTarget>
                           )}
@@ -373,7 +390,7 @@ export function StewardshipPanel() {
       )}
       {reviewing && (
         <StewardshipReviewDialog
-          key={`${reviewing.agent}/${reviewing.key}`}
+          key={targetKey(reviewing)}
           org={identity.org}
           namespace={identity.namespace}
           target={reviewing}
@@ -384,7 +401,7 @@ export function StewardshipPanel() {
       {editing && (
         <Suspense fallback={null}>
           <StewardshipDialog
-            key={editing.kind === "memory" ? `${editing.agent}/${editing.key}` : "namespace"}
+            key={targetKey(editing)}
             org={identity.org}
             namespace={identity.namespace}
             target={editing}

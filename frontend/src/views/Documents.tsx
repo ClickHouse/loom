@@ -108,6 +108,11 @@ const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m
 const AddSourceToDestination = lazy(() =>
   import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
 );
+// The item dialog opens on a click: its chunk loads on the first open, as in the memory
+// drawer and on the Review queue's Stewardship tab.
+const StewardshipDialog = lazy(() =>
+  import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
+);
 
 const FIRST_SCREEN_ROWS = 12;
 type SortBy = "recency" | "title" | "chunks" | "size";
@@ -423,6 +428,9 @@ export function Documents() {
   );
   useEffect(() => setMoving(null), [place]);
   const [editEntry, setEditEntry] = useState<KnowledgeEntry | null>(null);
+  // The document whose steward is shown: every reader of the row opens it, and the dialog
+  // says the role a change needs.
+  const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
 
   // `nextCursor` is the server's continuation, null once the namespace is fully loaded.
   // `scopeRef` stamps each first-page load so a "Load more" that resolves after the scope
@@ -913,6 +921,7 @@ export function Documents() {
     setAddingSource(false);
     setReplaceEntry(null);
     setEditEntry(null);
+    setStewardOf(null);
     setTablesFor(null);
   }, [place]);
 
@@ -1004,7 +1013,8 @@ export function Documents() {
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
-  const dialogOpen = !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving;
+  const dialogOpen =
+    !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1196,6 +1206,7 @@ export function Documents() {
       download: (r) => void handlers.current.onDownload(r),
       replace: setReplaceEntry,
       edit: setEditEntry,
+      steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
       move: (r, action) => handlers.current.onMove(r, action),
       toggle: toggleRow,
@@ -1754,6 +1765,16 @@ export function Documents() {
         entry={editEntry}
         onSaved={reloadAfterWrite}
       />
+      {stewardOf && (
+        <Suspense fallback={null}>
+          <StewardshipDialog
+            key={`${placeOf(stewardOf).namespace}/${stewardOf.source_uri}`}
+            {...placeOf(stewardOf)}
+            target={{ kind: "document", uri: stewardOf.source_uri }}
+            onClose={() => setStewardOf(null)}
+          />
+        </Suspense>
+      )}
 
       {rows === null && (
         <LoadingSkeleton label="Loading documents">
@@ -2128,6 +2149,8 @@ interface DocRowActions {
   /** The writes. */
   replace: (r: KnowledgeEntry) => void;
   edit: (r: KnowledgeEntry) => void;
+  /** Who answers for the document: a read every reader of the row can make. */
+  steward: (r: KnowledgeEntry) => void;
   remove: (r: KnowledgeEntry) => void;
   move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
@@ -2265,6 +2288,7 @@ const DocRow = memo(function DocRow({
       reason: writeReason,
       onSelect: () => move(r, "add-to-collection"),
     },
+    { label: "Stewardship…", icon: "user", onSelect: () => actions.steward(r) },
     {
       label: "Copy URI",
       icon: "copy",

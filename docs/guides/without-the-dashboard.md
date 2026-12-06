@@ -80,6 +80,7 @@ are on `agent.account` and `agent.deployment`.
 | Members and grants                | `grants.list`, `grants.create`, `grants.revoke`                                                                                                      | `agent.grants.*`                                                                                                                        |
 | Who maintains what                | `stewardship.list namespace=<ns>`, `stewardship.assign`, `stewardship.get` ([stewardship](../features/memory/history-and-provenance.md#stewardship)) | `agent.client.stewardship.list(...)`, `.assign(...)`, `.get(...)`                                                                       |
 | Review what you answer for        | `stewardship.list mine:=true`, `memory.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))      | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
+| Review a document you answer for  | `stewardship.list mine:=true`, `knowledge.get`, `stewardship.review` ([a review](../features/memory/history-and-provenance.md#recording-a-review))   | `agent.client.stewardship.review(...)`, as a signed-in person                                                                           |
 | Review queue (what waits)         | `namespace.worklist namespace=<ns> limit:=5` ([the worklist](../features/namespaces-and-sharing.md#the-worklist))                                    | `agent.client.namespace.worklist(...)`                                                                                                  |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                               |
 | Review queue (proposals)          | `memory.proposals`, `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                           |
@@ -309,3 +310,16 @@ $ loom call knowledge.suites.results memory_key=billing/refund-window content_sh
 An answered submit exits 0 whatever the state, so a job checks `.state`, as the first
 command does. In Python the calls are `.suites_submit_results({...})` and
 `.suites_results({...})`.
+
+A writer files a draft case for the suite that covers a memory key, and an administrator
+dismisses the drafts not worth keeping
+([draft cases](../features/regression-suites.md#file-a-draft-case-from-an-agent)):
+
+```console
+$ loom call knowledge.suites.add_draft --data @case.json
+$ loom call knowledge.suites.dismiss_drafts suite=finance case_ids:='["draft-3f9a1c0b7e42"]'
+```
+
+The first answers the draft's id alone. `knowledge.suites.get` lists a suite's pending
+drafts in `drafts`, and a publish that holds a case under a draft's id takes the draft.
+In Python the calls are `.suites_add_draft({...})` and `.suites_dismiss_drafts({...})`.

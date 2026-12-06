@@ -1,7 +1,8 @@
 // The Regression suites page: a namespace's suites with New suite and Retire, and one
-// suite at its address (`?suite=<name>`), where its selection and cases are edited. Edits
-// are unpublished changes until Publish sends them as one revision, on the revision the
-// page read. Every name, count and revision shown is the server's.
+// suite at its address (`?suite=<name>`), where its selection and cases are edited and
+// the draft cases agents filed are added or dismissed. Edits are unpublished changes
+// until Publish sends them as one revision, on the revision the page read. Every name,
+// count and revision shown is the server's.
 import { useId, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -55,6 +56,7 @@ import { useUrlParam } from "../../lib/useUrlParam";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
 import { KINDS, kindLabel } from "./SuiteCase";
 import { SuiteCaseForm } from "./SuiteCaseForm";
+import { SuiteDrafts } from "./SuiteDrafts";
 import { SELECTION, SelectionField } from "./SuiteSelection";
 
 const PAGE = "Regression suites";
@@ -296,7 +298,17 @@ function SuiteList() {
                     ),
                     overflowMode: "wrap",
                   },
-                  { label: casesByKind(row.case_counts) || DASH, overflowMode: "wrap" as const },
+                  {
+                    label: (
+                      <div className="min-w-0">
+                        {casesByKind(row.case_counts) || DASH}
+                        {(row.pending_drafts ?? 0) > 0 && (
+                          <div className="text-xs text-text-muted">{plural(row.pending_drafts ?? 0, "draft case")}</div>
+                        )}
+                      </div>
+                    ),
+                    overflowMode: "wrap" as const,
+                  },
                   { label: <span className="tabular">{fmtInt(row.revision)}</span> },
                   {
                     label: (
@@ -536,7 +548,22 @@ function SuitePage({ name }: { name: string }) {
         />
       )}
       {detail && next && (
-        <SuiteBody detail={detail} next={next} changes={changes} onChange={edit} onDrafting={setDrafting} />
+        <SuiteBody
+          name={name}
+          detail={detail}
+          next={next}
+          changes={changes}
+          onChange={edit}
+          onDrafting={setDrafting}
+          // The draft leaves this read alone: a second read here would move the
+          // unpublished changes to a newer revision unseen.
+          onDismissed={(caseId) =>
+            setRead({
+              detail: { ...detail, drafts: (detail.drafts ?? []).filter((d) => d.case_id !== caseId) },
+              error: null,
+            })
+          }
+        />
       )}
       {confirming && detail && (
         <PublishDialog
@@ -630,15 +657,18 @@ const CASE_HEADERS = [
 const CHANGE_WORDS = { add: "Added", edit: "Edited", remove: "Removed" } as const;
 
 /** A suite as Publish would leave it: who wrote the revision it was read at, what it
- *  covers and its cases, each of them editable. A removed published case stays listed
- *  until Publish, so it can be put back. */
+ *  covers and its cases, each of them editable, and the draft cases filed for it. A
+ *  removed published case stays listed until Publish, so it can be put back. */
 function SuiteBody({
+  name,
   detail,
   next,
   changes,
   onChange,
   onDrafting,
+  onDismissed,
 }: {
+  name: string;
   /** The revision the page read. */
   detail: SuiteDetail;
   /** `detail` with the changes. */
@@ -647,12 +677,17 @@ function SuiteBody({
   onChange: (next: SuiteChanges) => void;
   /** Whether the case form holds typed text that is not saved. */
   onDrafting: (drafting: boolean) => void;
+  /** A draft case was dismissed. */
+  onDismissed: (caseId: string) => void;
 }) {
   const panels = useId();
   // The case the dialog holds: an id, or null for a case being added.
   const [editing, setEditing] = useState<{ caseId: string | null } | null>(null);
   const change = new Map(changes.cases.map((c) => [c.case_id, c.change]));
   const published = (caseId: string) => detail.cases.some((c) => c.case_id === caseId);
+  // A draft added to the suite is one of its cases until Publish, or until it is removed.
+  const drafted = (caseId: string) => (detail.drafts ?? []).some((d) => d.case_id === caseId);
+  const drafts = (detail.drafts ?? []).filter((d) => !next.cases.some((c) => c.case_id === d.case_id));
   const rows = [...next.cases, ...detail.cases.filter((c) => change.get(c.case_id) === "remove")].sort((a, b) =>
     a.case_id < b.case_id ? -1 : 1,
   );
@@ -669,8 +704,9 @@ function SuiteBody({
       !unpublished ||
       (await confirmAction({
         title: `Remove ${caseId}?`,
-        message:
-          unpublished === "add"
+        message: drafted(caseId)
+          ? "This case goes back to Draft cases as it was drafted: what you changed in it is discarded."
+          : unpublished === "add"
             ? "This case is not published, so removing it discards its text."
             : "Its unpublished edit is discarded: Restore brings back the published case.",
         confirmLabel: "Remove",
@@ -784,10 +820,17 @@ function SuiteBody({
           />
         )}
       </section>
+      <SuiteDrafts
+        suite={name}
+        drafts={drafts}
+        onAdd={(draft) => onChange(saveCase(detail, changes, draft.case, null))}
+        onDismissed={onDismissed}
+      />
       {editing && (
         <SuiteCaseForm
           suiteCase={edited}
           published={edited !== null && published(edited.case_id)}
+          drafted={edited !== null && drafted(edited.case_id)}
           others={next.cases.map((c) => c.case_id).filter((caseId) => caseId !== edited?.case_id)}
           onSave={(saved: SuiteCase) => {
             onChange(saveCase(detail, changes, saved, edited?.case_id ?? null));

@@ -82,6 +82,7 @@ describe("Library list", () => {
       "Edit details",
       "Move to…",
       "Add to collection…",
+      "Stewardship…",
       "Copy URI",
       "Delete",
     ]);

@@ -583,6 +583,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker_profiles": ("sdk_method",),
     "knowledge.source.worker_register": ("sdk_method",),
     "knowledge.source.worker_unlink": ("sdk_method",),
+    "knowledge.suites.add_draft": ("sdk_method",),
+    "knowledge.suites.dismiss_drafts": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.suites.get": (
         "sdk_method",
         "dashboard",
@@ -664,7 +669,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.copy_rule.run": ("sdk_method",),
+    "memory.copy_rule.run": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.copy_rule.set": (
         "sdk_method",
         "dashboard",

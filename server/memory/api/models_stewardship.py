@@ -1,11 +1,11 @@
-"""Wire models of the stewardship ops: who answers for a shared memory, and whether
-its review is current.
+"""Wire models of the stewardship ops: who answers for a shared memory or a document of
+the namespace, and whether its review is current.
 
 A target is `target_kind`, `target_key` and `agent`. It addresses only a row the
 namespace shares: a target has no `user_id` or `session_id`, so one user's or one
-session's row is not found. No 2xx answer carries content or a content hash; a reviewer
-reads the hash from `memory.get`, the read that enforces and audits access to content,
-and sends it back as `if_match_sha256`.
+session's memory, and one user's document, is not found. No 2xx answer carries content
+or a content hash; a reviewer reads the hash from `memory.get` or `knowledge.get`, the
+reads that enforce access to content, and sends it back as `if_match_sha256`.
 """
 
 from __future__ import annotations
@@ -28,19 +28,20 @@ from server.operations.read_projection import ProjectedRow
 class _Target(BaseModel):
     org: str
     namespace: str
-    # 'memory': a shared memory of the namespace. 'namespace': the namespace itself,
-    # whose steward is the fallback for items with nobody to act.
+    # 'memory': a shared memory of the namespace. 'document': a document of the
+    # namespace that belongs to no one user. 'namespace': the namespace itself, whose
+    # steward is the fallback for items with nobody to act.
     target_kind: TargetKind
-    # The memory key; leave it empty for the namespace.
+    # The memory key, or the document's `source_uri`; leave it empty for the namespace.
     target_key: str = ""
-    # The agent of the memory row, part of its address; not read for the namespace,
-    # which is one row whatever agent the call carries.
+    # The agent of the memory row, part of its address; not read for a document or the
+    # namespace, each of which is one row whatever agent the call carries.
     agent: str = "-"
 
 
 class StewardshipAssignInput(_Target):
-    """Name who answers for a shared memory and how often it is reviewed, or the
-    namespace's fallback steward. A field left out keeps its stored value."""
+    """Name who answers for a shared memory or a document and how often it is reviewed,
+    or the namespace's fallback steward. A field left out keeps its stored value."""
 
     # A Loom account that holds a writer or admin grant on the namespace, or
     # `group:<id>` of a live group. '' names nobody. Omitted keeps the stored steward.
@@ -55,7 +56,7 @@ class StewardshipReview(BaseModel):
     reviewed_by: str
     reviewed_at: datetime
     result: Result
-    # The memory version that held the reviewed content.
+    # The memory or document version that held the reviewed content.
     target_version: int
     # The same version as a decimal string, exact for a JavaScript caller (the number
     # is above 2^53, which JSON.parse rounds).
@@ -155,11 +156,12 @@ class StewardshipReviewInput(_Target):
     """Record a person's review of the content they read: that it is still right, that
     it needs a correction, or that it needs evidence. A review changes no value."""
 
-    # 'confirmed' also attests the memory, as memory.verify does. The other two remove
-    # a live attestation of the reviewed content.
+    # 'confirmed' also attests a memory, as memory.verify does. The other two remove
+    # a live attestation of the reviewed content. A document's review attests nothing.
     result: Result
-    # The `content_sha256` memory.get served with the text that was read. Other live
-    # content answers 409 with the current hash and records nothing.
+    # The `content_sha256` served with the text that was read: memory.get's for a
+    # memory, knowledge.get's for a document. Other live content answers 409 with the
+    # current hash and records nothing.
     if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
