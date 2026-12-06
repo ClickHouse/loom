@@ -58,6 +58,8 @@ def _comment_line(line: str) -> bool:
     show where it opened."""
     if "/*" in line or "*/" in line or line.endswith(_CONTINUES):
         return False
+    if "\r" in line:
+        return False  # a compiler ends a line at a lone carriage return too
     if line.startswith("//"):
         return True
     if line.endswith((";", ",")):
@@ -91,7 +93,7 @@ def inert_lines(
     language is inert only when blank: a Python `#` line may sit inside a module's
     string. The rule reads the changed lines and the line above each run alone: a
     comment-like C++ line inside a raw string literal or a macro argument, or a
-    declarator line whose macro is spelled in lower case or as one capital, reads as a
+    declarator line whose macro is not spelled in capitals or with `_`, reads as a
     comment, as a blank one does."""
     lang = lang_for_path(path)
     blank = {n for n, t in lines.items() if is_blank(t)}

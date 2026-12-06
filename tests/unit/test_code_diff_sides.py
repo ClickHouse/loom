@@ -568,6 +568,8 @@ async def test_a_comment_outside_a_function_is_no_change(tmp_path: Path) -> None
         ("    * new row", "src/a.cpp", False),
         ("    * delete row", "src/a.cpp", False),
         ("    * NONNULL ptr", "src/a.h", False),
+        ("// note\rint g = 1;", "src/a.cpp", False),
+        ("  * @brief x\r#define FOO 1", "src/a.cpp", False),
         ("    * const foo", "src/a.h", False),
         ("    * volatile foo", "src/a.h", False),
         ("  * @param MAX_ROWS the cap", "src/a.cpp", True),
@@ -619,6 +621,7 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
     cpp = "@@ -1,3 +1,4 @@\n #define LIST(M) \\\n     M(a) \\\n+    // note\n     M(b)\n"
     py = "@@ -3,2 +3,3 @@\n x = a + \\\n+\n     b\n"
     trigraph = "@@ -1,2 +1,3 @@\n #define LIST(M) ??/\n+// note\n     M(b)\n"
+    spaced = "@@ -1,2 +1,3 @@\n #define LIST(M) \\ \n+// note\n     M(b)\n"
     removed = "@@ -1,4 +1,3 @@\n #define LIST(M) \\\n     M(a) \\\n-    // note\n     M(b)\n"
     bare = "@@ -2,0 +3 @@\n+    // note\n"
     bare_blank = "@@ -2,0 +3,2 @@\n+\n+    // note\n"
@@ -628,6 +631,7 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
         ("src/l.cpp", cpp, (3, 3, "added")),
         ("src/l.py", py, (4, 4, "added")),
         ("src/l.cpp", trigraph, (2, 2, "added")),
+        ("src/l.cpp", spaced, (2, 2, "added")),
         ("src/l.cpp", removed, (3, 3, "removed")),
         ("src/l.cpp", bare, (3, 3, "added")),
         ("src/l.cpp", bare_removed, (3, 3, "removed")),
@@ -640,11 +644,11 @@ def test_a_comment_below_a_line_that_continues_is_a_change() -> None:
         assert unmapped_lines([], changes)[path] == [line]
     # a changed `\\` line directly above a changed comment or blank line, on either side
     for sign, head, side in (("+", "-1 +1,3", "added"), ("-", "-1,3 +1", "removed")):
-        for below in ("// note", ""):
-            hunk = f"@@ {head} @@\n int a;\n{sign}#define LIST(M) \\\n{sign}{below}\n"
+        for end, below in (("\\", "// note"), ("\\", ""), ("\\ ", "// note")):
+            hunk = f"@@ {head} @@\n int a;\n{sign}#define LIST(M) {end}\n{sign}{below}\n"
             _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{hunk}")
             want = [(2, 2, side), (3, 3, side)]
-            assert unmapped_lines([], changes)["src/l.cpp"] == want, (sign, below)
+            assert unmapped_lines([], changes)["src/l.cpp"] == want, (sign, end, below)
     # with no `\\` above, a comment is no change
     shown = "@@ -1,2 +1,3 @@\n int a;\n+// note\n int b;\n"
     _, _, changes = _parse_unified_diff_full(f"--- a/src/l.cpp\n+++ b/src/l.cpp\n{shown}")
@@ -689,6 +693,7 @@ def test_a_python_blank_line_on_the_first_two_lines_is_a_change() -> None:
     in_a_string = '@@ -3,3 +3,3 @@\n PROMPT = """\n-# Role\n+# Task\n """\n'
     cases = (
         (blank_below_shebang, [(2, 2, "added")]),
+        ("@@ -0,0 +1 @@\n+\n", [(1, 1, "added")]),
         (above_cookie, [(2, 2, "removed")]),
         (below, None),
         (in_a_string, [(4, 4, "removed"), (4, 4, "added")]),
