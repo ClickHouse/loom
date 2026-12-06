@@ -361,9 +361,8 @@ class Run:
         if out:
             raise Refused(out)
         state, _ = await apg.read_mode(self.lock_conn)
-        # A stopped process with LOOM_CELL unset or another cell, or stopped before reporting
-        # one, refuses while the cell can still be backed out; on a resume in `enforced`
-        # step 4 waits for it to age out.
+        # A stopped process that may still be writing refuses while the cell can still be
+        # backed out; on a resume in `enforced` step 4 waits for it to age out.
         await self.check_beats("refuse" if state == "recording" else "ignore")
         writers, topology, names = await self.writer_refusals()
         out += writers

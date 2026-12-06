@@ -104,9 +104,10 @@ first seen booting; this floor is not charged to `--wait`. They wait until every
 server process of the cell reports `enforced`, since cell administration, SCIM's
 provisioning check and a new org's first request read each process's cached mode. A
 workers child writes no instance row, so attach cannot judge it; it checks connector
-owners against SCIM from its cached mode, which it rereads within one
-`LOOM_TENANCY_MODE_CACHE_S` of the mode commit while its reads land, and keeps for up to
-`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` while they fail. A process still reporting
+owners against SCIM by its cached mode, on `recording` for deactivation only, not
+provisioning, and rereads that mode within one `LOOM_TENANCY_MODE_CACHE_S` of the mode
+commit while its reads land, or keeps it for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`
+while they fail. A process still reporting
 `recording` at the end of the floor refuses, and the cell stays `enforced` and
 `attaching`. Check that process's log for `cell state: read failed` or
 `cell heartbeat failed`, its Postgres connection and its `LOOM_TENANCY_MODE_CACHE_S`, then
