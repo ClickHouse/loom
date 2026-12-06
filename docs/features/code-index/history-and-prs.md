@@ -392,21 +392,27 @@ uncovered one answers `gaps`.
 - A line of a class body is placed on the class, on the side that holds it: a line the
   diff removes on the index's class, a line it adds that no function of the new side
   holds on the class that holds the run's lines and the line on each side of it in the
-  index. In C++ that is a member line: a member, a static constant, a method prototype,
-  a macro call. A brace, a class head, an access specifier, a `using` or `friend`
-  declaration, a namespace or preprocessor line, a line holding `/*` or `*/` and a
-  statement (`return x;`, a line of a method the parser did not read) stay changes: they
-  shape a scope or belong to a function nobody parsed. In Python every line of a class
-  body outside its methods (an attribute, a docstring) is placed, but a `class`, `def`
-  or decorator line, which opens a scope of its own.
-- A C++ prototype is placed also on the function it declares, when the diff's files hold
-  one definition of that name: in a class body the function named for the class and the
-  prototype, at file scope the function of its name in the same file or a file of the
-  same stem (`widget.h` and `widget.cpp`), or a registration function by the index's
-  registration rule (`registerWidgets`), which is often declared beside the call that
-  runs it. Two definitions of the name under different qualified names leave it a
-  change. A registration statement inside a registration function's body is that
-  function's line already.
+  index. In C++ that is a member line, one shaped as a declaration: a member, a static
+  constant, a method prototype or one of its parameter lines, a constructor. Any other
+  line stays a change: a brace, a class head or its base clause, an access specifier, a
+  `using` or `friend` declaration, a namespace or preprocessor line, a macro call, a
+  statement (`return x;`, a line of a method the parser did not read), a line that
+  holds one of those words after a member, `/*`, `*/`, a raw string's opener or a quote
+  no literal closes. They shape a scope, may expand to anything, or belong to a function
+  nobody parsed. In Python a line of a class body outside its methods (an attribute, a
+  docstring) is placed, but a `class` or `def` head, a decorator, a compound
+  statement's head (`if`, `try`, `for`, `with` and the rest) and a line with an odd
+  count of `"""` or `'''`, which opens or closes a string around lines the diff leaves.
+- A C++ prototype is placed also on the function it declares, when the diff's files
+  outside tests hold one definition of it: in a class body the function whose
+  qualified name is the class's and the prototype's, at file scope the function of its
+  name in the same file or a file of the same stem (`widget.h` and `widget.cpp`), or a
+  registration function by the index's registration rule (`registerWidgets`), which is
+  often declared beside the call that runs it. Two definitions of the name under
+  different qualified names leave it a change, and so does a file-scope line whose
+  parentheses start with a literal (`static const std::regex re("a+");`), a constant
+  built by a constructor. A registration statement inside a registration function's
+  body is that function's line already.
 - The rules read the changed line, the line above it and the index's rows. A line of a
   method the parser did not read as one (a head spelled with a macro it cannot expand)
   sits in the class body by the rows, so a declaration in its body reads as a member

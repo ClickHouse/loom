@@ -1551,11 +1551,9 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
         "DB::FunctionGetMacro::executeImpl",
         "DB::FunctionGetMacro::useDefaultImplementationForConstants",
         "DB::FunctionFactory::isDeterministic",
-        "DB::FunctionGetMacro",
         "DB::FunctionGetMacro::getName",
         "DB::FunctionGetMacro::getName",
         "DB::FunctionGetMacro::getReturnTypeImpl",
-        "DB::FunctionGetSetting",
         "DB::FunctionGetSettingOrDefault::isDeterministic",
         "DB::create",
         "DB::registerStorageFoo",
@@ -1563,7 +1561,7 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     assert [r["qualified_name"] for r in sym["rows"]] == kept
     assert not any("via" in r for r in sym["rows"])
     assert sym["collapsed"] == {"registration": 2, "factory": 1, "constructor": 1, "one_line": 1}
-    assert sym["note"].startswith("14 touched functions and 5 collapsed;")
+    assert sym["note"].startswith("12 touched functions and 5 collapsed;")
     # the callers are read once, in both tiers, for the factories and constructors with
     # outside sites: the constructor's one site is in the parser's edges
     assert repo.asked == [["s-ctor", "s-ctor-ts"]]
@@ -1583,11 +1581,10 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     history = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
     files = [_FACTORY, _SETTING, _SETTING, _MACRO, _MACRO, _MACRO]
     assert history == [f"{p}:{n}" for p, n in zip(files, first, strict=True)]
-    # a record is read per definition: the two files' registrations are two; the two classes
-    # whose member lines the PR adds are two more
+    # a record is read per definition: the two files' registrations are two
     assert (secs["tests"]["causes"], secs["history"]["causes"]) == (
-        ["not_claimed:11"],
-        ["not_read:12"],
+        ["not_claimed:9"],
+        ["not_read:10"],
     )
     # the files the PR adds hold lines outside every function (the fixture's lines 1-9
     # of `getMacro.cpp`, its includes and namespace lines): those changes were checked by
@@ -1614,22 +1611,20 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     assert payload["sections"]["symbols"]["failed"] == ["edges_for_symbols:RuntimeError"]
     assert "edges_for_symbols:RuntimeError" not in payload["sections"]["symbols"]["causes"]
     # call sites uncounted, or an open PR (its diff is its head's, which the index rows
-    # are not at; its added functions are the overlay's): nothing folds. The open PR adds
-    # its classes too, which the index does not hold, so their member lines touch none
-    for inp, repo, calls, n in (
-        (_wiring_inputs(), _WiringRepo(counts_fail=True), _WiringCalls(), 19),
+    # are not at; its added functions are the overlay's): nothing folds
+    for inp, repo, calls in (
+        (_wiring_inputs(), _WiringRepo(counts_fail=True), _WiringCalls()),
         (
             dataclasses.replace(_wiring_inputs(), open=True),
             _WiringRepo(),
             _WiringCalls(overlay=True),
-            17,
         ),
     ):
         payload = await review_brief_build.build_brief(
             inp, call=calls, repo=repo, tracker_rows=_tracker_not_bound, now=_fixed_now
         )
         sym = payload["sections"]["symbols"]
-        assert "collapsed" not in sym and len(sym["rows"]) == n
+        assert "collapsed" not in sym and len(sym["rows"]) == 17
 
 
 # A registration the PR adds to `getSetting.cpp` after line 68, behind a blank line
@@ -1924,11 +1919,10 @@ class _ClassUncovered(_WiringCalls):
 @pytest.mark.parametrize(
     ("line", "rows"),
     [
-        # a member, a changed default, a static constant, a call a macro may expand to a
-        # member: the class
+        # a member, a changed default, static constants: the class
         ("    int step = 0;", ["DB::Shift"]),
         ("    static constexpr int limit = 8;", ["DB::Shift"]),
-        ("    check(table);", ["DB::Shift"]),
+        ('    static constexpr auto name = "shift";', ["DB::Shift"]),
         # prototypes: of a function the index does not hold, and of `k`, which the
         # brief lists for its body too
         ("    int other() const;", ["DB::Shift"]),
@@ -2001,6 +1995,11 @@ async def test_a_member_line_of_a_class_body_is_claimed_on_the_class(
         _file_diff(_SHIFT, "@@ -33,0 +34 @@\n+    int k();\n"),
         # below a line a macro continues, a class body line is the macro's
         _file_diff(_SHIFT, "@@ -17 +28,2 @@\n #define STEP(x) \\\n+    int x;\n"),
+        # below a member, lines of the class body that declare no member: a macro call,
+        # which may expand to any member or none, and members spelled after other scope text
+        _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    check(table);\n"),
+        _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    int x; private:\n"),
+        _file_diff(_SHIFT, "@@ -17 +28,2 @@\n     int base = 1;\n+    int a; }; struct N {\n"),
         # whole-line comments outside C++: one the compiler reads (a Go build constraint,
         # an export, a cgo preamble, a TypeScript reference), a shell one, and a Python one,
         # which may sit inside a module's string

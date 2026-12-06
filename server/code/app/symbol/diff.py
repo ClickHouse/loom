@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 
 from server.code.app.symbol.cpp_members import declared_name, member_line
@@ -30,12 +31,6 @@ Side = Literal["removed", "inserted", "added"]
 # for a function no row pairs with, whose lines are placed on none. A path it does not
 # name has a new side nobody read.
 NewSide = dict[str, list[tuple[int, int, str]]]
-
-
-# A changed line `_place_member` must not place: in a function that pairs with no row, on a
-# side nobody read, added by a hunk sent without its lines, or in a run whose enclosing
-# definition is not known (`_FileSpans.around`).
-_HELD: dict[str, Any] = {"kind": "held"}
 
 
 _ASCII_SPACE = " \t\f\v\r"
@@ -447,6 +442,20 @@ def _decorated_start(start: int, changed: dict[int, str]) -> int:
     return start
 
 
+def _parents(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """By `id` of each row, the innermost other row whose span holds it, for rows whose
+    spans nest; one pass over the rows in line order with the open rows on a stack."""
+    out: dict[int, dict[str, Any]] = {}
+    stack: list[dict[str, Any]] = []
+    for r in sorted(rows, key=lambda r: (_span(r)[0], -_span(r)[1])):
+        while stack and _span(stack[-1])[1] < _span(r)[1]:
+            stack.pop()
+        if stack:
+            out[id(r)] = stack[-1]
+        stack.append(r)
+    return out
+
+
 def _widest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`rows` as `_innermost` reads them: the innermost is written last."""
     return sorted(rows, key=lambda r: _span(r)[0] - _span(r)[1])
@@ -507,6 +516,7 @@ class _FileSpans:
         )
         self.covered = cr.merge_ranges(_span(e) for e in self.extents)
         self.indented = indented
+        self.parents = _parents(self.rows)
         self.starts = {_span(r)[0]: r for r in self.rows}
         self.ends = {_span(r)[1]: r for r in self.rows}
         gaps = sorted({ins.after for h in hunks for ins in h.inserted})
@@ -543,22 +553,17 @@ class _FileSpans:
         """By the first new line of each run (`Block.new`), the innermost definition that
         holds the run's old lines and the old line on each side of it (`after` and the line
         below the last it removes): a run there is inside that definition on both sides of
-        the diff. None when no definition holds both lines, `_HELD` when their innermost
-        rows differ and neither holds both (an outer one may). The two lines' innermost
-        rows are found by bisection, once for the file."""
+        the diff. None when no definition holds both lines. The upper line's innermost row
+        is found by bisection, once for the file, and the innermost that holds both is the
+        nearest row around it that reaches the lower line (`parents`)."""
         bounds = {b.new: (b.after, b.after + len(b.removed) + 1) for b in blocks}
-        inner = _innermost(self.rows, sorted({n for pair in bounds.values() for n in pair}))
+        inner = _innermost(self.rows, sorted({top for top, _ in bounds.values()}))
         out: dict[int, dict[str, Any] | None] = {}
         for key, (top, below) in bounds.items():
-            up, down = inner.get(top), inner.get(below)
-            if up is None or down is None:
-                out[key] = None
-            elif _span(up)[1] >= below:
-                out[key] = up
-            elif _span(down)[0] <= top:
-                out[key] = down
-            else:
-                out[key] = _HELD
+            row = inner.get(top)
+            while row is not None and _span(row)[1] < below:
+                row = self.parents.get(id(row))
+            out[key] = row
         return out
 
     def holds(self, hunk: Hunk) -> bool:
@@ -776,6 +781,7 @@ def place_lines(
     by_path: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         by_path.setdefault(str(r["path"]), []).append(r)
+    functions = _Functions(definitions)
     out: dict[str, list[tuple[int, int, Side]]] = {}
     placed: dict[str, dict[str, Any]] = {}
     for p, hunks in changes.items():
@@ -808,14 +814,14 @@ def place_lines(
         removed = cr.merge_ranges(r for h in by_lines for r in h.removed)
         inside = _clip(removed, spans.covered)
         # A changed line outside every function, with the class that holds it or None at
-        # file scope: `_place_member` may place it
-        loose: list[tuple[tuple[int, int, Side], dict[str, Any] | None]] = [
-            (m, None) for m in _changed(_outside(removed, inside), keys, inert_old)
+        # file scope, and whether `_place_member` may place it
+        loose: list[tuple[tuple[int, int, Side], dict[str, Any] | None, bool]] = [
+            (m, None, True) for m in _changed(_outside(removed, inside), keys, inert_old)
         ]
         lines = [n for a, b in inside for n in range(a, b + 1)]
         owners = spans.owners(lines)
         loose += [
-            ((n, n, "removed"), owners[n])
+            ((n, n, "removed"), owners[n], True)
             for n in lines
             if str(owners[n].get("kind")) == "class" and n not in inert_old
         ]
@@ -826,20 +832,20 @@ def place_lines(
         run_of = {b.new + k: b.new for h in by_lines for b in h.blocks for k in range(len(b.added))}
         for hunk in by_lines:
             loose += [
-                (m, around[run_of[m[0]]])
+                (m, around[run_of[m[0]]], True)
                 if seeds is not None and hunk.blocks and m[0] not in seeds
-                else (m, _HELD)
+                else (m, None, False)
                 for m in _added(hunk, seeds, inert_new)
             ]
         context = {
             "removed": (text, cont_old, unseen_old),
             "added": (added, cont_new, unseen_new),
         }
-        for m, holder in loose:
+        for m, holder, placeable in loose:
             lines_of, cont, unseen = context.get(m[2], ({}, frozenset(), frozenset()))
             rows = (
-                _place_member(m[0], holder, p, by_path, lines_of, cont, unseen)
-                if holder is not _HELD and m[0] == m[1]
+                _place_member(m[0], holder, p, functions, lines_of, cont, unseen)
+                if placeable and m[0] == m[1]
                 else []
             )
             if rows:
@@ -855,7 +861,7 @@ def _place_member(
     n: int,
     holder: dict[str, Any] | None,
     path: str,
-    by_path: dict[str, list[dict[str, Any]]],
+    functions: _Functions,
     lines: dict[int, str],
     continued: frozenset[int],
     unseen: frozenset[int],
@@ -868,16 +874,17 @@ def _place_member(
 
     In C++ a member line of a class body (`cpp_members.member_line`) is placed on the
     class (`holder`), and a prototype there also on the function it declares
-    (`cpp_members.declared_name`): the definitions of the diff's files named for the
-    class and the prototype. A prototype at file scope (`holder` None) is placed on the
-    function of its name in the diff's files that sits in the same file or one of the
-    same stem (`widget.h` and `widget.cpp`), or that is a registration function
-    (`is_registration_caller`, often declared beside the call that runs it): only when
-    they name one definition. In Python a class body is one scope its indentation
-    keeps, and a line of it outside every method (an attribute, a docstring) is placed
-    on the class, but a `class`, `def` or decorator line (`_PY_HEAD`), which opens a
-    scope of its own; a module line is placed on nothing, as a shell line is: a shell
-    script has no class and no prototype."""
+    (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
+    name is the class's and the prototype's. A prototype at file scope (`holder` None) is
+    placed on the function of its name in the diff's files that sits in the same file or
+    one of the same stem (`widget.h` and `widget.cpp`), or that is a registration
+    function (`is_registration_caller`, often declared beside the call that runs it):
+    only when they name one definition. A test file's definitions are never one: a test
+    does not define what the code under test declares. In Python a class body is one
+    scope its indentation keeps, and a line of it outside every method (an attribute, a
+    docstring) is placed on the class, but not one that shapes a scope or may open a
+    string (`cpp_members.member_line`); a module line is placed on nothing, as a shell
+    line is: a shell script has no class and no prototype."""
     lang = lang_for_path(path)
     t = lines.get(n)
     if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
@@ -886,47 +893,55 @@ def _place_member(
         return []
     is_class = holder is not None and str(holder.get("kind")) == "class"
     if lang == "python":
-        # a `class` or `def` head opens a scope of its own, and a decorator heads one
-        head = _PY_HEAD.match(t)
-        return [holder] if holder is not None and is_class and head is None else []
+        return [holder] if holder is not None and is_class and member_line(t, python=True) else []
     if holder is not None and is_class:
-        if not member_line(t):
+        owner = _parts(str(holder["qualified_name"]))
+        if not member_line(t, owner=owner[-1]):
             return []
         name = declared_name(t, in_class=True)
-        owner = _bare(str(holder["qualified_name"]))
-        return [holder, *_named(by_path, lambda q: q[-2:] == [owner, name])] if name else [holder]
+        return [holder, *functions.named([*owner, name])] if name else [holder]
     name = declared_name(t, in_class=False) if holder is None else ""
     if not name:
         return []
     stem = _stem(path)
-    return _named(
-        by_path,
-        lambda q: q[-1] == name,
-        lambda p: p == path or _stem(p) == stem or is_registration_caller(name),
+    registration = is_registration_caller(name)
+    return functions.named(
+        [name], lambda p: registration or p == path or _stem(p) == stem, whole=False
     )
 
 
-# A Python line that opens a scope: a class or function head, or a decorator.
-_PY_HEAD = re.compile(r"\s*(?:class\s|def\s|async\s+def\s|@)")
+def _parts(qualified: str) -> list[str]:
+    """A qualified name's `::` parts, its parameters dropped."""
+    return qualified.split("(", 1)[0].strip().split("::")
 
 
-def _named(
-    by_path: dict[str, list[dict[str, Any]]],
-    name_ok: Any,
-    path_ok: Any = None,
-) -> list[dict[str, Any]]:
-    """The function rows whose qualified name (`::` parts, parameters dropped) `name_ok`
-    accepts, in files `path_ok` accepts, when they share one qualified name (overloads
-    are one subject of a claim), else none."""
-    rows = [
-        r
-        for p, rs in by_path.items()
-        if path_ok is None or path_ok(p)
-        for r in rs
-        if str(r.get("kind")) != "class"
-        and name_ok(str(r["qualified_name"]).split("(", 1)[0].strip().split("::"))
-    ]
-    return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
+class _Functions:
+    """The function rows of the diff's files outside tests, by the last part of their
+    qualified name, built once for a diff: a prototype is placed on one of them."""
+
+    def __init__(self, definitions: list[dict[str, Any]]) -> None:
+        self.by_name: dict[str, list[dict[str, Any]]] = {}
+        for r in definitions:
+            if str(r.get("kind")) != "class" and not is_test_path(str(r["path"])):
+                self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
+
+    def named(
+        self,
+        parts: list[str],
+        path_ok: Callable[[str], bool] | None = None,
+        *,
+        whole: bool = True,
+    ) -> list[dict[str, Any]]:
+        """The rows whose qualified name is `parts` (with `whole`) or ends with its one
+        part, in files `path_ok` accepts, when they share one qualified name (overloads
+        are one subject of a claim), else none."""
+        rows = [
+            r
+            for r in self.by_name.get(parts[-1], [])
+            if (not whole or _parts(str(r["qualified_name"])) == parts)
+            and (path_ok is None or path_ok(str(r["path"])))
+        ]
+        return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
 
 
 def _stem(path: str) -> str:

@@ -843,6 +843,21 @@ def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
         ("int area(const Widget & x);\n", "int area(const Widget & x);\nconst int limit = 4;\n"),
         ("#pragma once\n", "#pragma once\n#include <vector>\n"),
         ("int area(const Widget & x);\n", "int area(const Widget & x);\nint perimeter(int w);\n"),
+        # a constant built by a constructor, which reads as no prototype
+        (
+            "int area(const Widget & x);\n",
+            'int area(const Widget & x);\nstatic const std::regex pattern("^a+$");\n',
+        ),
+        # scope text after a member on one line, a base clause, a macro call, a raw
+        # string's opener and a quote no literal closes
+        ("    int w = 0;\n", "    int w = 0; using Base::resize;\n"),
+        ("    int w = 0;\n", "    int w = 0; private:\n"),
+        ("    int w = 0;\n", "    int w = 0; }; struct Next {\n"),
+        ("class Widget\n", "class Widget\n    : public Base\n"),
+        ("    int w = 0;\n", "    int w = 0;\n    FRIEND_TEST(WidgetTest, Resize);\n"),
+        ("    int w = 0;\n", "    int w = 0;\n    check(w);\n"),
+        ("    int w = 0;\n", '    int w = 0;\n    const char * help = R"(\n'),
+        ("    int w = 0;\n", '    int w = 0;\n    std::string s = "a" "b;\n'),
     ],
 )
 def test_a_line_that_shapes_a_scope_or_names_no_definition_stays_unmapped(
@@ -875,10 +890,74 @@ def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path)
     )
 
 
+def test_a_prototype_is_placed_on_the_function_of_its_class_outside_tests(
+    tmp_path: Path,
+) -> None:
+    """A prototype in a class body is placed on the function whose qualified name is the
+    class's and its own, never on one of another class of that name or in a test file."""
+    path = "src/ui/widget.h"
+    others = [
+        *_rows("src/ui/other.cpp", "namespace other\n{\nvoid Widget::resize(int v)\n{\n}\n}\n"),
+        *_rows("tests/ui/widget.cpp", "namespace ui\n{\nvoid Widget::resize(int v)\n{\n}\n}\n"),
+    ]
+    assert {r["qualified_name"] for r in others} == {"other::Widget::resize", "ui::Widget::resize"}
+    changed = WIDGET_H.replace("resize(int w);", "resize(int w, int h);")
+    unmapped, placed = _place_header(tmp_path, path, WIDGET_H, changed, [*_widget_rows(), *others])
+    assert (unmapped, placed) == (None, ["ui::Widget", "ui::Widget::resize"])
+
+
+def test_a_line_between_two_inline_methods_is_placed_on_their_class(tmp_path: Path) -> None:
+    """A member the diff adds between two methods defined in the class body sits below
+    one and above the other: the class holds both, so the line is placed on it."""
+    path = "src/ui/widget.h"
+    inline = WIDGET_H.replace(
+        "    int width() const;\n    void resize(int w);\n",
+        "    int width() const { return w; }\n    void resize(int v) { w = v; }\n",
+    )
+    added = inline.replace("{ return w; }\n", "{ return w; }\n    int h = 0;\n")
+    unmapped, placed = _place_header(tmp_path, path, inline, added, _rows(path, inline))
+    assert (unmapped, placed) == (None, ["ui::Widget"])
+
+
+def test_placing_many_prototypes_costs_time_linear_in_them() -> None:
+    """A diff that changes n prototypes of a class the diff's files define n functions
+    of: each prototype finds its function through one index of the names."""
+    from tests.unit.code_fixtures import grows_linearly
+
+    def run(n: int) -> None:
+        cls = {
+            "symbol_id": "c",
+            "path": "src/a.h",
+            "qualified_name": "A",
+            "kind": "class",
+            "start_line": 1,
+            "end_line": n + 2,
+        }
+        fns = [
+            {
+                "symbol_id": f"f{i}",
+                "path": "src/a.cpp",
+                "qualified_name": f"A::f{i}",
+                "kind": "function",
+                "start_line": i + 1,
+                "end_line": i + 1,
+            }
+            for i in range(n)
+        ]
+        body = "".join(f"-    int f{i}();\n+    long f{i}();\n" for i in range(n))
+        diff = f"--- a/src/a.h\n+++ b/src/a.h\n@@ -1,{n + 2} +1,{n + 2} @@\n {{\n{body} }};\n"
+        _, _, changes = _parse_unified_diff_full(diff)
+        placement = place_lines([cls, *fns], changes, new_side={"src/a.h": []})
+        assert not placement.unmapped and len(placement.rows) == n + 1
+
+    grows_linearly(run, 2_000, 8_000)
+
+
 def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None:
     """A Python class body is one scope its indentation keeps: an attribute or docstring
     line outside every method is placed on the class, a module line on nothing, and a
-    `def` head whose function pairs with no row stays a change."""
+    `def` head whose function pairs with no row, a compound statement's head (the line
+    under it is the class's) and a line that opens a string stay changes."""
     path = "src/app/conf.py"
     before = 'class Conf:\n    """Run settings."""\n    retries = 3\n\n    def run(self):\n        return 1\n'
     for old, new, want in (
@@ -889,6 +968,12 @@ def test_a_python_class_attribute_is_placed_on_the_class(tmp_path: Path) -> None
             "    retries = 3\n    def stop(self): pass\n",
             ([(4, 4, "added")], []),
         ),
+        (
+            "    retries = 3\n",
+            "    retries = 3\n    if DEBUG:\n        retries = 9\n",
+            ([(4, 4, "added")], ["src.app.conf::Conf"]),
+        ),
+        ('"""Run settings."""', '"""Run settings.', ([(2, 2, "added")], ["src.app.conf::Conf"])),
         # line 2 is blank, where an encoding cookie is read
         ("class Conf:", "LIMIT = 2\n\n\nclass Conf:", ([(1, 1, "added"), (2, 2, "added")], [])),
     ):
