@@ -121,6 +121,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
+    "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
+    "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,

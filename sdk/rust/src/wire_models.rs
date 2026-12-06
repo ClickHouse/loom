@@ -9960,6 +9960,8 @@ pub struct CodeSymbolOutput {
     pub summary: std::collections::HashMap<String, Vec<String>>,
     #[serde(default = "default_code_symbol_output_edit_targets")]
     pub edit_targets: Vec<CodeEditContextTarget>,
+    #[serde(default = "default_code_symbol_output_at_commit")]
+    pub at_commit: std::collections::HashMap<String, Value>,
     #[serde(default = "default_code_symbol_output_read_sources")]
     pub read_sources: Option<Vec<CodeEditReadSource>>,
 }
@@ -10033,6 +10035,12 @@ pub struct CodeEditContextInput {
         deserialize_with = "present_value"
     )]
     pub include_related_source: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub at_commit: Option<String>,
 }
 impl Default for CodeEditContextInput {
     fn default() -> Self {
@@ -10053,6 +10061,7 @@ impl CodeEditContextInput {
             clues: None,
             names: None,
             include_related_source: None,
+            at_commit: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -10100,6 +10109,10 @@ impl CodeEditContextInput {
     }
     pub fn include_related_source(mut self, include_related_source: bool) -> Self {
         self.include_related_source = Some(include_related_source);
+        self
+    }
+    pub fn at_commit(mut self, at_commit: impl Into<String>) -> Self {
+        self.at_commit = Some(at_commit.into());
         self
     }
     pub async fn send(
@@ -17884,6 +17897,8 @@ pub struct ConflictsResolveOutput {
     pub resolved_at: Option<String>,
     #[serde(default = "default_conflicts_resolve_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_conflicts_resolve_output_ignored_args")]
+    pub ignored_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17932,6 +17947,18 @@ pub struct ConflictsResolveInput {
         deserialize_with = "present_value"
     )]
     pub resolved_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub peer_approved_sha256: Option<String>,
 }
 impl ConflictsResolveInput {
     pub fn new(memory_id: impl Into<String>, decision: ConflictsResolveInputDecision) -> Self {
@@ -17943,6 +17970,8 @@ impl ConflictsResolveInput {
             peer_id: None,
             reason: None,
             resolved_by: None,
+            approved_sha256: None,
+            peer_approved_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17967,6 +17996,14 @@ impl ConflictsResolveInput {
     }
     pub fn resolved_by(mut self, resolved_by: impl Into<String>) -> Self {
         self.resolved_by = Some(resolved_by.into());
+        self
+    }
+    pub fn approved_sha256(mut self, approved_sha256: impl Into<String>) -> Self {
+        self.approved_sha256 = Some(approved_sha256.into());
+        self
+    }
+    pub fn peer_approved_sha256(mut self, peer_approved_sha256: impl Into<String>) -> Self {
+        self.peer_approved_sha256 = Some(peer_approved_sha256.into());
         self
     }
     pub async fn send(
@@ -29330,6 +29367,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_inspect_output_max_documents")]
     pub max_documents: Integer,
+    #[serde(default = "default_knowledge_source_inspect_output_uri_prefix")]
+    pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -29415,6 +29454,8 @@ pub struct KnowledgeSourceEntry {
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_entry_max_documents")]
     pub max_documents: Integer,
+    #[serde(default = "default_knowledge_source_entry_uri_prefix")]
+    pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
 }
@@ -38260,6 +38301,19 @@ pub enum DefinitionDisputeState {
     Suspected,
     #[serde(rename = "alternatives")]
     Alternatives,
+    #[serde(rename = "allowed")]
+    Allowed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DefinitionException {
+    pub memory_key_a: String,
+    pub memory_key_b: String,
+    pub allowed_at: String,
+    pub allowed_by: String,
+    pub reason: String,
+    pub current: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38269,6 +38323,8 @@ pub struct DefinitionDispute {
     pub claims: Vec<DefinitionClaim>,
     #[serde(default = "default_definition_dispute_state")]
     pub state: DefinitionDisputeState,
+    #[serde(default = "default_definition_dispute_exceptions")]
+    pub exceptions: Vec<DefinitionException>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69828,6 +69884,9 @@ fn default_code_edit_context_target_picked_by() -> String {
 fn default_code_symbol_output_edit_targets() -> Vec<CodeEditContextTarget> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_symbol_output_at_commit() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_code_symbol_output_read_sources() -> Option<Vec<CodeEditReadSource>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -71008,6 +71067,9 @@ fn default_conflicts_resolve_output_resolved_at() -> Option<String> {
 }
 fn default_conflicts_resolve_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_conflicts_resolve_output_ignored_args() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_connection_entry_connect_available() -> bool {
     serde_json::from_str("true").expect("schema default")
@@ -72370,6 +72432,9 @@ fn default_knowledge_source_inspect_output_managed_by() -> String {
 fn default_knowledge_source_inspect_output_max_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_uri_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -72438,6 +72503,9 @@ fn default_knowledge_source_entry_managed_by() -> String {
 }
 fn default_knowledge_source_entry_max_documents() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_entry_uri_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")
@@ -73398,6 +73466,9 @@ fn default_definition_claim_applies_to() -> std::collections::HashMap<String, St
 }
 fn default_definition_dispute_state() -> DefinitionDisputeState {
     serde_json::from_str("\"suspected\"").expect("schema default")
+}
+fn default_definition_dispute_exceptions() -> Vec<DefinitionException> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_definitions_disputes_output_unread_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

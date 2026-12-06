@@ -4,7 +4,9 @@ A dispute is derived when it is read (`server.memory.domain.definition_disputes`
 is marked or written. One statement locates the live namespace-wide definitions and their
 names; only the definitions that share a name are read, from the memory authority, and
 every field served about one comes from that head. A served dispute's state comes from
-checking its claims' declared scopes two at a time, inside the request's work bound.
+checking its claims two at a time, inside the request's work bound: their declared scopes,
+and the allowed pairs recorded for them, which one more statement reads for the keys of
+the disputes it serves.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionDispute,
+    DefinitionException,
     MemoryDefinitionsDisputesInput,
     MemoryDefinitionsDisputesOutput,
 )
@@ -30,15 +33,18 @@ from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.definition_disputes import (
     Claim,
     Dispute,
+    PairException,
     State,
     claim_of,
     dispute_candidates,
     dispute_state,
+    holds,
     name_groups,
 )
 from server.memory.domain.definitions import definition_names, fold_name
 from server.memory.store import pg_memory
 from server.memory.store.definition_claims import definition_claims
+from server.memory.store.definition_exceptions import definition_exceptions
 from server.memory.store.rows import MemoryRow
 from server.settings import settings
 
@@ -116,14 +122,17 @@ async def _disputes(org: str, namespace: str, only: str | None) -> MemoryDefinit
     # A located key whose head is gone or is no claim was not compared.
     moved = len(keys) - len(claims)
     served, late = _served(dispute_candidates(claims, only=only), unread)
+    recorded = await _exceptions(org, namespace, [dispute for _, dispute in served])
     disputes = []
-    for read_names, dispute in served:
+    for (read_names, dispute), exceptions in zip(served, recorded, strict=True):
         # A dispute's pair checks walk its claims on the loop: a turn before each. A pair
         # the bound does not pay for is not checked, and its dispute stays suspected.
         await asyncio.sleep(0)
-        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS)
+        by_key = {c.memory_key: c for c in dispute.claims}
+        current = {(e.memory_key_a, e.memory_key_b) for e in exceptions if holds(e, by_key)}
+        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS, allowed=current)
         left -= checked * _PAIR_CHARS
-        disputes.append(_wire(read_names, dispute, state))
+        disputes.append(_wire(read_names, dispute, state, exceptions, current))
     return MemoryDefinitionsDisputesOutput(
         disputes=disputes,
         compared=len(held) - moved,
@@ -173,13 +182,14 @@ async def _claims(org: str, namespace: str, keys: list[str], now: Any) -> list[C
     for head in heads:
         # A claim folds its head's body and hashes its value: a turn before each.
         await asyncio.sleep(0)
-        claim = _claim(head, now)
+        claim = head_claim(head, now)
         if claim is not None:
             claims.append(claim)
     return claims
 
 
-def _claim(head: MemoryRow, now: Any) -> Claim | None:
+def head_claim(head: MemoryRow, now: Any) -> Claim | None:
+    """The claim a row's head makes at `now` (naive UTC), or None."""
     return claim_of(
         memory_key=head.memory_key,
         memory_id=head.memory_id,
@@ -193,6 +203,33 @@ def _claim(head: MemoryRow, now: Any) -> Claim | None:
         valid_to=to_naive_utc(head.valid_to),
         now=now,
     )
+
+
+async def _exceptions(org: str, namespace: str, served: list[Dispute]) -> list[list[PairException]]:
+    """The decisions recorded for pairs of each served dispute's claims, in the order of
+    `served`. A pair allowed without both hashes was allowed while resolving a conflict:
+    it is no decision about two definitions and is left out."""
+    holders: dict[str, set[int]] = {}
+    for at, dispute in enumerate(served):
+        for claim in dispute.claims:
+            holders.setdefault(claim.memory_key, set()).add(at)
+    out: list[list[PairException]] = [[] for _ in served]
+    for row in await definition_exceptions(org, namespace, sorted(holders)):
+        if not (row["content_sha256_a"] and row["content_sha256_b"]):
+            continue
+        exception = PairException(
+            memory_key_a=row["memory_key_a"],
+            memory_key_b=row["memory_key_b"],
+            content_sha256_a=row["content_sha256_a"],
+            content_sha256_b=row["content_sha256_b"],
+            allowed_at=row["allowed_at"],
+            allowed_by=row["allowed_by"],
+            reason=row["reason"],
+        )
+        # A pair whose keys are claims of different disputes is a decision about neither.
+        for at in holders[exception.memory_key_a] & holders[exception.memory_key_b]:
+            out[at].append(exception)
+    return out
 
 
 def _served(
@@ -219,7 +256,13 @@ def _served(
     return out, late
 
 
-def _wire(names: list[str], dispute: Dispute, state: State) -> DefinitionDispute:
+def _wire(
+    names: list[str],
+    dispute: Dispute,
+    state: State,
+    exceptions: list[PairException],
+    current: set[tuple[str, str]],
+) -> DefinitionDispute:
     return DefinitionDispute(
         names=names,
         claims=[
@@ -236,4 +279,15 @@ def _wire(names: list[str], dispute: Dispute, state: State) -> DefinitionDispute
             for c in dispute.claims
         ],
         state=state,
+        exceptions=[
+            DefinitionException(
+                memory_key_a=e.memory_key_a,
+                memory_key_b=e.memory_key_b,
+                allowed_at=e.allowed_at,
+                allowed_by=e.allowed_by,
+                reason=e.reason,
+                current=(e.memory_key_a, e.memory_key_b) in current,
+            )
+            for e in exceptions
+        ],
     )

@@ -1195,7 +1195,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        250,
+        1000,
         False,
         True,
     ),
@@ -7183,6 +7183,7 @@ class CodeEditContextInput(TypedDict, total=False):
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7197,6 +7198,7 @@ class CodeEditContextBody(TypedDict, total=False):
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
     include_related_source: NotRequired[bool]
+    at_commit: NotRequired[str]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -7221,6 +7223,7 @@ class CodeSymbolOutput(TypedDict, total=False):
     presence: NotRequired[list[dict[str, Any]]]
     summary: NotRequired[dict[str, list[str]]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
+    at_commit: NotRequired[dict[str, Any]]
     read_sources: NotRequired[Optional[list["CodeEditReadSource"]]]
 
 
@@ -9425,6 +9428,8 @@ class ConflictsResolveInput(TypedDict, total=False):
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
+    approved_sha256: NotRequired[str]
+    peer_approved_sha256: NotRequired[str]
 
 
 class ConflictsResolveBody(TypedDict, total=False):
@@ -9435,6 +9440,8 @@ class ConflictsResolveBody(TypedDict, total=False):
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
+    approved_sha256: NotRequired[str]
+    peer_approved_sha256: NotRequired[str]
 
 
 class ConflictsResolveOutput(TypedDict, total=False):
@@ -9443,6 +9450,7 @@ class ConflictsResolveOutput(TypedDict, total=False):
     affected_memory_ids: Required[list[str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
+    ignored_args: NotRequired[list[str]]
 
 
 class ConnectionDisconnectInput(TypedDict, total=False):
@@ -13371,6 +13379,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reader: NotRequired[str]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
+    uri_prefix: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -13461,6 +13470,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     reader: NotRequired[str]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
+    uri_prefix: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
 
 
@@ -15988,7 +15998,8 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
 class DefinitionDispute(TypedDict, total=False):
     names: Required[list[str]]
     claims: Required[list["DefinitionClaim"]]
-    state: NotRequired[Literal["suspected", "alternatives"]]
+    state: NotRequired[Literal["suspected", "alternatives", "allowed"]]
+    exceptions: NotRequired[list["DefinitionException"]]
 
 
 class DefinitionClaim(TypedDict, total=False):
@@ -16002,6 +16013,17 @@ class DefinitionClaim(TypedDict, total=False):
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
     applies_to: NotRequired[dict[str, str]]
+
+
+class DefinitionException(TypedDict, total=False):
+    "An administrator's recorded decision that two of a dispute's definitions both apply"
+
+    memory_key_a: Required[str]
+    memory_key_b: Required[str]
+    allowed_at: Required[str]  # date-time as ISO-8601 text
+    allowed_by: Required[str]
+    reason: Required[str]
+    current: Required[bool]
 
 
 class MemoryDefinitionsListInput(TypedDict, total=False):

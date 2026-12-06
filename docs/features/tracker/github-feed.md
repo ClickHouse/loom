@@ -52,10 +52,65 @@ setting; production connections use HTTPS.
 
 ## Configure and schedule a repository
 
-Create a read-only fine-grained token or App installation token restricted to the
-repositories being copied. It needs Metadata, Issues and Pull requests read permissions.
-`--read-only-token` is the operator's permission attestation; the CLI cannot certify the
-absence of write grants from a successful request or token prefix.
+The feed reads a repository with one of two credentials: an application key, from which
+every run mints its own token, or a sealed read-only token. Copied repository identities
+keep the spelling in the registered source's allowlist, so namespace filters match even
+if API capitalization differs.
+
+### With an application key
+
+Create a GitHub App whose repository permissions are Metadata, Issues and Pull requests,
+all read-only, and install it on the repository's owner. Mount its private key as a file
+through the scheduler's secret facility, then configure one allowlisted repository and
+schedule `sync` with the same three values:
+
+```bash
+loom tracker-feed configure --org acme --source widgets --repo acme/widgets \
+  --writer-user feed_writer --max-pages 5 \
+  --app-id 123456 --installation-id 7654321 --app-key-file /run/secrets/feed-app.pem
+loom tracker-feed sync --org acme --source widgets --repo acme/widgets \
+  --writer-user feed_writer \
+  --app-id 123456 --installation-id 7654321 --app-key-file /run/secrets/feed-app.pem
+```
+
+`--app-id` is the application's id or client id and `--installation-id` the id of its
+installation on the owner. Each value can come from its variable instead:
+`LOOM_TRACKER_FEED_APP_ID`, `LOOM_TRACKER_FEED_INSTALLATION_ID` and
+`LOOM_TRACKER_FEED_APP_KEY_FILE`. A flag wins over its variable.
+
+At each run the job reads the key file, signs an assertion that lasts ten minutes and
+asks for an [installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation)
+restricted to the configured repository. That token expires after one hour and a run
+lasts at most 120 seconds, so nothing refreshes a token between runs. The key and the
+token stay in the job's memory: neither is written to the record, to ClickHouse or to a
+log. The record stores nothing about the application, and the repository's row holds no
+sealed token.
+
+- A token whose permissions include anything but read, or that states no permissions,
+  is refused before any read. Remove the write permission from the application.
+- A missing value among the three, or a key file that is missing, unreadable or empty,
+  refuses the run before it connects to anything. Such a run hides nothing: the
+  repository's rows stay visible until their visibility observation expires, as for
+  any feed that stops.
+- When GitHub refuses the token during a run, the run mints one more token and scans
+  the interrupted stream again from its stored cursor. A second refusal fails the run.
+- Given the three values, a run ignores a token sealed for the repository and says so in
+  one line on standard error. Run `configure` with the three values to remove the
+  sealed token. `configure` given a token as well, by `--read-only-token`, `--token-env`
+  or a set token variable, seals none and names the variable it did not read in one
+  line on standard error.
+- A repository with no sealed token needs a record of schema version 3. Run the same
+  `init` command again to upgrade an older record, after every scheduled feed job runs
+  a build that reads version 3: an older job refuses the upgraded record.
+- The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
+  them is refused.
+
+### With a sealed token
+
+Create a read-only fine-grained token restricted to the repositories being copied. It
+needs Metadata, Issues and Pull requests read permissions. `--read-only-token` is the
+operator's permission attestation; the CLI cannot certify the absence of write grants
+from a successful request or token prefix.
 
 Supply that token as `LOOM_TRACKER_FEED_GITHUB_TOKEN` through the secret facility, then
 configure one allowlisted repository:
@@ -69,14 +124,11 @@ loom tracker-feed sync --org acme --source widgets --repo acme/widgets \
 
 Configuration seals the token in the team's feed database. Sync needs the writer
 password and deployment secret root; it does not need the token environment variable.
-Copied repository identities keep the spelling in the registered source's allowlist,
-so namespace filters match even if API capitalization differs.
-App installation tokens [expire after one hour](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation).
-An external secret process must refresh the installation token and rerun `configure`
-before expiry. The feed does not issue or refresh installation tokens.
 Use `--writer-password-env` or `--token-env` to select another credential variable.
 During a root-secret rotation, successful metadata writes reseal credentials opened by
 `LOOM_JWT_SECRET_PREVIOUS`. Complete a successful turn before retiring the previous root.
+
+### Schedule
 
 Schedule `sync` every five minutes or more frequently. Visibility observations expire
 after 15 minutes, hiding the repository if checks stop succeeding. Each job has a

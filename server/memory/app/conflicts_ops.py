@@ -31,7 +31,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRevisionSuggestion,
     _ConflictRow,
 )
-from server.memory.app import webhooks
+from server.memory.app import definition_allow, webhooks
 from server.observability import degradations
 from server.operations.read_projection import project_rows
 from server.settings import settings
@@ -313,24 +313,31 @@ def _judge(head: Any, *, losing: frozenset[str]) -> bool:
     return False
 
 
-async def _sides(input: ConflictsResolveInput) -> tuple[Any, dict[str, Any], list[str]] | None:
-    """What a resolve acts on: the target's head, the heads of the live peers it fans out
-    to (every peer the target names, or the one in `peer_id`) and, of those peers, the
-    ids that await a decision too. None when there is nothing to decide: the target is
-    gone or is outside an unresolved conflict, or the peer in `peer_id` is not named by
-    it, is gone, or is settled. The peers are keyed by their heads' own ids, as the
-    target's side is: a request may spell the target's id another way, and the write
-    knows a row by the id it reads. A `peer_id` is matched as the target names it.
+def _named(target: Any) -> list[str]:
+    """The peers a row names in `conflict_with`, flagged now or settled earlier."""
+    return list(dict.fromkeys(str(p) for p in (target.conflict_with or []) if p))
+
+
+async def _sides(
+    input: ConflictsResolveInput, target: Any
+) -> tuple[Any, dict[str, Any], list[str]] | None:
+    """What a resolve acts on: `target`, the target's head as the handler read it (None
+    when it is gone), the heads of the live peers it fans out to (every peer the target
+    names, or the one in `peer_id`) and, of those peers, the ids that await a decision
+    too. None when there is nothing to decide: the target is gone or is outside an
+    unresolved conflict, or the peer in `peer_id` is not named by it, is gone, or is
+    settled. The peers are keyed by their heads' own ids, as the target's side is: a
+    request may spell the target's id another way, and the write knows a row by the id
+    it reads. A `peer_id` is matched as the target names it.
 
     An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
     settled, so a target names peers settled earlier beside the ones flagged now: a
     resolve writes the flagged ones and leaves the others as they are."""
-    target = await _head(input, input.memory_id)
     if target is None or not _awaits_decision(target):
         return None
     own = str(target.memory_id)
-    named = list(dict.fromkeys(str(p) for p in (target.conflict_with or []) if p))
+    named = _named(target)
     if input.peer_id and input.peer_id not in named:
         # A stale or foreign peer id must not widen the resolve to every peer.
         return None
@@ -357,18 +364,29 @@ async def handle_conflicts_resolve(
     every head current, a row that no longer awaits a decision leaves it unmade, a lock
     refuses the tombstone (423), and the rows are committed together, over those heads.
     `allow` allowlists its pairs once that write is accepted.
+
+    An `allow` whose `peer_id` the target does not name as a peer settles nothing: it
+    is a decision that two definitions both apply (`definition_allow`), which checks
+    the admin role itself and writes one allowlist row and no memory.
     """
     from server.memory.store import conflicts as conflicts_repo
 
     now = naive_utc_now()
     reason = (input.reason or "")[:512]
-    by = (input.resolved_by or "")[:128]
+    # An allow is recorded under the token's actor, whatever name the body carries.
+    allow = input.decision == "allow"
+    by = definition_allow.allowed_by() if allow else (input.resolved_by or "")[:128]
     audit_note = f"resolve:{input.decision}:{reason}:{by}"
 
     unresolved = ConflictsResolveOutput(
         resolved=False, decision=input.decision, affected_memory_ids=[]
     )
-    sides = await _sides(input)
+    target = await _head(input, input.memory_id)
+    if allow and input.peer_id and target is not None and input.peer_id not in _named(target):
+        # The live target does not name this peer, so no conflict marks the pair: an
+        # allow of it is a decision about two definitions, and settles nothing.
+        return await definition_allow.allow_definitions(input, input.peer_id, now=now) or unresolved
+    sides = await _sides(input, target)
     if sides is None:
         return unresolved
     target, peers, flagged = sides
@@ -420,6 +438,7 @@ async def handle_conflicts_resolve(
         affected_memory_ids=affected,
         resolved_at=now,
         total=total,
+        ignored_args=definition_allow.unused_args(input),
     )
 
 
