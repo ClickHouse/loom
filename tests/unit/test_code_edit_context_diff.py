@@ -58,9 +58,7 @@ def test_two_runs_of_a_hunk_are_two_names_and_a_rename_names_the_old_path() -> N
 
 def test_a_file_the_diff_adds_names_no_line() -> None:
     added = "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1,2 @@\n+a\n+b\n"
-    assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == [
-        "y.py:3"
-    ]
+    assert changed_line_names(added + "--- a/y.py\n+++ b/y.py\n@@ -3 +3 @@\n-a\n+b\n") == ["y.py:3"]
 
 
 def test_the_diff_reads_its_changed_lines_as_names() -> None:
