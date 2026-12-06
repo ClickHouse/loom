@@ -609,6 +609,10 @@ def demo(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
         wired["mirror"].append((git_dir, branch, pr_number))
         return dict(DEMO_FACTS) if pr_number == 42 else None
 
+    async def _by_sha(git_dir: str, merge_sha: str, **kw: Any) -> Any:
+        wired["mirror"].append((git_dir, merge_sha))
+        return dict(DEMO_FACTS) if merge_sha == DEMO_SHA else None
+
     async def _git_run(git_dir: str, *args: str, **kw: Any) -> str:
         if args[0] == "rev-parse":
             return DEMO_PARENT + "\n"
@@ -617,6 +621,7 @@ def demo(wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(h, "resolve_code_identity", lambda o, n: (DEMO_ORG, DEMO_NS))
     monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda o, n: _DemoCfg())
     monkeypatch.setattr(review_brief_sources, "mirror_merge_facts", _mirror)
+    monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _by_sha)
     monkeypatch.setattr(h, "call_code_op", _demo_calls)
     monkeypatch.setattr(gitrepo_mod, "run", _git_run)
     return wired
@@ -660,7 +665,7 @@ async def test_a_brief_stored_at_an_older_version_is_rebuilt_once_and_stored_in_
     out, notes = await _read()
     assert out.source == "built_from_mirror" and out.stored is True and notes == []
     assert not any(c.startswith("brief:") for c in out.verdict_causes)
-    assert demo["mirror"] == [("/nonexistent/greeter.git", "trunk", 42)]
+    assert demo["mirror"] == [("/nonexistent/greeter.git", DEMO_SHA)]
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_SHA)
     assert json.loads(row["payload"])["v"] == rb.PAYLOAD_VERSION
@@ -835,41 +840,11 @@ async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_the_mirror_places_at_another_merge_commit_marks_the_stale_row(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A build stored under another key leaves the stale row as it was. A read by the PR's
-    number serves it, the PR's newest brief from then on; a read that names the old merge
-    commit marks the old row, so it does not build again on every call."""
-    repo = demo["repo"]
-    repo.stored = stale = await _stale_row(demo)
-    other = "d4" * 20
-
-    async def _moved(git_dir: str, branch: str, pr_number: int, **kw: Any) -> Any:
-        demo["mirror"].append((git_dir, branch, pr_number))
-        return {**DEMO_FACTS, "merge_sha": other}
-
-    monkeypatch.setattr(review_brief_sources, "mirror_merge_facts", _moved)
-    by_number, notes = await _read()
-    assert by_number.source == "built_from_mirror" and by_number.merge_sha == other
-    assert notes == [] and [r["merge_sha"] for _t, [r] in repo.inserted] == [other]
-
-    repo.inserted.clear()
-    out, notes = await _read(merge_sha=DEMO_SHA)
-    assert out.source == "precomputed" and "brief:v2" in out.verdict_causes
-    assert notes == [f"code.review_brief: rebuilt_at_another_commit ({other[:12]})", STALE]
-    assert [r["merge_sha"] for _t, [r] in repo.inserted] == [other, DEMO_SHA]
-    marker = repo.inserted[1][1][0]
-    assert marker["version"] == stale["version"] + 1
-    assert json.loads(marker["payload"])[h.REBUILT_FOR] == rb.PAYLOAD_VERSION
-
-
-@pytest.mark.asyncio
-async def test_a_read_by_merge_commit_alone_rebuilds_by_the_stored_rows_pr_number(
+async def test_a_read_by_merge_commit_alone_rebuilds_the_row_at_its_merge_commit(
     demo: dict[str, Any],
 ) -> None:
-    """A read that names only the merge commit rebuilds by the stored row's PR number
-    (the mirror is asked for PR 42) and stores the brief under the row's key."""
+    """A rebuild asks the mirror for the row's own merge commit, not the PR's number, so
+    the brief is stored under the row's key."""
     repo = demo["repo"]
     repo.stored = await _stale_row(demo)
     out = await h.handle_code_review_brief(CodeReviewBriefInput(merge_sha=DEMO_SHA, tier="full"))
@@ -877,7 +852,7 @@ async def test_a_read_by_merge_commit_alone_rebuilds_by_the_stored_rows_pr_numbe
     [(_table, [row])] = repo.inserted
     assert (row["pr_number"], row["merge_sha"]) == (42, DEMO_SHA)
     assert repo.reads[-1] == (0, DEMO_SHA)
-    assert demo["mirror"] == [("/nonexistent/greeter.git", "trunk", 42)]
+    assert demo["mirror"] == [("/nonexistent/greeter.git", DEMO_SHA)]
 
 
 @pytest.mark.asyncio

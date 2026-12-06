@@ -272,16 +272,7 @@ async def _payload_for(
             # builds it
             return _stale_served(payload, "an open PR's brief read as merged")
         sha = head_sha if is_open else str(payload.get("merge_sha") or "")
-        return await _rebuild(
-            repo,
-            org,
-            ns,
-            payload,
-            sha,
-            is_open=is_open,
-            store=store,
-            named=is_open or bool(merge_sha),
-        )
+        return await _rebuild(repo, org, ns, payload, sha, is_open=is_open, store=store)
     if payload is not None:
         return payload, "precomputed"
     with code_span("review_brief.build") as sp:
@@ -328,13 +319,12 @@ async def _rebuild(
     *,
     is_open: bool,
     store: bool,
-    named: bool,
 ) -> tuple[dict[str, Any], Source]:
     """Build a stored brief of an older payload version again at `sha`, its row's key (an
     open PR's head or the merge commit), and store it in its place, at most once per row
     and version; docs/features/code-index/history-and-prs.md says when the stored one is
-    served instead. A read that `named` no merge commit serves a rebuild the mirror places
-    at another one, which is the PR's newest brief from then on."""
+    served instead. A merged row is built from its own merge commit alone, so the build
+    lands on the row's key."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
@@ -347,20 +337,21 @@ async def _rebuild(
     with code_span("review_brief.rebuild") as sp, degradations.scoped():
         try:
             fresh, source = await _build_at(
-                repo, org, ns, is_open=is_open, pr_number=pr_number, sha=sha, store=True
+                repo,
+                org,
+                ns,
+                is_open=is_open,
+                pr_number=pr_number if is_open else 0,
+                sha=sha,
+                store=True,
             )
         except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
             logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
             degradations.partial("code.review_brief", "brief_missing", e)
-            fresh, source = None, "missing"
+            fresh = None
         span_attrs(sp, results=int(fresh is not None))
-        if fresh is not None:
-            at = str(fresh.get("head_sha" if is_open else "merge_sha") or "")
-            stored = bool(fresh.get("stored", True))
-            if stored and (at == sha or not named):
-                return fresh, source
-            if at != sha:  # another key than the stored row's
-                degradations.partial("code.review_brief", "rebuilt_at_another_commit", at[:12])
+        if fresh is not None and fresh.get("stored", True):
+            return fresh, source
         notes = degradations.current() or [
             "code.review_brief: " + ("brief_unstored" if fresh is not None else "brief_missing")
         ]
