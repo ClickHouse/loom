@@ -7,8 +7,8 @@ a `selected_refresh` one whose interval has passed, or one whose stored row lack
 `source_document_id` a search hit names it by, is read through the worker as the owner and
 written with an access list naming the owner alone; an unchanged digest writes nothing
 unless the row lacks that key. `copied_at` is when the stored text last matched the
-worker's, which a search hit serves as the copy's `synced_at`. Every other copy older than half of
-`knowledge_source_acl_stale_seconds` has its access checked (a digest, no content).
+worker's, which a search hit serves as the copy's `synced_at`. Every other copy older than
+half of `knowledge_source_acl_stale_seconds` has its access checked (a digest, no content).
 Resources without a copy go first, then the stored copies by oldest confirmation, up to
 `knowledge_source_worker_copy_concurrency` requests in flight at once. Only copies spend the
 pass's document bound, each reserving its place before it is sent.

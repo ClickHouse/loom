@@ -363,6 +363,33 @@ async def test_a_copy_stored_without_its_source_keys_is_written_once_more(world,
 
 
 @pytest.mark.asyncio
+async def test_a_snapshot_copy_read_for_its_keys_takes_the_current_text(world) -> None:
+    """Fails when the one further read of a snapshot copy whose row lacks the keys keeps
+    the old text although the resource changed upstream, or leaves `copied_at` where it
+    was: the copy now holds the current text, so its copy time moves."""
+    world.stored = {_uri("doc:one")}
+    world.unnamed = {_uri("doc:one")}
+    world.src = _source(ids=("doc:one",))
+    world.worker.texts["doc:one"] = "changed upstream"
+    copied = datetime.now(UTC) - timedelta(days=30)
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": copied.isoformat(),
+        "verified_at": recent.isoformat(),
+    }
+    before = datetime.now(UTC)
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
+    assert world.worker.calls == [("copy", "doc:one")]
+    [written] = world.written
+    assert written["text"] == "changed upstream"
+    assert written["extra_metadata"]["content_sha256"] == _sha("changed upstream")
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert kept["sha"] == _sha("changed upstream")
+    assert datetime.fromisoformat(kept["copied_at"]) >= before
+
+
+@pytest.mark.asyncio
 async def test_a_refused_rewrite_for_the_keys_alone_is_not_read_again(world, monkeypatch) -> None:
     """Fails when a stored copy whose rewrite the store refuses is read again on every
     turn only to gain its metadata, or when the refusal moves `copied_at`: the older copy

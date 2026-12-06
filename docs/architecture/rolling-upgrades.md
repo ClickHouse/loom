@@ -1586,13 +1586,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     them for a hit's `synced_from`. N decides from the stored row whether a copy has
     them, so a copy N-1 writes or rewrites without them reads `synced_from: null` until
     N's next turn of its source, which reads it through the worker once more and writes
-    it with the keys. N-1's search serves `null` for every MCP worker copy. That rewrite
-    chunks and embeds each such copy again and spends the pass's document bound, so a
-    source with more such copies than the bound takes several passes and its turns mark
-    `pass bound reached` (shown as Incomplete) meanwhile. N also records `refused_at`
-    on the entry of a copy whose rewrite the store refused, which N-1 ignores. A
-    rollback leaves the keys in place, and N-1 reads none of them. No gate holds the
-    rollout.
+    it with the keys. A snapshot copy whose resource changed upstream since it was copied
+    takes the current text on that read, and its copy time moves. N-1's search serves
+    `null` for every MCP worker copy. That rewrite chunks and embeds each such copy again
+    and spends the pass's document bound, so a source with more such copies than the
+    bound takes several passes and its turns mark `pass bound reached` (shown as
+    Incomplete) meanwhile. N also records `refused_at` on the entry of a copy whose
+    rewrite the store refused, which N-1 ignores. A rollback leaves the keys in place,
+    and N-1 reads none of them. No gate holds the rollout.
     `tests/unit/test_worker_source_copies.py` and
     `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
     mixed-version gate does not check this rule.

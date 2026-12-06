@@ -34,8 +34,9 @@ def _checked(synced_at: Any, now: datetime) -> str:
 
 def imported_line(synced: Mapping[str, Any], now: datetime) -> str:
     """`imported from <name>, checked <age>; current document: <link> (id <id>)`: the
-    copy's source, how long ago a turn of the source last verified its connection, and
-    where the current document is read (the id alone when the copy has no link)."""
+    copy's source, how old the copy's text is at most (`synced_at`: an assigned source's
+    last verified turn, an MCP worker copy's last read), and where the current document
+    is read (the id alone when the copy has no link)."""
     link = _one_line(synced.get("link"))
     document_id = _cut(_one_line(synced.get("document_id")))
     current = f"{link} (id {document_id})" if link else f"id {document_id}"
