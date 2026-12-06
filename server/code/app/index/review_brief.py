@@ -862,9 +862,9 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
 
 
 def deleted_paths(diff: str) -> set[str]:
-    """The paths of the files a git diff deletes: a `+++ /dev/null` side (`whole_files`), or
-    a `deleted file mode` line for a deletion git prints with no sides (a binary or an
-    empty file)."""
+    """The paths of the files a git diff deletes or moves away: a `+++ /dev/null` side
+    (`whole_files`), a `deleted file mode` line for a deletion git prints with no sides (a
+    binary or an empty file), or a rename's `rename from` path."""
     marked: set[str] = set()
     header = ""
     for line in diff.split("\n"):
@@ -873,6 +873,8 @@ def deleted_paths(diff: str) -> set[str]:
             header = line
         elif line.startswith("deleted file mode") and header:
             marked.add(_git_header_paths(header)[0])
+        elif line.startswith("rename from "):
+            marked.add(line[len("rename from ") :])
     marked.discard("")
     return marked | set(whole_files(diff))
 
