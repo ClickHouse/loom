@@ -85,17 +85,17 @@ summary = await run_once(
 - `summary.turns` holds one report a turn: its `outcome`, `listing`, `error`, `counts`
   and `retired`. `summary.attention` names the sources that wait for a person, each with
   its `status` and `reason`. `summary.served` is false when the server does not serve
-  the turn ops; the worker then sends nothing else and logs one line a day.
+  the turn ops; the worker then sends nothing else and logs one line a day in a process.
 
 What a turn asks of the host's channel, inside the caps the agent's own calls share for
 the agent and for the tenant:
 
-| Source                              | Calls a turn                                                                    |
-| ----------------------------------- | ------------------------------------------------------------------------------- |
-| Any                                 | One tool listing of the connection                                              |
-| `listed`                            | One call a listing page, and one fetch for each document whose revision changed |
-| `selected`                          | One fetch for every selected id, up to 1,000                                    |
-| A stored copy the upstream withdrew | One more fetch, and one call that shows the scope still reads                   |
+| Source                              | Calls a turn                                                                                                                                                   |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any                                 | One tool listing of the connection                                                                                                                             |
+| `listed`                            | One call a listing page, and one fetch for each document whose revision changed, or for every listed document when the mapping's `list` has no `revision_path` |
+| `selected`                          | One fetch for every selected id, up to 1,000                                                                                                                   |
+| A stored copy the upstream withdrew | One more fetch, and one call that shows the scope still reads                                                                                                  |
 
 Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed document,
 40 a turn at most, one `commit` a listing page and a last one.

@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 READER = "mcp_mapped"
 # A connection id at the worker: the stricter of the server's bound and this one.
 _REF = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+# The codes the engine counts on one document before it goes on with the turn.
+_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
 
 # The host's two functions: `call_tool(ref, tool, arguments)` and `list_tools(ref)`.
 # Each raises `ReaderError` with one of the reader's codes, and nothing else.
@@ -31,12 +33,13 @@ CallTool = Callable[[str, str, dict[str, Any]], Awaitable[ToolResult]]
 ListTools = Callable[[str], Awaitable[list[ToolDefinition]]]
 
 
-async def guarded[T](call: Awaitable[T]) -> T:
-    """The answer of one call of a host function. Whatever it raises besides
-    `ReaderError` is `upstream_unavailable`: the turn fails and backs off, nothing is
-    read or retired, and none of the host's own text reaches a log."""
+async def guarded[*A, T](function: Callable[[*A], Awaitable[T]], *arguments: *A) -> T:
+    """The answer of `function(*arguments)`, one call of a host function. Whatever it
+    raises besides `ReaderError`, when it is called or when its answer is awaited, is
+    `upstream_unavailable`: the turn fails and backs off, nothing is read or retired,
+    and none of the host's own text reaches a log."""
     try:
-        return await call
+        return await function(*arguments)
     except ReaderError:
         raise
     except Exception as e:  # noqa: BLE001 — a host function's own error ends the turn by a code
@@ -52,12 +55,22 @@ class _Connection:
         self._ref, self._call_tool, self._list_tools = ref, call_tool, list_tools
 
     async def list_tools(self) -> list[ToolDefinition]:
-        return await guarded(self._list_tools(self._ref))
+        try:
+            return await guarded(self._list_tools, self._ref)
+        except ReaderError as e:
+            if e.code not in _ONE_DOCUMENT:
+                raise
+            # A listing reads no document. The reader lists the tools inside its first
+            # call, which may be a document's fetch: counted on that document, the
+            # refusal would repeat for each of the others and the turn would end
+            # without an error.
+            log.warning("the tool listing was refused with %s: upstream_unavailable", e.code)
+            raise ReaderError("upstream_unavailable") from None
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult:
-        return await guarded(self._call_tool(self._ref, name, arguments))
+        return await guarded(self._call_tool, self._ref, name, arguments)
 
 
 class HostBackend:

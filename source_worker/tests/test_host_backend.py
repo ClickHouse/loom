@@ -11,6 +11,7 @@ import asyncio
 import inspect
 import json
 import logging
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +20,11 @@ from loom_source_worker import sync
 from loom_source_worker.host import (
     LOOM_OP_TOOL,
     LOOM_REF,
+    MAX_MAPPINGS,
     PUT_HEADROOM_BYTES,
     HostLimits,
     RunSummary,
+    load_mappings,
     run_once,
 )
 from loom_source_worker.host_backend import HostBackend
@@ -127,11 +130,12 @@ async def _run(
     *,
     allowed: frozenset[str] = frozenset({"docs"}),
     limits: HostLimits | None = None,
+    raw: dict[str, Any] | None = None,
 ) -> RunSummary:
     return await run_once(
         call_tool=host.call_tool,
         list_tools=host.list_tools,
-        mappings_dir=_mappings(tmp_path),
+        mappings_dir=_mappings(tmp_path, raw),
         allowed_refs=allowed,
         org="acme",
         home_namespace="team",
@@ -235,7 +239,9 @@ async def test_host_backend_never_sees_a_token(
     records = [record for record in caplog.records if record.name.startswith("loom_source")]
     logged = "\n".join(f"{record.getMessage()} {record.args!r}" for record in records)
     assert records and "RuntimeError" in logged
-    for text in (json.dumps(sent), logged, repr(failed), repr(read)):
+    # `caplog.text` is the formatted log: it holds a record's traceback, which the
+    # record's message and arguments do not.
+    for text in (json.dumps(sent), logged, caplog.text, repr(failed), repr(read)):
         assert _CREDENTIAL not in text and "Authorization" not in text
     # Nor does a log line hold a turn's claim or a document's text.
     assert "secret-claim" not in logged and "whole text" not in logged
@@ -374,6 +380,30 @@ async def test_run_once_is_quiet_without_a_source_and_without_the_ops(
     assert len([r for r in caplog.records if r.name.startswith("loom_source")]) == 1
 
 
+async def test_a_file_that_is_no_mapping_and_a_mapping_past_the_bound_stop_the_run(
+    tmp_path: Path,
+) -> None:
+    host = _Host(_Assigned())
+    directory = _mappings(tmp_path)
+
+    stray = directory / "notes.json"
+    stray.write_text(json.dumps({"version": 1}))
+    with pytest.raises(ValueError):
+        await _run(host, tmp_path)
+    stray.unlink()
+
+    # A claim names 64 digests at most: `docs.json` and 63 more are the bound.
+    for n in range(1, MAX_MAPPINGS + 1):
+        assert len(load_mappings(directory)) == n
+        raw = _raw()
+        raw["limits"]["max_text_bytes"] += n
+        (directory / f"docs-{n}.json").write_text(json.dumps(raw))
+    with pytest.raises(ValueError):
+        await _run(host, tmp_path)
+    # Neither run reached a function of the host.
+    assert host.received == []
+
+
 async def test_run_once_runs_turns_until_nothing_is_due_or_its_bound(tmp_path: Path) -> None:
     server = _Assigned()
     server.due_turns = 3
@@ -450,30 +480,91 @@ _CHANNEL_CODES = (
     "upstream_unavailable",
     "timeout",
 )
+# The codes the engine counts on one document, read from the engine: one it gains is a
+# case here. A tool listing reads no document, so each of them ends the turn there.
+_DOCUMENT_CODES = sorted(sync._ONE_DOCUMENT)
+_REFUSALS = [
+    *((code, "call", "listed") for code in (*_CHANNEL_CODES, "none of them")),
+    *(
+        (code, "listing", selection)
+        for selection in ("listed", "selected")
+        for code in (*_CHANNEL_CODES, *_DOCUMENT_CODES, "none of them")
+    ),
+]
 
 
-@pytest.mark.parametrize("at", ["listing", "call"])
-@pytest.mark.parametrize("code", [*_CHANNEL_CODES, "none of them"])
-async def test_each_channel_refusal_has_its_code(tmp_path: Path, code: str, at: str) -> None:
-    server = _Assigned()
+@pytest.mark.parametrize(("code", "at", "selection"), _REFUSALS)
+async def test_each_channel_refusal_has_its_code(
+    tmp_path: Path, code: str, at: str, selection: str
+) -> None:
+    # A selected source lists the tools inside its first fetch, and holds its copies.
+    chosen = _PAGES[:3] if selection == "selected" else []
+    raw = _selected() if chosen else _raw()
+    server = _Assigned(selection=selection, profile_digest=digest(_mapping(raw)))
+    if chosen:
+        server.source["items"] = [{"id": page} for page in chosen]
+    for page in chosen:
+        server.hold(page, "r-1", "text")
     host = _Host(server)
-    # Anything a function raises besides the reader's error is `upstream_unavailable`.
+    # Anything a function raises besides the reader's error is `upstream_unavailable`,
+    # and so is a listing refused with a code that concerns one document.
     known = code in _CHANNEL_CODES
-    raised = ReaderError(code) if known else KeyError("the gateway's own error")
+    raised = KeyError("the gateway's own error") if code == "none of them" else ReaderError(code)
     committed = code if known else "upstream_unavailable"
     if at == "listing":
         host.listing_raises = raised
     else:
         host.fetch_raises["page-2"] = raised
 
-    (turn,) = (await _run(host, tmp_path)).turns
+    (turn,) = (await _run(host, tmp_path, raw=raw)).turns
 
     assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
     last = server.commits[-1]
     assert (last["done"], last["error"]) == (True, committed) and server.observed() == []
     if at == "listing":
-        # No tool is called after a listing that was refused or failed.
-        assert host.upstream_calls() == [("list_tools",)] and server.copies == {}
+        # The tools are listed once and no tool is called after a listing that was
+        # refused or failed: no document is counted, uploaded or retired.
+        assert host.upstream_calls() == [("list_tools",)]
+        assert turn.counts == {**_NO_COUNTS, "listed": len(chosen)}
+        assert sorted(server.copies) == chosen
     else:
         assert host.upstream_calls()[-1] == ("call_tool", "get", "page-2")
         assert sorted(server.copies) == ["page-1"]
+
+
+@pytest.mark.parametrize("at", ["listing", "call", "loom"])
+async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
+    tmp_path: Path, at: str
+) -> None:
+    server = _Assigned()
+    host = _Host(server)
+
+    # Plain functions, which may raise before they return their awaitable.
+    def list_tools(ref: str) -> Awaitable[list[ToolDefinition]]:
+        if at == "listing":
+            raise KeyError("the gateway's own error")
+        return host.list_tools(ref)
+
+    def call_tool(ref: str, tool: str, arguments: dict[str, Any]) -> Awaitable[ToolResult]:
+        if at == ("loom" if ref == LOOM_REF else "call"):
+            raise KeyError("the gateway's own error")
+        return host.call_tool(ref, tool, arguments)
+
+    summary = await run_once(
+        call_tool=call_tool,
+        list_tools=list_tools,
+        mappings_dir=_mappings(tmp_path),
+        allowed_refs=frozenset({"docs"}),
+        org="acme",
+        home_namespace="team",
+        limits=HostLimits(),
+    )
+
+    if at == "loom":
+        # The claim did not reach Loom: no turn began.
+        assert summary == RunSummary() and host.received == []
+    else:
+        assert [(turn.outcome, turn.error) for turn in summary.turns] == [
+            ("done", "upstream_unavailable")
+        ]
+        assert server.commits[-1]["done"] and server.observed() == [] and server.copies == {}

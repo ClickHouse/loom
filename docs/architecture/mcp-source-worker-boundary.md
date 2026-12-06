@@ -244,11 +244,14 @@ called after it:
 | The server is not enabled for the agent         | `server_off`                                                                         |
 | The tool is refused by policy                   | `tool_not_allowed`                                                                   |
 | Retry later, a time-out, a limit                | `upstream_unavailable`, `timeout`, `rate_limited`                                    |
-| A result refused for its size                   | `too_large`: the engine counts that one document and the turn goes on                |
+| A call's result refused for its size            | `too_large`: the engine counts that one document and the turn goes on                |
 | Anything the adapter does not know              | `upstream_unavailable`: the turn fails and backs off, and nothing is read or retired |
 
-An exception that is not `ReaderError` is read as `upstream_unavailable` as well, and the
-worker logs its type name and none of its text. `HostLimits.request_bytes` is the
+An exception that is not `ReaderError` is read as `upstream_unavailable` as well, whether
+a function raises it when it is called or when its answer is awaited, and the worker
+logs its type name and none of its text. So is a `list_tools` that raises `too_large`,
+`protocol` or `denied`: the engine counts those codes on one document, and a tool
+listing reads none. `HostLimits.request_bytes` is the
 channel's request cap: a `put` whose arguments are longer than the cap less 4,096 bytes
 is counted `too_large` and not sent.
 

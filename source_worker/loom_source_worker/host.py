@@ -85,7 +85,7 @@ async def run_once(
         return RunSummary()
 
     async def loom_op(request: dict[str, Any]) -> ToolResult:
-        return await guarded(call_tool(LOOM_REF, LOOM_OP_TOOL, request))
+        return await guarded(call_tool, LOOM_REF, LOOM_OP_TOOL, request)
 
     backend = HostBackend(
         call_tool,

@@ -6,7 +6,7 @@ The upstream is the hand-built server of the mapped reader's proof
 (`source_worker/tests/fixtures/mapped/example`): its tool definitions and the answer of
 each call the fixtures hold. A call they do not hold fails that one document. The test
 imports the worker package, which is installed beside the server:
-`uv pip install --python .venv/bin/python --no-deps ./source_worker`."""
+`uv pip install --python .venv/bin/python --no-deps -e ./source_worker`."""
 
 from __future__ import annotations
 
