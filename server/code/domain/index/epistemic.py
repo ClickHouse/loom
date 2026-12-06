@@ -60,9 +60,9 @@ CAUSE_TRUNCATED = "truncated"
 # with no definition or one the index does not hold), so no definition answers for it.
 # Each op counts its own: code.impact places a line the diff adds on the diff's new side,
 # a C++ member line of a class body or a Python attribute or docstring line of one on the
-# class, a C++ prototype also on the function it declares, and counts any other line of
-# a class body outside its methods too (`symbol.diff.place_lines`), where
-# code.test_gate's line touches the class.
+# class, a C++ prototype on the function it declares (in a class body on the class too),
+# and counts any other line of a class body outside its methods too
+# (`symbol.diff.place_lines`), where code.test_gate's line touches the class.
 CAUSE_UNMAPPED = "unmapped_changes"
 # code.impact's diff shape. The new side of a changed source file was asked for (an open
 # PR's overlay, `new_side_sha`) and not read: the lines the diff adds there are placed on

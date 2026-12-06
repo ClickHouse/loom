@@ -63,7 +63,7 @@ def member_line(text: str, *, owner: str = "") -> bool:
     it closes and none it did not open, so it continues no prototype or template head
     above it. Outside its string literals it holds no word that shapes a scope or opens
     a statement (`_CPP_SCOPE_WORDS`), no `#`, `/*` or `*/`, no raw string (it may span
-    lines) and no quote a literal does not close."""
+    lines) and no `"` a string literal does not close."""
     s = text.rstrip()
     if s.endswith(("\\", "??/")):
         return False

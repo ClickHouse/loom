@@ -54,7 +54,9 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
+from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.treesitter import lang_for_path
+from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_NEW_SIDE_UNREAD,
@@ -71,7 +73,7 @@ from server.code.domain.index.verdicts import (
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
 from server.code.store.index import CodeRepo
-from server.core.errors import NotFoundError
+from server.core.errors import NotFoundError, caller_text
 from server.observability import degradations
 from server.settings import settings
 
@@ -152,6 +154,30 @@ async def _impact_inputs(
 
 # The most definition rows, and the most struct rows, impact reads for the diff's files.
 _ROWS_LIMIT = 2000
+# Per namespace, whether its rows come from the running symbol extraction, and the error
+# that kept the state from being read
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], tuple[bool, str]] = TtlCache(300.0)
+
+
+async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:
+    """Whether the namespace's recorded `symbol` stage stamp is the running one. While
+    the ingest re-extracts after a parser change, the index's rows are the old parser's:
+    a type or a method it gave no row reads as part of the class around it, so a line is
+    placed only on rows of the running parser. One state read per namespace per five
+    minutes; an unreadable state places nothing."""
+    hit = _SYMBOL_STAGE_CACHE.get((org, ns))
+    if hit is None:
+        try:
+            from server.code.domain.extract.extractor_stamp import stage_stamps
+
+            recorded = state_value(await repo.all_state(org, ns), "extractor_stamp_symbol")
+            hit = (bool(recorded) and recorded == stage_stamps()["symbol"], "")
+        except Exception as e:  # noqa: BLE001 — state unreadable: place no line
+            hit = (False, caller_text(e))
+        _SYMBOL_STAGE_CACHE.put((org, ns), hit)
+    if hit[1]:
+        degradations.partial("code_index", "symbol_stage_unread", hit[1])
+    return hit[0]
 
 
 async def _diff_seeds(
@@ -197,15 +223,17 @@ async def _diff_seeds(
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
     # a line is placed by the rows around it: a file past the 200 read has no rows at all,
     # so its class-body lines would read as file scope, and with either read cut at its
-    # limit a missing row (a method, a struct) would leave its lines in the class around it
+    # limit, or the rows an older parser's, a missing row (a method, a struct) would leave
+    # its lines in the class around it
     read = set(seed_paths)
     within = all(p in read for p in changes)
-    (new_side, unread, failed), structs = await asyncio.gather(
+    (new_side, unread, failed), structs, current = await asyncio.gather(
         _new_side(repo, org, ns, changes, definitions, overlay, new_side_sha),
         _struct_rows(repo, org, ns, changes if within else {}),
+        _symbol_stage_converged(repo, org, ns),
     )
     added_rows = _overlay_added_rows(overlay)
-    complete = within and len(definitions) < _ROWS_LIMIT and len(structs) < _ROWS_LIMIT
+    complete = within and current and len(definitions) < _ROWS_LIMIT and len(structs) < _ROWS_LIMIT
     touched_rows, gate_touched, unmapped = touched_by_diff(
         [*definitions, *structs], changes, new_side=new_side, added=added_rows, placing=complete
     )

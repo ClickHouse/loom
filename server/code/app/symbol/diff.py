@@ -948,22 +948,10 @@ def _place_member(
     and, by the first line of each run, the context line above the run. A line a macro or a
     statement continues (`_CONTINUES`: the line above it on its side, or the context line
     above its run, `continued`), or that starts a run the hunk shows no line above
-    (`unseen`), is never placed: it may be a macro's body or another line's end.
-
-    In C++ a member line of a class body (`cpp_members.member_line`) is placed on the
-    class (`holder`), and a prototype there also on the function it declares
-    (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
-    name is the class's and the prototype's. A prototype of a function they do not hold
-    stays a change. A prototype at file scope (`holder` None) is placed on the free
-    function of its name (`_Functions.free_rows`) in the diff's files that sits in the
-    same file or one of the same stem (`widget.h` and `widget.cpp`), or that is a
-    registration function (`is_registration_caller`, often declared beside the call that
-    runs it), when they share one qualified name: a prototype outside a class declares
-    no method. A test file's definitions are never one: a test does not define what the
-    code under test declares. In Python a class body is one scope its indentation keeps,
-    and an attribute or docstring line of it outside every method is placed on the class
-    (`_python_member_line`); a module line is placed on nothing, as a shell line is: a
-    shell script has no class and no prototype."""
+    (`unseen`), is never placed: it may be a macro's body or another line's end. A Python
+    line is read by `_place_python`, a C++ line of a class body by `_place_in_class` and
+    one at file scope (`holder` None) by `_place_at_file_scope`; a shell script has no
+    class and no prototype, so its lines are placed on nothing."""
     lang = lang_for_path(path)
     lines, continued, unseen, above = side
     t = lines.get(n)
@@ -974,26 +962,54 @@ def _place_member(
         return []
     cls = holder if holder is not None and str(holder.get("kind")) == "class" else None
     if lang == "python":
-        return [cls] if cls is not None and _python_member_line(t, prev) else []
+        return _place_python(t, prev, cls)
     if not _ends_declaration(prev):
         return []
     if cls is not None:
-        owner = _parts(str(cls["qualified_name"]))
-        if not member_line(t, owner=owner[-1]):
-            return []
-        name = declared_name(t, in_class=True)
-        if not name:
-            # a line naming a function it is not read as the prototype of (a default
-            # written with braces) may declare one: the class's claim alone does not
-            # decide it
-            return [] if names_call(t) else [cls]
-        # a prototype changes what calls of its function do (a default, a parameter):
-        # the class's claim decides it only with the function's
-        declared = functions.method_rows([*owner, name])
-        return [cls, *declared] if declared and not functions.nested(owner, name) else []
-    if holder is not None or not member_line(t):
+        return _place_in_class(t, cls, functions)
+    if holder is not None:
         return []
-    name = declared_name(t, in_class=False)
+    return _place_at_file_scope(t, path, functions)
+
+
+def _place_python(text: str, prev: str, cls: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """A Python class body is one scope its indentation keeps: an attribute or docstring
+    line of it outside every method (`_python_member_line`) is placed on the class, a
+    module line on nothing."""
+    return [cls] if cls is not None and _python_member_line(text, prev) else []
+
+
+def _place_in_class(text: str, cls: dict[str, Any], functions: _Functions) -> list[dict[str, Any]]:
+    """A C++ member line of a class body (`cpp_members.member_line`) is placed on the
+    class, and a prototype there also on the function it declares
+    (`cpp_members.declared_name`): the definitions of the diff's files whose qualified
+    name is the class's and the prototype's. A prototype of a function they do not hold
+    stays a change."""
+    owner = _parts(str(cls["qualified_name"]))
+    if not member_line(text, owner=owner[-1]):
+        return []
+    name = declared_name(text, in_class=True)
+    if not name:
+        # a line naming a function it is not read as the prototype of (a default written
+        # with braces) may declare one: the class's claim alone does not decide it
+        return [] if names_call(text) else [cls]
+    # a prototype changes what calls of its function do (a default, a parameter): the
+    # class's claim decides it only with the function's
+    declared = functions.method_rows([*owner, name])
+    return [cls, *declared] if declared and not functions.nested(owner, name) else []
+
+
+def _place_at_file_scope(text: str, path: str, functions: _Functions) -> list[dict[str, Any]]:
+    """A C++ prototype at file scope is placed on the free function of its name
+    (`_Functions.free_rows`) in the diff's files that sits in the same file or one of the
+    same stem (`widget.h` and `widget.cpp`), or that is a registration function
+    (`is_registration_caller`, often declared beside the call that runs it), when they
+    share one qualified name: a prototype outside a class declares no method. A test
+    file's definitions are never one: a test does not define what the code under test
+    declares. Any other file-scope line stays a change."""
+    if not member_line(text):
+        return []
+    name = declared_name(text, in_class=False)
     if not name:
         return []
     stem = _stem(path)

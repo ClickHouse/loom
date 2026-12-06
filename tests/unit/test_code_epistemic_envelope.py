@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from server.code.app.symbol import dispatch, gate, graph, impact
+from server.code.domain.extract.extractor_stamp import stage_stamps
 from server.code.domain.index import epistemic as ep
 from server.settings import settings
 
@@ -387,11 +388,16 @@ async def test_impact_names_a_changed_source_line_no_function_holds(
 class _ClassRepo(_Repo):
     """The index holds class `ui::W` over the first 30 lines of `src/W.h`, a free function
     `area` in `src/W.cpp`, a function over the first 10 lines of each `src/g<k>.cpp`, and
-    `filler` more rows of another file."""
+    `filler` more rows of another file; its rows come from the symbol extraction `stamp`
+    names, the running one by default."""
 
-    def __init__(self, filler: int = 0) -> None:
+    def __init__(self, filler: int = 0, stamp: str = "") -> None:
         super().__init__()
         self.filler = filler
+        self.stamp = stamp or stage_stamps()["symbol"]
+
+    async def all_state(self, org, ns):
+        return {"extractor_stamp_symbol": {"value": self.stamp}}
 
     async def functions_for_paths(self, org, ns, paths, *, limit=400, kinds=(), **_kw):
         if "class" not in kinds:
@@ -416,7 +422,8 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
     2,000 of them: with the read at its limit a row it lacks may hold a line, and a header
     past the 200 has no rows, so a prototype of its class body would read as file scope
     and land on the free function of its name in the source read: the line stays a
-    change."""
+    change. So it does while the rows are an older parser's, which may lack a nested type
+    or a method that holds it."""
 
     async def parsed_at(org: str, ns: str, sha: str, paths: list[str]) -> Any:
         return {p: [] for p in paths}, False
@@ -442,14 +449,17 @@ async def test_no_line_is_placed_when_the_rows_of_the_diff_were_not_all_read(
             for k in range(n)
         )
 
-    async def causes(diff: str, filler: int = 0) -> list[str]:
-        out = await _impact(impact, _ClassRepo(filler), diff=diff, new_side_sha="c" * 40)
+    async def causes(diff: str, filler: int = 0, stamp: str = "") -> list[str]:
+        impact._SYMBOL_STAGE_CACHE.clear()
+        repo = _ClassRepo(filler, stamp)
+        out = await _impact(impact, repo, diff=diff, new_side_sha="c" * 40)
         return [c for c in out.causes if c == "unmapped_changes"]
 
     assert await causes(member) == []
     assert await causes(functions(199) + member) == []  # 200 files, all read
     assert await causes(source + functions(199) + prototype) == ["unmapped_changes"]
     assert await causes(member, filler=2000) == ["unmapped_changes"]
+    assert await causes(member, stamp="an older parser") == ["unmapped_changes"]
 
 
 def test_a_hunk_credited_to_a_row_with_no_body_extent_is_a_change_in_no_function() -> None:

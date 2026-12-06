@@ -210,8 +210,8 @@ other than `gaps` or `unsettled` says that every check it rests on ran in full. 
 values are tried in this order:
 
 - `gaps`: something to act on; `verdict_causes` names each: `uncovered_symbol` (the
-  coverage claim of a touched function or setting says `uncovered`),
-  `symbol_with_regressions` (a fix PR or revert names a touched function),
+  coverage claim of a touched definition or setting says `uncovered`),
+  `symbol_with_regressions` (a fix PR or revert names a touched definition),
   `randomized_setting` (CI randomizes a touched setting), `rationale_check`.
 - `unsettled`, when what the brief is of was not read in full:
   - `paths:no_paths`, `paths:diff_unread`, `paths:diff_cut` (a source path with hunks
@@ -223,11 +223,11 @@ values are tried in this order:
     `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
     `git_head:unread`, and `detect_lang` for a file read by its text whose language
     rule's parse could not run);
-  - `symbols:unmapped_changes` for a changed source line in no function that the brief
-    does not exempt (below), and `symbols:new_side_unread` for a changed source file
-    whose new side impact did not read to place the lines the diff adds (below), with
-    `symbols:code.impact:new_side_failed` when that read failed and a later read may
-    succeed;
+  - `symbols:unmapped_changes` for a changed source line in no function and placed on no
+    definition that the brief does not exempt (below), and `symbols:new_side_unread` for
+    a changed source file whose new side impact did not read to place the lines the diff
+    adds (below), with `symbols:code.impact:new_side_failed` when that read failed and a
+    later read may succeed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
     side and the commit the index rows are at;
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
@@ -235,7 +235,7 @@ values are tried in this order:
   - `symbols:index_error:<n>` for changed source files, or files in no language, whose
     file row records an index error (a file over the size cap, a failed chunking or
     parse), whose symbol rows are an older commit's or none;
-  - `symbols:not_read:<n>` for touched functions past the first 30;
+  - `symbols:not_read:<n>` for touched definitions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
     `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
     `overlay:partial` for one that did not read every changed file (its parse time was
@@ -269,10 +269,10 @@ values are tried in this order:
   rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
-The brief caps its fan-out: coverage claims for the first six touched functions and four
-settings, regression records for the first six touched definitions (a name in two files
-is two), facts for the first eight settings, and the first 30 touched functions. Each
-cap that leaves a subject out is a cause of its section, so the verdict stays
+The brief caps its fan-out: coverage claims for the first six touched definitions and
+four settings, regression records for the first six touched definitions (a name in two
+files is two), facts for the first eight settings, and the first 30 touched definitions.
+Each cap that leaves a subject out is a cause of its section, so the verdict stays
 `unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
 field's 300 characters, since every build refuses it the same way. The paths section
 stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
@@ -352,36 +352,36 @@ changed line is a line in no function, and so is every line of a source file an 
 deletes, which is `unmapped_changes` unless it is blank, a comment included.
 
 A changed source line in no function, outside every function or in a class body, is
-`unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and
-carriage returns) or one of these C++ comment lines, none ending with `\` or `??/`
-(which continues it onto the next line) or holding a carriage return (where a compiler
-starts a new line): a line comment, or a line inside a block comment that reads `* `
-(one space) and a doxygen command, or `* ` and two words or more of prose. In a prose
-line, punctuation after the first word, or a word (as the lexer splits it at `-` or `'`)
-spelled as a macro (two characters or more, all capitals, or holding `_`) or as an
-operator, a qualifier or a declarator keyword, makes it a continued expression or
-declarator. In either kind, an end with `;` or `,` does too, and so does a `\u`, `\U`,
-`\u{` or `\N{` escape where a doxygen command would be. A line holding `/*` or `*/` is a
-change, a whole `/* */` comment included: inside a block comment the diff leaves as it
-was, a `*/` ends that comment and turns the code below it on or off, and the hunk need
-not show where the comment opened. A Python `#` line is a change, since it may sit
-inside a module's string, and so is a blank Python line on the first two lines or a
-blank shell line on the first, where it moves the lines an interpreter line and an
-encoding cookie are read on. In C++, Python and shell, a blank line or a comment below a
-line that ends with `\` (or `??/`, which the rule reads as one in each of them) ends
-that line's macro or statement, so it is a change, and so is a comment that starts a run
-the hunk shows no line above (a diff with no context), or follows only blank lines of
-such a run, except at the top of the file, since it may sit below such a line. A blank
-line there is exempt, so the comment below it is what keeps such a change visible. A
-brace, a namespace line, an access specifier and an `#include` are code: each can move
-unchanged code into another scope or change which overload it calls. A comment in
-another language is a change, since the compiler reads some (a Go build constraint, a
-cgo preamble, a TypeScript reference). A registration above a changed signature is in
-no function at the side that holds it. The rule reads the changed lines and the line
-above each run alone, so a blank line inside a multi-line string or a heredoc, a
-comment-like line inside a C++ raw string or a macro argument, or a declarator line
-whose macro is not spelled in capitals or with `_` (`* buf unused`, `* NonNull ptr`),
-reads as blank or as a comment.
+`unmapped_changes` unless it is placed on a definition (below) or it is blank (spaces,
+tabs, vertical tabs, form feeds and carriage returns) or one of these C++ comment lines,
+none ending with `\` or `??/` (which continues it onto the next line) or holding a
+carriage return (where a compiler starts a new line): a line comment, or a line inside a
+block comment that reads `* ` (one space) and a doxygen command, or `* ` and two words
+or more of prose. In a prose line, punctuation after the first word, or a word (as the
+lexer splits it at `-` or `'`) spelled as a macro (two characters or more, all capitals,
+or holding `_`) or as an operator, a qualifier or a declarator keyword, makes it a
+continued expression or declarator. In either kind, an end with `;` or `,` does too, and
+so does a `\u`, `\U`, `\u{` or `\N{` escape where a doxygen command would be. A line
+holding `/*` or `*/` is a change, a whole `/* */` comment included: inside a block
+comment the diff leaves as it was, a `*/` ends that comment and turns the code below it
+on or off, and the hunk need not show where the comment opened. A Python `#` line is a
+change, since it may sit inside a module's string, and so is a blank Python line on the
+first two lines or a blank shell line on the first, where it moves the lines an
+interpreter line and an encoding cookie are read on. In C++, Python and shell, a blank
+line or a comment below a line that ends with `\` (or `??/`, which the rule reads as one
+in each of them) ends that line's macro or statement, so it is a change, and so is a
+comment that starts a run the hunk shows no line above (a diff with no context), or
+follows only blank lines of such a run, except at the top of the file, since it may sit
+below such a line. A blank line there is exempt, so the comment below it is what keeps
+such a change visible. A brace, a namespace line, an access specifier and an `#include`
+are code: each can move unchanged code into another scope or change which overload it
+calls. A comment in another language is a change, since the compiler reads some (a Go
+build constraint, a cgo preamble, a TypeScript reference). A registration above a
+changed signature is in no function at the side that holds it. The rule reads the
+changed lines and the line above each run alone, so a blank line inside a multi-line
+string or a heredoc, a comment-like line inside a C++ raw string or a macro argument, or
+a declarator line whose macro is not spelled in capitals or with `_` (`* buf unused`,
+`* NonNull ptr`), reads as blank or as a comment.
 
 A changed line outside every function is placed on a definition, and adds no
 `unmapped_changes`, where the language says which definition it belongs to. That
@@ -432,11 +432,11 @@ uncovered one answers `gaps`.
   prototype in a class body when a function of its name sits in a scope nested in the
   class, which it may declare instead, and a class-body line that names something before
   a `(` but is not read as a prototype (a default argument written with braces). A
-  trailing `//` comment is not read, unless it holds a `#`, `/*`, `*/` or a quote, which
-  keep the line a change. The namespace a file-scope prototype sits in is not read
-  either: a free function of its name in another namespace of the same-stem file is its
-  candidate as well. Definitions under two qualified names leave it a change, and so
-  does a file-scope line whose parentheses start with a literal
+  trailing `//` comment is not read, unless it holds a `#`, `/*`, `*/` or an odd count
+  of `"`, which keep the line a change. The namespace a file-scope prototype sits in is
+  not read either: a free function of its name in another namespace of the same-stem
+  file is its candidate as well. Definitions under two qualified names leave it a
+  change, and so does a file-scope line whose parentheses start with a literal
   (`static const std::regex re("a+");`), a constant built by a constructor. A
   registration statement inside a registration function's body is that function's line
   already.
@@ -455,7 +455,14 @@ uncovered one answers `gaps`.
   one above it are read, a line inside a string or a macro call that spans lines with no
   `\` (a raw string's body, a call's arguments) reads as what its own text declares when
   the line above ends a declaration, and is placed as one: the hunk's lines are not read
-  for the string or the call around it.
+  for the string or the call around it. For the same reason a `virtual` alone on a line,
+  with a comment or a blank line between it and the prototype it starts, is not seen,
+  and the prototype is placed as one of the class; and in Python a method the parser
+  gives no row (one defined in a class body's `for`, `while` or `match` block) sits in
+  the class body by the rows, so a line of its body shaped as an attribute is placed on
+  the class. The rules are as good as the rows of the running parser: while the ingest
+  re-extracts after a parser change, `code.impact` places no line (the namespace's
+  recorded `symbol` stage stamp is not the running one).
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
