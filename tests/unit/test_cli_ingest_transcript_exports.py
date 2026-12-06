@@ -1387,6 +1387,12 @@ def test_redact_secrets_handles_escaped_quotes_in_quoted_values() -> None:
     assert "abc" not in s3
     assert '"next": "keep"' in s3
 
+    s4 = redact_secrets('password="secret\\"')
+    assert "secret" not in s4
+
+    s5 = redact_secrets("token='secret\\'")
+    assert "secret" not in s5
+
 
 @pytest.mark.asyncio
 async def test_replay_does_not_resurrect_unsaved_and_save_refuses_before_writing(
