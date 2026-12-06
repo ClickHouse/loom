@@ -237,6 +237,38 @@ BENCH_N=3 make bench-matrix                     # smoke: 3 items per config
 `bench/matrix_runs/`. Neither is gitignored; keep them out of a commit. Pass the
 calibration JSON to any gated bench with `--judge-calibration`.
 
+### Document search
+
+`knowledge_retrieval.py` scores `knowledge.search` on the committed fixture
+(`bench/fixtures/knowledge_retrieval/`). To compare two arms, ingest once into a namespace
+you name, search it once per arm and pass, and compare the reports:
+
+```bash
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase ingest
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase search --out /tmp/kr_baseline.json
+.venv/bin/python bench/knowledge_retrieval.py --org dev \
+  --namespace knowledge-retrieval-eval --phase search \
+  --param rerank=builtin:openai --out /tmp/kr_rerank_1.json
+.venv/bin/python bench/knowledge_retrieval.py \
+  --compare /tmp/kr_baseline.json /tmp/kr_rerank_1.json
+```
+
+An arm that names no reranker sends `rerank: "none"`, whatever the deployment default, and
+an arm whose answers contradict what it sent fails. A reranked search calls the server's
+`llm_model` once. The named namespace is kept: the ingest prints the `loom namespaces-gc`
+command that erases it.
+
+`--compare` reads reports and asks no server. The first report is the baseline and each
+other one a pass of the treatment. It prints every report's metrics, overall and by query
+kind, and with a treatment the mean of the treatments minus the baseline per query, with
+its paired bootstrap interval over the fixture's clusters
+([the bootstrap](./methodology.md#paired-clustered-bootstrap)). One report prints its
+metrics and no interval. Reports that differ in corpus, query set, chunk count or embedder
+are refused. The committed reports and their comparison are in
+[results](./results.md#document-search-with-and-without-a-model-reranker).
+
 ### Corrections and time
 
 `make bench-revision` runs four harnesses on one generated corpus: the episodes of
@@ -502,6 +534,7 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
+| `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
