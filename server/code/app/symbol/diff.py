@@ -45,7 +45,8 @@ _COMMENT_BODY = re.compile(
 )
 # A line end that continues the line onto the next: a backslash, or the trigraph for one.
 _CONTINUES = ("\\", "??/")
-_EXPRESSION_WORDS = frozenset(
+# Words that continue an expression or a declarator after `* `.
+_CODE_WORDS = frozenset(
     "and bitand bitor compl not or xor sizeof alignof alignas asm operator new delete const "
     "volatile restrict".split()
 )
@@ -72,7 +73,7 @@ def _comment_line(line: str) -> bool:
     words = {w.strip(".,:;!?") for w in line[2:].split()}
     if any("_" in w or (len(w) > 1 and w.isupper()) for w in words):
         return False  # a macro, as in `* NONNULL p` or `* p MAYBE_UNUSED` of a declarator
-    return not words & _EXPRESSION_WORDS
+    return not words & _CODE_WORDS
 
 
 def inert_lines(
@@ -105,9 +106,10 @@ def inert_lines(
     # of the run is unseen too: it keeps a change there visible
     shielded = set(unseen)
     for n in unseen:
-        while n in blank and n + 1 in lines:
-            n += 1
-            shielded.add(n)
+        m = n
+        while m in blank and m + 1 in lines:
+            m += 1
+            shielded.add(m)
     quiet = (quiet - shielded) | blank
     if lang == "python":
         quiet -= {1, 2}  # the lines an interpreter line and an encoding cookie are read on
@@ -748,14 +750,15 @@ def _run_context(hunks: list[Hunk], *, removed: bool) -> tuple[frozenset[int], f
     other than one at the top of the file, the hunk shows no line above (a diff with no
     context)."""
     continued, unseen = set(), set()
-    for b in (b for h in hunks for b in h.blocks):
-        first = b.after + 1 if removed else b.new
-        if not (b.removed if removed else b.added) or first <= 1:
-            continue
-        if b.above is None:
-            unseen.add(first)
-        elif b.above.rstrip().endswith(_CONTINUES):
-            continued.add(first)
+    for h in hunks:
+        for b in h.blocks:
+            first = b.after + 1 if removed else b.new
+            if not (b.removed if removed else b.added) or first <= 1:
+                continue
+            if b.above is None:
+                unseen.add(first)
+            elif b.above.rstrip().endswith(_CONTINUES):
+                continued.add(first)
     return frozenset(continued), frozenset(unseen)
 
 

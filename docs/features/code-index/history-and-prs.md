@@ -367,7 +367,7 @@ the hunk need not show where the comment opened. A Python `#` line is a change, 
 may sit inside a module's string, and so is a blank Python line on the first two lines
 or a blank shell line on the first, where it moves the lines an interpreter line and an
 encoding cookie are read on. In C++, Python and shell, a blank line or a comment below a
-line that ends with `\` (or `??/`, which the rule reads as one in every language) ends
+line that ends with `\` (or `??/`, which the rule reads as one in each of them) ends
 that line's macro or statement, so it is a change, and so is a comment that starts a run
 the hunk shows no line above (a diff with no context), or follows only blank lines of
 such a run, except at the top of the file, since it may sit below such a line. A blank
