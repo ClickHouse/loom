@@ -461,3 +461,115 @@ async def test_an_agent_settles_conflicts_in_its_own_namespace_only(ch: Any) -> 
             await authorize_op(owner, resolve, org=org, namespace=a1)
     finally:
         set_current_auth(None)
+
+
+async def test_the_owning_agent_records_no_decision_that_two_definitions_both_apply(
+    ch: Any,
+) -> None:
+    # conflicts.resolve also records an admin's decision that two definitions of one name
+    # both apply. The owner grant admits the agent to the op on its own namespace with a
+    # writer's token, and that decision checks the admin role on the token itself: over
+    # two definitions no conflict marks, the agent gets `resolved: false`, as for an
+    # unknown memory, and no pair is recorded. Flagged by a `contradicts` edge, the same
+    # two are a conflict it settles: the pair holds no hash, so the dispute stays open.
+    import time
+
+    from server.auth import oauth, revocation
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import verify_token
+    from server.code.app.member_writes import authorize_op
+    from server.memory.api.models_conflicts import ConflictsResolveInput
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.api.models_graph import MemoryLinkInput
+    from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+    from server.memory.app.conflicts_ops import handle_conflicts_resolve
+    from server.memory.app.definition_disputes import handle_memory_definitions_disputes
+    from server.memory.app.ops import handle_memory_link
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store import conflicts as conflicts_repo
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    m = _trust()
+    org = m["org"]
+    a1 = await agents.ensure_namespace(m, "a1")
+    who = agents.subject(m["name"], "a1")
+    since = int(time.time())
+    with own_write_reads():
+        issued = await oauth._machine_tokens(
+            m, since, since + 600, {"by": "workload", "workload_sub": "a1"}, "a1", a1
+        )
+    await revocation.refresh()  # what every process loads before it verifies a token
+    owner = verify_token(issued["access_token"])
+    assert (owner.subject, dict(owner.ns_roles)) == (who, {a1: "writer"})
+    plain_key, finance_key = "definition/zz-active-user", "definition/active-user-finance"
+
+    async def define(key: str, days: int) -> None:
+        value = {"term": "Active user", "body": f"Signed in during the last {days} days."}
+        await handle_memory_set(
+            MemorySetInput(
+                org=org,
+                namespace=a1,
+                agent="-",
+                memory_key=key,
+                value=value,
+                memory_type="definition",
+            )
+        )
+
+    async def dispute() -> Any:
+        read = MemoryDefinitionsDisputesInput(org=org, namespace=a1)
+        (found,) = (await handle_memory_definitions_disputes(read)).disputes
+        return found
+
+    async def allow_both(claims: dict[str, Any]) -> Any:
+        plain, finance = claims[plain_key], claims[finance_key]
+        return await handle_conflicts_resolve(
+            ConflictsResolveInput(
+                org=org,
+                namespace=a1,
+                memory_id=plain.memory_id,
+                peer_id=finance.memory_id,
+                decision="allow",
+                reason="finance counts a longer window",
+                approved_sha256=plain.content_sha256,
+                peer_approved_sha256=finance.content_sha256,
+            )
+        )
+
+    try:
+        set_current_auth(owner)
+        # The transports' gate admits the call: only the decision's own check refuses it.
+        await authorize_op(owner, OPERATIONS_BY_NAME["conflicts.resolve"], org=org, namespace=a1)
+        with own_write_reads():
+            await define(plain_key, 30)
+            await define(finance_key, 90)
+            open_ = await dispute()
+            assert (open_.state, open_.exceptions) == ("suspected", [])
+            claims = {c.memory_key: c for c in open_.claims}
+
+            refused = await allow_both(claims)
+            assert (refused.resolved, refused.affected_memory_ids) == (False, [])
+            assert await conflicts_repo.allowlist_list(org, a1, limit=10) == []
+
+            # A `contradicts` edge flags the two rows it joins, as a write's check does.
+            linked = await handle_memory_link(
+                MemoryLinkInput(
+                    org=org,
+                    namespace=a1,
+                    from_key=plain_key,
+                    to_key=finance_key,
+                    relation="contradicts",
+                )
+            )
+            assert linked.conflict_opened
+            settled = await allow_both(claims)
+            assert settled.resolved is True and len(settled.affected_memory_ids) == 2
+            assert settled.ignored_args == ["approved_sha256", "peer_approved_sha256"]
+            (pair,) = await conflicts_repo.allowlist_list(org, a1, limit=10)
+            assert (pair["memory_key_a"], pair["memory_key_b"]) == (finance_key, plain_key)
+            assert pair["allowed_by"] == f"process:{who}"
+            # The pair was allowed while settling a conflict: it is bound to no text.
+            after = await dispute()
+            assert (after.state, after.exceptions) == ("suspected", [])
+    finally:
+        set_current_auth(None)

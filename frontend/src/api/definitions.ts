@@ -64,15 +64,30 @@ export interface DefinitionClaim {
   applies_to?: AppliesTo;
 }
 
+/** A recorded decision that two of a dispute's definitions both apply. */
+export interface DefinitionException {
+  memory_key_a: string;
+  memory_key_b: string;
+  allowed_at: string;
+  /** Who recorded it, as the server names the caller. */
+  allowed_by: string;
+  reason: string;
+  /** False once either definition's text changed: the decision no longer holds. */
+  current: boolean;
+}
+
 export interface DefinitionDispute {
   /** Every name (case and spacing folded, sorted) exactly these definitions hold. */
   names: string[];
   /** Two or more, by key. */
   claims: DefinitionClaim[];
   /** `alternatives` when the definitions that differ each declare another team or product;
-   *  `suspected` otherwise. Absent from a server that tells none apart, and a state this
-   *  build does not hold reads as `suspected`. */
+   *  `allowed` when an admin recorded that those which declare none both apply; `suspected`
+   *  otherwise. Absent from a server that tells none apart, and a state this build does not
+   *  hold reads as `suspected`. */
   state?: string;
+  /** The decisions recorded for pairs of the claims. Absent from a server that reads none. */
+  exceptions?: DefinitionException[];
 }
 
 export interface DefinitionDisputes {
@@ -98,6 +113,33 @@ export async function listDefinitionDisputes(
     { org: id.org, namespace: id.namespace },
     opts.signal,
   );
+}
+
+/**
+ * POST /v1/conflicts.resolve (admin): records that two definitions of one name both apply,
+ * under the hash each claim was read with, so a definition edited since is refused with 409
+ * PRECONDITION_FAILED. False when nothing was recorded: a definition is gone, the server
+ * records the decision for conflicting memories only, or a conflict once joined the two
+ * (`first` lists `second` in `conflict_with`): the server then answers for that conflict,
+ * and a declared scope, an edit or a delete settles the name.
+ */
+export async function allowBoth(
+  id: Pick<Identity, "org" | "namespace">,
+  first: Pick<DefinitionClaim, "memory_id" | "content_sha256">,
+  second: Pick<DefinitionClaim, "memory_id" | "content_sha256">,
+  reason: string,
+): Promise<boolean> {
+  const answer = await post<{ resolved: boolean }>("/v1/conflicts.resolve", {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id: first.memory_id,
+    peer_id: second.memory_id,
+    decision: "allow",
+    reason,
+    approved_sha256: first.content_sha256,
+    peer_approved_sha256: second.content_sha256,
+  });
+  return answer.resolved;
 }
 
 /** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
