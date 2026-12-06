@@ -789,9 +789,10 @@ async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutpu
     changed = changed_line_names(input.diff)
     if not changed:
         raise ValidationError(
-            "code.edit_context diff changes no line of a file it keeps: it only adds, copies or "
-            "deletes files, or it is not a unified diff with file headers (--- a/path, "
-            "+++ b/path) and hunks"
+            "code.edit_context diff changes no line of a file it keeps that a path:line name "
+            "can spell: it only adds, copies, deletes or renames files, or changes only paths "
+            "without an extension (Makefile), or it is not a unified diff with file headers "
+            "(--- a/path, +++ b/path) and hunks"
         )
     names = await _source_lines(CodeRepo(), org, ns, changed)
     if not names:

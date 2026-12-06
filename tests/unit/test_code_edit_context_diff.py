@@ -105,7 +105,9 @@ def test_a_diff_is_sent_alone(other) -> None:
 
 def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
     deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
-    for diff in (deleted, "not a diff"):
+    makefile = "--- a/Makefile\n+++ b/Makefile\n@@ -3 +3 @@\n-x\n+y\n"
+    renamed = "diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n"
+    for diff in (deleted, makefile, renamed, "not a diff"):
         with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
             run_edit_context(EditRepo([]), diff=diff)
     docs = "--- a/docs/a.md\n+++ b/docs/a.md\n@@ -3 +3 @@\n-x\n+y\n"
