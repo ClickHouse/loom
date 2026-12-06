@@ -930,8 +930,8 @@ def plan(
         "namespaces": names,
         "subjects": handles
         | {
-            f"{o}/{s}"
-            for o, by_ns in subjects_by_namespace.items()
+            f"{org}/{s}"
+            for org, by_ns in subjects_by_namespace.items()
             for kinds in by_ns.values()
             for subs in kinds.values()
             for s in subs
