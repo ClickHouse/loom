@@ -264,7 +264,8 @@ values are tried in this order:
     `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
     `overlay:partial` for one that did not read every changed file (its parse time was
     spent, or a parse could not run here), whose parse of a file raised or ran past its
-    limits, or that parsed another head than the one the brief's diff is read at (a push
+    limits, that left a changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES`
+    unparsed, or that parsed another head than the one the brief's diff is read at (a push
     between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
@@ -316,9 +317,10 @@ alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unrea
 file, and an open PR's `overlay_note` counts it. A changed source file over
 `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines a brief places is likewise left unparsed
 and counted in `overlay_note`, and the brief stays `unsettled` with `new_side_unread`; a
-large test or lockfile, or a file the PR only deletes lines from, adds no note. `pr_files`
-takes such a file within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces
-a brief of an older version is tried once (below).
+large test or lockfile, or a file the PR only deletes lines from, adds no note, and the
+functions such a file adds are not in the overlay. `pr_files` takes a file over that cap
+within the request body's `LOOM_MAX_REQUEST_BYTES`. A build that replaces a brief of an
+older version is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.
