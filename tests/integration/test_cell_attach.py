@@ -198,10 +198,21 @@ async def cell_stores(
         rows = await real_recent(ch, window_s=window_s, since=since)
         return [r for r in rows if r["instance_id"] in ids]
 
+    stores = {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
     # These assertions inspect only the heartbeat identities created by this fixture.
     if not genuine_cell_processes:
         monkeypatch.setattr(instances, "read_live", read_live)
         monkeypatch.setattr(instances, "read_recent", read_recent)
+        real_durable = cell_attach.Run.durable
+
+        async def durable(self: Any) -> int:
+            # The prepared process rereads the mode, as a live one does, once attach's mode
+            # commit lands.
+            xmax = await real_durable(self)
+            await _beat(stores, stores["pid"], mode="enforced")
+            return xmax
+
+        monkeypatch.setattr(cell_attach.Run, "durable", durable)
     try:
         await pg.close_pool()
         await ch.connect()
@@ -223,7 +234,7 @@ async def cell_stores(
             ],
         )
         cell.set_deployment_id(deployment)
-        yield {"ch": ch, "ids": ids, "tag": tag, "deployment": deployment, "db": cell_db}
+        yield stores
     finally:
         cell.set_deployment_id("")
         await _close_cell_stores(
