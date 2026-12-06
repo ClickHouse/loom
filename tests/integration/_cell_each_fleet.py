@@ -102,6 +102,7 @@ def child(command: list[str], env: dict[str, str]) -> subprocess.CompletedProces
             "error_kinds": sorted(set(kinds)),
             "clickhouse_codes": sorted(set(codes))[:8],
         }
+        print("DIAG-STDERR-BEGIN\n" + result.stderr[-6000:] + "\nDIAG-STDERR-END")
         raise AssertionError(f"Private fixture command {command[:1]} failed: {detail}")
     return result
 
