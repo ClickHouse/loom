@@ -158,8 +158,8 @@ def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
 
 @pytest.mark.parametrize("enforced", [False, True])
 def test_a_process_still_reporting_open_is_waited_on(enforced: bool) -> None:
-    # Its read is from before prepare; a workers-only pod reports no null router then.
-    found = [_beat("a", mode="open", value=_value(serves=False))]
+    # Its read is from before prepare: a workers-only pod's null router does not count.
+    found = [_beat("a", mode="open", value=_value(serves=False, router=None))]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=enforced)
     assert (verdict.refusals, verdict.booting, verdict.live) == ([], ["a"], 0)
 
