@@ -43,6 +43,7 @@ class _Repo:
         self.rows = rows
         self.lookups: list[str] = []
         self.bodies: list[str] = []
+        self.file_reads: list[str] = []
 
     async def symbols_by_name(self, org, ns, name, *, limit=50, path=""):
         self.lookups.append(name)
@@ -50,6 +51,7 @@ class _Repo:
         return [r for r in self.rows if r["name"] == bare and path in ("", r["path"])]
 
     async def functions_for_paths(self, org, ns, paths, **_kw):
+        self.file_reads.extend(paths)
         return [r for r in self.rows if r["path"] in paths]
 
     async def file_rows_for_paths(self, org, ns, paths):
@@ -373,3 +375,55 @@ def test_a_line_inside_a_lambda_resolves_with_its_enclosing_function():
     assert [out.definitions[i].unit_id for i in lambda_line.definition_indices] == ["cb", "run"]
     assert _target(out, "jobs/publish.py:30").status == "resolved"
     assert _edit(repo, name="jobs/publish.py:22").ambiguous is False
+
+
+def test_changed_lines_of_one_definition_read_it_once():
+    """Lines of one hunk read their file's rows once, and names that resolve to the same
+    definition share one read; each name still points at it."""
+    span = {"start_line": 30, "end_line": 40}
+    close = {**_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    repo = _Repo([GET_IN_X, close])
+    names = ["pkg/a/x.py:31", "pkg/a/x.py:35", "pkg/a/x.py:12", "pkg/a/x.py:50"]
+    out = _edit(repo, names=names)
+    # one read resolves all four lines, one lists the miss's nearest functions, and each
+    # of the two definitions reads its test links once
+    assert repo.file_reads.count("pkg/a/x.py") == 1 + 1 + 2
+    assert [d.unit_id for d in out.definitions] == ["close", "get-x"]
+    assert sorted(repo.bodies) == ["close", "get-x"]
+    assert [(t.status, t.definition_indices) for t in out.edit_targets] == [
+        ("resolved", [0]),
+        ("resolved", [0]),
+        ("resolved", [1]),
+        ("not_found", []),
+    ]
+
+
+@pytest.mark.parametrize("owner_has_examples", [True, False])
+def test_the_owning_type_and_the_test_links_are_read_together(owner_has_examples):
+    """The test links stand in only when the owning type has no example either, but
+    both reads start before either answers."""
+    from server.code.app.symbol import symbol as h
+
+    started: dict[str, asyncio.Event] = {}
+
+    async def met(name: str, other: str) -> None:
+        started.setdefault(name, asyncio.Event()).set()
+        await asyncio.wait_for(started.setdefault(other, asyncio.Event()).wait(), 5)
+
+    example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+
+    async def owner(*_a, **_k):
+        await met("owner", "links")
+        return {"examples": [example]} if owner_has_examples else {}
+
+    async def links(*_a, **_k):
+        await met("links", "owner")
+        return {"tests": [{"test_path": "tests/test_x.py"}], "test_link_state": "linked"}
+
+    repo = _Repo([_row("open", "pkg.a::open_reader", "pkg/a/x.py")])
+    with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
+        (unit,) = _edit(repo, names=["open_reader"]).definitions
+    if owner_has_examples:
+        assert unit.examples == [example] and not unit.tests
+    else:
+        assert unit.test_link_state == "linked" and unit.tests
