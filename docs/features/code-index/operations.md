@@ -255,6 +255,14 @@ full repository path, and a `path:symbol` is looked up at that path, never by it
 suffix: a name the commit holds no file at is refused. `at_commit` with `clues`,
 which are text of the indexed head, is refused too.
 
+`diff` takes a unified diff in place of `names`. Each run of changed lines becomes a
+`path:line` name on the diff's old side: the first line the run removes or rewrites,
+or the line that added lines follow. The old side is the revision the index holds,
+as for a working tree's diff, or `at_commit`, such as a merged PR's merge base. The
+first eight names are read as `names`, and the response's `names_not_read` lists the
+rest to send in another call. A file the diff deletes names no line. `diff` with
+`name`, `names` or `clues` is refused, and so is a diff that names no line.
+
 A batch of `names` can place a bare name that several files define. The files
 that place it hold the definitions of the batch's other names that spell a path
 (`path:symbol` or `path:line`) or have one definition. A name that resolves to

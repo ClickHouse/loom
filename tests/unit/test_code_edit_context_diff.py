@@ -1,0 +1,88 @@
+"""code.edit_context with a `diff`: each run of changed lines is named `path:line` on the
+diff's old side and read as `names`; past eight, the rest are listed, not read."""
+
+from __future__ import annotations
+
+import pytest
+
+from server.code.app.symbol.diff import changed_line_names
+from server.core.errors import ValidationError
+from tests.unit.test_code_edit_context_batch import GET_IN_X, _edit, _intel_on, _Repo, _row
+
+__all__ = ["_intel_on"]  # the fixture that turns the code plane on
+
+DIFF = """\
+diff --git a/pkg/a/x.py b/pkg/a/x.py
+--- a/pkg/a/x.py
++++ b/pkg/a/x.py
+@@ -0,0 +1,1 @@
++import os
+@@ -11,3 +12,3 @@ class Reader:
+     def get(self):
+-        return self.a
++        return self.b
+     # end
+@@ -31,2 +32,3 @@ def close_reader():
+     pass
++    log()
+     return
+diff --git a/gone.py b/gone.py
+deleted file mode 100644
+--- a/gone.py
++++ /dev/null
+@@ -1,2 +0,0 @@
+-x = 1
+-y = 2
+"""
+
+
+def test_each_run_of_changed_lines_is_named_on_the_old_side() -> None:
+    # a rewrite names its first old line, an addition the old line it follows (line 1 at
+    # the top); a deleted file names none
+    assert changed_line_names(DIFF) == ["pkg/a/x.py:1", "pkg/a/x.py:12", "pkg/a/x.py:31"]
+
+
+def test_a_zero_context_diff_sent_as_headers_names_its_ranges() -> None:
+    headers = "--- a/src/f.cc\n+++ b/src/f.cc\n@@ -40,2 +40,3 @@\n@@ -90,0 +92,4 @@\n"
+    assert changed_line_names(headers) == ["src/f.cc:40", "src/f.cc:90"]
+
+
+def test_two_runs_in_one_line_are_one_name_and_a_rename_names_the_new_path() -> None:
+    diff = (
+        "--- a/old/x.py\n+++ b/new/x.py\n@@ -5,4 +5,4 @@\n-a\n+b\n c\n-d\n+e\n"
+        "--- a/y.py\n+++ b/y.py\n@@ -5,1 +5,1 @@\n-a\n+b\n"
+    )
+    assert changed_line_names(diff) == ["new/x.py:5", "new/x.py:7", "y.py:5"]
+
+
+def test_the_diff_reads_its_changed_lines_as_names() -> None:
+    span = {"start_line": 30, "end_line": 40}
+    close = {**_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    out = _edit(_Repo([GET_IN_X, close]), diff=DIFF)
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("pkg/a/x.py:1", "not_found"),
+        ("pkg/a/x.py:12", "resolved"),
+        ("pkg/a/x.py:31", "resolved"),
+    ]
+    assert [d.unit_id for d in out.definitions] == ["get-x", "close"]
+    assert out.names_not_read == [] and "names_not_read" not in out.model_dump()
+
+
+def test_names_past_eight_are_listed_not_read() -> None:
+    hunks = "".join(f"@@ -{n},1 +{n},1 @@\n-a\n+b\n" for n in range(1, 21, 2))
+    out = _edit(_Repo([GET_IN_X]), diff=f"--- a/pkg/a/x.py\n+++ b/pkg/a/x.py\n{hunks}")
+    assert [t.name for t in out.edit_targets] == [f"pkg/a/x.py:{n}" for n in range(1, 17, 2)]
+    assert out.names_not_read == ["pkg/a/x.py:17", "pkg/a/x.py:19"]
+
+
+@pytest.mark.parametrize("other", [{"names": ["a.py:1"]}, {"name": "f"}, {"clues": ["def f"]}])
+def test_a_diff_is_sent_alone(other) -> None:
+    with pytest.raises(ValidationError, match="diff cannot be combined"):
+        _edit(_Repo([]), diff=DIFF, **other)
+
+
+def test_a_diff_that_changes_no_kept_file_is_refused() -> None:
+    deleted = "--- a/gone.py\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x = 1\n"
+    for diff in (deleted, "not a diff"):
+        with pytest.raises(ValidationError, match="changes no line of a file it keeps"):
+            _edit(_Repo([]), diff=diff)

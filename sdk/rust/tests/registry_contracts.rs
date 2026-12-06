@@ -9502,6 +9502,11 @@ fn code_symbol() {
         "code.symbol:at_commit"
     );
     assert_eq!(
+        encoded["names_not_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.symbol:names_not_read"
+    );
+    assert_eq!(
         encoded["read_sources"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.symbol:read_sources"
@@ -9620,6 +9625,11 @@ fn code_edit_context() {
         encoded["at_commit"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:at_commit"
+    );
+    assert_eq!(
+        encoded["names_not_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.edit_context:names_not_read"
     );
     assert_eq!(
         encoded["read_sources"],

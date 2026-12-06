@@ -257,6 +257,21 @@ def _parse_unified_diff_full(
     return ranges, names, changes
 
 
+def changed_line_names(diff: str) -> list[str]:
+    """One `path:line` per run of changed lines of a unified diff, on its old side (the
+    revision the index holds, or a commit it is read at): the first line a run removes
+    or rewrites, or for lines it adds the old line they follow (line 1 at the top of the
+    file). In the diff's order, each name once. A file the diff deletes names no line."""
+    names: dict[str, None] = {}
+    for path, hunks in _parse_unified_diff_full(diff)[2].items():
+        for hunk in hunks:
+            lines = [start for start, _ in hunk.removed]
+            lines += [max(insertion.after, 1) for insertion in hunk.inserted]
+            for line in sorted(lines):
+                names.setdefault(f"{path}:{line}")
+    return list(names)
+
+
 def _file_header_at(lines: list[str], i: int, *, body_seen: bool) -> bool:
     """Whether `lines[i]` opens the next file's header where a hunk's counts still expect
     lines: the hunk came without its lines, or with fewer than its header counts. A

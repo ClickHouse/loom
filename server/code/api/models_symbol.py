@@ -74,6 +74,12 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons):
         pattern=r"^([0-9a-fA-F]{4,40})?$",
         json_schema_extra=MCP_HIDDEN,
     )
+    # A unified diff (at most 200,000 chars) in place of `names`: each run of changed
+    # lines is named `path:line` on the diff's old side, the revision the index holds or
+    # `at_commit` (a merged PR's diff with its merge base), and the first eight names are
+    # read as `names`; the rest are listed in `names_not_read`. Not with `name`, `names`
+    # or `clues`.
+    diff: str = Field(default="", max_length=200_000, json_schema_extra=MCP_HIDDEN)
 
 
 # ============================================================
@@ -280,6 +286,8 @@ class CodeSymbolOutput(BaseModel):
             data.pop("read_sources", None)
         if not data.get("at_commit"):
             data.pop("at_commit", None)
+        if not data.get("names_not_read"):
+            data.pop("names_not_read", None)
         return _lead_first(data)
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
@@ -384,6 +392,9 @@ class CodeSymbolOutput(BaseModel):
     # than git's rename limit pairs, a file renamed and edited reads so too. Off the wire
     # otherwise.
     at_commit: dict[str, Any] = Field(default_factory=dict)
+    # code.edit_context with a `diff`: the names of its changed lines past the eight it
+    # read, in the diff's order, to send as `names` in another call. Off the wire otherwise.
+    names_not_read: list[str] = Field(default_factory=list)
     # Edit context only. Cross-file source for indexed member reads and typed forwarding calls.
     read_sources: list[CodeEditReadSource] | None = None
 

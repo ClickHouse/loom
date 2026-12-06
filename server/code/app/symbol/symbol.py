@@ -11,7 +11,10 @@ import time
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import ValidationError as PydanticValidationError
+
 from server.code.api.models_symbol import (
+    EDIT_CONTEXT_MAX_NAMES,
     EDIT_TEST_CONTEXT_LINES,
     CodeEditContextInput,
     CodeEditContextTarget,
@@ -763,6 +766,8 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
 
 async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
     require_code_intel()
+    if input.diff:
+        return await _edit_context_for_diff(input)
     if input.names:
         if input.name or input.clues:
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
@@ -771,6 +776,30 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     if input.at_commit:
         return await _edit_context_at_commit(input)
     return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+
+
+async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
+    """The answer for a diff: its changed lines' names (`changed_line_names`), the first
+    `EDIT_CONTEXT_MAX_NAMES` read as `names`, the rest listed in `names_not_read`."""
+    from server.code.app.symbol.diff import changed_line_names
+
+    if input.name or input.names or input.clues:
+        raise ValidationError("code.edit_context diff cannot be combined with name, names or clues")
+    names = changed_line_names(input.diff)
+    if not names:
+        raise ValidationError(
+            "code.edit_context diff changes no line of a file it keeps: send a unified diff "
+            "with its file headers (--- a/path, +++ b/path) and hunks"
+        )
+    try:
+        asked = CodeEditContextInput.model_validate(
+            {**input.model_dump(exclude={"diff"}), "names": names[:EDIT_CONTEXT_MAX_NAMES]}
+        )
+    except PydanticValidationError as e:  # a path longer than a name may be
+        raise ValidationError(f"code.edit_context diff: {e.errors()[0]['msg']}") from e
+    out = await handle_code_edit_context(asked)
+    out.names_not_read = names[EDIT_CONTEXT_MAX_NAMES:]
+    return out
 
 
 async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutput:
