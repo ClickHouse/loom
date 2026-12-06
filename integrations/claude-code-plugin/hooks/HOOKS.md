@@ -1757,17 +1757,17 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     quotes or before a double quote inside double quotes, a quote left open
     (`unquotedText` in lib/shell-command.mjs), a backslash at a line's end
     anywhere, a parenthesis or a brace outside quotes, a `[` outside quotes
-    that is joined to the text before it (`[[`, `$[`, `a[1]`: the `||` and
-    `&&` inside a test, an arithmetic form or a subscript join no commands),
-    or a `|` at a line's end, whose pipeline goes on in the next line
-    (`OPEN_PIPE`). Nor is one with a shell keyword as a word of a simple
-    command (`KEYWORDS`), wherever it stands (`echo done` too): the commands
-    of a loop or a condition are not the call's own. Nor is one with the
-    word `cd`, `pushd`, `popd` or `chdir` in a simple command (`MOVES`), but
-    for one `cd` that starts the call: `cd` and one plain path, ended by
-    `&&`, `;` or a line end (`LEAD`). A later one may not have run
-    (`make && cd pkg`), and the word changes the folder wherever it stands:
-    after another word (`builtin cd pkg`), in quotes, behind a `&`
+    that is joined to unquoted text before it (`[[`, `$[`, `a[1]`: the `||`
+    and `&&` inside a test, an arithmetic form or a subscript join no
+    commands), or a `|` at a line's end, whose pipeline goes on in the next
+    line (`OPEN_PIPE`). Nor is one with a shell keyword as a word of a
+    simple command (`KEYWORDS`), wherever it stands (`echo done` too): the
+    commands of a loop or a condition are not the call's own. Nor is one
+    with the word `cd`, `pushd`, `popd` or `chdir` in a simple command
+    (`MOVES`), but for one `cd` that starts the call: `cd` and one plain
+    path, ended by `&&`, `;` or a line end (`LEAD`). A later one may not
+    have run (`make && cd pkg`), and the word changes the folder wherever it
+    stands: after another word (`builtin cd pkg`), in quotes, behind a `&`
     (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline,
     where it may change no folder. Nor is one with a lone `&` after a `cd`
     that starts it: a list in the background runs in a shell of its own, and

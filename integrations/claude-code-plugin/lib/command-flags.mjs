@@ -24,14 +24,14 @@
 // A call is not read (`runs`) where it holds a backquote, `$(` or `$'`
 // outside single quotes, a backslash outside quotes, before a double quote
 // inside them or at a line's end, a quote left open, a parenthesis or a brace
-// outside quotes, a `[` outside quotes that is joined to the text before it
-// (`[[`, `$[`, `a[1]`: the `||` and `&&` inside a test, an arithmetic form or
-// a subscript join no commands), a `|` at a line's end, a shell keyword as a
-// word of a simple command, or a here-document whose word is not a plain one,
-// whose body has no end line, whose opener stands after a `#` that starts a
-// word on its line or inside quotes, or whose opener's line ends inside
-// quotes. A here-document's body and a comment are left out before the other
-// shapes are looked for, but for the backslash at a line's end.
+// outside quotes, a `[` outside quotes that is joined to unquoted text before
+// it (`[[`, `$[`, `a[1]`: the `||` and `&&` inside a test, an arithmetic form
+// or a subscript join no commands), a `|` at a line's end, a shell keyword as
+// a word of a simple command, or a here-document whose word is not a plain
+// one, whose body has no end line, whose opener stands after a `#` that
+// starts a word on its line or inside quotes, or whose opener's line ends
+// inside quotes. A here-document's body and a comment are left out before the
+// other shapes are looked for, but for the backslash at a line's end.
 //
 // Only the `cd` that starts a call is followed: `cd` and one plain path,
 // ended by `&&`, `;` or a line end. Its runs are that folder's (`dir`). A
@@ -44,9 +44,9 @@
 // A run is a simple command of the call, cut at `;`, `&&`, `||`, `|` and line
 // ends, that is no later stage of a pipeline, holds no `&`, `<` or `>`
 // outside quotes but for a redirect between descriptors or to the null
-// device, and has 24 words at most from its program on. A run is noted where its folder is the
-// checkout's own (`place`): in the checkout of the row the session read, and
-// in no other checkout under it.
+// device, and has 24 words at most from its program on. A run is noted where
+// its folder is the checkout's own (`place`): in the checkout of the row the
+// session read, and in no other checkout under it.
 //
 // The program is the first word after the variable assignments: a bare name
 // with no dot, or the module of `python -m` or `pypy -m`, where the
@@ -313,7 +313,7 @@ function commandWords(part) {
  *  changed to (`cwd`); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
-  if (open === null || /[(){}]|\S\[/.test(open) || OPEN_PIPE.test(open)) return null;
+  if (open === null || /[(){}]|[^ \t\n]\[/.test(open) || OPEN_PIPE.test(open)) return null;
   // Only the `cd` that starts the call is one that ran before every run.
   const lead = LEAD.exec(text);
   const cwd = lead ? lead[1] : "";

@@ -95,8 +95,10 @@ test("a run is a simple command that starts a program by its bare name, or a mod
   assert.deepEqual(runs(`mytool "--pre'tty" '--pretty' x`), [
     run("mytool", ["--pre'tty", "--pretty", "x"], ["--pretty"]),
   ]);
-  // A `[` that starts a word or stands in quotes joins nothing to it.
-  assert.deepEqual(runs('[ -n "$T" ] && mytool "$[1+1]" \'a[1]\''), [run("mytool", ["$[1+1]", "a[1]"])]);
+  // A `[` that starts a word, stands in quotes or follows a quoted piece joins nothing to it.
+  assert.deepEqual(runs('[ -n "$T" ] && mytool "$[1+1]" \'a[1]\' "b"[2]'), [run("mytool", ["$[1+1]", "a[1]", "b[2]"])]);
+  // The 24 words of a run count from its program on.
+  assert.deepEqual(runs(`A=1 B=2 mytool ${"x ".repeat(23)}`), [run("mytool", Array(23).fill("x"))]);
   // A flag is counted once a run, and a comment is not read.
   assert.deepEqual(runs("mytool --pretty x --pretty # --slow\n# don't\nmytool y"), [
     run("mytool", ["--pretty", "x", "--pretty"], ["--pretty"]),
@@ -121,6 +123,8 @@ test("a run after the cd that starts a call names its folder, and no other chang
   // The digits that end a word are no descriptor's, and the ones that start a word name a file.
   assert.deepEqual(runs("cd v2>/dev/null; mytool b"), [run("mytool", ["b"], [], "v2")]);
   for (const file of [">&2out", '>&2"out"', ">/dev/null#y"]) assert.deepEqual(runs(`mytool --pretty x ${file}`), []);
+  // The path of the cd that starts a call is held to the word rules.
+  for (const call of ["cd for && mytool --pretty b", "cd cd; mytool b"]) assert.deepEqual(runs(call), [], call);
   // Only a blank, a tab or a line end stands before the cd that starts a call.
   for (const lead of ["\u00a0", "\r"]) assert.deepEqual(runs(`${lead}cd pkg; mytool b`), [run("mytool", ["b"])]);
   // A quoted cd joined to the next piece is a program of that name.
@@ -278,10 +282,10 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "true | for f in b c; mytool --pretty $f",
     "! for f in b c; mytool --pretty $f",
     "time for f in b c; mytool --pretty $f",
-    "cd for && mytool --pretty b",
     "mytool b; echo done",
-    // A `[` joined to the text before it: the `||` and `&&` inside a test, an old arithmetic form
-    // or a subscript join no commands.
+    // A `[` joined to unquoted text before it, a no-break space too: the `||` and `&&` inside a
+    // test, an old arithmetic form or a subscript join no commands.
+    "mytool --pretty b\u00a0[1]",
     "echo $[ $A || mytool ]",
     "a[x || mytool ]=1",
     "declare -A m; m[k; mytool --pretty b ]=1",

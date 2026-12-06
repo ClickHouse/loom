@@ -2078,7 +2078,7 @@ here-documents:
   stands: after another word (`builtin cd pkg`), in quotes, behind a `&`
   (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline, where it may
   change no folder;
-- a `[` outside quotes that is joined to the text before it, as in `[[`, `$[` or
+- a `[` outside quotes that is joined to unquoted text before it, as in `[[`, `$[` or
   `a[1]`: the `||` and `&&` inside a test, an arithmetic form or a subscript join no
   commands;
 - a `&` outside quotes that is no half of a `&&`, after a `cd` that starts the call. A
