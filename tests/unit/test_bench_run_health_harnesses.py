@@ -16,13 +16,13 @@ import pytest
 from bench import locomo_qa, longmemeval, membench, relied_on_sweep, route_replay
 
 
-def _membench_compare(tmp_path, rows_a, rows_b) -> dict:
+def _membench_compare(tmp_path, rows_a, rows_b, *, gate=False) -> dict:
     a = tmp_path / "a.json"
     b = tmp_path / "b.json"
     a.write_text(json.dumps({"rows": rows_a}))
     b.write_text(json.dumps({"rows": rows_b}))
     out = tmp_path / "gate.json"
-    membench.compare_command(argparse.Namespace(compare=[str(a), str(b)], out=str(out)))
+    membench.compare_command(argparse.Namespace(compare=[str(a), str(b)], out=str(out), gate=gate))
     return json.loads(out.read_text())
 
 
@@ -623,6 +623,19 @@ def test_locomo_compare_prints_the_verdict_block_only_under_gate(monkeypatch, ca
     loud, printed = _locomo_compare(monkeypatch, capsys, a, b, gate=True)
     assert "gate: n=20" in printed and "VERDICT FAIL" in printed
     assert quiet == loud and (quiet["gate"]["verdict"], quiet["delta_pp"]) == ("fail", -20.0)
+
+
+def test_membench_compare_prints_the_verdict_block_only_under_gate(tmp_path, capsys):
+    a = [{"qid": f"q{i}", "correct": True} for i in range(20)]
+    b = [{"qid": f"q{i}", "correct": i >= 4} for i in range(20)]
+    quiet = _membench_compare(tmp_path, a, b)
+    printed = capsys.readouterr().out
+    assert "run health: excluded=0" in printed
+    assert "VERDICT" not in printed and "gate: n=" not in printed
+    loud = _membench_compare(tmp_path, a, b, gate=True)
+    printed = capsys.readouterr().out
+    assert "gate: n=20" in printed and "VERDICT FAIL" in printed
+    assert quiet == loud and (quiet["verdict"], quiet["delta_pp"]) == ("fail", -20.0)
 
 
 def test_longmemeval_table_prints_the_verdict_block_only_under_gate():

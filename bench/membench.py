@@ -53,6 +53,7 @@ try:
         identical_share,
         majority_label,
         measurement_fields,
+        printed_lines,
     )
     from bench._http import apost_json
     from bench.bench_namespaces import (
@@ -69,6 +70,7 @@ except ModuleNotFoundError:  # `python bench/x.py` puts bench/ itself on sys.pat
         identical_share,
         majority_label,
         measurement_fields,
+        printed_lines,
     )
     from _http import apost_json  # type: ignore[no-redef]
     from bench_namespaces import (  # type: ignore[no-redef]
@@ -656,7 +658,9 @@ def print_summary(s: dict[str, Any]) -> None:
 
 def compare_command(a: argparse.Namespace) -> int:
     """Paired gate of two result files. A row with `error` is a broken run of
-    its file; a qid one file lacks withholds the comparison."""
+    its file; a qid one file lacks withholds the comparison. Run health prints
+    whatever the flags, `--gate` adds the statistical verdict block, and
+    `--out` holds the gate's record either way."""
     rows_a = json.loads(Path(a.compare[0]).read_text()).get("rows") or []
     rows_b = json.loads(Path(a.compare[1]).read_text()).get("rows") or []
 
@@ -681,7 +685,7 @@ def compare_command(a: argparse.Namespace) -> int:
         broken_b=_broken(rows_b),
         clusters={str(r["qid"]): str(r.get("qtype", "")) for r in rows_b},
     )
-    print("\n".join(g.lines()))
+    print("\n".join(printed_lines(g, a)))
     if a.out:
         Path(a.out).write_text(json.dumps(g.as_dict(), indent=1))
     return 0
@@ -759,9 +763,10 @@ def main(argv: list[str] | None = None) -> int:
         nargs=2,
         metavar=("A.json", "B.json"),
         help="no server: paired gate of two --out files (rows pair by qid, clusters = "
-        "qtype) — delta, 95%% clustered bootstrap CI over majority labels, flip rate, "
-        "verdict; withheld, with no accuracy or delta, when a file lacks a qid the "
-        "other holds or too many of its rows errored (--gate-failure-limit)",
+        "qtype). Prints run health; --gate adds the delta, 95%% clustered bootstrap CI "
+        "over majority labels, flip rate and verdict, and --out holds the record either "
+        "way. Withheld, with no accuracy or delta, when a file lacks a qid the other "
+        "holds or too many of its rows errored (--gate-failure-limit)",
     )
     add_gate_arguments(ap)  # --repeats / --gate* / --credit / --judge-calibration
     a = ap.parse_args(argv)
