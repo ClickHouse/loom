@@ -155,6 +155,11 @@ export const PAGE_OP_MIN_ROLE = {
   "stewardship.get": "viewer",
   "stewardship.assign": "admin",
   "stewardship.review": "writer",
+  // The Copy rules page reads on open. A writer saves a rule and deletes their own; the
+  // server also lets an admin delete any rule.
+  "memory.copy_rule.list": "viewer",
+  "memory.copy_rule.set": "writer",
+  "memory.copy_rule.delete": "writer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

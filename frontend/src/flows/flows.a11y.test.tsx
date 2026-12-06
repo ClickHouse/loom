@@ -5,6 +5,7 @@ import { axeViolations, unlabeledControls } from "../test/axe";
 import { useStore } from "../lib/state";
 import { AddMemoryDialog } from "./AddMemoryDialog";
 import { AddDocumentDialog } from "./AddDocumentDialog";
+import { CopyRuleDialog } from "./CopyRuleDialog";
 import { CopyToNamespaceDialog } from "./CopyToNamespaceDialog";
 import { CreateNamespaceDialog } from "./CreateNamespaceDialog";
 import { EditDocumentMetadataDialog } from "./EditDocumentMetadataDialog";
@@ -202,6 +203,29 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     // The destination Select leaves its loading state once the writable namespaces arrive.
     await screen.findByText("Select a namespace…");
     await expectLabelledAndClean("CopyToNamespaceDialog");
+  });
+
+  it("CopyRuleDialog, adding", async () => {
+    render(<CopyRuleDialog rule={null} rules={[]} onClose={noop} onSaved={noop} />);
+    // The From Select leaves its loading state once the readable namespaces arrive.
+    await screen.findByText("Select a namespace…");
+    await expectLabelledAndClean("CopyRuleDialog, adding");
+  });
+
+  it("CopyRuleDialog, revising, with its fixed name and source and a tag in each list", async () => {
+    const rule = {
+      rule_id: "runbooks",
+      from_namespace: "other",
+      conditions: { key_prefix: "runbooks/", tags_all: ["reviewed"], tags_any: ["public"], pinned: true },
+      enabled: true,
+      revision: 2,
+      owner: "op@example.com",
+      created_at: "2026-01-01T00:00:00",
+      updated_at: "2026-01-02T00:00:00",
+      readable: true,
+    };
+    render(<CopyRuleDialog rule={rule} rules={[rule]} onClose={noop} onSaved={noop} />);
+    await expectLabelledAndClean("CopyRuleDialog, revising");
   });
 
   it("CreateNamespaceDialog", async () => {

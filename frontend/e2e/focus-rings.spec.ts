@@ -315,6 +315,7 @@ const TAB = '[role="tab"]';
 const ROUTE_TARGETS: Record<string, string[]> = {
   "/memories": [ROW, TAB],
   "/recall": [TAB],
+  "/copy-rules": [TAB],
   "/settings": [TAB],
   "/library": [ROW],
   "/skills": [ROW],
