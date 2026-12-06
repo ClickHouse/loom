@@ -1657,8 +1657,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `frontend/src/views/assistant/cards/WorklistCard.test.tsx` checks N's card, and the
      mixed-version gate does not check this rule.
 
-101. **Namespace invitations** (`loom.namespace_invites`, migration
-     `136_namespace_invites.sql`): N-1 serves none of `grants.invite`,
+101. **Knowledge reports** (`loom.knowledge_reports`, migration
+     `137_knowledge_reports.sql`): N-1's erasure saga has no step for the table. So while
+     any live replica, in every deployment sharing the database, has a schema version
+     below 137, or no heartbeat has been read, `knowledge.reports.submit`, `update` and
+     `evidence` answer 503, as knowledge gaps do under rule 48; N-1 serves no
+     `knowledge.reports.*` op. Before a rollback, delete the table's rows, then delete
+     again after the first N-1 replica serves
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)).
+     `tests/unit/test_knowledge_reports.py` checks the refusal; the mixed-version gate
+     does not.
+
+102. **Namespace invitations** (`loom.namespace_invites`, migration
+     `138_namespace_invites.sql`): N-1 serves none of `grants.invite`,
      `grants.list_invites`, `grants.cancel_invite` and `grants.accept_invite`, and
      answers one routed to it as an unknown operation. N's dashboard sends a person's
      add to `grants.invite`, so while N-1 serves, an add or an acceptance can fail on an
