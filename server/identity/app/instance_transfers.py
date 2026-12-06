@@ -152,7 +152,6 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
-    named = named_orgs(bundle["orgs"], rules)  # and one naming an org the bundle has not
     row = _new_row(
         "import",
         "queued",
@@ -163,11 +162,11 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
         apply=inp.apply,
         expect_plan=inp.expect_plan,
     )
-    # The row, then the orgs the map names (the source orgs and the target orgs they land
-    # in), whose subjects the map and the plan name: an erasure of one ends every transfer
-    # the org index names, or fails its census on one named after its read.
+    # The row, then the orgs the map names (the source orgs, those its entries name and the
+    # target orgs they land in), whose subjects the map and the plan name: an erasure of one
+    # ends every transfer the org index names, or fails its census on one named after its read.
     await store.write(row)
-    await store.index_orgs(row["id"], named, row["expires_at"])
+    await store.index_orgs(row["id"], named_orgs(row["orgs"], rules), row["expires_at"])
     return transfer(row)
 
 

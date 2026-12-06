@@ -112,9 +112,9 @@ it:
    manifest, and the upload is `ready`, kept for the retention from its first part. An
    upload that takes no part for an hour is failed and its parts dropped.
 3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML; a map
-   that does not parse, or has an entry for an org the bundle does not hold, is refused
-   at once): the transfer ends `done` with the plan's lines and digest in its `result`,
-   and writes nothing; a plan with problems ends `failed` with them.
+   that does not parse is refused at once): the transfer ends `done` with the plan's
+   lines and digest in its `result`, and writes nothing; a plan with problems ends
+   `failed` with them.
 4. **Apply** with `apply: true` and `expect_plan` set to the digest reviewed. The
    receipt lands in the transfer's `result`.
 
@@ -144,7 +144,7 @@ the replay cache. An erasure of any scope in an org deletes, in the same way, ev
 transfer whose bundle, map or plan names the org, and a run under way ends with no
 outcome; what a run cut off since then stored goes at the worker's next pass. A bundle
 an erasure of its orgs was requested for since its transfer began is dropped before any
-part of it is served or imported. An import an erasure in an org its bundle or plan
+part of it is served or imported. An import an erasure in an org its bundle or map
 names was requested for since it was queued ends unapplied, with no map or plan, and an
 export waits a few minutes after an erasure of its orgs (503, `retry_after_s` 300). An
 import already applying when such an erasure is requested still writes the rest of its

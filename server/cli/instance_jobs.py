@@ -217,8 +217,8 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
             f"the upload holds {len(held)} of parts 0 to {row['parts'] - 1}: upload it again"
         )
     bundle, sha256 = await _fetch(row, tmp)
-    orgs = sorted(bundle.manifest["orgs"])
-    if sorted(bundle.manifest["namespaces"]) != orgs:  # as every export writes it
+    orgs = sorted(set(bundle.manifest["orgs"]))
+    if set(bundle.manifest["namespaces"]) != set(orgs):  # as every export writes it
         raise TransferRefused("the manifest's namespaces are not of its orgs: export it again")
     await _hold_for_rollout()
     await store.index_orgs(row["id"], orgs, row["expires_at"])

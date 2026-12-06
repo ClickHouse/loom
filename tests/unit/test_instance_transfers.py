@@ -406,12 +406,16 @@ async def test_an_upload_whose_manifest_holds_namespaces_of_another_org_fails(
     ledger: _Store, tmp_path: Path
 ) -> None:
     """The plan reads the manifest's namespaces and the index names its orgs: a bundle
-    whose two differ, which no export writes, is refused before it is named."""
+    whose two differ, which no export writes, is refused before it is named. An org the
+    manifest lists twice is one org."""
     tid = await _upload(_tar(tmp_path, ["a"], held=["a", "b"]), 4096)
     await _pass()
     row = ledger.rows[tid]
     assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
     assert "namespaces are not of its orgs" in row["error"]
+    twice = await _upload(_tar(tmp_path, ["a", "a"]), 4096)
+    await _pass()
+    assert (ledger.rows[twice]["status"], ledger.rows[twice]["orgs"]) == ("ready", ["a"])
 
 
 async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _Store) -> None:
@@ -640,7 +644,7 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
     assert t.id not in ledger.mapped and ledger.pruned[t.id] == ledger.rows[t.id]["version"]
 
 
-async def test_an_import_with_a_map_that_does_not_parse_is_refused_at_once(
+async def test_an_import_refuses_a_map_that_does_not_parse_and_names_every_org_one_may(
     ledger: _Store, tmp_path: Path
 ) -> None:
     bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
@@ -648,14 +652,21 @@ async def test_an_import_with_a_map_that_does_not_parse_is_refused_at_once(
     bad = "namespaces: {a/n: {rename: x, merge: y}}"
     with pytest.raises(ValidationError, match="namespaces.a/n: give one of rename or merge"):
         await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=bad))
-    with pytest.raises(ValidationError, match="not YAML at line 2, column 1"):
-        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: [a\n"))
-    # An entry for an org the bundle does not hold, which the plan would refuse, names
-    # subjects the org index would not name: refused before it is stored.
-    other = "orgs: {a: t, b: u}\nsubjects: {b/bob@corp.com: bob@new.com, a/al: keep}"
-    with pytest.raises(ValidationError, match=r"^orgs.b, subjects.b/bob@corp.com: names no org"):
-        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=other))
+    # Where the parser stopped, and where the bracket left open starts.
+    unclosed = "orgs: [a\n"
+    at = "not YAML: line 2, column 1, in what starts at line 1, column 7"
+    with pytest.raises(ValidationError, match=at):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=unclosed))
     assert [r["kind"] for r in ledger.rows.values()] == ["upload"]
+    # Entries for orgs the bundle does not hold, which the plan refuses, still name their
+    # subjects: an org's name may hold `/`, so a key names each of its prefixes.
+    other = (
+        "orgs: {a: t, b: u}\nnamespaces: {c/n: create}\n"
+        "subjects: {acme/eu/bob@corp.com: bob@new.com}"
+    )
+    t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=other))
+    named = {org for org, tid in ledger.orgs if tid == t.id}
+    assert named == {"a", "t", "b", "u", "c", "acme", "acme/eu"}
 
 
 async def test_an_import_refused_before_its_plan_is_ended_by_an_erasure_of_its_target_org(

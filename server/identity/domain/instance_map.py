@@ -115,29 +115,28 @@ def parse_map(raw: Any) -> MapFile:
 
 def load_map(text: str) -> MapFile:
     """A map file's text, parsed and checked; a MapError names what is wrong and where,
-    quoting no more than the entry's key."""
+    quoting no more than the entry's key: a YAML error by where the parser stopped and
+    where what it was reading starts (an unclosed bracket's own line)."""
     import yaml
 
     try:
         raw = yaml.safe_load(text) if text else None
     except yaml.YAMLError as e:
-        mark = getattr(e, "problem_mark", None)
-        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-        raise MapError(f"the map is not YAML{where}") from None
+        at = [
+            f"line {m.line + 1}, column {m.column + 1}"
+            for m in (getattr(e, "problem_mark", None), getattr(e, "context_mark", None))
+            if m is not None
+        ]
+        raise MapError(f"the map is not YAML: {', in what starts at '.join(at)}") from None
     return parse_map(raw)
 
 
 def named_orgs(source_orgs: Iterable[str], rules: MapFile) -> list[str]:
-    """The orgs an import of `source_orgs` under `rules` names: each source org and the
-    target org it lands in, whose namespaces and subjects the map's entries name. A map
-    entry that names no source org is refused, as the plan would refuse it."""
-    sources = set(source_orgs)
-    outside = [f"orgs.{k}" for k in rules.orgs if k not in sources] + [
-        f"{section}.{k}"
-        for section, keys in (("namespaces", rules.namespaces), ("subjects", rules.subjects))
-        for k in keys
-        if not any(k.startswith(f"{o}/") for o in sources)
-    ]
-    if outside:
-        raise MapError(f"{', '.join(sorted(outside))}: names no org of this bundle")
-    return sorted(sources | {rules.orgs.get(o, o) for o in sources})
+    """Every org an import of `source_orgs` under `rules` names: each source org, each org
+    an entry of the map may name, and the target org each lands in. An org's name may hold
+    `/`, so a `<org>/<name>` key names each of its prefixes up to a `/`: more orgs than the
+    plan reads, which only lets an erasure in one of them end the import."""
+    orgs = {*source_orgs, *rules.orgs}
+    for key in (*rules.namespaces, *rules.subjects):
+        orgs |= {key[:i] for i, c in enumerate(key) if c == "/"}
+    return sorted(orgs | {rules.orgs.get(o, o) for o in orgs})
