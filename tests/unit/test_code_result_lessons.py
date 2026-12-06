@@ -4,9 +4,11 @@ opt-out."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,6 +30,7 @@ from server.code.app import result_lessons, search_memo
 from server.code.domain.units import CodeUnit
 from server.memory.app import code_plane_reads, for_file, path_lessons
 from server.memory.domain import trust
+from server.memory.domain.use_guidance import guidance_for_row
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -1102,6 +1105,49 @@ def test_a_lesson_keeps_the_links_the_code_moved_to() -> None:
     assert kept["code_moved"] == moved
 
 
+def _keys_written_on_a_lesson(module: Any) -> set[str]:
+    """The keys `module` writes on a `lesson`: those of the literal it starts from, those
+    it sets by subscript and those of a literal it merges in."""
+
+    def named(node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and node.id == "lesson"
+
+    def literal(node: ast.AST) -> set[str]:
+        keys = node.keys if isinstance(node, ast.Dict) else []
+        return {str(k.value) for k in keys if isinstance(k, ast.Constant)}
+
+    written: set[str] = set()
+    for node in ast.walk(ast.parse(Path(module.__file__).read_text())):
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if named(target):
+                    written |= literal(node.value)
+                elif isinstance(target, ast.Subscript) and named(target.value):
+                    written.add(str(ast.literal_eval(target.slice)))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) and named(node.left):
+            written |= literal(node.right)
+    return written
+
+
+@pytest.mark.parametrize(
+    ("module", "known"),
+    [
+        (path_lessons, {"path", "memory_key", "code_state", "rev", "use_guidance"}),
+        (code_plane_reads, {"memory_key", "code_state", "suggestion", "use_guidance"}),
+    ],
+)
+def test_every_key_written_on_a_lesson_is_declared_on_the_wire(
+    module: Any, known: set[str]
+) -> None:
+    """A code answer validates its lessons against `CodeLesson`, which drops a key it does
+    not declare: a key a lesson writer adds is declared there, or it never reaches a caller."""
+    from server.code.domain.lesson import CodeLesson
+
+    written = _keys_written_on_a_lesson(module)
+    assert known <= written, "the scan no longer reads this module's lesson"
+    assert written <= set(CodeLesson.__annotations__)
+
+
 def test_a_lesson_keeps_its_revision_and_first_written_time() -> None:
     from server.code.domain.lesson import code_lessons
 
@@ -1121,18 +1167,114 @@ async def test_a_branch_search_reads_its_lessons_without_trunk_checked_guidance(
     async def namespaces(*_args: Any) -> list[str]:
         return ["mem-home", "code-repo"]
 
-    async def read(inp: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], bool]:
-        seen.append(kwargs.get("unchecked", False))
-        return [], False
+    async def read(*_args: Any, **kwargs: Any) -> path_lessons.Lessons:
+        seen.append(kwargs["unchecked"])
+        return path_lessons.Lessons([])
 
     monkeypatch.setattr(code_plane_reads, "lesson_namespaces", namespaces)
     monkeypatch.setattr("server.code.app.memory_links.trunk_namespace", lambda *_: "code-repo")
     monkeypatch.setattr("server.identity.app.request_scope.request_narrowed", lambda: False)
-    monkeypatch.setattr(path_lessons, "listing_rows", read)
+    monkeypatch.setattr(path_lessons, "lessons_for_paths", read)
     await result_lessons.lessons_for(
         CodeSearchInput(org="acme", namespace=searched, query="run"), ["a.py"], time.monotonic()
     )
-    assert seen and set(seen) == {unchecked}
+    assert seen == [unchecked]
+
+
+def _guided(code_state: str) -> dict[str, Any]:
+    """The guidance memory.for_file builds for a human-verified row at `code_state`."""
+    row = {
+        "status": "active",
+        "source_class": "asserted",
+        "source_trace": "",
+        "source_resource_id": "",
+        "requires_review": 0,
+        "verified_by": "human:alice",
+        "verified_sha256": "a" * 64,
+        "content_sha256": "a" * 64,
+    }
+    return guidance_for_row(row, code_state=code_state).model_dump()
+
+
+async def _on_trunk_and_branch(
+    monkeypatch: pytest.MonkeyPatch, hit: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The lesson of `hit` on a trunk answer, and on one from a branch its links were not
+    checked against."""
+    monkeypatch.setattr(path_lessons, "listing_rows", _listing({"a.py": [hit]}, []))
+    found = [
+        await path_lessons.lessons_for_paths(
+            "acme", ["mem-home"], "code-repo", ["a.py"], token_budget=0, unchecked=unchecked
+        )
+        for unchecked in (False, True)
+    ]
+    return found[0].rows[0], found[1].rows[0]
+
+
+def _linked(state: str) -> dict[str, Any]:
+    """A listed row whose links to the file read `state` on trunk, with every fact of that
+    check a lesson can carry."""
+    return dict(
+        _hit("rule", state=state),
+        code_rev="ab" * 20,
+        code_changed_since="cd" * 20,
+        code_moved=[{"path": "b.py", "symbol": "g", "state": state, "was_path": "a.py"}],
+        use_guidance=_guided(state),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["fresh", "moved"])
+async def test_a_lesson_trunk_found_current_reads_unknown_on_an_unchecked_branch(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The links were checked against trunk: a clean verdict, the commit it rests on and
+    where trunk has the code now vouch for nothing on the branch the answer is from."""
+    hit = _linked(state)
+    on_trunk, on_branch = await _on_trunk_and_branch(monkeypatch, hit)
+    assert on_trunk["code_state"] == on_trunk["use_guidance"]["freshness"]["code"] == state
+    assert {"rev", "changed_since", "code_moved"} <= on_trunk.keys()
+    assert on_trunk["use_guidance"]["next_step"] == "follow_if_applicable"
+    assert on_branch["code_state"] == on_branch["use_guidance"]["freshness"]["code"] == "unknown"
+    assert not {"rev", "changed_since", "code_moved"} & on_branch.keys()
+    assert on_branch["use_guidance"] == _guided("unknown")
+    assert on_branch["use_guidance"]["next_step"] == "validate_lead"
+    assert "code_unchanged" not in on_branch["use_guidance"]["reasons"]
+    assert hit["use_guidance"] == _guided(state)  # the row the listing served is not rewritten
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["changed", "unresolved", "missing"])
+async def test_a_problem_trunk_found_still_asks_for_a_check_on_an_unchecked_branch(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A warning is not held back: the lesson reads as trunk has it, with the commit that
+    put it there, and its guidance agrees."""
+    on_trunk, on_branch = await _on_trunk_and_branch(monkeypatch, _linked(state))
+    assert on_branch == on_trunk
+    assert on_branch["code_state"] == on_branch["use_guidance"]["freshness"]["code"] == state
+    assert on_branch["use_guidance"]["next_step"] == "recheck_source"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "state"), [("The rule is in src/a.py.", "unlinked"), ("Keep 32.", "")]
+)
+async def test_a_lesson_with_no_link_in_the_file_reads_the_same_on_an_unchecked_branch(
+    monkeypatch: pytest.MonkeyPatch, value: str, state: str
+) -> None:
+    """`unlinked` and '' are no verdict of trunk's check, so a branch answer keeps them;
+    guidance that rests on the row's links to other files is trunk's and is held back."""
+    hit = dict(_hit("rule", value=value), use_guidance=_guided("not_applicable"))
+    on_trunk, on_branch = await _on_trunk_and_branch(monkeypatch, hit)
+    assert on_trunk["code_state"] == on_branch["code_state"] == state
+    assert on_branch == on_trunk
+    assert on_branch["use_guidance"]["next_step"] == "follow_if_applicable"
+    elsewhere = dict(hit, use_guidance=_guided("fresh"))
+    on_trunk, on_branch = await _on_trunk_and_branch(monkeypatch, elsewhere)
+    assert on_trunk["code_state"] == on_branch["code_state"] == state
+    assert on_trunk["use_guidance"]["next_step"] == "follow_if_applicable"
+    assert on_branch["use_guidance"] == _guided("unknown")
 
 
 @pytest.mark.asyncio

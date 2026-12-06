@@ -1778,6 +1778,7 @@ async def test_a_listing_read_for_an_unchecked_revision_gives_no_positive_guidan
 ) -> None:
     """A code answer from a non-trunk branch lists rows whose link was checked against trunk:
     the guidance is held at an unknown code state, not `follow_if_applicable`."""
+    from server.memory.app import path_lessons
 
     async def fresh(_org, rows):
         return ["fresh"] * len(rows)
@@ -1788,9 +1789,10 @@ async def test_a_listing_read_for_an_unchecked_revision_gives_no_positive_guidan
     monkeypatch.setattr(mff, "guidance_code_states", fresh)
     monkeypatch.setattr(mff, "guidance_source_states", unchanged)
     monkeypatch.setattr(mff, "get_client", lambda: _CH([_row("rules/a", json.dumps("Keep 32."))]))
-    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
-    rows, _ = await mff.listing_rows(request, unchecked=unchecked)
-    freshness = rows[0]["use_guidance"]["freshness"]
+    found = await path_lessons.lessons_for_paths(
+        "o", ["ns"], "", ["src/a.cpp"], token_budget=0, unchecked=unchecked
+    )
+    freshness = found.rows[0]["use_guidance"]["freshness"]
     assert freshness["code"] == ("unknown" if unchecked else "fresh")
 
 

@@ -75,7 +75,11 @@ class _LessonsOut(BaseModel):
     # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
     # memory was written against; `unlinked` for a row with no link whose text names a
     # file by its path, which the read has no comparison for; '' for a row that names the
-    # file only in `files`. `rev` is the first 12 characters of the commit that link was
+    # file only in `files`. The links are checked against the repository's trunk: on an
+    # answer from another branch a row that check found `fresh` or `moved` reads
+    # `unknown`, with no `rev` or `code_moved`, and a `changed`, `unresolved` or
+    # `missing` row reads as on trunk.
+    # `rev` is the first 12 characters of the commit that link was
     # anchored at, `first_written` the day a row with a code state was first written,
     # which a later write of its text does not move. `code_state` and `rev` describe
     # the repository as indexed, not the caller's checkout. `changed_since` is

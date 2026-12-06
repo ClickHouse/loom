@@ -691,7 +691,10 @@ The links are read where the code is:
   commit that put its code in a changed, unresolved or missing state) when one is known, and
   `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
   file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. `lessons_left_out`
+  any; a row another row read for the answer supersedes is not served. These rows' links
+  are checked against the trunk only: on an answer from another branch, a row that check
+  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
+  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
   counts the rows the cap, a cut or that rule left out. A decision or constraint is served
   whole or left out. The read runs after the answer, never enters the search memo, and is
   skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token

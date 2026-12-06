@@ -31,6 +31,7 @@ from server.memory.domain.decision_schema import CONSTRAINT_TAG, is_whole_row
 from server.memory.domain.files import names_file
 from server.memory.domain.lemmatize import snowball_stem_tokens
 from server.memory.domain.recall import query_tokens
+from server.memory.domain.use_guidance import UseGuidance, at_code_state
 from server.memory.store import code_links
 from server.observability import degradations
 
@@ -47,11 +48,40 @@ def _tokens(lesson: dict[str, Any]) -> int:
     return len(json.dumps(lesson, ensure_ascii=False)) // CHARS_PER_TOKEN + 1
 
 
-def _lesson(hit: dict[str, Any], path: str) -> dict[str, Any] | None:
-    """The row as a lesson, or None when its source value is incomplete."""
+def _held_back(hit: dict[str, Any]) -> dict[str, Any]:
+    """`hit` as an answer from a branch its links were not checked against shows it. Trunk's
+    check vouches for no code there: a row it found `fresh` or `moved` reads `unknown`,
+    with no commit or place of that check, and guidance that rests on no clean link state.
+    A problem trunk found (`code_change.DEMOTED`) still asks for a check, and a row with
+    no link in the file has no verdict to hold back."""
+    out = dict(hit)
+    if _vouched(str(hit.get("code_state") or "")):
+        out |= {
+            "code_state": code_change.UNCHECKED,
+            "code_rev": "",
+            "code_changed_since": "",
+            "code_moved": [],
+        }
+    if guidance := hit.get("use_guidance"):
+        served = UseGuidance.model_validate(guidance)
+        if _vouched(served.freshness.code):
+            out["use_guidance"] = at_code_state(served, code_change.UNCHECKED).model_dump()
+    return out
+
+
+def _vouched(state: str) -> bool:
+    """`state` says a check found the code as the memory describes it, there or moved."""
+    return state in code_change.STATE_RANK and state not in code_change.DEMOTED
+
+
+def _lesson(hit: dict[str, Any], path: str, *, unchecked: bool = False) -> dict[str, Any] | None:
+    """The row as a lesson, or None when its source value is incomplete. `unchecked`: the
+    answer is from a branch the row's links were not checked against (`_held_back`)."""
     excerpt = _excerpt(hit)
     if excerpt is None:
         return None
+    if unchecked:
+        hit = _held_back(hit)
     state = str(hit.get("code_state") or "")
     if not state and names_file(excerpt):
         state = code_change.UNLINKED  # it says where code is, with no comparison to show
@@ -301,7 +331,8 @@ async def lessons_for_paths(
     lessons on the returned source. Search focuses a file when a matched definition has a
     complete lesson. File-wide or uncertain links, decisions, constraints and pins
     remain eligible. `unchecked`: the answer is from a branch the links were not checked
-    against, so no lesson carries positive guidance."""
+    against, so a row trunk's check found `fresh` or `moved` reads `unknown`, carries no
+    `rev`, `changed_since` or `code_moved`, and gets no positive guidance (`_held_back`)."""
     if not namespaces or not paths:
         return Lessons([])
     started = asyncio.get_running_loop().time()
@@ -322,11 +353,7 @@ async def lessons_for_paths(
     ]
     windows = source if source is not None and source.windows is not None else None
     per_read = await _read_paths(
-        reads,
-        timeout_s,
-        cut_noted=cut_noted,
-        include_source_links=windows is not None,
-        unchecked=unchecked,
+        reads, timeout_s, cut_noted=cut_noted, include_source_links=windows is not None
     )
     # every row a row read here replaces, whichever file or read it came from
     superseded = {i for hits, _ in per_read for h in hits for i in h.get("supersedes_ids") or []}
@@ -359,7 +386,7 @@ async def lessons_for_paths(
             left.add(key)
             continue
         stale = str(hit.get("memory_id")) in superseded
-        lesson = None if stale else _source_lesson(hit, path, windows)
+        lesson = None if stale else _source_lesson(hit, path, windows, unchecked=unchecked)
         cost = _tokens(lesson) if lesson else 0
         if lesson is None or (
             token_budget and spent + cost > token_budget
@@ -369,19 +396,15 @@ async def lessons_for_paths(
         seen.add(key)
         out.append(lesson)
         spent += cost
-    for lesson in out if unchecked else ():
-        # the links were checked against trunk: no code state of theirs describes this branch
-        if lesson["code_state"] not in code_change.DEMOTED:
-            lesson["code_state"] = "unknown"
     return Lessons(out, len(left - seen))
 
 
 def _source_lesson(
-    hit: dict[str, Any], path: str, windows: SourceSpans | None
+    hit: dict[str, Any], path: str, windows: SourceSpans | None, *, unchecked: bool = False
 ) -> dict[str, Any] | None:
     links = hit.get("source_links", [])
     if windows is None or not (links or hit.get("code_state")):
-        return _lesson(hit, path)
+        return _lesson(hit, path, unchecked=unchecked)
     matching = [
         link
         for link in links
@@ -402,6 +425,7 @@ def _source_lesson(
                 "code_moved": [link.model_dump() for link in relocated(matching)],
             },
             path,
+            unchecked=unchecked,
         )
     if hit.get("pinned") or is_whole_row(hit.get("memory_type", ""), hit.get("tags") or []):
         return _lesson(
@@ -413,6 +437,7 @@ def _source_lesson(
                 "code_moved": [],
             },
             path,
+            unchecked=unchecked,
         )
     return None
 
@@ -423,16 +448,17 @@ async def _read_paths(
     *,
     cut_noted: bool = False,
     include_source_links: bool = False,
-    unchecked: bool = False,
 ) -> list[tuple[list[dict[str, Any]], bool]]:
     """Keep completed file reads when another fails or runs past the shared bound. A
     failed read is noted, and so are unfinished ones when `cut_noted`."""
-    extra = {
-        k: True
-        for k, on in (("include_source_links", include_source_links), ("unchecked", unchecked))
-        if on
-    }
-    tasks = [asyncio.create_task(listing_rows(inp, **extra)) for inp in reads]
+    tasks = [
+        asyncio.create_task(
+            listing_rows(inp, include_source_links=True)
+            if include_source_links
+            else listing_rows(inp)
+        )
+        for inp in reads
+    ]
     try:
         done, _ = await asyncio.wait(tasks, timeout=timeout_s)
         for task in done:

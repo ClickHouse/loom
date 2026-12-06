@@ -132,7 +132,27 @@ def guidance_for_row(
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
         dispute_state = "unresolved"
-    review = _review(row)
+    return _decided(source, lifecycle, _review(row), freshness, dispute_state)
+
+
+def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
+    """`guidance` as its other facts decide it with the code at `code_state`: what a reader
+    serves for a revision whose links were checked against another branch than its answer's."""
+    freshness = GuidanceFreshness(source=guidance.freshness.source, code=code_state)
+    return _decided(
+        guidance.source_class, guidance.lifecycle, guidance.review, freshness, guidance.dispute
+    )
+
+
+def _decided(
+    source: Source,
+    lifecycle: GuidanceLifecycle,
+    review: Review,
+    freshness: GuidanceFreshness,
+    dispute_state: Dispute,
+) -> UseGuidance:
+    """The step and its reasons for the projected facts: the first rule that applies decides."""
+    status, proc = lifecycle.status, lifecycle.procedure_status
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
             status in {"rejected", "withdrawn", "superseded", "duplicate", "retired"}

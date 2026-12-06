@@ -2000,7 +2000,7 @@ def _grep_then_lessons(
         return ["n"]
 
     async def lessons(*a: Any, **k: Any) -> Any:
-        return result_lessons.path_lessons.Lessons([{"memory_id": "m1"}])
+        return result_lessons.path_lessons.Lessons([{"memory_key": "m1"}])
 
     monkeypatch.setattr(result_lessons.code_plane_reads, "lesson_namespaces", namespaces)
     monkeypatch.setattr(result_lessons.path_lessons, "lessons_for_paths", lessons)
@@ -2040,7 +2040,7 @@ def test_a_grep_wall_under_the_floor_keeps_the_base_price_and_the_lessons_bound(
     ops = _Ops()
     out, shape, took = _grep_then_lessons(monkeypatch, ops, multiplier=0.2, lessons_s=0.3)
     assert ops.queries == {} and out.lead == [] and shape == ""
-    assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3)
+    assert out.lessons == [{"memory_key": "m1"}] and took == pytest.approx(0.3)
 
 
 def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(monkeypatch):
@@ -2049,7 +2049,7 @@ def test_a_grep_whose_legs_run_to_the_wall_still_serves_a_lessons_read_of_0_3_s(
     out, shape, took = _grep_then_lessons(monkeypatch, _Ops(**_HANG), multiplier=0.8, lessons_s=0.3)
     assert shape == lead.LEAD_SHAPE
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
-    assert out.lessons == [{"memory_id": "m1"}] and took == pytest.approx(0.3 + 0.3)
+    assert out.lessons == [{"memory_key": "m1"}] and took == pytest.approx(0.3 + 0.3)
 
 
 def test_a_grep_leg_cut_by_the_callers_deadline_reads_deadline_and_is_not_listed(monkeypatch):
@@ -2061,7 +2061,7 @@ def test_a_grep_leg_cut_by_the_callers_deadline_reads_deadline_and_is_not_listed
     )
     assert shape == lead.LEAD_SHAPE and took == pytest.approx(0.2)
     assert {out.lead[0][leg]["unread"] for leg in lead.LEGS} == {"deadline"}
-    assert out.lessons == [{"memory_id": "m1"}] and notes == []
+    assert out.lessons == [{"memory_key": "m1"}] and notes == []
 
 
 @pytest.mark.parametrize("caller", ["include_lessons: false", "a narrowed token"])
