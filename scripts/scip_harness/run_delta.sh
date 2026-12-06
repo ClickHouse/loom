@@ -64,9 +64,9 @@ CONFIGURED=
 if [[ ! -f build/compile_commands.json || ! -f build/CMakeCache.txt ]] || cache_unusable; then
   # ClickHouse's CMake refuses GCC ("Compiler GNU is not supported"), and a
   # fresh checkout has no cache to remember the compiler — pin clang
-  # explicitly.
-  CC_BIN=${CC:-$(command -v clang-21 || command -v clang-18 || command -v clang || true)}
-  CXX_BIN=${CXX:-$(command -v clang++-21 || command -v clang++-18 || command -v clang++ || true)}
+  # explicitly, newest first: a project's CMake may refuse an older clang.
+  CC_BIN=${CC:-$(command -v clang-22 || command -v clang-21 || command -v clang-18 || command -v clang || true)}
+  CXX_BIN=${CXX:-$(command -v clang++-22 || command -v clang++-21 || command -v clang++-18 || command -v clang++ || true)}
   if [[ -z "$CC_BIN" || -z "$CXX_BIN" ]]; then
     echo "no clang on PATH ($PATH)"
     configure_failed
