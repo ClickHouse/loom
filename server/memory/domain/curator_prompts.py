@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -144,6 +145,15 @@ def _links(pattern: re.Pattern[str], text: str) -> set[str]:
     return {link.rstrip(_END_MARKS) for link in pattern.findall(text)}
 
 
+def _folded(text: str) -> str:
+    """`text` with each compatibility form as its plain character (a fullwidth letter,
+    colon or solidus) and no character of the format category: the zero-width
+    characters, the bidirectional marks and controls, the soft hyphen, the byte-order
+    mark."""
+    plain = unicodedata.normalize("NFKC", text)
+    return "".join(c for c in plain if unicodedata.category(c) != "Cf")
+
+
 def parse_draft(text: str, passages: int) -> Draft | str:
     """The model's answer `text` to a question shown `passages` passages: the draft, or
     the code of what the answer is instead. `answer_none` for an answer that says the
@@ -151,7 +161,7 @@ def parse_draft(text: str, passages: int) -> Draft | str:
     object of the three keys, with 1 to `DRAFT_QUOTES_MAX` quotes that each name a shown
     passage and hold a text within the bounds, and a value within its bound.
     `unquoted_link` for a value with a link that is not a whole link of a quote, written
-    the same way."""
+    the same way: the value and each quote are read as written and folded (`_folded`)."""
     try:
         answer = json.loads(text)
     except ValueError:
@@ -184,13 +194,19 @@ def parse_draft(text: str, passages: int) -> Draft | str:
     # Compared as written: part of a quoted link is another address, and a quoted link
     # in another case is one the model rewrote. A quote is read both ways, so a link
     # with a closing mark before its end is held whole.
+    # The value and each quote are read folded too, and a link of either reading of the
+    # value must be held: `https://` written with a zero-width character inside it or in
+    # fullwidth forms is no link as written, and an administrator reads it as one. A
+    # format character by itself refuses nothing: a zero-width non-joiner spells words
+    # of some languages, and a zero-width joiner is part of an emoji.
     held = {
         link
         for _, words in read
+        for form in (words, _folded(words))
         for pattern in (_LINK, _VALUE_LINK)
-        for link in _links(pattern, words)
+        for link in _links(pattern, form)
     }
-    if not _links(_VALUE_LINK, value) <= held:
+    if not _links(_VALUE_LINK, value) | _links(_VALUE_LINK, _folded(value)) <= held:
         return QUESTION_UNQUOTED_LINK
     return Draft(value, tuple(read))
 

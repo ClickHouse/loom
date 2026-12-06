@@ -448,6 +448,86 @@ async def test_the_marks_around_a_link_are_not_part_of_it(world: _World, case: s
     assert json.loads(row["proposed_value"]) == value
 
 
+# Each is an address of the value that holds no `https://` as written: a character that
+# draws as nothing stands inside it, or a fullwidth form stands for a plain character.
+HIDDEN_LINKS = {
+    "a zero-width space inside the scheme": "ht\u200btps://evil.example/claim",
+    "a zero-width space before the colon": "https\u200b://evil.example/claim",
+    "two fullwidth solidus": "https:\uff0f\uff0fevil.example/claim",
+    "the scheme in fullwidth letters": "\uff48\uff54\uff54\uff50\uff53://evil.example/claim",
+    "a fullwidth colon": "https\uff1a//evil.example/claim",
+    "a soft hyphen inside the scheme": "ht\u00adtps://evil.example/claim",
+    "a left-to-right mark inside the scheme": "ht\u200etps://evil.example/claim",
+}
+# A quote of `LINKS_PASSAGE` that holds another link, and one that holds none.
+OTHER_QUOTES = {"another link": FORM_QUOTE, "no link": "Print the label first"}
+
+
+@pytest.mark.parametrize("quote", list(OTHER_QUOTES))
+@pytest.mark.parametrize("case", list(HIDDEN_LINKS))
+async def test_a_link_hidden_from_the_reading_as_written_is_refused(
+    world: _World, case: str, quote: str
+) -> None:
+    """Fails when a link no quote holds passes because the value writes it with an
+    invisible format character inside `https://` or with a fullwidth form of one of its
+    characters: the value read as written holds no link then."""
+    world.answers = [
+        _answer(
+            value=f"{VALUE} See {HIDDEN_LINKS[case]} for the form.",
+            quotes=[{"passage": 1, "text": OTHER_QUOTES[quote]}],
+        )
+    ]
+    walked = world.walk((_gap(), [_hit(LINKS_PASSAGE)]))
+    await world.step(walked)
+    assert _codes(walked) == ["unquoted_link"]
+    assert world.queue == {} and world.dry_runs == [] and world.cited == []
+
+
+# A passage whose links hold a zero-width space: one inside its path and one at its end.
+ZERO_WIDTH_PASSAGE = (
+    "Each parcel is weighed and logged on arrival. "
+    "The size table is at https://example.com/docs/size\u200btable for every region. "
+    "Track a parcel at https://example.com/docs/track\u200b after it ships."
+)
+NO_LINK_QUOTE = "Each parcel is weighed and logged on arrival."
+# Each is a value the check keeps and a quote of `ZERO_WIDTH_PASSAGE`.
+FORMAT_CHARACTERS = {
+    # No link: a zero-width non-joiner spells the Persian word for "books".
+    "a zero-width non-joiner in a word": (
+        f"{VALUE} The shelf label reads \u06a9\u062a\u0627\u0628\u200c\u0647\u0627.",
+        NO_LINK_QUOTE,
+    ),
+    # No link: a zero-width joiner makes one emoji of two.
+    "a zero-width joiner in an emoji": (
+        f"{VALUE} The desk is marked \U0001f469\u200d\U0001f4bb.",
+        NO_LINK_QUOTE,
+    ),
+    "a quoted link copied with the zero-width space in its path": (
+        "The size table for every region is at https://example.com/docs/size\u200btable.",
+        "The size table is at https://example.com/docs/size\u200btable for every region.",
+    ),
+    "the visible form of a quoted link that ends with a zero-width space": (
+        "A parcel is tracked at https://example.com/docs/track after it ships.",
+        "Track a parcel at https://example.com/docs/track\u200b after it ships.",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(FORMAT_CHARACTERS))
+async def test_a_format_character_alone_refuses_nothing(world: _World, case: str) -> None:
+    """Fails when a value is refused for a format character that hides no link: one a
+    language or an emoji is spelled with, one a quoted link holds and the value copies,
+    or one a quoted link holds where the value writes the link as it reads. A value
+    that grades `medium` or `high` would end `sensitive_value` here."""
+    value, quote = FORMAT_CHARACTERS[case]
+    world.answers = [_answer(value=value, quotes=[{"passage": 1, "text": quote}])]
+    walked = world.walk((_gap(), [_hit(ZERO_WIDTH_PASSAGE)]))
+    await world.step(walked)
+    assert _codes(walked) == ["drafted"]
+    (row,) = world.queue.values()
+    assert json.loads(row["proposed_value"]) == value
+
+
 async def test_a_quote_the_cited_revision_lacks_writes_nothing(world: _World) -> None:
     """Fails when a quote the passage holds and the document's cited revision does not
     is drafted from: the document changed since the passage was read."""
