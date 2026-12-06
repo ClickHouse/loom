@@ -302,6 +302,24 @@ def test_truncated_walk_reports_cut() -> None:
     gone = Row(k(17), "A", tombstoned_at=day(17))
     below_delete = ask([*newest, gone], k(21), day(7), truncated=True)
     assert (below_delete.verdict, below_delete.cut) == ("no_recorded_assertion", False)
+    # The oldest row read may be a judged mark of an unread version one below it, so
+    # the answer does not claim its status is dated. Fails when it does.
+    first = Row(k(10), "A", valid_at=day(1))
+    mark = replace(first, version=first.version + 1, status="conflicted")
+    for world in (None, day(5)):
+        assert not ask([first, mark, *newest], k(12), world).status_dated
+        unknown = ask([mark, *newest], k(12), world, truncated=True)
+        assert (unknown.verdict, unknown.row, unknown.status_dated) == ("value", mark, False)
+        # With every version read there is none below it: its stamp came from the clock.
+        assert ask([mark, *newest], k(12), world).status_dated
+    assert not ask([mark, *newest], 0, exact_version=mark.version, truncated=True).status_dated
+    # A version with its neighbour read below it answers as with every version read, and
+    # a retirement carries its own time whatever was read.
+    edit = replace(first, version=k(11), value="B")
+    assert ask([first, edit, *newest], k(12), truncated=True).status_dated
+    assert not ask([first, mark, *newest], k(12), truncated=True).status_dated
+    retired = replace(mark, status="superseded", invalid_at=day(11))
+    assert ask([retired, *newest], k(12), truncated=True).status_dated
 
 
 def test_not_retained_needs_first_write_before_k() -> None:

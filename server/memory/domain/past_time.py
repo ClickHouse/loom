@@ -19,9 +19,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Literal, Protocol
 
+from server.core.datetimes import as_aware_utc
 from server.core.past_time import record_bound_ns
 
 Verdict = Literal[
@@ -33,7 +34,7 @@ Verdict = Literal[
     "redacted",
     "pending",
 ]
-ValidBasis = Literal["stated", "anchor", "first_write"]
+StartBasis = Literal["stated", "anchor", "first_write"]
 
 _CORRECTION = "amend:"
 _SECOND_NS = 1_000_000_000
@@ -75,8 +76,9 @@ class Decision[R: HeldVersion]:
     row: R | None = None
     # The deciding version's world start, and where it came from.
     valid_from: datetime | None = None
-    valid_basis: ValidBasis | None = None
-    # False when the time the deciding version's status took effect is not recorded.
+    valid_basis: StartBasis | None = None
+    # False when the time the deciding version's status took effect is not recorded, or
+    # the version that would say so was not read.
     status_dated: bool = True
     # The caller's bound on rows ended the walk: an older, unread version may decide.
     cut: bool = False
@@ -84,10 +86,6 @@ class Decision[R: HeldVersion]:
     date_not_stated: bool = False
     # The newest delete at or before K, when there is one.
     last_delete: R | None = None
-
-
-def _aware(at: datetime) -> datetime:
-    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _second_ns(at: datetime) -> int:
@@ -101,14 +99,14 @@ def _passed(at: datetime | None, record_ns: int) -> bool:
     return at is not None and _second_ns(at) <= record_ns
 
 
-def world_start(row: HeldVersion) -> tuple[datetime, ValidBasis]:
+def world_start(row: HeldVersion) -> tuple[datetime, StartBasis]:
     """When a version's content starts to hold, and where that time came from: the
     stated start, else the time its text anchors to, else the key's first write."""
     if row.valid_at is not None:
-        return _aware(row.valid_at), "stated"
+        return as_aware_utc(row.valid_at), "stated"
     if row.temporal_anchor is not None:
-        return _aware(row.temporal_anchor), "anchor"
-    return _aware(row.created_at), "first_write"
+        return as_aware_utc(row.temporal_anchor), "anchor"
+    return as_aware_utc(row.created_at), "first_write"
 
 
 def _counts(row: HeldVersion, record_ns: int) -> bool:
@@ -126,12 +124,17 @@ def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:
     )
 
 
-def _status_dated(row: HeldVersion, newest_first: Sequence[HeldVersion]) -> bool:
+def _status_dated(row: HeldVersion, newest_first: Sequence[HeldVersion], truncated: bool) -> bool:
     """False for a version stamped one above the version below it with no `invalid_at`:
     it was stamped from the version it marks, not from the clock (a judged conflict
-    mark), so when its status took effect is not recorded."""
+    mark), so when its status took effect is not recorded. False too when the caller's
+    bound left the version below it unread: it may be such a mark."""
+    if row.invalid_at is not None:
+        return True
     below = next((r.version for r in newest_first if r.version < row.version), None)
-    return not (below is not None and row.version == below + 1 and row.invalid_at is None)
+    if below is None:
+        return not truncated
+    return row.version != below + 1
 
 
 def decide[R: HeldVersion](
@@ -163,7 +166,7 @@ def decide[R: HeldVersion](
 
     def answer(verdict: Verdict, row: R, last_delete: R | None = None) -> Decision[R]:
         start, basis = world_start(row)
-        dated = _status_dated(row, newest_first)
+        dated = _status_dated(row, newest_first, truncated)
         return Decision(verdict, row, start, basis, status_dated=dated, last_delete=last_delete)
 
     def state(row: R, last_delete: R | None) -> Decision[R]:
@@ -213,10 +216,10 @@ def decide[R: HeldVersion](
             return answer("ended", head, last_delete)
         return state(head, last_delete)
 
-    asked = _aware(world)
+    asked = as_aware_utc(world)
     for row in live:
         start = world_start(row)[0]
-        end = None if row.valid_to is None else _aware(row.valid_to)
+        end = None if row.valid_to is None else as_aware_utc(row.valid_to)
         if row.source_trace.startswith(_CORRECTION):
             if end is not None and start <= asked < end:
                 return state(row, last_delete)

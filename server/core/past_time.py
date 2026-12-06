@@ -18,34 +18,28 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import AsOfAmbiguousError, KnownAsOfInFutureError
 from server.settings import settings
 
 # not a setting: the clock tolerance between servers, which the erasure ledger uses too
 CLOCK_MARGIN_S = 60
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-
 Clock = Literal["record", "world", "both"]
-
-
-def _aware(instant: datetime) -> datetime:
-    """`instant` with UTC attached when it carries no zone."""
-    return instant if instant.tzinfo else instant.replace(tzinfo=UTC)
 
 
 def record_bound_ns(instant: datetime) -> int:
     """The last nanosecond of the microsecond `instant` names, as an epoch-nanosecond
     stamp (a naive value is UTC). A version stamped inside that microsecond is at or
     below the bound, so a read or a rollback at a version's recorded time holds it."""
-    elapsed = _aware(instant) - _EPOCH
+    elapsed = as_aware_utc(instant) - UNIX_EPOCH
     micros = (elapsed.days * 86_400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
     return micros * 1_000 + 999
 
 
 def bound_time(ns: int) -> datetime:
     """The microsecond an epoch-nanosecond stamp falls in, as aware UTC."""
-    return _EPOCH + timedelta(microseconds=ns // 1_000)
+    return UNIX_EPOCH + timedelta(microseconds=ns // 1_000)
 
 
 def settle_seconds() -> float:
@@ -97,7 +91,7 @@ def resolve_instants(
             "send known_as_of for the record time and as_of, without as_of_basis, for the "
             "world time"
         )
-    world = None if as_of is None or as_of_is_record else _aware(as_of)
+    world = None if as_of is None or as_of_is_record else as_aware_utc(as_of)
     if version is not None:
         record_ns, field = version, "version"
     elif known_as_of is not None:
@@ -231,7 +225,7 @@ class Coverage(BaseModel):
 
 
 def _stamp(instant: datetime) -> str:
-    return _aware(instant).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return as_aware_utc(instant).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _gap_phrase(gap: Gap) -> str:
@@ -269,7 +263,7 @@ def summary_sentence(
     if gaps:
         state = "incomplete: " + "; ".join(_gap_phrase(g) for g in gaps) + "."
     elif first is not None and first.retained_from is not None:
-        state = f"complete from {_aware(first.retained_from).astimezone(UTC):%Y-%m-%d}."
+        state = f"complete from {as_aware_utc(first.retained_from).astimezone(UTC):%Y-%m-%d}."
     else:
         state = "complete."
     parts = [f"{lead} in namespace {namespace}: {state}"]

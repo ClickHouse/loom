@@ -176,7 +176,9 @@ def _model(
 
     def with_row(verdict: str, row: Row, last_delete: int | None) -> Shape:
         at = versions.index(row.version)
-        stamped_from_below = at > 0 and versions[at - 1] + 1 == row.version
+        # The version below the oldest row of a bounded read is unread: the row may be
+        # stamped from it.
+        stamped_from_below = versions[at - 1] + 1 == row.version if at else truncated
         dated = not (stamped_from_below and row.invalid_at is None)
         return (verdict, row.version, False, False, basis(row), dated, last_delete)
 
