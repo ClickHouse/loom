@@ -30,10 +30,7 @@ arguments, the cell's public origin, both private key files and any `--ca-file` 
 then does it claim the cell's current directory registration, which rotates the control
 generation, and prove both keys through the cell's public authentication and
 bot-registration endpoints before writing the public pair. Neither private key is sent to
-the router. Right after `loom cell attach`, a cell process can still hold its `recording`
-read of the mode for up to `LOOM_TENANCY_MODE_CACHE_S`. While it does, its bot-registration
-endpoint answers a retryable `cell_unavailable`, and the proof reads it again until the cell
-answers, within the proof's 30-second limit. A later cell, which stays `attaching`, can provision while it holds no
+the router. A later cell, which stays `attaching`, can provision while it holds no
 placements. Its local first row and both accepted fingerprints must match the registration,
 and its local mode row must hold `recording` or `enforced` (a later cell reads as enforced
 with either), with distinct published main and probe origins and a serving, enforced first
