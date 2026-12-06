@@ -11,6 +11,10 @@ The reader and the engine are libraries of the worker package. No route of the
 the [outbound MCP source client](mcp-source-client.md), which this format does not
 replace.
 
+The engine runs a second reader beside the mapped one:
+[the sitemap reader](#the-sitemap-reader) reads a public site over HTTPS, with no
+mapping and no tool channel.
+
 ## Source entry points
 
 - `source_worker/loom_source_worker/mapping.py`: the `Mapping` model, `load`, `digest`
@@ -18,6 +22,9 @@ replace.
   `fill` (an argument template with its values).
 - `source_worker/loom_source_worker/readers/mcp_mapped.py` (`MappedReader`): lists,
   fetches and checks removals through a `ToolCaller`.
+- `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
+  `SitemapReader`): lists a site's sitemap and fetches its pages, and
+  `readers/html_text.py` (`to_markdown`): a page's title and text.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
   values they exchange and `ReaderError` with its codes.
 - `source_worker/loom_source_worker/sync.py` (`run_turn`, `SyncLimits`, `TurnReport`):
@@ -226,6 +233,70 @@ codes: `reconnect_required`, `access_revoked`, `tool_not_allowed`, `server_off`,
 raises `timeout` for a call the channel timed out and `too_large` for a result the
 channel refused for its size
 ([the host backend](mcp-source-worker-boundary.md#the-host-backend)).
+
+## The sitemap reader
+
+`SitemapReader` reads a public documentation site: the listing is the site's sitemap,
+a document is one HTML page, and the reach is one `https` origin. It needs no mapping
+and no `ToolCaller`. `SitemapSite` is its reader class in the service worker's
+`READERS`, under the name `sitemap`: it admits a profile and answers a new
+`SitemapReader` for each turn. The profile's keys, the network rules and what the
+reader does not read are in the
+[guide](../guides/document-worker-as-a-service.md#a-public-documentation-site-from-its-sitemap).
+
+**Listing.** `list_since` reads `/robots.txt` and the sitemap, follows a sitemap index
+one level, and yields a `Page` for each sitemap file and for each 100 entries of one.
+An item is a `<loc>` on the profile's origin that the profile's prefixes and
+`robots.txt` leave to the reader: its id is the URL's path and query, its revision the
+`<lastmod>`, and its modified time that `<lastmod>` with an offset. Every call lists the
+whole sitemap, so `full` changes nothing, and a source of this reader is assigned with
+`changed_since` left false. One call reads 50 sitemap files at most and leaves `more`
+true on its last page when files are left, so an index of more files is never
+`complete`. A sitemap file is a path `robots.txt` must leave to the reader, as a page
+is: a disallowed sitemap path raises `protocol` before a request, and a disallowed
+file of an index is left unread, as one on another origin is.
+
+The checkpoint is three numbers: the sitemap file, the entry in it and the pages listed
+so far. A call that goes on from one reads no file before it, counts `max_pages` from
+the number it holds, and is never `complete`. A checkpoint the reader did not write
+starts the listing over.
+
+The last page is `complete` when one call read every file from the first, each file
+answered 200, parsed to its end, stayed under the reader's bounds and named a page, no
+file was left unread, and the listing named fewer than `max_pages` pages. A `gone` list
+is always empty.
+
+**Fetch.** One GET of the page. A status other than 200, a redirect and a 500
+included, a body that is not `text/html` and a declared character set other than
+UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
+`max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
+A list item is indented by the lists around it, eight levels at most, so the text
+stays within a small multiple of the page's size. The revision is the listed
+`<lastmod>`, and the SHA-256 of the text when the listing gave none.
+
+**Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
+reader's listing read the sitemap before that answer and the sitemap answers again
+after it. A reader that listed nothing, any other status and every failure answer
+`unknown`, and a 200 answers `present`.
+
+**Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
+but a page's 500, a connection that fails, a name that resolves to no public address
+and a sitemap path that serves no sitemap raise `upstream_unavailable`. A page's 500
+is that page's failure: `fetch` raises `protocol`, which the engine counts against the
+page, so a page that fails on every turn does not hold the pages after it. A sitemap
+with a document type declaration or an entity declaration, and a `robots.txt` that
+redirects or is over its bound, raise `protocol`.
+
+**Construction.** `SitemapSite(profile)` is what the worker calls, and it is called
+with nothing else: requests go through a transport that reads no proxy setting, the
+name is resolved by `resolve_public_address`, which answers only when every address of
+the name is public, and the delay is the event loop's sleep. The keyword arguments
+`transport`, `resolve`, `sleep` and `files_per_call` replace those for a test. No
+profile key, setting or environment variable reaches them, and the reader checks the
+resolved address itself, so a resolver that answers a private address is refused too.
+The class builds its transport on the first turn, and `SitemapSite.aclose`, which the
+service backend awaits when it closes, closes that transport; one passed in stays
+open.
 
 ## The engine's turn
 
