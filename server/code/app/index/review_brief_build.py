@@ -41,12 +41,11 @@ from server.code.app.index.review_brief import (
     BriefInputs,
     CallOp,
     DiffFacts,
-    _git_header_paths,
-    _side_path,
     blame_verdict,
     canonical,
     class_member,
     decisions_of,
+    deleted_paths,
     deleted_ranges,
     failed_reads,
     failed_section,
@@ -879,7 +878,7 @@ async def _run_first_row(
             return None, []
         degradations.partial("code.review_brief", "test_gate_failed", e)
         return None, [failure_cause("test_gate", e)]
-    deleted = _deleted_paths(inp.diff)
+    deleted = deleted_paths(inp.diff)
     every = list(gate.get("tests") or [])
     tests = [t for t in every if t.get("test_path") not in deleted]
     gone = [t for t in every if t.get("test_path") in deleted]
@@ -904,28 +903,9 @@ async def _run_first_row(
         or len(diff) > MAX_DIFF_CHARS
         or CAUSE_TRUNCATED in (gate.get("causes") or [])
         or moved
+        or not inp.diff
     )
     return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
-
-
-def _deleted_paths(diff: str) -> set[str]:
-    """The paths of the files a git diff deletes, read off its headers alone: a `+++
-    /dev/null` side, or a `deleted file mode` line for a deletion git prints with no sides
-    (a binary or an empty file)."""
-    out: set[str] = set()
-    header = old = ""
-    for line in diff.split("\n"):
-        line = line.removesuffix("\r")
-        if line.startswith("diff --git "):
-            header, old = line, ""
-        elif line.startswith("deleted file mode") and header:
-            out.add(_git_header_paths(header)[0])
-        elif line.startswith("--- "):
-            old = _side_path(line, "a/")
-        elif line.startswith("+++ ") and old and not _side_path(line, "b/"):
-            out.add(old)
-    out.discard("")
-    return out
 
 
 async def _settings_section(

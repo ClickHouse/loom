@@ -1216,6 +1216,9 @@ async def test_the_tests_to_run_first_say_cut_when_the_gate_read_a_cut_change() 
         assert (await _run_first_of(calls, paths=paths, diff=diff))["cut"] is True
     assert (await _run_first_of(_answering(causes=["truncated"])))["cut"] is True
     assert (await _run_first_of(calls, moved=True))["cut"] is True
+    # a brief built from its changed paths alone cannot tell the files the PR deletes
+    unread = dataclasses.replace(_inputs(), diff="")
+    assert (await _run_first_of(calls, unread, paths=["src/a.py"], diff=""))["cut"] is True
     assert "cut" not in await _run_first_of(_answering(tests_capped=True))
     read = await _run_first_of(calls, paths=[*wide[:50], "tests/unit/test_x.py"])
     assert "cut" not in read

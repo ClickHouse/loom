@@ -861,6 +861,26 @@ def wiring_kind(qualified_name: str, *, lines: int, path: str) -> str:
     return WIRING_ONE_LINE if lines == 1 else ""
 
 
+def deleted_paths(diff: str) -> set[str]:
+    """The paths of the files a git diff deletes, read off its `diff --git`, `---` and
+    `+++` lines: a `+++ /dev/null` side, or a `deleted file mode` line for a deletion git
+    prints with no sides (a binary or an empty file)."""
+    out: set[str] = set()
+    header = old = ""
+    for line in diff.split("\n"):
+        line = line.removesuffix("\r")
+        if line.startswith("diff --git "):
+            header, old = line, ""
+        elif line.startswith("deleted file mode") and header:
+            out.add(_git_header_paths(header)[0])
+        elif line.startswith("--- "):
+            old = _side_path(line, "a/")
+        elif line.startswith("+++ ") and old and not _side_path(line, "b/"):
+            out.add(old)
+    out.discard("")
+    return out
+
+
 def whole_files(diff: str, *, added: bool = False) -> dict[str, list[str]]:
     """The lines of each file the diff deletes (`+++ /dev/null`), by its old path, or with
     `added` of each file it adds (`--- /dev/null`), by its new path."""
@@ -1237,5 +1257,6 @@ __all__ = [
     "source_stems",
     "tier_sections",
     "whole_files",
+    "deleted_paths",
     "wiring_kind",
 ]
