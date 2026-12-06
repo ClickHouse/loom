@@ -19000,6 +19000,15 @@
         "agent",
         "thread_id",
         "file",
+        "discover",
+        "project",
+        "newest",
+        "yes",
+        "list",
+        "title",
+        "since",
+        "until",
+        "select",
         "dry_run"
        ]
       }
@@ -19073,13 +19082,13 @@
        ],
        "dest": "namespace",
        "action": "_StoreAction",
-       "default": null,
+       "default": "",
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to ingest the thread into.",
+       "required": false,
+       "help": "Namespace to ingest the thread into (required unless --discover or --dry-run).",
        "metavar": null
       },
       {
@@ -19123,8 +19132,143 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Path to the transcript file. Format: markdown with alternating `# user` / `# assistant` H1 sections, OR JSON array of {role, content} objects.",
+       "required": false,
+       "help": "Path to the transcript file: markdown (`# user` / `# assistant`), JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--discover"
+       ],
+       "dest": "discover",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "List local Claude Code and Codex sessions by project (count, date range, size) and exit without writing.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--project"
+       ],
+       "dest": "project",
+       "action": "_AppendAction",
+       "default": [],
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Import the local Claude Code / Codex sessions of this project: its folder name, or its full path as --discover prints it (repeatable). Sessions another agent already logged, and files written in the last few minutes, are skipped.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--newest"
+       ],
+       "dest": "newest",
+       "action": "_StoreAction",
+       "default": 0,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": "builtins:int",
+       "required": false,
+       "help": "For local session imports: import at most the N newest matching sessions.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--yes"
+       ],
+       "dest": "yes",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Skip the interactive confirmation prompt for local session imports.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--list"
+       ],
+       "dest": "list",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: detect the format, list conversations by title, date and message count, and exit without writing.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--title"
+       ],
+       "dest": "title",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: filter conversations whose title contains this text.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--since"
+       ],
+       "dest": "since",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--until"
+       ],
+       "dest": "until",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--select"
+       ],
+       "dest": "select",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "For .zip exports: conversations to import (all, 1,3-5, or conversation IDs).",
        "metavar": null
       },
       {
@@ -20107,7 +20251,7 @@
     },
     {
      "dest": "ingest-transcript",
-     "help": "Pipe a chat-history file (markdown / JSON) into Loom's conversation table as one thread. Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
+     "help": "Ingest a chat-history file (markdown / JSON into one thread, or Claude / ChatGPT account export .zip archives into per-conversation threads), or this machine's Claude Code and Codex sessions (--discover, --project). Generic ingest for tools without an MCP integration (Aider, Continue.dev, JetBrains AI, anything else): export the chat → run this command → the thread shows in the dashboard's Conversations.",
      "metavar": "ingest-transcript"
     },
     {

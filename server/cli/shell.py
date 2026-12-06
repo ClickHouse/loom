@@ -8,8 +8,10 @@ import argparse
 import hashlib
 import sys
 import urllib.error
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.cli._client import (
     DEFAULT_BASE_URL,
@@ -20,6 +22,10 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli._paths import write_private
+
+if TYPE_CHECKING:
+    from server.cli._local_sessions import SessionFile
+    from server.cli._transcript_exports import ExportTurn
 
 
 def _cmd_memory_search(args: argparse.Namespace) -> int:
@@ -148,10 +154,633 @@ def _http_error_line(e: urllib.error.HTTPError) -> str:
     return error_line(e.code, str(e.reason), raw)
 
 
-def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
-    """Read a chat history file, POST each turn to conversation.append.
+def _check_export_append_support(base: str, headers: dict[str, str]) -> int:
+    """Verify via `ops.capabilities` that the server supports `conversation.import`."""
+    import json as _json
+    import urllib.request
 
-    Two formats:
+    req = urllib.request.Request(
+        f"{base}/v1/ops.capabilities",
+        data=b"{}",
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_resp = resp.read()
+    except urllib.error.HTTPError as e:
+        print(f"ERROR: could not check server capabilities: {_http_error_line(e)}", file=sys.stderr)
+        return 6
+    except urllib.error.URLError as e:
+        print(f"ERROR: network error checking server capabilities: {e}", file=sys.stderr)
+        return 7
+    except OSError as e:
+        print(
+            f"ERROR: no answer from {base} ({type(e).__name__}: {e})",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        parsed = _json.loads(raw_resp or b"{}")
+    except _json.JSONDecodeError:
+        parsed = {}
+    ops = parsed.get("ops") if isinstance(parsed, dict) else None
+    append_op = next(
+        (
+            op
+            for op in (ops if isinstance(ops, list) else [])
+            if isinstance(op, dict) and op.get("name") == "conversation.import"
+        ),
+        None,
+    )
+    if append_op is None:
+        print(
+            f"ERROR: server at {base} does not support conversation.import; "
+            "upgrade the server before importing exports",
+            file=sys.stderr,
+        )
+        return 4
+    return 0
+
+
+def _post_conversation_turn(
+    base: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    index: int,
+    written: int,
+    *,
+    use_import_op: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    """POST one `conversation.append` or `conversation.import` payload."""
+    import json as _json
+    import urllib.request
+
+    data = _json.dumps(body).encode("utf-8")
+    req = (
+        urllib.request.Request(
+            f"{base}/v1/conversation.import", data=data, headers=headers, method="POST"
+        )
+        if use_import_op
+        else urllib.request.Request(
+            f"{base}/v1/conversation.append", data=data, headers=headers, method="POST"
+        )
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_resp = resp.read()
+    except urllib.error.HTTPError as e:
+        print(f"ERROR: turn {index} failed: {_http_error_line(e)}", file=sys.stderr)
+        return 6, {}
+    except urllib.error.URLError as e:
+        print(f"ERROR: turn {index} network error: {e}", file=sys.stderr)
+        return 7, {}
+    except OSError as e:  # a read timeout or a dropped connection after connect
+        print(
+            f"ERROR: turn {index}: no answer from {base} ({type(e).__name__}: {e}); "
+            f"{written} turn(s) were written before it",
+            file=sys.stderr,
+        )
+        return 1, {}
+    if not raw_resp:
+        return 0, {}
+    try:
+        parsed = _json.loads(raw_resp)
+    except _json.JSONDecodeError:
+        return 0, {}
+    return 0, parsed if isinstance(parsed, dict) else {}
+
+
+def _select_export_conversations(
+    args: argparse.Namespace, fmt: str, convs: list[Any]
+) -> list[Any] | None:
+    """Filter and pick conversations from an export; return None if user quit or errored."""
+    from server.cli._transcript_exports import (
+        filter_conversations,
+        format_conversation_table,
+        parse_date_bound,
+        parse_selection,
+    )
+
+    try:
+        since_raw = str(getattr(args, "since", "") or "")
+        until_raw = str(getattr(args, "until", "") or "")
+        since = parse_date_bound(since_raw) if since_raw else None
+        until = parse_date_bound(until_raw, end_of_day=True) if until_raw else None
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return None
+
+    filtered = filter_conversations(
+        convs,
+        title=str(getattr(args, "title", "") or ""),
+        since=since,
+        until=until,
+    )
+    if getattr(args, "list", False):
+        print(format_conversation_table(fmt, filtered))
+        return []
+    if not filtered:
+        print(f"Detected {fmt} export: 0 matching conversation(s).")
+        return []
+
+    select_spec = str(getattr(args, "select", "") or "").strip()
+    if select_spec:
+        try:
+            return parse_selection(select_spec, filtered)
+        except ValueError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return None
+
+    if sys.stdin.isatty() and not getattr(args, "dry_run", False):
+        print(format_conversation_table(fmt, filtered))
+        try:
+            reply = input("Select conversations to import (e.g. 1,3-5, all, or q to quit): ")
+        except EOFError:
+            return []
+        try:
+            return parse_selection(reply, filtered)
+        except ValueError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return None
+
+    if not getattr(args, "dry_run", False) and not any(
+        str(getattr(args, name, "") or "").strip() for name in ("title", "since", "until")
+    ):
+        print(
+            "ERROR: non-interactive imports require --select (use --select all for everything) "
+            "or a title/date filter.",
+            file=sys.stderr,
+        )
+        return None
+    return filtered
+
+
+def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
+    """Read a Claude or ChatGPT `.zip` export, select conversations, redact, and append."""
+    from server.cli._transcript_exports import (
+        read_export_zip,
+        sanitize_display_title,
+    )
+
+    try:
+        fmt, convs = read_export_zip(src)
+    except ValueError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 4
+
+    picked = _select_export_conversations(args, fmt, convs)
+    if picked is None:
+        return 4
+    if not picked:
+        return 0
+    if args.thread_id and len(picked) > 1:
+        print(
+            "ERROR: --thread-id can only be used when importing a single conversation",
+            file=sys.stderr,
+        )
+        return 4
+
+    if args.dry_run:
+        total_turns = sum(len(c.turns) for c in picked)
+        print(f"would ingest {total_turns} turns across {len(picked)} {fmt} conversation(s)")
+        for c in picked:
+            tid = sanitize_display_title(args.thread_id or c.conv_id)
+            print(f"  {tid} ({len(c.turns)} turns): {sanitize_display_title(c.title)}")
+        return 0
+
+    base = args.server_url.rstrip("/")
+    namespace = args.namespace
+    org = args.org or str(jwt_claims(token).get("org") or "") or "dev"
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+
+    cap_code = _check_export_append_support(base, headers)
+    if cap_code != 0:
+        return cap_code
+
+    tally = _ImportTally()
+    identity = {"org": org, "namespace": namespace, "agent": args.agent}
+    for c in picked:
+        code = _import_turns(
+            c.turns,
+            base=base,
+            headers=headers,
+            identity=identity,
+            thread_id=args.thread_id or c.conv_id,
+            token=token,
+            tally=tally,
+        )
+        if code != 0:
+            return code
+        if tally.logging_disabled:
+            print(f"recording is disabled on {namespace}; stopped after {tally.written} turn(s)")
+            return 0
+
+    print(
+        f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
+        f"on {namespace} ({tally.skipped} skipped)"
+    )
+    return 0
+
+
+@dataclass
+class _ImportTally:
+    """What `_import_turns` did across the threads of one command."""
+
+    written: int = 0
+    # Turns not written: duplicates of stored ones, or past retention.
+    skipped: int = 0
+    duplicates: int = 0
+    logging_disabled: bool = False
+
+
+def _import_turns(
+    turns: Iterable[ExportTurn],
+    *,
+    base: str,
+    headers: dict[str, str],
+    identity: dict[str, str],
+    thread_id: str,
+    token: str,
+    tally: _ImportTally,
+    metadata: dict[str, Any] | None = None,
+) -> int:
+    """POST each turn to `conversation.import` with its own `ts`, redacted first.
+
+    Returns 0, or the exit code of the first failure. Stops early with
+    `tally.logging_disabled` set when the namespace records no transcripts.
+    """
+    import time
+
+    from server.cli._transcript_exports import redact_head
+
+    for turn in turns:
+        idx = tally.written + tally.skipped
+        body: dict[str, Any] = {
+            **identity,
+            "thread_id": thread_id,
+            "msg_id": turn.msg_id,
+            "role": turn.role,
+            "content": redact_head(turn.content, token=token),
+            "source_class": "imported",
+        }
+        if metadata:
+            body["metadata"] = metadata
+        if turn.ts is not None:
+            body["ts"] = turn.ts.isoformat()
+        code, resp = _post_conversation_turn(
+            base, headers, body, idx, tally.written, use_import_op=True
+        )
+        if code != 0:
+            return code
+        ignored = {str(x) for x in (resp.get("ignored_args") or [])}
+        if ignored & {"ts", "source_class"}:
+            print(
+                "ERROR: server ignored ts/source_class on conversation.import; aborting import",
+                file=sys.stderr,
+            )
+            return 4
+        reason = str(resp.get("reason") or "")
+        if resp.get("stored") is False:
+            if reason == "logging_disabled":
+                tally.logging_disabled = True
+                return 0
+            tally.skipped += 1
+        elif reason == "duplicate":
+            tally.skipped += 1
+            tally.duplicates += 1
+        else:
+            tally.written += 1
+        if idx % 30 == 29:
+            time.sleep(0.5)
+    return 0
+
+
+def _confirm_local_import(files: list[SessionFile], extract_count: int, yes: bool) -> int:
+    """Name the projects and the sessions that may reach the model, then confirm.
+
+    Returns 0 to go on, -1 when the user declines, or an exit code.
+    """
+    from server.cli._transcript_exports import sanitize_display_title
+
+    projects = sorted({(f.source, f.project) for f in files})
+    print(f"{len(files)} session(s) from {len(projects)} project(s):")
+    for source, project in projects:
+        print(f"  {source:<11}  {sanitize_display_title(project)}")
+    print(
+        f"Up to {extract_count} memory extraction call(s) (each calls the model); "
+        "a session already captured or already extracted is skipped."
+    )
+    if yes:
+        return 0
+    if not sys.stdin.isatty():
+        print("ERROR: non-interactive local session import requires --yes.", file=sys.stderr)
+        return 4
+    try:
+        reply = input("Continue? [y/N] ").strip().lower()
+    except EOFError:
+        reply = ""
+    return 0 if reply in ("y", "yes") else -1
+
+
+@dataclass
+class _LocalRun:
+    """One `--project` import: where it writes and what it did so far."""
+
+    base: str
+    headers: dict[str, str]
+    identity: dict[str, str]
+    token: str
+    tally: _ImportTally = field(default_factory=_ImportTally)
+    sessions_written: int = 0
+    captured: int = 0
+    extracted: int = 0
+
+
+def _post_op(
+    run: _LocalRun, op: str, body: dict[str, Any], what: str
+) -> tuple[int, dict[str, Any]]:
+    """`post_op` with its status turned into an exit code: `(0, response)`, or
+    6 for an error answer and 7 for no answer, after printing why."""
+    from server.cli._client import post_op
+
+    status, out = post_op(run.base, op, body, run.token, timeout=15)
+    if 200 <= status < 300:
+        return 0, out
+    detail = out.get("detail")
+    print(f"ERROR: {what} failed: {status or 'no answer'} {detail}", file=sys.stderr)
+    return (6 if status else 7), {}
+
+
+# The metadata key on the turn that closes an extraction window of a local import.
+# The turn is written only once its window is queued, so this agent's newest marked
+# turn is where the next run resumes.
+_WINDOW_END = "import_window_end"
+
+
+def _thread_state(run: _LocalRun, thread_id: str) -> tuple[int, int, int, str]:
+    """`(exit code, turns under every agent, turns under this agent, the msg_id of
+    this agent's newest turn that closed an extraction window, or '')`."""
+    code, every = _post_op(
+        run,
+        "conversation.get",
+        {**run.identity, "agent": "*", "thread_id": thread_id},
+        f"reading thread {thread_id}",
+    )
+    if code != 0:
+        return code, 0, 0, ""
+    code, own = _post_op(
+        run,
+        "conversation.get",
+        {
+            **run.identity,
+            "thread_id": thread_id,
+            "include_messages": True,
+            "order": "desc",
+            "limit": 1000,
+        },
+        f"reading thread {thread_id}",
+    )
+    raw = own.get("messages")
+    messages: list[Any] = raw if isinstance(raw, list) else []
+    marked = next(
+        (
+            str(m.get("msg_id") or "")
+            for m in messages
+            if isinstance(m, dict)
+            and isinstance(m.get("metadata"), dict)
+            and m["metadata"].get(_WINDOW_END)
+        ),
+        "",
+    )
+    return code, int(every.get("msg_count") or 0), int(own.get("msg_count") or 0), marked
+
+
+def _extracted_by_another_agent(run: _LocalRun, session_id: str) -> tuple[int, bool]:
+    """Whether another agent, such as the plugin with recording off, has a batch
+    for `session_id` queued or done. The queue keeps a batch for 30 days."""
+    code, resp = _post_op(
+        run,
+        "memory.extraction_status",
+        {
+            "org": run.identity["org"],
+            "namespace": run.identity["namespace"],
+            "agent": "*",
+            "session_id": session_id,
+            "limit": 50,
+        },
+        f"reading extraction status of {session_id}",
+    )
+    raw = resp.get("batches")
+    batches: list[Any] = raw if isinstance(raw, list) else []
+    return code, any(
+        isinstance(b, dict)
+        and b.get("status") != "failed"
+        and b.get("agent") != run.identity["agent"]
+        for b in batches
+    )
+
+
+def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
+    """Import one session's turns and queue each extraction window once.
+
+    The turns go in windows the size the plugins send. A window's last turn is
+    written, marked, only after the window is queued, so a rerun resumes after the
+    newest marked turn: a window whose queueing failed is queued again, a finished
+    session queues nothing, and turns the session gained after its import are
+    queued in new windows. A window queued whose last write then failed is queued
+    again on the rerun.
+    """
+    from server.cli._local_sessions import extraction_windows, load_session, window_messages
+    from server.cli._transcript_exports import redact_head
+
+    sess = load_session(file)
+    if sess is None:
+        return 0
+    thread_id = file.session_id
+    code, every, own, marked = _thread_state(run, thread_id)
+    if code != 0:
+        return code
+    if every > own:
+        # The plugin, or another importer, logged this session already, and extracted
+        # it at its end: a second copy would only pay for the same facts again.
+        run.captured += 1
+        return 0
+    ids = [t.msg_id for t in sess.turns]
+    pending = sess.turns[ids.index(marked) + 1 :] if marked in ids else sess.turns
+    if not pending:
+        return 0
+    code, elsewhere = _extracted_by_another_agent(run, thread_id)
+    if code != 0:
+        return code
+
+    def write(turns: Sequence[ExportTurn], metadata: dict[str, Any] | None = None) -> int:
+        return _import_turns(
+            turns,
+            base=run.base,
+            headers=run.headers,
+            identity=run.identity,
+            thread_id=thread_id,
+            token=run.token,
+            tally=run.tally,
+            metadata=metadata,
+        )
+
+    written_before = run.tally.written
+    for window in extraction_windows(pending):
+        *head, last = window
+        before = (run.tally.written, run.tally.duplicates)
+        code = write(head)
+        if code != 0 or run.tally.logging_disabled:
+            return code
+        # Some of the window is stored: not every turn was past retention.
+        live = run.tally.written > before[0] or run.tally.duplicates > before[1]
+        msgs = window_messages(window, lambda s, m: redact_head(s, m, token=run.token))
+        if msgs and live and not elsewhere:
+            code = _queue_window(run, file, msgs)
+            if code != 0:
+                return code  # the window's last turn stays unwritten: a rerun queues it
+        code = write([last], {_WINDOW_END: True})
+        if code != 0 or run.tally.logging_disabled:
+            return code
+    if run.tally.written > written_before:
+        run.sessions_written += 1
+    return 0
+
+
+def _queue_window(run: _LocalRun, file: SessionFile, msgs: list[dict[str, str]]) -> int:
+    code, _ = _post_op(
+        run,
+        "memory.set_from_messages",
+        {
+            **run.identity,
+            "session_id": file.session_id,
+            "messages": msgs,
+            "extra_tags": [
+                f"source:{file.source}",
+                "import:local-session",
+                f"project:{file.project_name}",
+            ],
+            "observation_date": file.ended_at.strftime("%Y-%m-%d") if file.ended_at else "",
+            "defer": True,
+        },
+        f"queueing extraction of {file.session_id}",
+    )
+    if code == 0:
+        run.extracted += 1
+    return code
+
+
+def _ingest_local_sessions(args: argparse.Namespace, token: str) -> int:
+    """Import the local Claude Code / Codex sessions of the `--project` projects."""
+    from server.cli._local_sessions import (
+        extraction_windows,
+        filter_sessions,
+        find_local_sessions,
+        load_session,
+        window_messages,
+    )
+    from server.cli._transcript_exports import sanitize_display_title
+
+    projects = [str(p) for p in args.project]
+    if any(not p.strip() for p in projects):
+        print("ERROR: --project must not be empty.", file=sys.stderr)
+        return 4
+    if args.thread_id:
+        # A session is imported under its own id, the thread the plugins log it on,
+        # so the already-captured and already-extracted checks can find it.
+        print("ERROR: --thread-id cannot be used with --project.", file=sys.stderr)
+        return 4
+    if args.newest < 0:
+        print("ERROR: --newest must be >= 0.", file=sys.stderr)
+        return 4
+    if args.list or any(
+        str(getattr(args, n) or "").strip() for n in ("title", "since", "until", "select")
+    ):
+        print(
+            "ERROR: --list, --title, --since, --until and --select require a .zip export.",
+            file=sys.stderr,
+        )
+        return 4
+    selected, active = filter_sessions(find_local_sessions(), projects=projects, newest=args.newest)
+    if active:
+        print(
+            f"skipping {active} session(s) written in the last few minutes (may still be running)"
+        )
+    if not selected:
+        print("No matching local Claude Code or Codex sessions found; see --discover.")
+        return 0
+
+    # One session's turns in memory at a time.
+    turn_counts: dict[Path, int] = {}
+    extract_count = 0
+    for f in selected:
+        sess = load_session(f)
+        turn_counts[f.path] = len(sess.turns) if sess else 0
+        if sess is not None:
+            extract_count += sum(1 for w in extraction_windows(sess.turns) if window_messages(w))
+    if args.dry_run:
+        print(
+            f"would ingest {sum(turn_counts.values())} turns across {len(selected)} session(s) "
+            f"(up to {extract_count} extraction call(s))"
+        )
+        for f in selected:
+            print(
+                f"  {sanitize_display_title(f.session_id)} ({f.source}, "
+                f"{turn_counts[f.path]} turns): {sanitize_display_title(f.project)}"
+            )
+        return 0
+
+    confirm = _confirm_local_import(selected, extract_count, args.yes)
+    if confirm == -1:
+        print("cancelled; nothing was sent")
+        return 0
+    if confirm != 0:
+        return confirm
+
+    base = args.server_url.rstrip("/")
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    cap_code = _check_export_append_support(base, headers)
+    if cap_code != 0:
+        return cap_code
+    run = _LocalRun(
+        base=base,
+        headers=headers,
+        identity={
+            "org": args.org or str(jwt_claims(token).get("org") or "") or "dev",
+            "namespace": args.namespace,
+            "agent": args.agent,
+        },
+        token=token,
+    )
+    for f in selected:
+        code = _ingest_one_local_session(run, f)
+        if code != 0:
+            return code
+        if run.tally.logging_disabled:
+            print(
+                f"recording is disabled on {args.namespace}; "
+                f"stopped after {run.tally.written} turn(s)"
+            )
+            return 0
+
+    print(
+        f"✓ ingested {run.tally.written} turns from {run.sessions_written} session(s) "
+        f"on {args.namespace} ({len(selected)} scanned, {run.tally.skipped} turns skipped, "
+        f"{run.captured} already captured by another agent, "
+        f"{run.extracted} queued for extraction)"
+    )
+    return 0
+
+
+def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
+    """Read a chat history file or local sessions and POST each turn to the server.
+
+    Sources:
+      - --discover / --project: local Claude Code (`~/.claude/projects/`) and
+        Codex (`~/.codex/sessions/`) sessions, through `conversation.import`.
+      - .zip: Claude or ChatGPT account data export archive, through
+        `conversation.import`.
       - .json: an array of {role, content} objects.
       - .md (default): markdown with `# user` / `# assistant` H1 headers;
         content is everything between two headers.
@@ -159,12 +788,38 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     import json as _json
     import re
     import time
-    import urllib.request
+
+    if getattr(args, "discover", False):
+        if getattr(args, "file", None) or getattr(args, "project", None):
+            print(
+                "ERROR: --discover cannot be combined with --file or --project.",
+                file=sys.stderr,
+            )
+            return 4
+        from server.cli._local_sessions import (
+            find_local_sessions,
+            format_discovery_table,
+            summarize_projects,
+        )
+
+        print(format_discovery_table(summarize_projects(find_local_sessions())))
+        return 0
+
+    if getattr(args, "project", None) and getattr(args, "file", None):
+        print("ERROR: --project and --file cannot be used together.", file=sys.stderr)
+        return 4
+
+    if (
+        not getattr(args, "dry_run", False)
+        and not str(getattr(args, "namespace", "") or "").strip()
+    ):
+        print("ERROR: --namespace is required when ingesting.", file=sys.stderr)
+        return 2
 
     token, source = resolve_token(args.token)
     if refused_for_agent(source):
         return 2
-    if not token:
+    if not token and not getattr(args, "dry_run", False):
         print(
             "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
             "Mint one with `loom mint-token --subject you@x --org default "
@@ -173,10 +828,29 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         )
         return 2
 
+    if getattr(args, "project", None) and not getattr(args, "file", None):
+        return _ingest_local_sessions(args, token or "")
+    if not getattr(args, "file", None):
+        print(
+            "ERROR: pass --file <path>, --discover, or --project <name>.",
+            file=sys.stderr,
+        )
+        return 2
+
     src = Path(args.file).expanduser().resolve()
     if not src.is_file():
         print(f"ERROR: file not found: {src}", file=sys.stderr)
         return 3
+    if src.suffix.lower() == ".zip":
+        return _ingest_export_zip(args, src, token)
+    if getattr(args, "list", False) or any(
+        str(getattr(args, name, "") or "").strip() for name in ("title", "since", "until", "select")
+    ):
+        print(
+            "ERROR: --list, --title, --since, --until and --select require a .zip export.",
+            file=sys.stderr,
+        )
+        return 4
     raw = src.read_text(encoding="utf-8")
 
     turns: list[dict[str, str]] = []
@@ -260,29 +934,9 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
             "role": turn["role"],
             "content": turn["content"],
         }
-        data = _json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base}/v1/conversation.append",
-            data=data,
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                resp.read()
-        except urllib.error.HTTPError as e:
-            print(f"ERROR: turn {i} failed: {_http_error_line(e)}", file=sys.stderr)
-            return 6
-        except urllib.error.URLError as e:
-            print(f"ERROR: turn {i} network error: {e}", file=sys.stderr)
-            return 7
-        except OSError as e:  # a read timeout or a dropped connection after connect
-            print(
-                f"ERROR: turn {i}: no answer from {base} ({type(e).__name__}: {e}); "
-                f"{written} turn(s) were written before it",
-                file=sys.stderr,
-            )
-            return 1
+        code, _ = _post_conversation_turn(base, headers, body, i, written)
+        if code != 0:
+            return code
         written += 1
         # Pace to avoid hammering CH's async-insert queue on large transcripts.
         if i % 30 == 29:
@@ -400,11 +1054,12 @@ def _add_shell_client_parsers(sub: Any) -> None:
     p_ingest = sub.add_parser(
         "ingest-transcript",
         help=(
-            "Pipe a chat-history file (markdown / JSON) into Loom's "
-            "conversation table as one thread. Generic ingest for tools "
-            "without an MCP integration (Aider, Continue.dev, JetBrains "
-            "AI, anything else): export the chat → run this command → "
-            "the thread shows in the dashboard's Conversations."
+            "Ingest a chat-history file (markdown / JSON into one thread, or "
+            "Claude / ChatGPT account export .zip archives into per-conversation "
+            "threads), or this machine's Claude Code and Codex sessions "
+            "(--discover, --project). Generic ingest for tools without an MCP integration "
+            "(Aider, Continue.dev, JetBrains AI, anything else): export the chat "
+            "→ run this command → the thread shows in the dashboard's Conversations."
         ),
     )
     p_ingest.add_argument(
@@ -420,8 +1075,8 @@ def _add_shell_client_parsers(sub: Any) -> None:
     p_ingest.add_argument("--org", default="", help="default: the token's org, else dev")
     p_ingest.add_argument(
         "--namespace",
-        required=True,
-        help="Namespace to ingest the thread into.",
+        default="",
+        help="Namespace to ingest the thread into (required unless --discover or --dry-run).",
     )
     p_ingest.add_argument(
         "--agent",
@@ -436,10 +1091,60 @@ def _add_shell_client_parsers(sub: Any) -> None:
     )
     p_ingest.add_argument(
         "--file",
-        required=True,
-        help="Path to the transcript file. Format: markdown with "
-        "alternating `# user` / `# assistant` H1 sections, OR JSON "
-        "array of {role, content} objects.",
+        default=None,
+        help="Path to the transcript file: markdown (`# user` / `# assistant`), "
+        "JSON array of {role, content} objects, or a Claude/ChatGPT export .zip.",
+    )
+    p_ingest.add_argument(
+        "--discover",
+        action="store_true",
+        help="List local Claude Code and Codex sessions by project (count, date range, "
+        "size) and exit without writing.",
+    )
+    p_ingest.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        help="Import the local Claude Code / Codex sessions of this project: its folder "
+        "name, or its full path as --discover prints it (repeatable). Sessions another "
+        "agent already logged, and files written in the last few minutes, are skipped.",
+    )
+    p_ingest.add_argument(
+        "--newest",
+        type=int,
+        default=0,
+        help="For local session imports: import at most the N newest matching sessions.",
+    )
+    p_ingest.add_argument(
+        "--yes",
+        action="store_true",
+        help="Skip the interactive confirmation prompt for local session imports.",
+    )
+    p_ingest.add_argument(
+        "--list",
+        action="store_true",
+        help="For .zip exports: detect the format, list conversations by title, "
+        "date and message count, and exit without writing.",
+    )
+    p_ingest.add_argument(
+        "--title",
+        default="",
+        help="For .zip exports: filter conversations whose title contains this text.",
+    )
+    p_ingest.add_argument(
+        "--since",
+        default="",
+        help="For .zip exports: filter conversations on or after this date (YYYY-MM-DD).",
+    )
+    p_ingest.add_argument(
+        "--until",
+        default="",
+        help="For .zip exports: filter conversations on or before this date (YYYY-MM-DD).",
+    )
+    p_ingest.add_argument(
+        "--select",
+        default="",
+        help="For .zip exports: conversations to import (all, 1,3-5, or conversation IDs).",
     )
     p_ingest.add_argument(
         "--dry-run",

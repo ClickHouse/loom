@@ -253,6 +253,31 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
 and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id).
 
+The same command backfills the Claude Code and Codex sessions on this machine.
+`loom ingest-transcript --discover` lists the projects under `~/.claude/projects` and
+`~/.codex/sessions` with their session counts, dates and sizes, and writes nothing.
+`--project <folder name or full path>` (repeatable, `--newest N` for the latest N)
+imports that project's sessions through `conversation.import`, redacted on this
+machine, each turn with its own timestamp and `source_class` `imported`. The command
+names the matched projects and asks before sending (`--yes` skips the question).
+
+- A session whose thread already holds turns under another agent, as one the plugin
+  logged does, is skipped: the plugin extracted it at its end.
+- A file written in the last five minutes is skipped as a session that may still run.
+- The turns are handed to `memory.set_from_messages(defer=true)` in windows the size
+  the plugins send (up to 200 turns and 120,000 characters); the facts carry
+  `import:local-session` and `project:<folder name>` tags. A window's last turn is
+  written, marked in its metadata, only after the window is queued, and a rerun
+  resumes after the newest marked turn: a window whose queueing failed is queued
+  again, a finished session queues nothing, and turns a session gained after its
+  import are queued in new windows. A window queued whose last write then failed is
+  queued again too.
+- A session with a batch under another agent in `memory.extraction_status` (the
+  plugin queues one even while recording is off; the queue keeps 30 days) is
+  imported without extraction.
+- Each session goes into its own thread, the id the plugins log it under, so
+  `--thread-id` is refused with `--project`.
+
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
 windows of up to 200: before a compaction, at a Stop once 40 turns follow the last window
 or once two do and it is 30 minutes old, and at the session's end. Facts are extracted
