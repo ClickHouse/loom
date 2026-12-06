@@ -42,8 +42,9 @@ def _path_of(name: str) -> tuple[str, str, int] | None:
 async def names_at_head(
     at: at_commit.AtCommit, names: list[str]
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """(each of `names` as the head reads it, '' for a name of a file the head no longer
-    holds, which resolves nothing; a row {name, at_head, changed_since_at} for each one
+    """(each of `names` as the head reads it, a moved `path:symbol` anchored as
+    `./path:symbol`, '' for a name of a file the head no longer holds, which resolves
+    nothing; a row {name, at_head, changed_since_at} for each one
     that differs at the head). A name's path is the file's repository path: one the
     commit does not hold at that path is refused."""
     spelled = {name: parts for name in names if (parts := _path_of(name))}
@@ -74,9 +75,16 @@ async def names_at_head(
                 if line and path in since and since[path][0] != "D"
             )
         )
-        diffs = await asyncio.gather(*(_hunks(at, path, since[path][1]) for path in lined))
-    hunks_by_path = dict(zip(lined, diffs, strict=True))
-    out, moved = [], []
+        # a refused or failed file cancels the other files' diffs, which kill their git;
+        # the request answers the first one's refusal or retry
+        try:
+            async with asyncio.TaskGroup() as group:
+                reads = [group.create_task(_hunks(at, path, since[path][1])) for path in lined]
+        except ExceptionGroup as e:
+            raise e.exceptions[0] from None
+    hunks_by_path = {path: read.result() for path, read in zip(lined, reads, strict=True)}
+    out: list[str] = []
+    moved: list[dict[str, Any]] = []
     for name in names:
         parts = spelled.get(name)
         if parts is None or parts[0] not in since:
@@ -93,7 +101,8 @@ async def names_at_head(
         if line:
             line, changed = placed(hunks_by_path[path], line)
         at_head = f"{head_path}:{local or line}"
-        out.append(at_head)
+        # a symbol's name anchored: the head path is the file's own, not a suffix to place
+        out.append(f"./{at_head}" if local else at_head)
         if at_head != spelled_at or changed:
             moved.append({"name": name, "at_head": at_head, "changed_since_at": changed})
     return out, moved

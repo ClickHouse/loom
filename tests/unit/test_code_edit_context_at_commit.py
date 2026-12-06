@@ -95,7 +95,7 @@ def test_each_name_is_read_at_the_head(mirror) -> None:
         "app/jobs.cc:5",
         "app/jobs.cc:7",
         "lib/new.cc:11",
-        "lib/new.cc:Thing::run",
+        "./lib/new.cc:Thing::run",  # anchored: not placed by its path's suffix
         "",
         "steady.cc:1",
         "Thing::run",
@@ -144,7 +144,7 @@ def test_a_git_read_that_fails_is_a_retry(mirror, monkeypatch) -> None:
     with pytest.raises(BackendUnavailableError, match="did not diff app/jobs.cc"):
         asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
     monkeypatch.setattr(gitrepo, "name_status_renamed", fails)
-    with pytest.raises(BackendUnavailableError, match="did not diff"):
+    with pytest.raises(BackendUnavailableError, match=f"did not diff {mirror['old'][:12]}[.][.]"):
         asyncio.run(lines_at.names_at_head(_at(mirror), ["app/jobs.cc:3"]))
     monkeypatch.setattr(gitrepo, "blob_paths_at", fails)
     with pytest.raises(BackendUnavailableError, match="did not read the files"):
@@ -233,12 +233,12 @@ def test_a_line_is_placed_by_the_hunks_above_and_around_it() -> None:
 
     diff = "@@ -2,0 +3,2 @@\n+a\n+b\n@@ -5 +7 @@\n-x\n+y\n@@ -8,2 +9,0 @@\n-p\n-q\n"
     assert hunks(diff) == [Hunk(2, 0, 3, 2), Hunk(5, 1, 7, 1), Hunk(8, 2, 9, 0)]
-    blocks = hunks(diff)
-    assert placed(blocks, 1) == Placed(1, False)  # above every hunk
-    assert placed(blocks, 3) == Placed(5, False)  # below the two lines added
-    assert placed(blocks, 5) == Placed(7, True)  # rewritten
-    assert placed(blocks, 9) == Placed(9, True)  # removed: the line kept before the cut
-    assert placed(blocks, 12) == Placed(12, False)  # +2 and -2 above it
+    hunks_of_file = hunks(diff)
+    assert placed(hunks_of_file, 1) == Placed(1, False)  # above every hunk
+    assert placed(hunks_of_file, 3) == Placed(5, False)  # below the two lines added
+    assert placed(hunks_of_file, 5) == Placed(7, True)  # rewritten
+    assert placed(hunks_of_file, 9) == Placed(9, True)  # removed: the line kept before the cut
+    assert placed(hunks_of_file, 12) == Placed(12, False)  # +2 and -2 above it
     # a hunk that shrinks: a line past its new side lands on the new side's last line
     assert placed(hunks("@@ -4,3 +4 @@\n"), 6) == Placed(4, True)
     # a removal at the top lands on line 1, one at the end on the last line kept
@@ -274,9 +274,9 @@ def test_every_line_no_hunk_touches_lands_on_its_own_text(tmp_path) -> None:
             capture_output=True,
             text=True,
         ).stdout
-        blocks = hunks(diff)
+        hunks_of_file = hunks(diff)
         for line, text in enumerate(before, 1):
-            to, changed = placed(blocks, line)
+            to, changed = placed(hunks_of_file, line)
             if not changed:
                 assert after[to - 1] == text, (case, line)
             elif after:
@@ -385,7 +385,57 @@ def test_only_the_hunk_headers_of_a_long_changed_line_are_kept(
     headers, cut = asyncio.run(
         gitrepo.file_hunk_headers(git_dir, old, "f.txt", head, "f.txt", max_headers=10)
     )
-    assert (headers, cut) == (["@@ -2 +2 @@ a", "@@ -4 +4 @@ b"], False)
+    assert (headers, cut) == (["@@ -2 +2 @@", "@@ -4 +4 @@"], False)
     assert asyncio.run(
         gitrepo.file_hunk_headers(git_dir, old, "f.txt", head, "f.txt", max_headers=1)
-    ) == (["@@ -2 +2 @@ a"], True)
+    ) == (["@@ -2 +2 @@"], True)
+
+
+def test_a_hunk_header_split_across_reads_is_read_whole() -> None:
+    from server.code.app.index.gitrepo import hunk_header_lines
+
+    pieces = [
+        b"diff --git a/f b/f\n@",
+        b"@ -3 +3,2 @@ int f()\n-x\n+y\n+z\n@@ -9,0 +1",
+        b"1 @@\n+@@ -1 +1 @@\n",
+    ]
+    found, open_line = [], b""
+    for piece in pieces:
+        headers, open_line = hunk_header_lines(open_line, piece)
+        found += headers
+    assert (found, open_line) == (["@@ -3 +3,2 @@", "@@ -9,0 +11 @@"], b"")
+
+
+def test_a_file_git_would_call_binary_still_places_its_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A NUL byte in a file, or a `-diff` attribute on it, would make git print `Binary
+    files differ` and no hunks."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.lines_since import Placed, hunks, placed
+
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wt = tmp_path / "w"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    _git(wt, "config", "user.email", "t@example.invalid")
+    _git(wt, "config", "user.name", "t")
+    (wt / ".gitattributes").write_text("gen.txt -diff\n")
+    (wt / "nul.bin").write_bytes(b"a\x00\nb\nc\n")
+    (wt / "gen.txt").write_text("a\nb\nc\n")
+    _git(wt, "add", ".")
+    _git(wt, "commit", "-q", "-m", "one")
+    old = _git(wt, "rev-parse", "HEAD")
+    (wt / "nul.bin").write_bytes(b"new\na\x00\nb\nc\n")
+    (wt / "gen.txt").write_text("new\na\nb\nc\n")
+    _git(wt, "commit", "-qam", "two")
+    head = _git(wt, "rev-parse", "HEAD")
+    git_dir = str(wt / ".git")
+    for path in ("nul.bin", "gen.txt"):
+        headers, _ = asyncio.run(
+            gitrepo.file_hunk_headers(git_dir, old, path, head, path, max_headers=10)
+        )
+        assert placed(hunks("\n".join(headers)), 3) == Placed(4, False)

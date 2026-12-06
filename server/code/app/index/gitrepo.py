@@ -1020,18 +1020,34 @@ async def name_status_renamed(
     return name_status_z(out)
 
 
-# A hunk header's first bytes: `@@ -start,len +start,len @@` fits; the rest of the line
-# (git's function context) is not read.
+# A line kept while it may be a hunk header: `@@ -start,len +start,len @@` fits.
 _HUNK_HEADER_BYTES = 96
+
+
+def hunk_header_lines(line_start: bytes, piece: bytes) -> tuple[list[str], bytes]:
+    """(the `@@ ... @@` headers of the lines `piece` ends, the start of the line it leaves
+    open): `line_start` is the open line of the piece before. A line is kept only up to
+    `_HUNK_HEADER_BYTES` and a header only up to its closing `@@`, so a long line or
+    git's function context after the header costs nothing."""
+    headers: list[str] = []
+    *ended, rest = piece.split(b"\n")
+    for part in ended:
+        line = (line_start + part)[:_HUNK_HEADER_BYTES]
+        line_start = b""
+        close = line.find(b" @@", 2)
+        if line.startswith(b"@@ ") and close > 0:
+            headers.append(line[: close + 3].decode("ascii", "replace"))
+    return headers, (line_start + rest)[:_HUNK_HEADER_BYTES]
 
 
 async def file_hunk_headers(
     git_dir: str, base_sha: str, path: str, head_sha: str, head_path: str, *, max_headers: int
 ) -> tuple[list[str], bool]:
-    """(the `@@` hunk headers of the `-U0` diff of `path` at `base_sha` against
+    """(the `@@ ... @@` hunk headers of the `-U0` diff of `path` at `base_sha` against
     `head_path` at `head_sha`, whether they were cut at `max_headers`): one file's change
-    between two commits, renamed or not, without a diff driver or text conversion. Only
-    the headers are kept, so a large rewrite holds no more than its headers."""
+    between two commits, renamed or not, as text (`--text`: a file git would call binary
+    still gets its hunks), without a diff driver or text conversion. Only the headers are
+    kept, so a large rewrite holds no more than its headers."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -1039,6 +1055,7 @@ async def file_hunk_headers(
         git_dir,
         "diff",
         "-U0",
+        "--text",
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
@@ -1051,19 +1068,14 @@ async def file_hunk_headers(
     )
     assert proc.stdout is not None
     headers: list[str] = []
-    line_start = b""  # the first bytes of the line being read
+    line_start = b""
     cut = False
     try:
         async with asyncio.timeout(settings.code_git_timeout_s):
             while not cut and (piece := await proc.stdout.read(65536)):
-                *ended, rest = piece.split(b"\n")
-                for part in ended:
-                    line = (line_start + part)[:_HUNK_HEADER_BYTES]
-                    line_start = b""
-                    if line.startswith(b"@@"):
-                        headers.append(line.decode("utf-8", "replace"))
+                found, line_start = hunk_header_lines(line_start, piece)
+                headers += found
                 cut = len(headers) > max_headers
-                line_start = (line_start + rest)[:_HUNK_HEADER_BYTES]
     except TimeoutError:
         await _kill(proc)
         raise GitError("git diff timed out") from None
@@ -1071,13 +1083,14 @@ async def file_hunk_headers(
         await _kill(proc)
         raise
     if cut:
-        await _kill(proc)
-        return headers[:max_headers], True
+        proc.kill()  # the reap below drains what git still wrote
     err = b""
     try:
         _out, err = await communicate_or_kill(proc, timeout_s=10.0)
     except TimeoutError:
         pass  # killed and reaped
+    if cut:
+        return headers[:max_headers], True
     if proc.returncode != 0:
         msg = err.decode("utf-8", "replace").strip()[:500]
         raise GitError(msg or f"git exited {proc.returncode}")
