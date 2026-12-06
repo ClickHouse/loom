@@ -745,8 +745,9 @@ class CodeImpactOutput(_LessonsOut):
     # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
     # call may read it), placement_pending (with unmapped_changes: a file the request
     # reads was held because its rows may not be the running parser's, as the namespace's
-    # recorded symbol stamp is not the running one and a re-extraction has not healed the
-    # file yet, or its state was not read; a later call may place the lines)}.
+    # recorded symbol stamp is not the running one or a re-extraction of that stage is
+    # under way, and the heal has not passed the file yet, or its state was not read; a
+    # later call may place the lines)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)

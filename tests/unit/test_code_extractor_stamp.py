@@ -696,6 +696,15 @@ def test_a_heal_goes_on_after_the_last_path_it_healed() -> None:
     assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset({"chunk"}))]
     last = repo.stamp_writes()[-1][2]
     assert (last["through"], last["cursor"], last["identical"]) == ("src/b.cpp", 2, 1)
+    # a heal of one family resumes among that family's paths, and keeps its families
+    repo.paths = ["a.py", "src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp", "z.py"]
+    repo.state["extractor_stamp"]["detail"] = json.dumps(
+        {"target": "s2", "stages": ["chunk"], "languages": ["cpp"], "through": "src/a.cpp"}
+    )
+    batches, _ = _run(repo, stamp="s2", per_pass=2)
+    assert batches == [(["src/b.cpp", "src/c.cpp"], frozenset({"chunk"}))]
+    last = repo.stamp_writes()[-1][2]
+    assert (last["through"], last["languages"]) == ("src/c.cpp", ["cpp"])
 
 
 def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everything() -> None:

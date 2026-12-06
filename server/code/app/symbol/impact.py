@@ -22,6 +22,7 @@ from server.code.app.common import (
     tier_of,
 )
 from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
+from server.code.app.index.review_brief import deleted_paths
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
@@ -58,6 +59,7 @@ from server.code.app.symbol.test_links import (
 )
 from server.code.app.ttl_cache import TtlCache
 from server.code.domain.extract.extractor_stamp import (
+    LANGUAGE_FAMILIES,
     extractor_stamp,
     heal_stages,
     language_family_of_path,
@@ -223,7 +225,8 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
     """`SymbolStage` of a state read. A re-extraction places a file once the heal passed
     it, only when it is onto the running stamps (its target is the running combined
     stamp) and its detail names the last path healed and the families healed; a detail
-    an older build wrote names neither, and holds every file."""
+    an older build wrote names neither, and holds every file. A list naming no family
+    this build knows holds by `through` in every family."""
     recorded = state_value(state, "extractor_stamp_symbol")
     if (
         bool(recorded)
@@ -240,7 +243,8 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
         or not languages
     ):
         return SymbolStage(False)
-    return SymbolStage(False, through, frozenset(str(x) for x in languages))
+    known = frozenset(str(x) for x in languages) & frozenset(LANGUAGE_FAMILIES)
+    return SymbolStage(False, through, known or frozenset(LANGUAGE_FAMILIES))
 
 
 async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | None) -> bool:
@@ -349,9 +353,12 @@ async def _diff_seeds(
     )
     added_rows = _overlay_added_rows(overlay)
     complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
-    # every file whose rows are read: one the request names and the diff does not change
-    # still lends its rows to a prototype
-    held_paths = _held(stage, [*seed_paths, *changes], org, ns)
+    # every file whose rows are read, as one the request names and the diff does not
+    # change still lends its rows to a prototype, and every changed file the diff keeps:
+    # a file it deletes with no rows left lends none
+    gone = deleted_paths(in_diff) if in_diff else set()
+    lent = {str(r["path"]) for r in [*definitions, *parsed]}
+    held_paths = _held(stage, [*lent, *(p for p in changes if p not in gone)], org, ns)
     structs = [r for r in parsed if str(r.get("kind")) == "struct"]
     signatures = {
         str(r["symbol_id"]): str(r.get("signature") or "")

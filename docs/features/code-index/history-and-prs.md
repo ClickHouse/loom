@@ -329,10 +329,11 @@ names `code.review_brief: stale_brief_served` with the reason. That happens when
   or git cannot read it; a later read builds the brief once a mirror holds the merge;
 - `code.impact` may not place a line of the files the stored brief lists
   (`placement pending`: their rows may not be the running parser's, below), or the
-  namespace has not converged and the brief lists only part of its paths; the read
-  builds nothing and marks nothing, and a later read builds the brief once placement
-  runs on them. A build that finds another changed file held back is not stored and
-  marks nothing either;
+  namespace has not converged and the brief lists none or may list only part of its
+  paths; the read builds nothing and marks nothing, and a later read builds the brief
+  once placement runs on them. A listed file the PR deletes waits for the heal too. A
+  build that finds another file held back is not stored and marks nothing either, and
+  the replica serves that brief without building it for five minutes;
 - an open PR's brief is found by its number on a merged read;
 - the build raised, found nothing (a merge commit whose subject names another PR
   included) or was not stored.
@@ -551,7 +552,8 @@ uncovered one answers `gaps`.
   family it does not heal, is placed as soon as the state says so, while the rest of the
   namespace is still re-extracted. A held file's rows place no line of another file either
   (a prototype is not placed on a definition in a held source), whether the diff changes
-  that file or the request only reads it. A file a commit changed since is extracted by
+  that file or the request only reads it; a file the diff deletes that has no rows left
+  holds nothing. A file a commit changed since is extracted by
   the running parser too, and is still held until the heal passes it. With a file the
   request reads held, a line placed on nothing names `placement_pending` beside
   `unmapped_changes`, and a review brief built then is served and not stored, so a read

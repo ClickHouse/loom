@@ -1708,11 +1708,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a bump that adds a cause N-1 does not know ships N-1's reading of that cause first
      (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief N-1's ingest writes
      while both serve is of N-1's version, and N rebuilds it once. N rebuilds nothing, and
-     marks nothing, while `code.impact` may place no line of the files the brief lists
-     (`placement_pending`: the recorded symbol stage stamp is not N's, as while N-1 holds
-     the ingest, or N re-extracts after a parser change and has not healed those files), and
-     a brief N builds then with a line placed on nothing is not stored; the first read once
-     placement runs builds it. N places a file's lines during its re-extraction only by a
+     marks nothing, while `code.impact` may place no line of the files the brief lists, or
+     of any file when it lists none or may list only part (`placement_pending`: the
+     recorded symbol stage stamp is not N's, as while N-1 holds the ingest, or N
+     re-extracts after a parser change and has not healed those files), and a brief N
+     builds then with a line placed on nothing is not stored, and that replica builds it no
+     sooner than five minutes later; the first read once placement runs builds it. N places a file's lines during its re-extraction only by a
      progress record N wrote (the last path healed and the language families healed). A
      record N-1 writes names neither: N holds every file and starts the heal again at the
      first path, so the path it records covers no file N-1's index skipped. When N-1 and N

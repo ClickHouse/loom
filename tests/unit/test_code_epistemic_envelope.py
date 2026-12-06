@@ -577,13 +577,26 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
     assert await causes(member, through="src/X.cpp", **cpp) == []
     assert await causes(member, through="src/V.h", **cpp) == pending
     assert await causes(member, through="src/V.h", languages=["python"]) == []
+    # a list of families this build does not know holds by `through` in every family
+    assert await causes(member, through="src/W.h", languages=["bogus"]) == []
+    assert await causes(member, through="src/V.h", languages=["bogus"]) == pending
+    assert await causes(member, through="src/V.h", languages=["python", "bogus"]) == []
     # a held file whose lines are all in functions holds nothing back
     assert await causes(member + inside, through="src/W.h", **cpp) == []
     assert await causes(member + inside, through="src/V.h", **cpp) == pending
     # a line placed on nothing names the hold of a file the request only reads too, whose
-    # rows a prototype may be placed on, but not of one outside the indexed prefixes
+    # rows a prototype may be placed on, but not of one with no rows or outside the
+    # indexed prefixes
     loose = "diff --git a/src/W.h b/src/W.h\n--- a/src/W.h\n+++ b/src/W.h\n"
     loose += "@@ -40,1 +40,1 @@\n-int area(int x);\n+int area(int x = 0);\n"
+
+    # a changed file past `through` with no rows holds unless the diff deletes it
+    gone = "diff --git a/src/Z.cpp b/src/Z.cpp\ndeleted file mode 100644\n"
+    gone += "--- a/src/Z.cpp\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-int z;\n"
+    kept = "diff --git a/src/Z.cpp b/src/Z.cpp\n--- a/src/Z.cpp\n+++ b/src/Z.cpp\n"
+    kept += "@@ -1,1 +1,1 @@\n-int z;\n+int z = 1;\n"
+    assert await causes(loose + gone, through="src/W.h", **cpp) == ["unmapped_changes"]
+    assert await causes(loose + kept, through="src/W.h", **cpp) == pending
 
     async def named(files: list[str]) -> list[str]:
         impact._SYMBOL_STAGE_CACHE.clear()
@@ -594,7 +607,8 @@ async def test_a_re_extraction_places_the_lines_of_the_files_it_healed(
 
     monkeypatch.setattr(impact, "_indexed_prefixes", lambda org, ns: ("src/",))
     assert await named(["src/W.h"]) == ["unmapped_changes"]
-    assert await named(["src/W.h", "src/Y.cpp"]) == pending
+    assert await named(["src/W.h", "src/g0.cpp"]) == pending
+    assert await named(["src/W.h", "src/Y.cpp"]) == ["unmapped_changes"]
     assert await named(["src/W.h", "utils/y.cpp"]) == ["unmapped_changes"]
     for detail in (
         {"through": "", **cpp},

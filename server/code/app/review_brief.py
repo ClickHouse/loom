@@ -320,10 +320,8 @@ REBUILD_FAILED = "rebuild failed"
 # is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
-# The stored briefs (by key and version) whose last build found a file it read held back,
-# though the files the brief lists were not: they are served stale, unbuilt, until the
-# entry expires, at the stage read's own lateness, so such a brief builds at most once
-# per five minutes on a replica
+# Stored briefs (key, version) whose last build reported `placement_pending`: served
+# stale, unbuilt, for five minutes on this replica
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(300.0)
 
 
