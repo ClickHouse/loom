@@ -304,12 +304,16 @@ function SkillList() {
       )}
     </>
   );
-  // A namespace's skill opens at its latest revision, which the address then names.
+  // A namespace's skill opens at its latest revision, which the address then names. A draft
+  // that waits opens on Changes for a caller who decides on it in the row's namespace.
   const open = (row: SkillRow) =>
     navigate("skills", {
       query: {
         skill: addressOf(row),
         ...(row.kind !== "builtin" && row.latest_revision ? { revision: String(row.latest_revision) } : {}),
+        ...(row.open_draft && callReason("skill.decide", roleOn(row.namespace), whoami, row.namespace) === null
+          ? { revision: String(row.open_draft.revision), tab: "changes" }
+          : {}),
       },
       back: "Skills",
     });
@@ -865,6 +869,9 @@ function SkillPage({ address }: { address: string }) {
               onDecided={() => {
                 setToDecision(true);
                 setRefused(null);
+                // The sidebar's Review queue badge counts the drafts that wait: it reads
+                // again now, as after a decision in the queue.
+                useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
                 readAgain();
               }}
               onRefused={(e) => {

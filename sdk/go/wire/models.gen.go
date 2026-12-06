@@ -11947,6 +11947,7 @@ type PushStatusOutput struct {
 	VerificationToken    *string            `json:"verification_token,omitempty"`
 	Channels             *int64             `json:"channels,omitempty"`
 	ExpiresAt            *float64           `json:"expires_at,omitempty"`
+	LastDeliveryAt       *string            `json:"last_delivery_at,omitempty"`
 }
 
 // QueryAggregate is a model used by Loom operations.
@@ -12588,6 +12589,7 @@ type SearchTraceLogOutput struct {
 	Mirrored    *bool               `json:"mirrored,omitempty"`
 	Degraded    *[]string           `json:"degraded,omitempty"`
 	Rows        []SearchTraceLogRow `json:"rows"`
+	EmptyReason *string             `json:"empty_reason,omitempty"`
 }
 
 // SearchTraceLogRow is a model used by Loom operations.

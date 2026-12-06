@@ -28597,6 +28597,8 @@ pub struct PushStatusOutput {
     pub channels: Integer,
     #[serde(default = "default_push_status_output_expires_at")]
     pub expires_at: f64,
+    #[serde(default = "default_push_status_output_last_delivery_at")]
+    pub last_delivery_at: String,
 }
 impl std::fmt::Debug for PushStatusOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -28610,6 +28612,7 @@ impl std::fmt::Debug for PushStatusOutput {
             .field("challenge_fingerprint", &self.challenge_fingerprint)
             .field("channels", &self.channels)
             .field("expires_at", &self.expires_at)
+            .field("last_delivery_at", &self.last_delivery_at)
             .finish_non_exhaustive()
     }
 }
@@ -45981,6 +45984,8 @@ pub struct SearchTraceLogRow {
 #[non_exhaustive]
 pub struct SearchTraceLogOutput {
     pub rows: Vec<SearchTraceLogRow>,
+    #[serde(default = "default_search_trace_log_output_empty_reason")]
+    pub empty_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71146,6 +71151,9 @@ fn default_push_status_output_channels() -> Integer {
 fn default_push_status_output_expires_at() -> f64 {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_push_status_output_last_delivery_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_remove_output_documents_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -73160,6 +73168,9 @@ fn default_memory_search_trace_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_search_trace_log_row_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_search_trace_log_output_empty_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_set_from_messages_output_written() -> Vec<BulkSetResult> {

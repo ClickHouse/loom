@@ -51,11 +51,12 @@ export const PAGE_OP_MIN_ROLE = {
   // namespace may ask.
   "namespace.audit": "viewer",
   "mentor.brief": "viewer",
-  // The Assistant page's four reads.
+  // The Assistant page's five reads.
   "namespace.inventory": "viewer",
   "memory.inspect": "viewer",
   "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
+  "namespace.worklist": "viewer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
@@ -148,7 +149,6 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.suites.get": "admin",
   "skill.save": "writer",
   "skill.delete": "admin",
-  "skill.decide": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it; the review dialog records a writer's review.
   "stewardship.list": "viewer",
