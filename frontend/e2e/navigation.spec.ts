@@ -1,9 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installApi } from "./fixtures";
 
-// The sidebar, the phone tabs and the account menu: the toggle keeps the focus, the
-// collapsed rail reads its counts, the current tab is marked, and Settings titles the
-// document after its tab.
+// The sidebar, the phone tabs, the More sheet and the account menu: the toggle keeps the
+// focus, the collapsed rail reads its counts, the current tab is marked, the More sheet's
+// current tile is lighter than the tiles around it, and Settings titles the document after
+// its tab.
 
 async function open(page: Page, path: string) {
   await installApi(page, { memoryRows: 8, knowledgeRows: 4, runRows: 6, profileRows: 3 });
