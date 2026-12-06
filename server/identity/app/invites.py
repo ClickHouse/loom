@@ -139,7 +139,7 @@ async def _held(org: str, person: str) -> str | None:
     `owner_email` and a grant's subject are whatever their writer typed. A handle counts
     when an active row is owned under it or a live grant in the org is stored under it
     (a person whose tokens Loom did not mint at sign-in has no account row): sign-up
-    refuses such a name (`self_signup._refuse_empowered`), so no later account takes
+    refuses such a name (`self_signup.refuse_empowered`), so no later account takes
     a grant meant for it."""
     from server.auth.aliases import verified_owner
 

@@ -335,7 +335,7 @@ async def test_an_address_sign_up_takes_gets_a_link(world: World) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_request_with_no_token_grants_a_person_as_typed(world: World) -> None:
+async def test_a_request_with_no_token_grants_a_person_nothing_holds_as_typed(world: World) -> None:
     """Only auth off serves one, and no one signs in there to accept a link."""
     set_current_auth(None)
     out = await invite("new@example.com")
