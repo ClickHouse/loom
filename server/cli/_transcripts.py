@@ -163,23 +163,28 @@ def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
 
 
 def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Follow parentUuid from the last non-sidechain record, dropping rewound branches."""
+    """Follow parentUuid from the active tip (leafUuid or last non-sidechain record)."""
     by_uuid: dict[str, dict[str, Any]] = {}
     tail_uuid = ""
+    leaf_uuid = ""
     for rec in records:
         if rec.get("isSidechain"):
             continue
+        leaf = rec.get("leafUuid")
+        if isinstance(leaf, str) and leaf.strip():
+            leaf_uuid = leaf.strip()
         uid = rec.get("uuid")
         if isinstance(uid, str) and uid.strip():
             uid = uid.strip()
             by_uuid[uid] = rec
             tail_uuid = uid
-    if not by_uuid or not tail_uuid:
+    tip = leaf_uuid if leaf_uuid in by_uuid else tail_uuid
+    if not by_uuid or not tip:
         return records
 
     chain: list[dict[str, Any]] = []
     seen: set[str] = set()
-    cur: str | None = tail_uuid
+    cur: str | None = tip
     while cur and cur not in seen and cur in by_uuid:
         seen.add(cur)
         rec = by_uuid[cur]

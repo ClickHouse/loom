@@ -581,3 +581,42 @@ def test_claude_jsonl_follows_logical_parent_uuid_across_compaction(tmp_path: Pa
     sess = parse_claude_jsonl(src)
     assert sess is not None
     assert [t.content for t in sess.turns] == ["before compaction", "after"]
+
+
+def test_claude_jsonl_follows_leaf_uuid_after_rewind(tmp_path: Path) -> None:
+    from server.cli._transcripts import parse_claude_jsonl
+
+    src = tmp_path / "rewound-tip.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-leaf",
+                "cwd": "/tmp/p",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "first"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "s-leaf",
+                "timestamp": "2026-12-01T10:00:05Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "discarded"}],
+                },
+            },
+            {
+                "type": "last-prompt",
+                "leafUuid": "u1",
+                "sessionId": "s-leaf",
+            },
+        ],
+    )
+    sess = parse_claude_jsonl(src)
+    assert sess is not None
+    assert [t.content for t in sess.turns] == ["first"]
