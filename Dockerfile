@@ -156,19 +156,19 @@ FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0
 # the compiler tiers run inside it). It needs user namespaces, which Docker's
 # default seccomp profile blocks: see "Repository-job sandbox" in
 # docs/operations/code-index-operations.md for the container options.
-# clang 21, lld, the llvm tools, cmake and ninja: the C++ tier's CMake configure
+# clang 22, lld, the llvm tools, cmake and ninja: the C++ tier's CMake configure
 # (plain http: apt checks the signature against the pinned key).
 COPY --from=cpp-builder /out/llvm.gpg /usr/share/keyrings/llvm.gpg
-RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixie/ llvm-toolchain-trixie-21 main" \
+RUN echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/trixie/ llvm-toolchain-trixie-22 main" \
       >/etc/apt/sources.list.d/llvm.list \
     && apt-get update && apt-get install -y --no-install-recommends \
     bubblewrap \
     ca-certificates \
-    clang-21 \
+    clang-22 \
     cmake \
     git \
-    lld-21 \
-    llvm-21 \
+    lld-22 \
+    llvm-22 \
     ninja-build \
     xz-utils \
     && rm -rf /var/lib/apt/lists/* \
