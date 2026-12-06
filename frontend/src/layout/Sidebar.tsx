@@ -403,7 +403,7 @@ export function Sidebar() {
 
   return (
     <aside
-      className={`workspace-rail hidden md:flex shrink-0 border-r border-border flex-col ${collapsed ? "w-[60px]" : "w-[244px]"}`}
+      className={`hidden md:flex shrink-0 border-r border-border flex-col ${collapsed ? "w-[60px]" : "w-[244px]"}`}
     >
       {/* Brand + collapse — brand is an anchor: cmd-click opens Memories in a new tab. The
           toggle is one button in both states, so it keeps the focus when pressed. */}
