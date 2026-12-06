@@ -218,6 +218,19 @@ jobs:
               return merge_base
 
 
+          def check_merge_snapshot_inputs(repository_url, base, head, merge, token, opener):
+              commit, _ = read_response(opener, f"{repository_url}/git/commits/{merge}", token)
+              if (
+                  not isinstance(commit, dict)
+                  or commit.get("sha") != merge
+                  or not isinstance(commit.get("parents"), list)
+                  or [parent["sha"] for parent in commit["parents"]] != [base, head]
+              ):
+                  raise ReviewError("Cannot verify the pull request merge commit")
+              if check_snapshot_inputs(repository_url, base, merge, token, opener) != base:
+                  raise ReviewError("Cannot verify the pull request merge base")
+
+
           def blocked_changes(change):
               if not isinstance(change, dict) or change.get("change_type") not in {"added", "removed"}:
                   raise ReviewError("Invalid dependency change")
@@ -247,12 +260,12 @@ jobs:
               return findings
 
 
-          def review(repository, base, head, token, opener, repository_id):
+          def review(repository, base, head, merge, token, opener, repository_id):
               if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
                   raise ReviewError("Invalid repository identity")
               if type(repository_id) is not int or not 0 < repository_id < 2**63:
                   raise ReviewError("Invalid numeric repository identity")
-              if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)) or not token:
+              if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head, merge)) or not token:
                   raise ReviewError("Missing token or invalid commit identities")
               comparison = f"/dependency-graph/compare/{base}...{head}"
               repository_url = f"https://api.github.com/repos/{repository}"
@@ -279,7 +292,8 @@ jobs:
                       if head_snapshot_missing:
                           merge_base = check_snapshot_inputs(repository_url, base, head, token, opener)
                           if merge_base != base:
-                              check_snapshot_inputs(repository_url, merge_base, base, token, opener)
+                              # The base's own changes are already present in the tested merge.
+                              check_merge_snapshot_inputs(repository_url, base, head, merge, token, opener)
                           result["snapshot_inputs"] = "unchanged"
                       return result
               raise ReviewError("Dependency changes exceed the page limit; review is incomplete")
@@ -294,6 +308,7 @@ jobs:
                       os.environ["GITHUB_REPOSITORY"],
                       pull["base"]["sha"],
                       pull["head"]["sha"],
+                      os.environ["GITHUB_SHA"],
                       os.environ["GITHUB_TOKEN"],
                       urllib.request.build_opener(NoRedirect),
                       event["repository"]["id"],
