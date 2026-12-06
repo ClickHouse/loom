@@ -882,6 +882,27 @@ async def test_a_marker_that_cannot_be_written_serves_the_stored_brief_and_tries
 
 
 @pytest.mark.asyncio
+async def test_a_stored_rebuild_keeps_the_notes_its_lookup_recorded(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note the rebuild records before its build (here the mirror lookup) reaches the
+    caller's `degraded` when the rebuilt brief is stored."""
+    from server.observability import degradations
+
+    repo = demo["repo"]
+    repo.stored = await _stale_row(demo)
+
+    async def _by_sha_noted(git_dir: str, merge_sha: str, **kw: Any) -> Any:
+        degradations.partial("git_mirror", "lookup_slow", "a test note")
+        return dict(DEMO_FACTS)
+
+    monkeypatch.setattr(review_brief_sources, "mirror_commit_facts", _by_sha_noted)
+    out, notes = await _read()
+    assert out.source == "built_from_mirror" and out.stored is True
+    assert notes == ["git_mirror: lookup_slow (a test note)"]
+
+
+@pytest.mark.asyncio
 async def test_a_read_by_merge_commit_alone_rebuilds_the_row_at_its_merge_commit(
     demo: dict[str, Any],
 ) -> None:
@@ -968,15 +989,9 @@ async def test_an_open_prs_brief_of_an_older_version_is_rebuilt_at_its_head(
     assert notes == ["code.review_brief: stale_brief_served (an open PR's brief read as merged)"]
 
 
-@pytest.mark.asyncio
-async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
-    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _wire_open_build(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real open build over the made-up repository: its mirror, base and changed files."""
     import server.code.app.index.gitrepo as gitrepo_mod
-
-    repo = demo["repo"]
-    await _open_stale_row(demo, monkeypatch)
-    stale = repo.stored
 
     async def _history_dir(cfg: Any, **kw: Any) -> tuple[str, str]:
         return cfg.git_dir, ""
@@ -987,12 +1002,43 @@ async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
     async def _names(git_dir: str, base: str, head: str, **kw: Any) -> list[str]:
         return list(DEMO_FACTS["files"])
 
-    async def _item(org: str, ns: str, pr_number: int) -> dict[str, Any]:
-        return {"title": "Greet by first name", "author": "ada"}
-
     monkeypatch.setattr(h, "history_dir", _history_dir)
     monkeypatch.setattr(gitrepo_mod, "merge_base", _merge_base)
     monkeypatch.setattr(gitrepo_mod, "diff_name_only", _names)
+
+
+@pytest.mark.asyncio
+async def test_an_open_build_without_its_items_row_answers_unstored(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open PR with no stored brief whose items row cannot be read is built and served,
+    and answers `stored: false`: nothing is kept."""
+    repo = demo["repo"]
+    await _open_stale_row(demo, monkeypatch)
+    repo.stored = None
+
+    async def _item_unread(org: str, ns: str, pr_number: int) -> dict[str, Any]:
+        raise TimeoutError("items read timed out")
+
+    _wire_open_build(demo, monkeypatch)
+    monkeypatch.setattr(repo, "gh_pr_head", _item_unread, raising=False)
+    out, notes = await _read(open=True)
+    assert out.source == "built" and out.stored is False and repo.inserted == []
+    assert notes[0].startswith("code.review_brief: pr_item_unread")
+
+
+@pytest.mark.asyncio
+async def test_an_open_rebuild_through_the_open_build_is_stored_under_its_head(
+    demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = demo["repo"]
+    await _open_stale_row(demo, monkeypatch)
+    stale = repo.stored
+
+    async def _item(org: str, ns: str, pr_number: int) -> dict[str, Any]:
+        return {"title": "Greet by first name", "author": "ada"}
+
+    _wire_open_build(demo, monkeypatch)
     monkeypatch.setattr(repo, "gh_pr_head", _item, raising=False)
     out, notes = await _read(open=True)
     assert out.source == "built" and out.stored is True and notes == []
