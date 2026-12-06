@@ -458,11 +458,16 @@ def test_the_newest_clang_is_picked_and_an_older_cache_is_configured_again(
     )
 
 
-def test_a_first_configure_without_clang_on_path_fails_classified_cmake(tmp_path: Path) -> None:
+@pytest.mark.parametrize("keep_cache", [False, True], ids=["no cache", "usable cache"])
+def test_a_run_without_clang_on_path_fails_classified_cmake(
+    tmp_path: Path, keep_cache: bool
+) -> None:
     """No CC/CXX and no clang on PATH: the run fails with the configure marker rather than
-    letting CMake fall back to another compiler."""
+    letting CMake fall back to another compiler, also when a cache exists (the compiler is
+    picked before the cache is checked against it)."""
     w = _CppWindow(tmp_path)
-    (w.repo / "build" / "CMakeCache.txt").unlink()
+    if not keep_cache:
+        (w.repo / "build" / "CMakeCache.txt").unlink()
     tools = tmp_path / "tools"
     tools.mkdir()
     for d in ("/usr/bin", "/bin"):
@@ -488,7 +493,10 @@ def test_a_failed_configure_from_scratch_is_retried_on_the_next_run(tmp_path: Pa
     (w.repo / "src" / "a.cpp").write_text("int a() { return 3; }\n")
     head = _commit(w.repo, "edit a")
     assert w.run_unchecked(head, CMAKE_FAIL="1").returncode == 1
-    (w.repo / "build" / "CMakeCache.txt").write_text("CMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n")
+    # a cache the next run would keep: only the deleted compile database makes it configure
+    (w.repo / "build" / "CMakeCache.txt").write_text(
+        "CMAKE_C_COMPILER:FILEPATH=/bin/sh\nCMAKE_CXX_COMPILER:FILEPATH=/bin/sh\n"
+    )
     assert w.run_unchecked(head, ["src/a.cpp"]).returncode == 0
     assert len(w.cmake_runs) == 2 and all("-G Ninja" in run for run in w.cmake_runs)
 
