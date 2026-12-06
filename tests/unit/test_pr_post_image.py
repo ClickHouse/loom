@@ -192,6 +192,12 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
     assert ov.disclosure()["overlay_note"] == OVER_CAP
     assert not po.note_may_change(ov.note)  # the same file is over the cap again
     assert "overlay:partial" in rb.brief_verdict({}, overlay_note=ov.note)[1]
+    # the cap counts bytes, as the ingest does: a text within it in characters is over it
+    wide = BIG_TEXT.replace("S1 ", "Σ1 ")
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(wide))
+    img_wide = po.PostImage(pr_number=7, files={PATH: POST, BIG: wide}, diff=DIFF + BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img_wide))
+    assert ov.parsed == [PATH] and ov.note == OVER_CAP
     po.reset_cache_for_tests()
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
     ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))

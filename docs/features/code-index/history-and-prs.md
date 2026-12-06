@@ -261,12 +261,12 @@ values are tried in this order:
     parse), whose symbol rows are an older commit's or none;
   - `symbols:not_read:<n>` for touched definitions past the first 30;
   - `overlay:<reason>` for an open PR whose overlay was off (`no_repo_entry`,
-    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and
-    `overlay:partial` for one that did not read every changed file (its parse time was
-    spent, or a parse could not run here), whose parse of a file raised or ran past its
-    limits, that left unparsed a changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES`
-    whose added lines the brief places, or that parsed another head than the one the
-    brief's diff is read at (a push between the two reads, `head moved` in `overlay_note`);
+    `head_not_in_mirror`, `no_merge_base`, `no_git_mirror`, `error`) and `overlay:partial`
+    for one that did not read every changed file (its parse time was spent, or a parse could
+    not run here), whose parse of a file raised or ran past its limits, that left unparsed a
+    changed source file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` whose added lines the brief
+    places, or that parsed another head than the one the brief's diff is read at (a push
+    between the two reads, `head moved` in `overlay_note`);
   - `brief:v<n>` for a brief stored at an older payload version, built by rules that
     have changed since, when the read cannot rebuild it (see below).
 - `no_source_change`: every changed path is a test, a document, configuration, a file
