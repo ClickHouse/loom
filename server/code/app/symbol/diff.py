@@ -714,25 +714,26 @@ def touched_by_diff(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
-    sits in included; whether a changed line is placed on no definition). A function is
-    touched by a line it holds (`_touched_rows_for_diff`), a class or a function by a
-    member line or a C++ prototype placed on it (`place_lines`); a class that holds only
-    lines that stay changes in no definition is the test gate's alone."""
-    rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
+    sits in included, as code.test_gate reads them itself; whether a changed line is
+    placed on no definition). A function is touched by a line it holds
+    (`_touched_rows_for_diff`), a class or a function by a member line or a C++
+    prototype placed on it (`place_lines`); a class that holds only lines that stay
+    changes in no definition is the test gate's alone."""
+    gate, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
     placement = place_lines(definitions, changes, new_side=new_side)
-    held = {(str(r["path"]), str(r["symbol_id"])) for r in rows}
-    rows += [
+    placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
+    seeds = [
+        r
+        for r in gate
+        if str(r.get("kind")) != "class" or (str(r["path"]), str(r["symbol_id"])) in placed
+    ]
+    held = {(str(r["path"]), str(r["symbol_id"])) for r in gate}
+    seeds += [
         {**r, "via": "hunk", "tier_ids": list(r.get("tier_ids") or [r["symbol_id"]])}
         for r in placement.rows
         if (str(r["path"]), str(r["symbol_id"])) not in held
     ]
-    placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
-    seeds = [
-        r
-        for r in rows
-        if str(r.get("kind")) != "class" or (str(r["path"]), str(r["symbol_id"])) in placed
-    ]
-    return seeds, rows, bool(placement.unmapped)
+    return seeds, gate, bool(placement.unmapped)
 
 
 class Placement(NamedTuple):
@@ -929,17 +930,30 @@ def _python_member_line(text: str, prev: str) -> bool:
     """Whether a changed line of a Python class body, outside every method, is an
     attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`,
     `_PY_STRING`), with an even count of each triple quote (an odd one opens or closes a
-    string around unchanged lines), below a line (`prev`) that leaves no bracket open
-    and does not end with `,`: a line inside a decorator's or a call's arguments is the
-    definition's below it, or an expression's, not a member. A `def`, `class` or
-    compound statement head, a decorator and a `return` line are not shaped as either."""
+    string around unchanged lines), that leaves no bracket open or closes one it did not
+    open and does not end with `,`, below a line (`prev`) of code that does neither: a
+    line inside a decorator's or a call's arguments is the definition's below it, or an
+    expression's, not a member. Below a blank or comment line the brackets open above
+    it are not known, so no line there is placed. A `def`, `class` or compound statement
+    head, a decorator and a `return` line are not shaped as either."""
     if text.count('"""') % 2 or text.count("'''") % 2:
         return False
     if _PY_ATTRIBUTE.match(text) is None and _PY_STRING.match(text) is None:
         return False
     p = prev.split("#", 1)[0].rstrip()
-    opened = sum(p.count(c) for c in "([{") - sum(p.count(c) for c in ")]}")
-    return opened <= 0 and not p.endswith((",", "(", "[", "{"))
+    return p != "" and _closed(text) and _closed(p)
+
+
+def _closed(line: str) -> bool:
+    """Whether a Python line, its comment dropped, leaves no bracket open, closes none it
+    did not open and does not end with `,`, which continues a bracketed list."""
+    code = line.split("#", 1)[0].rstrip()
+    depth = 0
+    for c in code:
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(c, 0)
+        if depth < 0:
+            return False
+    return depth == 0 and not code.endswith(",")
 
 
 def _parts(qualified: str) -> list[str]:

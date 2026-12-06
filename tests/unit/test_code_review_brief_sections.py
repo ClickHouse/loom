@@ -1849,8 +1849,8 @@ async def test_a_pr_that_adds_a_whole_file_holds_every_line_outside_a_function()
 async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> None:
     """An open PR inserts a function into `Shift`: at its head that function holds the
     lines it adds, the blank above it has no behaviour, and the covered new function
-    settles the brief. A head whose functions lack it leaves its braces and body in no
-    function, and its head line is a member line of the class."""
+    settles the brief. A head whose functions lack it leaves its head, braces and body
+    in no function: a function head is no member line of the class."""
     body = "+\n+    int h() const\n+    {\n+        return 3;\n+    }\n"
     diff = _file_diff(_SHIFT, f"@@ -18,0 +19,5 @@\n{body}")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=True)
@@ -1858,7 +1858,7 @@ async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> 
     head = [(12, 16, "DB::Shift::g"), (26, 29, "DB::Shift::k")]
     for side, rows, verdict in (
         ([*head, (20, 23, "DB::Shift::h")], ["DB::Shift::h"], ("covered_no_gaps", [])),
-        (head, ["DB::Shift", "DB::Shift::h"], ("unsettled", ["symbols:unmapped_changes"])),
+        (head, ["DB::Shift::h"], ("unsettled", ["symbols:unmapped_changes"])),
     ):
         calls = _WiringCalls(covered=True, repo=_ShiftRepo(), added=[h], new_side={_SHIFT: side})
         payload = await review_brief_build.build_brief(

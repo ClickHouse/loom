@@ -17,11 +17,8 @@ import re
 
 # A C++ member declaration: one word or more of its type and specifiers (names, `::`,
 # `<>`, `,`, `*`, `&`, `[]`), then its declarator's name, then what may follow a name in
-# a declaration (`;`, `=`, `(`, `{`, `[`, `,`, `)` closing a parameter list, `:` of a
-# bit-field, or the line's end).
-_DECLARATION = re.compile(
-    r"\s*(?:[A-Za-z_][\w:<>,*&\[\]]*[\s*&]+)+~?[A-Za-z_]\w*\s*(?:[;=({\[,:)]|$)"
-)
+# a declaration (`;`, `=`, `(`, `{`, `[`, `,`, or `:` of a bit-field).
+_DECLARATION = re.compile(r"\s*(?:[A-Za-z_][\w:<>,*&\[\]]*[\s*&]+)+~?[A-Za-z_]\w*\s*[;=({\[,:]")
 # A special member's head, which names no type: `explicit Widget(int w);`, `~Widget();`.
 _SPECIAL = r"\s*(?:(?:explicit|constexpr|inline|virtual)\s+)*~?{name}\s*\("
 # What ends a prototype without a body: `= default;`, `= delete;`, `= 0;`.
@@ -55,14 +52,14 @@ _LITERAL_START = (*"\"'0123456789-+.{", 'R"', 'u8"', 'L"')
 
 
 def member_line(text: str, *, owner: str = "") -> bool:
-    """Whether a changed line of a class body, outside every function, declares a member
-    of the class. In C++ it is shaped as a declaration (`_DECLARATION`: `int width = 0;`,
-    `bool empty() const;`, a parameter line of a prototype spread over lines) or as the
-    head of a special member of class `owner` (`Widget(int w);`); outside its string
-    literals it holds no word that shapes a scope or opens a statement
-    (`_CPP_SCOPE_WORDS`), no `#`, `/*` or `*/`, no raw string (it may span lines) and no
-    quote a literal does not close, and no brace closes what the line did not open. A
-    line ending with `\\` or `??/` continues onto the next one and is no member line."""
+    """Whether a changed C++ line of a class body, outside every function, declares a
+    member of the class. It is shaped as a declaration (`_DECLARATION`: `int width = 0;`,
+    `bool empty() const;`) or as the head of a special member of class `owner`
+    (`Widget(int w);`), whole on the line: it ends with `;`, and every bracket it opens
+    it closes and none it did not open, so it continues no prototype or template head
+    above it. Outside its string literals it holds no word that shapes a scope or opens
+    a statement (`_CPP_SCOPE_WORDS`), no `#`, `/*` or `*/`, no raw string (it may span
+    lines) and no quote a literal does not close."""
     s = text.rstrip()
     if s.endswith(("\\", "??/")):
         return False
@@ -75,23 +72,27 @@ def member_line(text: str, *, owner: str = "") -> bool:
     special = owner != "" and re.match(_SPECIAL.format(name=re.escape(owner)), code)
     if not (special or _DECLARATION.match(code)) or _CPP_SCOPE_WORDS.search(code):
         return False
-    depth = 0
-    for c in code:
-        depth += {"{": 1, "}": -1}.get(c, 0)
-        if depth < 0:
+    if not code.rstrip().endswith(";"):
+        return False
+    for opens, closes in ("()", "[]", "{}", "<>"):
+        depth = 0
+        for c in code.replace("->", ""):
+            depth += 1 if c == opens else -1 if c == closes else 0
+            if depth < 0:
+                return False
+        if depth:
             return False
-    return depth == 0
+    return True
 
 
 def declared_name(text: str, *, in_class: bool) -> str:
     """The name a C++ line declares as a function, '' when it declares none: a prototype on
     one line (`bool isEmpty(const Rows & rows) const;`, `static T f(X x);`), and in a
-    class body also the first line of one the next lines continue (`void setRange(`) and
-    a constructor, which names no type. Outside a class the line must name a return type,
-    and what follows the `(` must not start with a literal, which makes the line a
-    constant built by a constructor (`static const std::regex re("a+");`). A name spelled
-    in capitals is a macro (`DECLARE(...)`), and one after a word that opens a statement
-    (`return f(x);`) is a call."""
+    class body also a constructor, which names no type. Outside a class the line must
+    name a return type, and what follows the `(` must not start with a literal, which
+    makes the line a constant built by a constructor (`static const std::regex
+    re("a+");`). A name spelled in capitals is a macro (`DECLARE(...)`), and one after a
+    word that opens a statement (`return f(x);`) is a call."""
     m = _HEAD.match(text)
     if m is None:
         return ""
@@ -100,8 +101,8 @@ def declared_name(text: str, *, in_class: bool) -> str:
         return ""
     if "{" in rest:
         return ""
-    if rest.endswith(";"):
-        if not in_class and (not words or rest.lstrip().startswith(_LITERAL_START)):
-            return ""
-        return name
-    return name if in_class and (rest == "" or rest.endswith(",")) else ""
+    if not rest.endswith(";"):
+        return ""
+    if not in_class and (not words or rest.lstrip().startswith(_LITERAL_START)):
+        return ""
+    return name

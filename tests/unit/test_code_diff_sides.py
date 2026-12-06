@@ -791,15 +791,10 @@ def _place_header(
         ("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n", ["ui::Widget"]),
         ("    int w = 0;\n", "    int w = 1;\n", ["ui::Widget"]),
         ("    int w = 0;\n", "    int w = 0;\n    bool empty() const;\n", ["ui::Widget"]),
-        # a prototype of a function the index holds, and one spread over two lines
+        # a prototype of a function the index holds
         (
             "    void resize(int w);\n",
             "    void resize(int w, int h);\n",
-            ["ui::Widget", "ui::Widget::resize"],
-        ),
-        (
-            "    void resize(int w);\n",
-            "    void resize(\n        int w);\n",
             ["ui::Widget", "ui::Widget::resize"],
         ),
         # a prototype at file scope, of the function the file of the same stem defines
@@ -857,8 +852,18 @@ def test_a_member_line_or_a_prototype_is_placed_on_what_it_declares(
         ("    int w = 0;\n", "    int w = 0;\n    FRIEND_TEST(WidgetTest, Resize);\n"),
         ("    int w = 0;\n", "    int w = 0;\n    check(w);\n"),
         # a prototype made virtual, which changes which function a call through a base
-        # reaches, and a template head's parameter lines
+        # reaches, the lines of a prototype spread over lines (its head may be virtual),
+        # a template head's parameter lines, a non-type one among them
         ("    void resize(int w);\n", "    virtual void resize(int w);\n"),
+        ("    void resize(int w);\n", "    void resize(\n        int w);\n"),
+        (
+            "    void resize(int w);\n",
+            "    virtual void resize(\n        // in pixels\n        int w,\n        int h) = 0;\n",
+        ),
+        (
+            "    int width() const;\n",
+            "    template <typename T,\n        int N = 4>\n    int width() const;\n",
+        ),
         (
             "    int width() const;\n",
             "    template <\n        typename T,\n        typename U = int>\n    int width() const;\n",
@@ -881,8 +886,7 @@ def test_a_line_that_shapes_a_scope_or_names_no_definition_stays_unmapped(
 def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path) -> None:
     """A prototype at file scope whose name two definitions of the diff's files share
     under different qualified names (in two files of its stem) is ambiguous and stays
-    unmapped; a registration
-    function's is placed on it in whichever file defines it."""
+    unmapped; a registration function's is placed on it in whichever file defines it."""
     other = _rows("src/ui/impl/widget.cpp", "namespace ui::impl\n{\nint area(int x)\n{\n}\n}\n")
     path = "src/ui/widget.h"
     changed = WIDGET_H.replace("x);\n", "x, int scale);\n")
@@ -937,6 +941,12 @@ def test_a_line_inside_a_python_decorator_stays_unmapped(tmp_path: Path) -> None
     after = before.replace('"before"', '"after"')
     unmapped, placed = _place_header(tmp_path, path, before, after, _rows(path, before))
     assert (unmapped, placed) == ([(6, 6, "removed"), (6, 6, "added")], [])
+    # below a comment the brackets open above it are not known
+    commented = before.replace('"name",\n', "# the field\n")
+    (tmp_path / "c").mkdir()
+    after = commented.replace('"before"', '"after"')
+    got = _place_header(tmp_path / "c", path, commented, after, _rows(path, commented))
+    assert got == ([(6, 6, "removed"), (6, 6, "added")], [])
 
 
 def test_a_line_between_two_inline_methods_is_placed_on_their_class(tmp_path: Path) -> None:
@@ -1035,8 +1045,9 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
     from server.code.app.symbol.diff import touched_by_diff
 
     path = "src/ui/widget.h"
-    for sub, (case, change) in enumerate(
-        (("member", "    int h = 0;\n"), ("access", "protected:\n"))
+    for case, change, want in (
+        ("member", "    int h = 0;\n", (["ui::Widget"], ["ui::Widget"], False)),
+        ("access", "protected:\n", ([], ["ui::Widget"], True)),
     ):
         (tmp_path / case).mkdir()
         after = WIDGET_H.replace("    int w = 0;\n", f"    int w = 0;\n{change}")
@@ -1045,5 +1056,4 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         rows = _rows(path, WIDGET_H)
         seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
         names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
-        want = ((["ui::Widget"], ["ui::Widget"], False), ([], ["ui::Widget"], True))[sub]
         assert (*names, unmapped) == want, case

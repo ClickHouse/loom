@@ -392,20 +392,23 @@ uncovered one answers `gaps`.
 - A line of a class body is placed on the class, on the side that holds it: a line the
   diff removes on the index's class, a line it adds that no function of the new side
   holds on the class that holds the run's lines and the line on each side of it in the
-  index. In C++ that is a member line, one shaped as a declaration: a member, a static
-  constant, a method prototype or one of its parameter lines, a constructor. Any other
-  line stays a change: a brace, a class head or its base clause, an access specifier, a
-  `using` or `friend` declaration, a namespace or preprocessor line, a template head's
-  lines, a macro call, a statement (`return x;`), a line holding `virtual`, `override`
-  or `final` (they change which function a call through a base reaches, an override no
-  claim on the class covers), a line that holds one of those words after a member,
-  `/*`, `*/`, a raw string's opener or a quote no literal closes. In Python an
+  index. In C++ that is a member line, a declaration whole on one line: a member, a
+  static constant, a method prototype or a constructor, ending with `;`, with every
+  bracket it opens closed on the line and none closed it did not open. Any other line
+  stays a change: a brace, a class head or its base clause, an access specifier, a
+  `using` or `friend` declaration, a namespace or preprocessor line, a line of a
+  prototype or a template head spread over lines (the head they continue may be
+  `virtual`), a macro call, a statement (`return x;`), a line holding `virtual`,
+  `override` or `final` (they change which function a call through a base reaches, an
+  override no claim on the class covers), a line that holds one of those words after a
+  member, `/*`, `*/`, a raw string's opener or a quote no literal closes. In Python an
   attribute (`retries = 3`, `name: str`) or a docstring line of a class body outside
-  its methods is placed. Any other line stays a change: a `class` or `def` head, a
-  decorator, a compound statement's head, a `return` line, a line with an odd count of
-  `"""` or `'''` (it opens or closes a string around lines the diff leaves), and a
-  line below one that leaves a bracket open or ends with `,`, such as a decorator's
-  argument, which belongs to the method below it.
+  its methods is placed when it leaves no bracket open and the line above it is code
+  that leaves none open either. Any other line stays a change: a `class` or `def` head,
+  a decorator, a compound statement's head, a `return` line, a line with an odd count
+  of `"""` or `'''` (it opens or closes a string around lines the diff leaves), a
+  decorator's argument, which belongs to the method below it, and a line below a blank
+  or comment line, where the brackets open above are not known.
 - A C++ prototype is placed also on the function it declares, when the diff's files
   outside tests hold one definition of it: in a class body the function whose
   qualified name is the class's and the prototype's; at file scope a free function of
