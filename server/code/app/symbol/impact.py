@@ -191,7 +191,7 @@ async def placement_held(repo: CodeRepo, org: str, ns: str) -> bool:
 
 def _held(converged: bool) -> bool:
     """`placement_held` over a stage read already made: one call reads the state once."""
-    return not converged and bool(settings.code_extractor_rechunk_enabled)
+    return not converged and settings.code_extractor_rechunk_enabled
 
 
 async def _symbol_stage_converged(repo: CodeRepo, org: str, ns: str) -> bool:

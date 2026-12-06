@@ -549,9 +549,10 @@ uncovered one answers `gaps`.
   is a known gap: the rows it writes before it records a re-extraction, and those of the
   commits it ingests, are its parser's under this build's stamp, so in those files a line
   of a nested type's body may be placed on the class around it until the file is extracted
-  again. With `code_extractor_rechunk_enabled` off no re-extraction runs and the ingest
-  records no stage stamp: a namespace whose bootstrap ran the running parser places lines,
-  any other places none, and neither names `placement_pending`.
+  again. With `code_extractor_rechunk_enabled` off no re-extraction runs: a namespace
+  places lines only while its recorded symbol stage stamp is the running one (a bootstrap
+  or a `loom code backfill` writes it when none is recorded), and names no
+  `placement_pending`.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
