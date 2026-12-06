@@ -2066,7 +2066,7 @@ here-documents:
 - a backslash outside quotes, before a double quote inside double quotes, or at a
   line's end anywhere;
 - a quote left open;
-- a parenthesis, a brace or `$[` outside quotes;
+- a parenthesis or a brace outside quotes;
 - a `|` at a line's end. The pipeline goes on in the next line;
 - the word `if`, `then`, `else`, `elif`, `fi`, `for`, `while`, `until`, `do`, `done`,
   `case`, `esac`, `select` or `function` in a simple command, wherever it stands. The
@@ -2078,7 +2078,9 @@ here-documents:
   stands: after another word (`builtin cd pkg`), in quotes, behind a `&`
   (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline, where it may
   change no folder;
-- the word `[[` in a simple command: the `||` and `&&` inside a test join no commands;
+- a `[` outside quotes that is joined to the text before it, as in `[[`, `$[` or
+  `a[1]`: the `||` and `&&` inside a test, an arithmetic form or a subscript join no
+  commands;
 - a `&` outside quotes that is no half of a `&&`, after a `cd` that starts the call. A
   list in the background runs in a shell of its own, and its `cd` with it. The `&` of a
   redirect between descriptors (`2>&1`) is passed over;
@@ -2095,7 +2097,7 @@ In a call that is read:
 - a later stage of a pipeline is no run;
 - a simple command that holds `&`, `<` or `>` outside quotes is no run. A redirect
   between descriptors (`2>&1`) or to `/dev/null` is passed over;
-- a simple command of more than 24 words is no run;
+- a simple command of more than 24 words from its program on is no run;
 - a run is noted where its folder is in the checkout of the row the session read. Its
   folder is the command's, or the one the `cd` that starts the call changed to;
 - a run in another checkout under that one is not noted. A folder that holds a `.git`,

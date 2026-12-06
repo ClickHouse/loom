@@ -91,6 +91,12 @@ test("a run is a simple command that starts a program by its bare name, or a mod
   // A backslash inside quotes is the word's own, but before a double quote inside double quotes.
   assert.deepEqual(runs("mytool 'a\\|b' x"), [run("mytool", ["a\\|b", "x"])]);
   assert.deepEqual(runs('mytool "a\\|b" x'), [run("mytool", ["a\\|b", "x"])]);
+  // A quote inside quotes of the other kind is the word's own.
+  assert.deepEqual(runs(`mytool "--pre'tty" '--pretty' x`), [
+    run("mytool", ["--pre'tty", "--pretty", "x"], ["--pretty"]),
+  ]);
+  // A `[` that starts a word or stands in quotes joins nothing to it.
+  assert.deepEqual(runs('[ -n "$T" ] && mytool "$[1+1]" \'a[1]\''), [run("mytool", ["$[1+1]", "a[1]"])]);
   // A flag is counted once a run, and a comment is not read.
   assert.deepEqual(runs("mytool --pretty x --pretty # --slow\n# don't\nmytool y"), [
     run("mytool", ["--pretty", "x", "--pretty"], ["--pretty"]),
@@ -256,8 +262,6 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "{ mytool b; }",
     "check() {\n  mytool --pretty b\n}",
     "mytool ${FILE}",
-    // The old arithmetic form: its `||` joins no commands.
-    "echo $[ $A || mytool ]",
     // A pipeline that goes on in the next line: its later stage is no run.
     "cat log.txt |\n  mytool --pretty x",
     "cat log.txt | sort |  \n\nmytool --pretty x",
@@ -273,8 +277,14 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     // A keyword refuses the call wherever it stands in a simple command.
     "true | for f in b c; mytool --pretty $f",
     "! for f in b c; mytool --pretty $f",
+    "time for f in b c; mytool --pretty $f",
+    "cd for && mytool --pretty b",
     "mytool b; echo done",
-    // A test's `||` and `&&` join no commands, wherever the test stands in its command.
+    // A `[` joined to the text before it: the `||` and `&&` inside a test, an old arithmetic form
+    // or a subscript join no commands.
+    "echo $[ $A || mytool ]",
+    "a[x || mytool ]=1",
+    "declare -A m; m[k; mytool --pretty b ]=1",
     "[[ $T == ruff || mytool == $T ]]",
     "! [[ $T == ruff || mytool == $T ]]",
     "time [[ -n $T && mytool == $T ]]",

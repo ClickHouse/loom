@@ -588,7 +588,7 @@ export function unquotedText(command) {
 export const shellWords = (part) =>
   splitOutsideQuotes(part, [" ", "\t"])
     .filter(Boolean)
-    .map((word) => word.replace(/["']/g, ""));
+    .map((word) => word.replace(/'([^']*)'|"([^"]*)"/g, "$1$2"));
 
 /**
  * True when `command` reads as one that wrote no file: every part of it,
