@@ -320,8 +320,8 @@ REBUILD_FAILED = "rebuild failed"
 # is not stored, and the marker it writes would stop the rebuild once placement runs
 PLACEMENT_PENDING = "placement pending"
 _HELD_BUILD = f"code.impact:{CAUSE_PLACEMENT_PENDING}"
-# Stored briefs (key, version) whose last build reported `placement_pending`: served
-# stale, unbuilt, for five minutes on this replica
+# Stored briefs, by PR, merge commit and payload version, whose last build reported
+# `placement_pending`: served stale, unbuilt, for five minutes on this replica
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], bool] = TtlCache(300.0)
 
 

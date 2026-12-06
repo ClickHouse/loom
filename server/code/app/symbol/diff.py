@@ -855,21 +855,13 @@ def place_lines(
     the parser tier's of the same definition (`signatures`, by the parser row's id in the
     row's `tier_ids`): a compiler-tier row's signature names no parameter. With `placing`
     off no line is placed this way; no line of a file in `held` is placed, and no line is
-    placed on a held file's rows."""
+    placed on a held file's rows or where they would leave it unplaced."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
         into = structs if str(r.get("kind")) == "struct" else by_path
         into.setdefault(str(r["path"]), []).append(r)
-    # a held file's rows place no line, of its own or of another file
-    functions = _Functions(
-        [
-            *(r for p, rs in by_path.items() if p not in held for r in rs),
-            *(added_functions or []),
-        ],
-        [r for p, rs in structs.items() if p not in held for r in rs],
-        signatures or {},
-    )
+    functions = _placers(by_path, structs, added_functions or [], signatures or {}, held)
     out: dict[str, list[tuple[int, int, Side]]] = {}
     # by (path, symbol_id): an id names no file, so two files' rows of one name share it
     placed: dict[tuple[str, str], dict[str, Any]] = {}
@@ -940,7 +932,7 @@ def place_lines(
         for item in loose:
             first, last, side = item.lines
             rows = (
-                _place_member(first, item.holder, p, functions, context[side])
+                _place_checked(first, item.holder, p, functions, context[side])
                 if placing and p not in held and item.placeable and first == last
                 else []
             )
@@ -951,6 +943,50 @@ def place_lines(
         if missed:
             out[p] = missed
     return Placement(out, list(placed.values()))
+
+
+def _placers(
+    by_path: dict[str, list[dict[str, Any]]],
+    structs: dict[str, list[dict[str, Any]]],
+    added: list[dict[str, Any]],
+    signatures: dict[str, str],
+    held: Collection[str],
+) -> tuple[_Functions, _Functions]:
+    """(the rows of the files not in `held`, every row) as `_Functions`, one object when
+    nothing is held. A held file's rows place no line, of its own or of another file, and
+    still refuse one they make ambiguous, so a line is placed only where both place it on
+    the same rows (`_place_checked`)."""
+    current = _Functions(
+        [*(r for p, rs in by_path.items() if p not in held for r in rs), *added],
+        [r for p, rs in structs.items() if p not in held for r in rs],
+        signatures,
+    )
+    if not held:
+        return current, current
+    every = _Functions(
+        [*(r for rs in by_path.values() for r in rs), *added],
+        [r for rs in structs.values() for r in rs],
+        signatures,
+    )
+    return current, every
+
+
+def _place_checked(
+    n: int,
+    holder: dict[str, Any] | None,
+    path: str,
+    functions: tuple[_Functions, _Functions],
+    side: _SideText,
+) -> list[dict[str, Any]]:
+    """`_place_member` on the rows of the files not held, none unless every row places the
+    line on the same rows (`_placers`)."""
+    current, every = functions
+    rows = _place_member(n, holder, path, current, side)
+    if not rows or every is current:
+        return rows
+    keys = {(str(r["path"]), str(r["symbol_id"])) for r in rows}
+    again = _place_member(n, holder, path, every, side)
+    return rows if {(str(r["path"]), str(r["symbol_id"])) for r in again} == keys else []
 
 
 def _outside_structs(

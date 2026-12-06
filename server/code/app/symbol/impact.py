@@ -180,14 +180,15 @@ class SymbolStage(NamedTuple):
     # a re-extraction onto the running stamps has healed every path of `languages` up to
     # this one, in sorted order ('' when it has healed none or names none)
     through: str = ""
+    # the families the heal re-extracts: a file of another family is current
     languages: frozenset[str] = frozenset()
     error: str = ""
 
     def current(self, path: str) -> bool:
         """Whether the rows of `path` are the running parser's: the namespace converged,
         or a re-extraction onto the running stamps healed the file or leaves its family
-        alone. A file a commit changed since is the running parser's too, and still
-        reads as held until the heal passes it."""
+        alone. A file a commit changed during the heal is the running parser's too, and
+        still reads as held until the heal passes it."""
         if self.converged:
             return True
         if not self.through:

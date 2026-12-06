@@ -1713,25 +1713,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      recorded symbol stage stamp is not N's, as while N-1 holds the ingest, or N
      re-extracts after a parser change and has not healed those files), and a brief N
      builds then with a line placed on nothing is not stored, and that replica builds it no
-     sooner than five minutes later; the first read once placement runs builds it. N places a file's lines during its re-extraction only by a
-     progress record N wrote (the last path healed and the language families healed). A
-     record N-1 writes names neither: N holds every file and starts the heal again at the
-     first path, so the path it records covers no file N-1's index skipped. When N-1 and N
-     run the same extractor stamp, N-1 continues N's heal at the index N records; when they
-     do not, each build restarts the heal onto its own stamp, and until N-1 records its
-     restart (and for up to the five minutes N keeps a state read) N places lines on the
-     rows N-1 rewrote in files N's record covers, the same gap as the rows of the commits
-     N-1 ingests. A build that cannot store its brief writes the old one again with
-     `rebuilt_for` set to its version, with the replaced row's `version` column plus one, so
-     any build stored later replaces it, and neither build tries that row again until a
-     higher version serves, whatever made the build fail; a row whose marker could not be
-     written is built again by the next read. A rebuild's `version` is its host's clock: on
-     a host whose clock runs behind the stale row's writer by more than the time since that
-     write, the stored rebuild loses to the row, and reads build again until the clock
-     passes it. Both builds read the same rows, so a rollback leaves rebuilt briefs as newer
-     rows N-1 serves as they are ([PR history](../features/code-index/history-and-prs.md)).
-     No gate holds the rollout. `tests/unit/test_code_review_brief_mirror.py` checks N's
-     side, and the mixed-version gate does not check this rule.
+     sooner than five minutes later; the first read once placement runs builds it. N places
+     a file's lines during its re-extraction only by a progress record N wrote (the last
+     path healed and the language families healed). A record N-1 writes names neither: N
+     holds every file and starts the heal again at the first path, so the path it records
+     covers no file N-1's index skipped. When N-1 and N run the same extractor stamp, N-1
+     continues N's heal at the index N records; when they do not, each build restarts the
+     heal onto its own stamp, and until N-1 records its restart (and for up to the five
+     minutes N keeps a state read) N places lines on the rows N-1 rewrote in files N's
+     record covers, the same gap as the rows of the commits N-1 ingests. A build that cannot
+     store its brief writes the old one again with `rebuilt_for` set to its version, with
+     the replaced row's `version` column plus one, so any build stored later replaces it,
+     and neither build tries that row again until a higher version serves, whatever made the
+     build fail; a row whose marker could not be written is built again by the next read. A
+     rebuild's `version` is its host's clock: on a host whose clock runs behind the stale
+     row's writer by more than the time since that write, the stored rebuild loses to the
+     row, and reads build again until the clock passes it. Both builds read the same rows,
+     so a rollback leaves rebuilt briefs as newer rows N-1 serves as they are ([PR
+     history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
+     `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
+     gate does not check this rule.
 
 104. **A curator's draft in the review queue** (`evidence` on `loom.learnings_queue`,
      migration `139_curator_draft_evidence.sql`): N keeps a candidate of `source_kind`

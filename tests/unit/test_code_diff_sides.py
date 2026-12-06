@@ -1105,6 +1105,29 @@ def test_no_line_is_placed_on_the_rows_of_a_held_file(tmp_path: Path) -> None:
         assert bool(got.unmapped) == bool(held), held
 
 
+def test_a_held_file_still_refuses_a_placement_its_rows_make_ambiguous(
+    tmp_path: Path,
+) -> None:
+    """A held file's rows place no line, and still refuse one they make ambiguous: a
+    registration prototype names a function any file may define, and two namespaces
+    define one of its name, so it is placed on neither while either is held."""
+    path = "src/reg.h"
+    before = "#pragma once\n\nvoid registerFoo(int x);\n"
+    after = before.replace("int x);", "int x = 0);")
+    *_, diff = _commits(tmp_path, path, before, after)
+    _, _, changes = _parse_unified_diff_full(diff)
+
+    def unit(ns: str) -> list[dict[str, Any]]:
+        src = f"namespace {ns}\n{{\nclass Reg\n{{\n}};\nvoid registerFoo(int x)\n{{\n}}\n}}\n"
+        return _rows(f"src/{ns}/foo.cpp", src)
+
+    one = place_lines(unit("a"), changes, new_side={path: []})
+    assert [r["qualified_name"] for r in one.rows] == ["a::registerFoo"]
+    for held in ((), ("src/b/foo.cpp",), ("src/a/foo.cpp",)):
+        got = place_lines([*unit("a"), *unit("b")], changes, new_side={path: []}, held=held)
+        assert got.rows == [] and got.unmapped, held
+
+
 def test_a_prototype_in_a_class_with_no_row_is_not_placed_on_a_free_function(
     tmp_path: Path,
 ) -> None:
