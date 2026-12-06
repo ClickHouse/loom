@@ -198,6 +198,10 @@ def test_a_file_over_the_ingest_cap_is_accepted_and_left_unparsed(
     img_wide = po.PostImage(pr_number=7, files={PATH: POST, BIG: wide}, diff=DIFF + BIG_DIFF)
     ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img_wide))
     assert ov.parsed == [PATH] and ov.note == OVER_CAP
+    # nothing else parsed: the note is written on the early return
+    alone = po.PostImage(pr_number=7, files={BIG: wide}, diff=BIG_DIFF)
+    ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", alone))
+    assert ov.ok and ov.parsed == [] and ov.note == OVER_CAP
     po.reset_cache_for_tests()
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)  # 0 = no cap
     ov = asyncio.run(po.load_posted_overlay(_Repo(), "acme", "code-ch", img))

@@ -798,13 +798,11 @@ async def _parse_post_image(
     files: dict[str, tuple[bytes, str, Any, tuple[Any, ...], frozenset[str]]] = {}
     names: set[str] = set()
     deadline = time.monotonic() + settings.code_pr_overlay_parse_window_s
-    timed_out = failed = oversized = 0
-    # the diff is parsed only when a file is over the cap
-    placed = functools.cache(lambda: _placed_paths(ov.diff))
+    timed_out = failed = 0
+    over_cap_paths: list[str] = []
     calls_failed: set[str] = set()  # the files whose calls or edges could not be extracted
     for p in paths:
-        source, over_cap = await _capped_read(read, p)
-        oversized += int(over_cap and p in placed())
+        source = await _capped_read(read, p, over_cap_paths)
         if source is None:
             continue
         digest = _digest(source)
@@ -824,7 +822,7 @@ async def _parse_post_image(
         files[p] = (source, digest, pf, symbols, file_names)
         names |= file_names
     if not files:
-        _note_left_out(ov, timed_out, failed, len(calls_failed), oversized)
+        _note_left_out(ov, timed_out, failed, len(calls_failed), over_cap_paths)
         return
     # one name-keyed read serves both questions: which post-image functions
     # the index already defines (classification) and what the files' call
@@ -861,39 +859,41 @@ async def _parse_post_image(
         if edges_failed:
             calls_failed.add(p)
         ov.edges.extend(found)
-    _note_left_out(ov, timed_out, failed, len(calls_failed), oversized)
+    _note_left_out(ov, timed_out, failed, len(calls_failed), over_cap_paths)
 
 
 def _placed_paths(diff: str) -> set[str]:
     """The changed files whose added lines a brief places (`impact._new_side`). Another file
-    left unparsed (outside C++, Python and shell, a test, or one the diff only deletes lines
-    from) leaves no brief line unplaced, so it adds no note, though the functions it adds
-    are then missing from the overlay's seeds and edges."""
+    left unparsed (in a language the call graph is not built for, a test, or one the diff
+    only deletes lines from) leaves no brief line unplaced, so it adds no note, though the
+    functions it adds are then missing from the overlay's seeds and edges."""
     from server.code.app.symbol.diff import _parse_unified_diff_full, new_side_paths
 
     return set(new_side_paths(_parse_unified_diff_full(diff)[2]))
 
 
 async def _capped_read(
-    read: Callable[[str], Awaitable[bytes | None]], path: str
-) -> tuple[bytes | None, bool]:
-    """The post-image of `path` and whether it is over `code_ingest_max_file_bytes` (0: no
-    cap); the text is None when there is none or it is over. A mirror read raises
-    BlobTooLarge for such a file; a posted one is measured here."""
+    read: Callable[[str], Awaitable[bytes | None]], path: str, over_cap: list[str]
+) -> bytes | None:
+    """The post-image of `path`, or None when there is none or it is over
+    `code_ingest_max_file_bytes` (0: no cap); a path over it is appended to `over_cap`. A
+    mirror read raises BlobTooLarge for such a file; a posted one is measured here."""
     from server.code.app.index import gitrepo
 
     cap = settings.code_ingest_max_file_bytes
     try:
         source = await read(path)
     except gitrepo.BlobTooLarge:
-        return None, True
+        source = None
+        over_cap.append(path)
     if source is not None and cap and len(source) > cap:
-        return None, True
-    return source, False
+        source = None
+        over_cap.append(path)
+    return source
 
 
 def _note_left_out(
-    ov: PrOverlay, timed_out: int, failed: int, calls_failed: int, oversized: int
+    ov: PrOverlay, timed_out: int, failed: int, calls_failed: int, over_cap: list[str]
 ) -> None:
     """`ov.note`: what the overlay left out. A file over the size cap, a parse past its
     limits or one that raised, and calls the extractor could not list, fail the same way for
@@ -901,6 +901,8 @@ def _note_left_out(
     does not list them. A file not reached keeps the overlay out of the cache
     (`load_pr_overlay`)."""
     parts = []
+    # the diff is parsed only when a file is over the cap
+    oversized = len(set(over_cap) & _placed_paths(ov.diff)) if over_cap else 0
     if oversized:
         parts.append(f"{oversized} changed file(s) over code_ingest_max_file_bytes, not parsed")
     if timed_out:
