@@ -860,3 +860,11 @@ def test_the_crossref_pass_is_outside_the_stamp(tmp_path: pathlib.Path) -> None:
     recorded = compute_stage_stamps(tmp_path, {})
     (tmp_path / "crossref.py").write_bytes(b"NAME = 'crossref v2'\n")
     assert moved_stages(recorded, compute_stage_stamps(tmp_path, {})) == set()
+
+
+def test_heal_stages_reads_only_a_list_of_known_stages() -> None:
+    """The ingest and `code.impact` read a re-extraction's stages with this one rule: no
+    known name, or a value that is no list, re-runs every stage."""
+    assert es.heal_stages({"stages": ["symbol", "x"]}) == {"symbol"}
+    for detail in ({}, {"stages": []}, {"stages": ["x"]}, {"stages": 3}, {"stages": {"chunk": 1}}):
+        assert es.heal_stages(detail) == set(es.STAGES)
