@@ -1236,6 +1236,69 @@ async def test_tests_for_at_an_older_commit_leaves_out_a_test_added_after_it(
     assert out.total == 1 and out.at_commit == {"sha": old, "head": head, "dropped": 1}
 
 
+async def test_the_lead_at_an_older_commit_leaves_out_a_caller_and_test_added_after_it(
+    code_env, monkeypatch, tmp_path
+) -> None:
+    """The head's rows hold a later fix's test, which calls the definition too, and the
+    fix's PR. Read as of the older commit, the lead's callers, tests and PRs leave them out
+    and count them; a PR is the commit's by ancestry, whatever its merge time."""
+    from datetime import datetime
+
+    from server.code.api.models_symbol import CodeSymbolInput
+    from server.code.app import lead
+    from server.code.app.symbol import handle_code_symbol
+    from server.code.store.index.rows import pr_history_row
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(lead, "wall_s", lambda *_args: 30.0)
+    old, head = _two_commit_mirror(monkeypatch, tmp_path)
+    for path, source in {**_AT_FILES, **_AT_LATER}.items():
+        await _ingest(repo, org, ns, source=source, sha=head, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    merged = datetime(2026, 11, 1, 12)
+    prs = [
+        pr_history_row(
+            org=org,
+            namespace=ns,
+            pr_number=number,
+            title=f"Change value ({number})",
+            body_excerpt="",
+            author="t",
+            files=["src/sample.py"],
+            merged_at=merged,
+            opened_at=merged,
+            merge_commit_sha=sha,
+        )
+        for number, sha in ((1, old), (2, head))
+    ]
+    await repo.insert_rows("code_pr_history", prs)
+    query = CodeSymbolInput(
+        org=org, namespace=ns, name="value", include_history=False, include_lessons=False
+    )
+
+    (now,) = (await handle_code_symbol(query)).lead
+    assert "tests/test_later.py" in {row["path"] for row in now["callers"]["top"]}
+    assert "at_commit" not in now and "dropped" not in now["callers"]
+    (then,) = (await handle_code_symbol(query.model_copy(update={"at_commit": old}))).lead
+    assert then["at_commit"] == {"sha": old, "head": head}
+    assert {row["path"] for row in then["callers"]["top"]} == {"tests/test_views.py"}
+    assert then["callers"]["count"] == now["callers"]["count"] - 1
+    assert then["callers"]["dropped"] == 1
+    # the test the commit held still names the definition: its verdict stands
+    assert then["tested"] == {
+        "verdict": "covered_by",
+        "tests": now["tested"]["tests"] - 1,
+        "strongest_tier": "exact_scoped",
+        "top": [{"test_path": "tests/test_views.py", "tier": "exact_scoped"}],
+        "dropped": 1,
+    }
+    assert now["changed_by"]["prs"] == 2
+    assert (then["changed_by"]["prs"], then["changed_by"]["dropped"]) == (1, 1)
+    assert [row["pr_number"] for row in then["changed_by"]["top"]] == [1]
+
+
 @pytest.mark.parametrize(
     "case", ["current", "stale", "compiled_other_receiver", "compiled_other_pair"]
 )
@@ -1911,7 +1974,8 @@ _SETTING_FN_CHANGES = (
     ),
     ("    FunctionAccessCheck access_check;\n\n", ""),
 )
-# the include, the two comment moves and the member: lines in no function the PR changes
+# the include, the two comment moves and the member: lines in no function the PR changes;
+# the include and the member keep the brief open
 _SETTING_FN_OUTSIDE = tuple(_SETTING_FN_CHANGES[i] for i in (0, 1, 3, -1))
 _ROW_POLICY_TEST = """#!/usr/bin/env bash
 # Tags: no-parallel
@@ -1945,13 +2009,13 @@ def _unified_diff(path: str, before: str, after: str) -> str:
 async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_verdict(
     code_env, monkeypatch, tmp_path, tested, changes_outside
 ) -> None:
-    """The brief lists the functions the PR changed at the merge commit, not the ones its
-    base's line numbers land on there, and places a line the reversed diff adds on the
-    functions of the merge's parent in the mirror. The include, the comments the PR moves
-    and the member it adds are lines in no function, where only a blank line is no change,
-    so with them the brief cannot settle. On a base that already holds them, its verdict
-    is the claims': `covered_no_gaps` with the PR's test, which names the function's SQL
-    name, and `gaps` without it."""
+    """The brief lists the functions the PR changed at the merge commit, not the ones
+    its base's line numbers land on there, and places a line the reversed diff adds on
+    the functions of the merge's parent in the mirror. The include and the member the PR
+    adds are lines in no function that change the program, so with them the brief cannot
+    settle. On a base that already holds them, its verdict is the claims':
+    `covered_no_gaps` with the PR's test, which names the function's SQL name, and
+    `gaps` without it."""
     import subprocess
 
     from server.code.api.models_review import CodeReviewBriefInput

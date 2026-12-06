@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 import pytest
 
 import server.code.app.review_brief as h
+from server.code.api.models_history import CodeSymbolHistoryInput
 from server.code.api.models_review import CodeReviewBriefInput
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build, review_brief_sources
@@ -196,6 +197,46 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         "covered_no_gaps",
         [],
     )
+    # a claim, of a function or a setting, covered by a co-changed test file alone is a
+    # lead the brief does not settle on; its cause follows the section's own
+    claims = [
+        {"kind": kind, "verdict": "covered_by", "strongest_tier": tier}
+        for kind, tier in (
+            ("symbol", "executed"),
+            ("symbol", "exact_scoped"),
+            ("symbol", "pr_cooccurrence"),
+            ("setting", "pr_cooccurrence"),
+        )
+    ]
+    # the test home's row is advice, never a claim
+    home = {"kind": "home", "verdict": "add_case_to", "home": "02994_parts.sql"}
+    brief = secs(settings="known")
+    brief["tests"]["rows"] = [*claims, home]
+    assert rb.brief_verdict(brief) == ("unsettled", ["tests:cooccurrence_only:2"])
+    # a claim that did not decide keeps its tier, and its section verdict names it instead
+    undecided = {"kind": "symbol", "verdict": "unknown", "strongest_tier": "pr_cooccurrence"}
+    brief = secs(tests="partly_covered")
+    brief["tests"]["rows"] = [claims[0], undecided]
+    assert rb.brief_verdict(brief) == ("unsettled", ["tests:partly_covered"])
+    brief = secs(tests=("covered", ["not_claimed:1"]), history=("clean", ["not_read:1"]))
+    brief["rationale"]["verdict"] = ""
+    brief["tests"]["rows"] = claims
+    assert rb.brief_verdict(brief) == (
+        "unsettled",
+        [
+            "tests:not_claimed:1",
+            "tests:cooccurrence_only:2",
+            "history:not_read:1",
+            "rationale:not_requested",
+        ],
+    )
+    brief = secs()
+    brief["tests"]["rows"] = [*claims[:2], home]
+    assert rb.brief_verdict(brief) == ("covered_no_gaps", [])
+    # a gap still answers first
+    brief = secs(tests="uncovered")
+    brief["tests"]["rows"] = [*claims, {"kind": "symbol", "verdict": "uncovered"}]
+    assert rb.brief_verdict(brief) == ("gaps", ["uncovered_symbol"])
     # every gap is named, and a gap answers before anything else
     assert rb.brief_verdict(
         secs(
@@ -281,7 +322,7 @@ def test_the_brief_verdict_is_read_off_the_section_verdicts() -> None:
         ],
     )
     assert rb.brief_verdict(secs(rationale="unknown")) == ("unsettled", ["rationale:unknown"])
-    assert rb.brief_verdict(secs(rationale="")) == ("unsettled", ["rationale:unread"])
+    assert rb.brief_verdict(secs(rationale="")) == ("unsettled", ["rationale:not_requested"])
     assert rb.brief_verdict(secs(tests="partly_covered", history="unknown")) == (
         "unsettled",
         ["tests:partly_covered", "history:unknown"],
@@ -564,7 +605,8 @@ class _Calls:
                 "tests_total": 12,
             }
         if op == "code.symbol_history":
-            named = 1 if body["name"] == "DB::MergeTreeData::loadDataParts" else 0
+            # read as `path:name`, the PR's own definition
+            named = 1 if body["name"].endswith(":DB::MergeTreeData::loadDataParts") else 0
             return {
                 "verdict": "history",
                 "summary": {
@@ -804,6 +846,42 @@ async def test_build_assembles_every_section_with_verdicts_and_decisions() -> No
     assert impact_body["diff"] == rb.reversed_diff(DIFF)
 
 
+class _CoChangedCalls(_Calls):
+    """Every coverage claim is `covered_by` on a test file that changed with the source."""
+
+    async def __call__(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        out = await super().__call__(op, body)
+        if op == "code.coverage_claim":
+            test = {"test_path": "tests/queries/0_stateless/01103_x.sh", "tier": "pr_cooccurrence"}
+            out = {**out, "verdict": "covered_by", "strongest_tier": "pr_cooccurrence"}
+            out["tests"] = [test]
+        return out
+
+
+@pytest.mark.asyncio
+async def test_a_built_brief_whose_claims_rest_on_a_co_change_does_not_settle() -> None:
+    payload = await review_brief_build.build_brief(
+        _inputs(),
+        call=_CoChangedCalls(),
+        repo=_Repo(),
+        tracker_rows=_tracker_not_bound,
+        now=_fixed_now,
+    )
+    tests = payload["sections"]["tests"]
+    claims = [r for r in tests["rows"] if r["kind"] in ("symbol", "setting")]
+    assert claims and tests["verdict"] == "covered"
+    settled = {"verdict": "", "causes": [], "rows": []}
+    secs = {
+        "paths": {**settled, "verdict": "src"},
+        "symbols": {**settled, "verdict": "touched"},
+        "tests": tests,
+        "history": {**settled, "verdict": "clean"},
+        "settings": {**settled, "verdict": "none"},
+        "rationale": {**settled, "verdict": "none"},
+    }
+    assert rb.brief_verdict(secs) == ("unsettled", [f"tests:cooccurrence_only:{len(claims)}"])
+
+
 @pytest.mark.asyncio
 async def test_two_builds_serialise_byte_identical_and_a_row_carries_every_column() -> None:
     a = await review_brief_build.build_brief(
@@ -891,7 +969,7 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
             "tests:coverage_claim:error",
             "history:symbol_history:error",
             "settings:setting_facts:error",
-            "rationale:unread",
+            "rationale:not_requested",
         ],
     )
 
@@ -916,7 +994,12 @@ async def test_a_failing_op_fails_its_section_open_and_the_rest_stand() -> None:
     ]
     assert rb.brief_verdict(secs) == (
         "unsettled",
-        ["tests:not_claimed:5", "history:not_read:2", "settings:not_read:3", "rationale:unread"],
+        [
+            "tests:not_claimed:5",
+            "history:not_read:2",
+            "settings:not_read:3",
+            "rationale:not_requested",
+        ],
     )
 
 
@@ -1394,6 +1477,60 @@ def test_impact_maps_a_merged_prs_added_files_only_on_its_reversed_diff() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_registration_reads_the_history_of_its_own_file() -> None:
+    """`DB::REGISTER_FUNCTION` is every registration's name: read alone it resolves to
+    another file's definition, whose revert would mark the PR's registration as a
+    regression. The record is read as `path:name`, and one of another file's definition is
+    `unknown`."""
+    asked: list[str] = []
+    own = {"Layout": "src/(group)/layout.tsx"}  # a bare name that resolves to its own file
+
+    async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        asked.append(body["name"])
+        path = body["name"].split(":", 1)[0] if "/" in body["name"] else ""  # `path:name`
+        path = path or own.get(body["name"], "")
+        return {
+            "verdict": "history",
+            "symbol": {"path": path or "src/other/elsewhere.cpp"},  # a bare name: elsewhere
+            "summary": {"prs_total": 3, "fix_prs": 1, "reverts": int(not path)},
+        }
+
+    defs = [("DB::REGISTER_FUNCTION", "src/Functions/getMacro.cpp")]
+    hist = await review_brief_build._history_section(call, _inputs(), defs)
+    assert asked == ["src/Functions/getMacro.cpp:DB::REGISTER_FUNCTION"]
+    assert hist["verdict"] == "file_fixes"
+    assert hist["rows"][0]["path"] == "src/Functions/getMacro.cpp"
+
+    # A path or name the form cannot carry reads the bare name. A record of another file's
+    # definition neither marks the PR nor settles it; one of its own file's counts.
+    asked.clear()
+    defs = [
+        ("main", "utils/check-style/check"),
+        ("Page", "src/app/[id]/page.tsx"),
+        ("Layout", "src/(group)/layout.tsx"),
+        ("(anonymous namespace)::f", "src/a.cpp"),
+    ]
+    hist = await review_brief_build._history_section(call, _inputs(), defs)
+    assert asked == ["main", "Page", "Layout", "(anonymous namespace)::f"]
+    verdicts = {r["qualified_name"]: r["verdict"] for r in hist["rows"]}
+    assert verdicts == {
+        "main": "unknown",
+        "Page": "unknown",
+        "Layout": "history",
+        "(anonymous namespace)::f": "unknown",
+    }
+    assert {r["reverts"] for r in hist["rows"]} == {0}
+    assert (hist["verdict"], hist["causes"]) == ("file_fixes", ["unknown:3"])
+
+    # a form past the op's name bound reads the bare name, which the op still takes
+    bound = CodeSymbolHistoryInput.model_fields["name"].metadata[0].max_length
+    assert review_brief_build.HISTORY_NAME_MAX == bound
+    fits = "DB::" + "x" * (bound - len("src/a.cpp:DB::"))
+    assert review_brief_build._history_name(fits, "src/a.cpp") == f"src/a.cpp:{fits}"
+    assert review_brief_build._history_name(fits + "x", "src/a.cpp") == fits + "x"
+
+
+@pytest.mark.asyncio
 async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_else_reaches() -> (
     None
 ):
@@ -1444,11 +1581,14 @@ async def test_the_symbols_section_collapses_the_wiring_the_pr_adds_and_nothing_
     ]
     claimed = [b.get("symbol") for op, b in calls.calls if op == "code.coverage_claim"]
     assert claimed == first
+    # each read names the touched row's own file
     history = [b["name"] for op, b in calls.calls if op == "code.symbol_history"]
-    assert history == first
+    files = [_FACTORY, _SETTING, _SETTING, _MACRO, _MACRO, _MACRO]
+    assert history == [f"{p}:{n}" for p, n in zip(files, first, strict=True)]
+    # a record is read per definition: the two files' registrations are two
     assert (secs["tests"]["causes"], secs["history"]["causes"]) == (
         ["not_claimed:9"],
-        ["not_read:9"],
+        ["not_read:10"],
     )
     # the files the PR adds hold lines outside every function (the fixture's lines 1-9
     # of `getMacro.cpp`, its includes and namespace lines): those changes were checked by
@@ -1731,12 +1871,12 @@ async def test_an_open_brief_maps_the_lines_of_a_function_its_overlay_adds() -> 
 
 @pytest.mark.parametrize("open_pr", [False, True])
 @pytest.mark.asyncio
-async def test_a_pr_whose_source_changes_are_blank_lines_has_nothing_to_check(
+async def test_a_pr_whose_source_changes_are_blank_or_comment_lines_has_nothing_to_check(
     open_pr: bool,
 ) -> None:
-    """Blank lines above the class, in no function, merged or open: no function is
-    touched, no cause is left, and there is nothing to check."""
-    diff = _file_diff(_SHIFT, "@@ -0,0 +1,2 @@\n+\n+    \n")
+    """Blank lines and line comments above the class, in no function, merged or open:
+    no function is touched, no cause is left, and there is nothing to check."""
+    diff = _file_diff(_SHIFT, "@@ -0,0 +1,4 @@\n+\n+    \n+/// Shifts.\n+// By one step.\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT], open=open_pr)
     payload = await review_brief_build.build_brief(
         inp,
@@ -1784,7 +1924,8 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         # a shell script's environment
         _file_diff(_RUN, "@@ -1,0 +2 @@\n+export PATH=/opt/bin:$PATH\n"),
         # an access specifier, a member with no value, a static with one, a value behind a
-        # block comment, an initializer's continuation, a block comment
+        # block comment, an initializer's continuation, a block comment, which can end one
+        # the diff leaves as it was
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+  private:\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    int b;\n"),
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+static Int64 counter(0);\n"),
@@ -1802,15 +1943,15 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
         _file_diff(_SHIFT, "@@ -33,0 +34 @@\n+    int k();\n"),
         # a call in a class body, which a macro can expand to a member
         _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    check(table);\n"),
-        # whole-line comments: one the compiler reads (a Go build constraint, an export, a
-        # cgo preamble, a TypeScript reference), and any other
+        # whole-line comments outside C++: one the compiler reads (a Go build constraint,
+        # an export, a cgo preamble, a TypeScript reference), a shell one, and a Python one,
+        # which may sit inside a module's string
+        _file_diff(_CONF, "@@ -2 +2,2 @@\n import os\n+# why\n"),
         _file_diff(_GO, "@@ -1 +1 @@\n-//go:build linux\n+//go:build linux || darwin\n"),
         _file_diff(_GO, "@@ -1,0 +2 @@\n+// +build linux\n"),
         _file_diff(_GO, "@@ -8,0 +9 @@\n+//export Run\n"),
         _file_diff(_GO, '@@ -2,0 +3,2 @@\n+// #include <stdio.h>\n+import "C"\n'),
         _file_diff(_TS, '@@ -1,0 +2 @@\n+/// <reference path="./globals.d.ts" />\n'),
-        _file_diff(_SHIFT, "@@ -17,0 +28 @@\n+    // the step\n"),
-        _file_diff(_CONF, "@@ -1,0 +2 @@\n+# why\n"),
         _file_diff(_RUN, "@@ -2 +2 @@\n-# old note\n+    # new note\n"),
         # an interpreter, an import the PR inserts, a future statement
         _file_diff(_RUN, "@@ -1 +1 @@\n-#!/bin/bash\n+#!/bin/sh\n"),
@@ -1820,25 +1961,35 @@ async def test_a_member_the_pr_adds_in_no_function_is_a_change() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_line_in_no_function_that_carries_a_value_is_a_change(change: str) -> None:
-    """A line in no function that is not blank stays `unmapped_changes`, and the brief
-    cannot settle: a comment can be one the compiler reads, and a prototype or a call in a
-    class body can change what the class holds."""
+    """A line in no function that is neither blank nor a C++ `//`, prose or doxygen
+    comment line stays `unmapped_changes`, and the brief cannot settle: a comment in
+    another language can be one the compiler reads or sit inside a string, and a
+    prototype or a call in a class body can change what the class holds."""
     sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert sym["causes"] == ["unmapped_changes"]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        # blank and whitespace lines in a C++, a Python, a shell and a Go file
+        _file_diff(_SHIFT, "@@ -17 +27,3 @@\n \n+\n+    \n"),
+        _file_diff(_CONF, "@@ -2 +2,3 @@\n import os\n+\n+\t\n"),
+        _file_diff(_RUN, "@@ -1,2 +1,2 @@\n #!/bin/sh\n-\n+  \n"),
+        _file_diff(_GO, "@@ -1 +1,2 @@\n package main\n+\n"),
+        # a C++ line comment, and a prose and a doxygen line inside a block comment the
+        # diff leaves open
+        _file_diff(_SHIFT, "@@ -17 +27,2 @@\n \n+    // the step\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /* the step\n+ * per call\n */\n"),
+        _file_diff(_SHIFT, "@@ -17,2 +27,3 @@\n /** Doc.\n+ * @param step the step\n */\n"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_blank_line_in_no_function_is_no_change() -> None:
-    """The controls of the test above: blank and whitespace lines in a C++, a Python, a
-    shell and a Go file leave no cause."""
-    diff = (
-        _SHIFT_DIFF
-        + _file_diff(_SHIFT, "@@ -17,0 +28,2 @@\n+\n+    \n")
-        + _file_diff(_CONF, "@@ -1,0 +2,2 @@\n+\n+\t\n")
-        + _file_diff(_RUN, "@@ -2 +2 @@\n-\n+  \n")
-        + _file_diff(_GO, "@@ -1,0 +2 @@\n+\n")
-    )
-    sym = await _shift_symbols(diff, _LaneRepo(ts_rows=True))
+async def test_a_line_in_no_function_that_holds_no_code_is_no_change(change: str) -> None:
+    """The controls of the test above, one change each below a line the hunk shows:
+    blank lines in any language, and a C++ `//`, prose or doxygen comment line,
+    leave no cause."""
+    sym = await _shift_symbols(_SHIFT_DIFF + change, _LaneRepo(ts_rows=True))
     assert ([r["qualified_name"] for r in sym["rows"]], sym["causes"]) == (["DB::Shift::k"], [])
 
 
@@ -1903,7 +2054,7 @@ async def test_a_read_the_symbols_section_rests_on_that_raised_keeps_the_brief_o
     lists and folds: a read of them that raised is a cause and a failed read, so the brief
     is `unsettled` and not stored, and the next read builds it again. (The callers of a
     factory or constructor: in the wiring test.)"""
-    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -1,0 +2 @@\n+\n")
+    diff = _SHIFT_DIFF + _file_diff(_CONF, "@@ -2,0 +3 @@\n+\n")
     inp = dataclasses.replace(_inputs(), diff=diff, changed_paths=[_SHIFT, _CONF])
 
     async def sections(down: str) -> dict[str, Any]:
@@ -2072,6 +2223,176 @@ async def test_a_file_that_changed_after_the_prs_old_side_is_drifted(
         assert not [a for a in seen if "--name-only" in a]
 
 
+@pytest.mark.asyncio
+async def test_a_sent_diffs_drift_is_read_off_the_blobs_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An open PR's brief built from the diff its caller sent reads no base: the
+    caller's may be blank or a commit the mirror lacks. A changed file is drifted when
+    the blob its `index` line names is not the file at its path at the indexed head, and
+    one the diff adds when the head holds it; one with hunks and no `index` line cannot
+    be placed and is drifted too, but a mode change git names has no line to place, nor
+    do files sent with no diff. A failed `ls-tree` is a failed read."""
+    from server.code.app.index import gitrepo
+
+    old = "abc1234"
+    blob_diff = _SHIFT_DIFF.replace(
+        f"--- a/{_SHIFT}\n", f"index {old}..def5678 100644\n--- a/{_SHIFT}\n", 1
+    )
+    renamed = blob_diff.replace(
+        f"diff --git a/{_SHIFT} b/{_SHIFT}\n",
+        f"diff --git a/src/Functions/was.cpp b/{_SHIFT}\nsimilarity index 90%\n"
+        f"rename from src/Functions/was.cpp\nrename to {_SHIFT}\n",
+        1,
+    ).replace(f"--- a/{_SHIFT}\n", "--- a/src/Functions/was.cpp\n", 1)
+    mode_only = f"diff --git a/{_SHIFT} b/{_SHIFT}\nold mode 100644\nnew mode 100755\n"
+
+    async def verdict(diff: str, head: dict[str, str] | None) -> tuple[Any, list[Any]]:
+        seen: list[tuple[str, ...]] = []
+
+        async def run(git_dir: str, *args: str, **kw: Any) -> str:
+            seen.append(args)
+            if "ls-tree" in args:
+                if head is None:
+                    raise gitrepo.GitError("fatal: not a tree object")
+                return "".join(f"100644 blob {o}\t{p}\0" for p, o in head.items() if p in args)
+            raise AssertionError(f"git read a diff: {args}")
+
+        monkeypatch.setattr(gitrepo, "run", run)
+        repo = _ShiftRepo()
+        payload = await review_brief_build.build_for_open(
+            repo,
+            ORG,
+            NS,
+            git_dir="/mirror",
+            pr_number=7,
+            title="t",
+            head_sha="h" * 40,
+            base_sha="",
+            changed_paths=[_SHIFT],
+            call=_WiringCalls(covered=True, repo=repo),
+            store=False,
+            diff=diff,
+        )
+        secs = {**payload["sections"], "rationale": {"verdict": "none"}}
+        return rb.brief_verdict(secs), seen
+
+    same, other = {_SHIFT: old + "9" * 33}, {_SHIFT: "f" * 40}
+    got, seen = await verdict(blob_diff, same)
+    assert got == ("covered_no_gaps", [])
+    assert [a for a in seen if "ls-tree" in a] and not [a for a in seen if "diff" in a]
+    assert (await verdict(blob_diff, other))[0] == ("unsettled", ["symbols:drifted:1"])
+    assert (await verdict(_SHIFT_DIFF, same))[0] == ("unsettled", ["symbols:drifted:1"])
+    # a rename's lines are placed on its new path: a head without that path holds no row
+    # of them, and one that has it is read there
+    got, _ = await verdict(renamed, {"src/Functions/was.cpp": old + "9" * 33})
+    assert not [c for c in got[1] if "drift" in c]
+    assert (await verdict(renamed, same))[0][1] == []
+    renamed_over = {"src/Functions/was.cpp": old + "9" * 33, **other}
+    got, _ = await verdict(renamed, renamed_over)
+    assert got == ("unsettled", ["symbols:drifted:1"])
+    # a mode change and a post-image with no diff place no line
+    assert (await verdict(mode_only, other))[0] == ("covered_no_gaps", [])
+    got, seen = await verdict("", other)
+    assert not [c for c in got[1] if "drift" in c] and not [a for a in seen if "ls-tree" in a]
+    got, _ = await verdict(blob_diff, None)
+    assert got == ("unsettled", ["symbols:git_ls_tree:GitError"])
+    # a file the diff adds drifted when the head already holds it
+    added = (
+        f"diff --git a/{_SHIFT} b/{_SHIFT}\nnew file mode 100644\nindex 0000000..1234567\n"
+        f"--- /dev/null\n+++ b/{_SHIFT}\n@@ -0,0 +1 @@\n+int x = 1;\n"
+    )
+    assert "symbols:drifted:1" in (await verdict(added, other))[0][1]
+    assert not [c for c in (await verdict(added, {}))[0][1] if "drift" in c]
+
+
+@pytest.mark.asyncio
+async def test_a_sent_diffs_deleted_file_and_unread_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file the diff deletes is read at its path: drifted when the head holds another
+    blob or none. With no commit the rows are at, nothing is listed and the read is
+    `git_head:unread`."""
+    from server.code.app.index import gitrepo
+
+    gone = (
+        "diff --git a/src/gone.cpp b/src/gone.cpp\ndeleted file mode 100644\n"
+        "index 4444444..0000000\n--- a/src/gone.cpp\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
+    )
+
+    def head(blob: str | None) -> Any:
+        async def run(git_dir: str, *args: str, **kw: Any) -> str:
+            assert "ls-tree" in args
+            return f"100644 blob {blob}\tsrc/gone.cpp\0" if blob else ""
+
+        return run
+
+    drift = review_brief_build._drift_of_sent
+    for blob, want in (
+        ("4444444" + "9" * 33, ()),
+        ("f" * 40, ("src/gone.cpp",)),
+        (None, ("src/gone.cpp",)),
+    ):
+        monkeypatch.setattr(gitrepo, "run", head(blob))
+        assert await drift("/m", gone, "h" * 40, ["src/gone.cpp"], ("src/",)) == (want, "")
+    assert await drift("/m", gone, "", ["src/gone.cpp"], ("src/",)) == ((), "git_head:unread")
+
+
+def test_old_blobs_names_each_files_old_blob_under_both_its_paths() -> None:
+    diff = (
+        "diff --git a/src/a.cpp b/src/a.cpp\nindex 1111111..2222222 100644\n"
+        "--- a/src/a.cpp\n+++ b/src/a.cpp\n@@ -1 +1 @@\n-index 9..9\n+x\n"
+        "diff --git a/src/new.cpp b/src/new.cpp\nnew file mode 100644\n"
+        "index 0000000..3333333\n--- /dev/null\n+++ b/src/new.cpp\n@@ -0,0 +1 @@\n+y\n"
+        "diff --git a/src/gone.cpp b/src/gone.cpp\ndeleted file mode 100644\n"
+        "index 4444444..0000000\n--- a/src/gone.cpp\n+++ /dev/null\n@@ -1 +0,0 @@\n-z\n"
+        "diff --git a/src/old.cpp b/src/moved.cpp\nsimilarity index 100%\n"
+        "rename from src/old.cpp\nrename to src/moved.cpp\n"
+        "diff --git a/src/run.sh b/src/run.sh\nold mode 100644\nnew mode 100755\n"
+        "diff --git a/img.png b/img.png\nindex 5555555..6666666 100644\n"
+        "Binary files a/img.png and b/img.png differ\n"
+        "diff --git a/src/x.cpp b/src/y.cpp\nsimilarity index 100%\n"
+        "copy from src/x.cpp\ncopy to src/y.cpp\n"
+        "diff --git a/src/empty.h b/src/empty.h\nnew file mode 100644\nindex 0000000..e69de29\n"
+        "diff --git a/src/my file.cpp b/src/my file.cpp\nindex 7777777..8888888 100644\n"
+        "--- a/src/my file.cpp\t\n+++ b/src/my file.cpp\t\n@@ -1 +1 @@\n-c\n+d\n"
+        "--- a/src/bare.cpp\n+++ b/src/bare.cpp\n@@ -1 +1 @@\n-a\n+b\n"
+    )
+    assert rb.old_blobs(diff) == {
+        "src/a.cpp": ("1111111", False),
+        "src/new.cpp": ("0000000", True),
+        "src/gone.cpp": ("4444444", False),
+        "src/old.cpp": ("", False),
+        "src/moved.cpp": ("", True),
+        "src/run.sh": ("", False),
+        "img.png": ("5555555", False),
+        "src/x.cpp": ("", False),
+        "src/y.cpp": ("", True),
+        "src/empty.h": ("0000000", True),
+        "src/my file.cpp": ("7777777", False),
+    }
+    # a file copied from a modified file: its own section names its old blob in either
+    # order, and one with hunks and no `index` line stays absent
+    modified = (
+        "diff --git a/src/x.cpp b/src/x.cpp\nindex 1111111..2222222 100644\n"
+        "--- a/src/x.cpp\n+++ b/src/x.cpp\n@@ -1 +1 @@\n-a\n+b\n"
+    )
+    copied = (
+        "diff --git a/src/x.cpp b/src/y.cpp\nsimilarity index 100%\n"
+        "copy from src/x.cpp\ncopy to src/y.cpp\n"
+    )
+    no_index = modified.replace("index 1111111..2222222 100644\n", "")
+    for both in (modified + copied, copied + modified):
+        assert rb.old_blobs(both) == {"src/x.cpp": ("1111111", False), "src/y.cpp": ("", True)}
+    for both in (no_index + copied, copied + no_index):
+        assert rb.old_blobs(both) == {"src/y.cpp": ("", True)}
+    # a series of patches that changes one file twice names two old blobs for its lines
+    again = modified.replace("1111111..2222222", "2222222..3333333")
+    assert rb.old_blobs(modified + again) == {}
+    # and so does a section with no git header that changes the same file
+    bare = "--- a/src/x.cpp\n+++ b/src/x.cpp\n@@ -5 +5 @@\n-x\n+y\n"
+    for both in (modified + bare, bare + modified):
+        assert rb.old_blobs(both) == {}
+
+
 class _RetriesRepo(_WiringRepo):
     """A file only the compiler tier holds: `f`'s row has its start line alone."""
 
@@ -2118,7 +2439,9 @@ async def test_a_history_or_setting_row_that_did_not_decide_is_named() -> None:
             "causes": ["randomizer_unread"] if name == "x" else [],
         }
 
-    hist = await review_brief_build._history_section(call, _inputs(), ["a", "b", "c"])
+    hist = await review_brief_build._history_section(
+        call, _inputs(), [("a", ""), ("b", ""), ("c", "")]
+    )
     assert (hist["verdict"], hist["causes"]) == ("clean", ["tracker_unavailable:1", "unknown:1"])
     settings = [("x", "declared"), ("y", "declared"), ("z", "declared")]
     sett = await review_brief_build._settings_section(call, _inputs(), settings)

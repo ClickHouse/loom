@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from server.knowledge.app import mcp_worker_protected
 from server.knowledge.app.mcp_worker_authority import RequestedResource
-from server.knowledge.app.mcp_worker_live import _display_link, read_selected_live
+from server.knowledge.app.mcp_worker_live import display_link, read_selected_live
 from server.knowledge.app.mcp_worker_protected import LiveSourceDirectory, protected_live_read
 from server.knowledge.app.mcp_worker_read import (
     _CLOCK_SKEW_S,
@@ -108,6 +108,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         *,
         max_inflight: int = 8,
         max_response_bytes: int = 8192,
+        copy_slots: int = 1,
         tls: ssl.SSLContext | None = None,
     ) -> WorkerReadChannel:
         if transport is None:
@@ -120,6 +121,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
             grant_seconds=5,
             max_response_bytes=max_response_bytes,
             max_inflight=max_inflight,
+            copy_slots=copy_slots,
             tls=tls,
             _transport=transport,
         )
@@ -385,7 +387,7 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
         def refuse(*args):
             self.fail("directory was used by an unprotected request")
 
-        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse, refuse)
+        directory = LiveSourceDirectory(refuse, refuse, refuse, refuse, refuse, refuse, refuse)
         with self.assertRaisesRegex(WorkerReadRefused, "^denied$"):
             await protected_live_read(
                 RequestedResource("org", "team", "source", self.scope.resource_id),
@@ -395,9 +397,9 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
     def test_only_https_document_links_are_rendered_as_links(self) -> None:
         url = "https://source.example.test/document#section"
-        self.assertEqual(_display_link(url), url)
+        self.assertEqual(display_link(url), url)
         for untrusted in ("urn:ref", "https://name@source.example.test/doc", "https://[invalid"):
-            self.assertIsNone(_display_link(untrusted))
+            self.assertIsNone(display_link(untrusted))
 
     async def test_refuses_worker_redirect_without_forwarding_grant(self) -> None:
         seen = []
@@ -452,65 +454,73 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
 
     async def test_each_check_share_refuses_past_its_slots_and_frees_them_on_cancel(self):
         transport, arrived, paths = self._blocking()
-        channel = self._channel(transport, max_inflight=1)
+        # The sync share holds as many slots as a sync turn sends requests at once.
+        slots = 3
+        channel = self._channel(transport, max_inflight=1, copy_slots=slots)
 
         def stored():
             return channel.check_access(self.scope, require_current=self._authorized)
 
-        held = [asyncio.create_task(stored()) for _ in range(2)]
-        await self._until(arrived, paths, 2)
+        held = [asyncio.create_task(stored()) for _ in range(slots)]
+        await self._until(arrived, paths, slots)
         try:
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await stored()
+            # Copies take the same share: a turn's checks and copies are counted together.
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.copy(self.scope, require_current=self._authorized)
             # Proofs keep their own slots while stored checks are full.
             async with channel.selection_proof() as check:
                 proof = asyncio.create_task(check(self.scope, require_current=self._authorized))
-                await self._until(arrived, paths, 3)
+                await self._until(arrived, paths, slots + 1)
                 proof.cancel()
                 await asyncio.gather(proof, return_exceptions=True)
         finally:
             for task in held:
                 task.cancel()
             await asyncio.gather(*held, return_exceptions=True)
-        # Two held stored checks and the proof's check reached the worker; the refused one
+        # The held stored checks and the proof's check reached the worker; the refused one
         # sent nothing.
-        self.assertEqual(len(paths), 3)
+        self.assertEqual(len(paths), slots + 1)
         # Cancelling freed every slot: a full share of each kind reaches the worker again.
         async with channel.selection_proof() as check:
-            again = [asyncio.create_task(stored()) for _ in range(2)]
+            again = [asyncio.create_task(stored()) for _ in range(slots)]
             again.append(asyncio.create_task(check(self.scope, require_current=self._authorized)))
             try:
-                await self._until(arrived, paths, 6)
+                await self._until(arrived, paths, 2 * (slots + 1))
             finally:
                 for task in again:
                     task.cancel()
                 await asyncio.gather(*again, return_exceptions=True)
 
-    async def test_a_copy_reads_live_content_in_its_own_share(self) -> None:
+    async def test_a_copy_reads_live_content_in_the_sync_share(self) -> None:
         reading = await self._channel().copy(self.scope, require_current=self._authorized)
         self.assertEqual(reading.document.text, "alpha")
         transport, arrived, paths = self._blocking()
-        channel = self._channel(transport, max_inflight=1)
+        slots = 2
+        channel = self._channel(transport, max_inflight=1, copy_slots=slots)
 
         def copy():
             return channel.copy(self.scope, require_current=self._authorized)
 
-        # One copy in flight fills the share: the sync sends no second.
-        held = [asyncio.create_task(copy())]
-        await self._until(arrived, paths, 1)
+        # As many copies in flight as a sync turn sends at once fill the share.
+        held = [asyncio.create_task(copy()) for _ in range(slots)]
+        await self._until(arrived, paths, slots)
         try:
             with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
                 await copy()
+            with self.assertRaisesRegex(WorkerReadRefused, "^overloaded$"):
+                await channel.check_access(self.scope, require_current=self._authorized)
             # Copies never take a live read's slot.
             live = asyncio.create_task(channel.run(self.scope, require_current=self._authorized))
-            await self._until(arrived, paths, 2)
+            await self._until(arrived, paths, slots + 1)
             live.cancel()
             await asyncio.gather(live, return_exceptions=True)
         finally:
             for task in held:
                 task.cancel()
             await asyncio.gather(*held, return_exceptions=True)
-        self.assertEqual(paths, ["/v1/live"] * 2)
+        self.assertEqual(paths, ["/v1/live"] * (slots + 1))
 
     async def test_a_copy_checks_its_scope_once_after_the_reply(self) -> None:
         # The caller resolved the scope just before; the channel checks it again only

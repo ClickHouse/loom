@@ -53,6 +53,10 @@ A definition's value is a JSON object, which `memory.set` stores whole in `value
 | `body`     | The definition's text.                                                      |
 | `rests_on` | What it is based on: for query history, the SQL and its tables and columns. |
 
+The tables and columns of a query-history `rests_on` are the ones the source's query
+log recorded for the SQL, marked `lists_from: "query_log"` and flagged when a list is
+cut ([what a draft rests on](../architecture/definition-drafts.md#what-a-draft-rests-on)).
+
 The admin who promotes a definition answers for it (`promoted_by`, stamped from the
 token); the value names no owner, so it holds no person's name for an erasure to miss.
 
@@ -150,10 +154,6 @@ and is not part of this design.
 Recording misses, grouping them and `knowledge.gaps.list` are built: [knowledge
 gaps](../architecture/knowledge-gaps.md). What the later parts add to them follows.
 
-Once a document can be hidden from some readers (the `mirrored` access of [document
-sources](../architecture/document-sources.md)), a `knowledge.search` or `loom_search` that
-left out a document its reader may not see records no miss.
-
 ### Drafting, query history and review
 
 These paths are implemented in [definition drafts](../architecture/definition-drafts.md),
@@ -189,6 +189,13 @@ search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 - `memory.definitions.list` reads the definition rows once and returns at most twice the
   ceiling, with values for the ceiling's most recent only; it reads their sources in one
   bulk read and grades the value of each source nothing else lapses.
+- `memory.definitions.disputes` reads the namespace-wide definition rows once: the key
+  columns of every version under the `definition/` prefix, and the names of at most
+  `memory_shared_definitions_max` plus one live rows. It then reads the heads of the
+  definitions that share a name, at most 256 KiB of text a call, the bound the term leg
+  works within; a name past it is listed in `unread_names`
+  ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+  It writes nothing, and it reads rows N-1 knows.
 
 ## Rolling upgrades
 

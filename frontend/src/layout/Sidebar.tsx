@@ -3,7 +3,7 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
-import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
+import { navigationHref, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
 import { sharedBudgetStatus, sharedHasAutoResolved } from "../lib/sharedReads";
@@ -30,6 +30,8 @@ export interface NavItem {
   scope?: "namespace" | "org" | "deployment";
   /** The tooltip's scope read-out, where the scope alone does not say it. */
   hint?: string;
+  /** The query the entry opens its page with (a tab of it); absent opens the page as it was. */
+  query?: Record<string, string>;
   badge?: number;
   // Tone steers the dot's color so a warning (over-cap) reads
   // differently from a neutral count (review queue). Number >= 999
@@ -54,6 +56,13 @@ export const RAIL_GROUPS: NavGroup[] = [
         icon: "document",
         scope: "namespace",
         hint: "in the namespace picked above, or a collection you read",
+      },
+      {
+        id: "skills",
+        label: "Skills",
+        icon: "puzzle-piece",
+        scope: "namespace",
+        hint: "in the namespace picked above and the others you read",
       },
       { id: "profile", label: "Profile", icon: "cards", scope: "namespace" },
     ],
@@ -96,6 +105,9 @@ export const ADMIN_GROUPS: NavGroup[] = [
       // Policies: history rules over what an agent may do next — forbid /
       // require an action based on the caller's own recent trace.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
+      // Regression suites: the cases a change to the namespace's memory must not break.
+      // `adminItems` lists it for a memory namespace alone.
+      { id: "admin:suites", label: "Regression suites", icon: "double-check", scope: "namespace" },
     ],
   },
   {
@@ -174,14 +186,18 @@ export function adminItems(
   badges: AdminBadges | null,
 ): NavItem[] {
   if (!isNamespaceAdmin(whoami, mine, namespace)) return [];
+  const memory = isMemoryNamespace(namespace, mine);
   // Over cap on Usage is a warning dot; Agents counts the clients new in the last 24 h.
-  const items = [...ADMIN_BASE, ...operatorItems(whoami)].map((item): NavItem => {
-    if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
-    if (item.id === "admin:agents" && badges?.newAgents)
-      return { ...item, badge: badges.newAgents, badgeTone: "accent" };
-    return item;
-  });
-  if (!isMemoryNamespace(namespace, mine)) return items;
+  const items = [...ADMIN_BASE, ...operatorItems(whoami)]
+    // A suite covers memory keys: a code index or a tracker namespace has no entry for it.
+    .filter((item) => memory || item.id !== "admin:suites")
+    .map((item): NavItem => {
+      if (item.id === "admin:usage" && badges?.overCap) return { ...item, badge: 999, badgeTone: "warn" };
+      if (item.id === "admin:agents" && badges?.newAgents)
+        return { ...item, badge: badges.newAgents, badgeTone: "accent" };
+      return item;
+    });
+  if (!memory) return items;
   const conflicts = badges?.conflicts;
   // The Review queue counts the review items waiting: open conflicts plus pending proposals.
   const review: NavItem = {
@@ -194,9 +210,28 @@ export function adminItems(
   return [review, ...items];
 }
 
+/** The Review queue entry of a writer who does not admin a memory namespace: it opens the
+ *  Stewardship tab, where a writer records a review. No count: a review that is due is not
+ *  counted. An admin has the drawer's entry instead, and a role not yet read has neither. */
+export function writerReviewItem(
+  whoami: WhoAmI | null,
+  mine: MyNamespaceEntry[] | null,
+  namespace: string,
+): NavItem | null {
+  if (roleOnNamespace(whoami, mine, namespace) !== "writer" || !isMemoryNamespace(namespace, mine)) return null;
+  return {
+    id: "admin:review_queue",
+    label: "Review queue",
+    icon: "flash",
+    scope: "namespace",
+    query: { tab: "stewardship" },
+  };
+}
+
 export function Sidebar() {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
+  const navigate = useStore((s) => s.navigate);
   const identity = useStore((s) => s.identity);
   const collapsed = useStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
@@ -230,6 +265,7 @@ export function Sidebar() {
   const pollsBadges = roleHere === "admin" && isMemoryNamespace(namespaceHere, myNamespaces);
 
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
+  const writerReview = writerReviewItem(whoami, myNamespaces, namespaceHere);
   const pending = visibleAdmin.find((item) => item.id === "admin:review_queue")?.badge;
 
   // Fetch the conflict and proposal counts + recent auto-resolutions + budget + agents activity
@@ -384,7 +420,8 @@ export function Sidebar() {
       {/* Main nav — anchors so cmd-click opens in a new tab. Padded, not margined, so the
           scroll box leaves room for the first and last items' focus ring. */}
       <nav className="flex-1 px-3 pt-3 pb-2 overflow-y-auto" aria-label="Sections">
-        {RAIL_GROUPS.map((g, gi) => (
+        {/* A writer's Review queue entry is a last group of its own. */}
+        {[...RAIL_GROUPS, ...(writerReview ? [{ label: "Review", items: [writerReview] }] : [])].map((g, gi) => (
           <div
             key={g.label}
             className={`${NAV_LIST} ${gi === 0 ? "" : collapsed ? "pt-2 mt-2 border-t border-border" : "pt-4"}`}
@@ -394,9 +431,9 @@ export function Sidebar() {
               <NavBtn
                 key={item.id}
                 item={item}
-                active={view === item.id || (item.id === "memories" && view === "recall")}
+                active={view === item.id || (item.id === "memories" && (view === "recall" || view === "copy-rules"))}
                 collapsed={collapsed}
-                onActivate={() => setView(item.id)}
+                onActivate={() => (item.query ? navigate(item.id, { query: item.query }) : setView(item.id))}
               />
             ))}
           </div>
@@ -536,7 +573,7 @@ function NavBtn({
   // middle-click works, and "Copy link" gives a usable URL.
   const anchor = (
     <a
-      href={external ? item.href : viewHref(item.id)}
+      href={external ? item.href : item.query ? navigationHref(item.id, item.query) : viewHref(item.id)}
       target={external ? "_blank" : undefined}
       rel={external ? "noreferrer" : undefined}
       onClick={(e) => {

@@ -260,6 +260,9 @@ export interface ProposalPolicy {
   reject_after_fails: number;
 }
 
+/** The curator modes `namespace.register` takes. */
+export type CuratorMode = "off" | "findings" | "assist";
+
 export interface NamespaceInfo {
   namespace: string;
   owner_email: string;
@@ -275,6 +278,9 @@ export interface NamespaceInfo {
   coverage_sweep?: boolean | null;
   /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
   proposal_policy?: ProposalPolicy;
+  /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
+   *  the stored word, which can be a mode a newer server stored. */
+  curator_mode?: string | null;
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
@@ -337,6 +343,8 @@ export interface NamespaceRegisterFields {
   coverage_sweep?: boolean | null;
   /** Omit to keep the stored policy; it is written whole. */
   proposal_policy?: ProposalPolicy;
+  /** Omit to keep the stored mode. */
+  curator_mode?: CuratorMode;
 }
 
 type RegisterResult = { registered: boolean; namespace: string; updated_at: string; visibility?: string };
@@ -379,6 +387,9 @@ export async function registerNamespace(
   }
   if (opts.proposal_policy !== undefined) {
     body["proposal_policy"] = opts.proposal_policy;
+  }
+  if (opts.curator_mode !== undefined) {
+    body["curator_mode"] = opts.curator_mode;
   }
   return post("/v1/namespace.register", body);
 }

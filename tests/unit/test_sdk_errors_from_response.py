@@ -144,6 +144,13 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "OVERRIDE_NOT_STORED": LoomError,  # a 409 refusal by ClickHouse: no precondition, not retried
     "ENTRY_LEASE_NOT_HELD": PreconditionFailed,  # the uploading pass no longer holds its entry
     "SOURCE_REPLACED": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    # An assignment and an agent's share refuse each other: 409s mapped by status.
+    "SOURCE_WORKER_NAMESPACE_SHARED": PreconditionFailed,
+    "NAMESPACE_HOLDS_ASSIGNED_SOURCE": PreconditionFailed,
+    # A removed assignment's copies are still queued for retirement: mapped by status.
+    "SOURCE_RETIRING": PreconditionFailed,
+    "CLAIM_LOST": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "SOURCE_ADDRESS_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "COLLECTION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_CEILING": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status

@@ -1539,9 +1539,9 @@ stepped aside. Configured external backends (Langfuse traces and ClickStack rows
 are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
 promoted rows in `loom.shared` (`shared.tombstone`); a user erasure matches them by
 provenance. A namespace scope that holds a document mirror is erased as a purge, in one
-pass over the named namespaces and their mirrors, whatever the request asked, and its
-last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted` ([document
-sources](document-sources.md#the-mirror)).
+pass over the named namespaces and their mirrors, whatever the request asked. After the
+Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes the mirrors
+`deleted` ([document sources](document-sources.md#the-mirror)).
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
@@ -1784,7 +1784,9 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 - `actor` and `source_class` are stamped by the server on every write path
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
-  downgrade to `derived`, `external` or `imported`.
+  downgrade to `derived`, `external` or `imported`. One write path sets an actor that is
+  not the caller's: a worker subject's upload inside a proved turn on an assigned source
+  ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the
@@ -1812,6 +1814,11 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
 - A projection failure never fails the primary write.
 - Writes are not transactional across tables; bulk writes and cross-namespace promotion
   are not atomic.
+- Loom deletes only what its writer asked to delete
+  ([retention](../concepts/memory.md#retention)). One path retires documents nobody
+  asked it to: the copies of a source assigned to a worker subject, once nobody has
+  verified its connection within the copy age bound
+  ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

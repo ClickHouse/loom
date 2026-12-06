@@ -79,7 +79,7 @@ whether or not the index holds its merge.
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | the history leg and history section of `code.search`, `code.history`, `code.symbol_history`, `code.impact`, `code.context_pack`, co-change, churn, the test map's co-change rows, review comments on a path                                                                                               | the indexed head                                                                                                                             |
 | a merged PR by number or merge commit: `code.review_brief`, `code.history` (`numbers`), `code.conventions` (`pr_number`), `code.backport_gap`, `code.first_build`, `code.context_pack` and `code.context_packs` (`pr_number`), `code.verify_citations` (`pr_number`), `code.bisect_candidates` (`fix_pr`) | the indexed head                                                                                                                             |
-| a commit: `code.verify_citations`, `code.test_gate` and `code.tests_for` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                                                                                  | the indexed head                                                                                                                             |
+| a commit: `code.verify_citations`, `code.test_gate`, `code.tests_for` and the `lead` block of `code.symbol` and `code.grep` (`at_commit`), `code.bisect_candidates` (`bad_sha`), `code.first_build` (`sha`)                                                                                               | the indexed head                                                                                                                             |
 | a window: `code.blame_range`, the scan of `code.bisect_candidates`, `code.backport_gaps`                                                                                                                                                                                                                  | the indexed head, for the window's ends and for the changes inside it                                                                        |
 | `code.index_status` with `commit`, `code.coverage.watch`                                                                                                                                                                                                                                                  | `ready` turns true when the index reaches the commit; until then the commit reads as one the mirror does not hold                            |
 | `code.pr_check`                                                                                                                                                                                                                                                                                           | none: a later duplicate is a duplicate                                                                                                       |
@@ -197,7 +197,12 @@ so.
 
 `code.review_brief` reads the brief the ingest built when the PR merged: the class of
 every changed file, the touched functions with their callers and fan-in, the tests that
-cover them, and what reviewers said.
+cover them, and what reviewers said. The `history` section reads each touched function's
+record by its file and name (`path:symbol`), so a name many files define, such as a C++
+`REGISTER_FUNCTION`, reads the record of the PR's own definition. A path or name the
+`path:symbol` form does not parse, such as a path without an extension or with `[`, or a
+name such as `(anonymous namespace)::f`, reads the bare name, as does a form past the
+op's 300-character name bound; a record of another file's definition is `unknown`.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
@@ -215,11 +220,12 @@ values are tried in this order:
   - `symbols:<verdict>` when the impact read could not answer (`unknown`, `not_covered`,
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
-    `functions_for_paths`, `caller_counts`, `git_diff`, `git_head:unread`, and
-    `detect_lang` for a file read by its text whose language rule's parse could not run);
-  - `symbols:unmapped_changes` for a changed source line in no function that is not
-    blank, and `symbols:new_side_unread` for a changed source file whose new side impact
-    did not read to place the lines the diff adds (below), with
+    `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
+    `git_head:unread`, and `detect_lang` for a file read by its text whose language
+    rule's parse could not run);
+  - `symbols:unmapped_changes` for a changed source line in no function that the brief
+    does not exempt (below), and `symbols:new_side_unread` for a changed source file
+    whose new side impact did not read to place the lines the diff adds (below), with
     `symbols:code.impact:new_side_failed` when that read failed and a later read may
     succeed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
@@ -241,55 +247,70 @@ values are tried in this order:
   the ingest reads no symbols of (an image, a file its denylist refuses) or outside the
   index; a file a lane parser reads for its symbols (C++, Python, shell, TypeScript, Go,
   CMake, a Kubernetes manifest and the rest) is source.
-- `unsettled`, when a check did not run in full or did not decide: a read that raised
-  (`tests:coverage_claim:TimeoutError`, named in the section's `failed` too), a cap or a
-  request an op refuses (`tests:not_claimed:<n>`, `history:not_read:<n>`,
-  `settings:not_read:<n>`), a row that did not decide (`history:unknown:<n>`,
-  `settings:unknown:<n>`), a bound tracker `code.symbol_history` could not read
-  (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed open
-  (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
+- `unsettled`, when a check did not run in full, did not decide or rests on a co-change
+  alone: a read that raised (`tests:coverage_claim:TimeoutError`, named in the section's
+  `failed` too), a cap or a request an op refuses (`tests:not_claimed:<n>`,
+  `history:not_read:<n>`, `settings:not_read:<n>`), a row that did not decide
+  (`history:unknown:<n>`, `settings:unknown:<n>`), a bound tracker `code.symbol_history`
+  could not read (`history:tracker_unavailable:<n>`), a read `code.setting_facts` failed
+  open (`settings:control_unread:<n>`, `settings:declaration_unread:<n>`,
   `settings:history_unread:<n>`, `settings:randomizer_unread:<n>`), `rationale:unknown`,
-  `rationale:unread`, or a section verdict such as `tests:partly_covered`.
-- `nothing_to_check`: the PR's source changes are blank lines in no function
+  `rationale:not_requested`, a section verdict such as `tests:partly_covered`, or
+  `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
+  changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
+  co-change does not show that the test runs the changed code.
+- `nothing_to_check`: each source line the PR changes is in no function and one the
+  brief exempts (below): a blank line or a C++ `//`, prose or doxygen comment line
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
 - `covered_no_gaps`: every claim says `covered_by`, the regression record is clean or
-  file-level, every setting is known and the rationale `clear` or `none`.
+  file-level, every setting is known and the rationale `clear` or `none`; each claim
+  rests on a coverage run or a test that names or includes its subject.
 - `""`: no brief was found (`source` is `missing`).
 
 The brief caps its fan-out: coverage claims for the first six touched functions and four
-settings, regression records for the first six functions, facts for the first eight
-settings, and the first 30 touched functions. Each cap that leaves a subject out is a
-cause of its section, so the verdict stays `unsettled`; so is a subject an op refuses to
-read, such as a compiler-tier name past a field's 300 characters, since every build
-refuses it the same way. The paths section stores its first 200 changed paths as rows;
-its `rows_total`, verdict and causes count every changed path. The `rationale` section
-is never stored, so a read that does not serve it (the trivial tier, or `sections`
-without it) answers `gaps`, `unsettled` with `rationale:unread`, or `no_source_change`.
-A brief one of whose reads raised is served and not stored, and the next read builds it
-again (the test home is advice: a read of it that raised or was refused decides no
-verdict, though one that raised still keeps the brief unstored); so is an open PR's
-brief built without its diff, or from an overlay that was off (`overlay:error` when git
-could not read its diff), left a changed file unreached when its parse time was spent
-or its parse could not run here, or parsed another head. A parse of a file that
-raised or ran past its limits does the same on every build of that file, at an open
-PR's head and at a merged PR's parent alike, so that brief is stored, `unsettled`:
-`code.impact` names `new_side_unread` for the file, and an open PR's `overlay_note`
-counts it. A stored brief is served as it was built: one of an older payload version
-(`v` in the payload) records no cap or failed read, so its verdict is `gaps` or
-`unsettled`.
+settings, regression records for the first six touched definitions (a name in two files
+is two), facts for the first eight settings, and the first 30 touched functions. Each
+cap that leaves a subject out is a cause of its section, so the verdict stays
+`unsettled`; so is a subject an op refuses to read, such as a compiler-tier name past a
+field's 300 characters, since every build refuses it the same way. The paths section
+stores its first 200 changed paths as rows; its `rows_total`, verdict and causes count
+every changed path. The `rationale` section is never stored, so a read that does not
+serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
+`rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
+reads raised is served and not stored, and the next read builds it again (the test home
+is advice: a read of it that raised or was refused decides no verdict, though one that
+raised still keeps the brief unstored); so is an open PR's brief built without its diff,
+or from an overlay that was off (`overlay:error` when git could not read its diff), left
+a changed file unreached when its parse time was spent or its parse could not run here,
+or parsed another head. A parse of a file that raised or ran past its limits does the
+same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
+the file, and an open PR's `overlay_note` counts it. A stored brief is served as it was
+built: one of an older payload version (`v` in the payload) records no cap or failed
+read, so its verdict is `gaps` or `unsettled`.
 
 `code.impact` maps a diff on its old side onto the index rows, which are at the indexed
-head (at the merge commit when the ingest builds a merged PR's brief, before it moves the
-head). A merged PR's brief sends it the diff reversed, whose old side is the merge
+head (at the merge commit when the ingest builds a merged PR's brief, before it moves
+the head). A merged PR's brief sends it the diff reversed, whose old side is the merge
 commit, so its lines fall on the functions the PR changed or added there; an open PR's
 brief sends the diff as written, whose old side is its base. A changed source file that
 differs between that old side and the commit the rows are at is `drifted`: its line
 numbers land on other code, so the brief reads the file as unread and translates no
 line. One `git diff --name-only` on the mirror finds them, and a failed read keeps the
-brief unstored. A function the PR changes in a test file is not listed: it is no
-coverage obligation.
+brief unstored. A diff the caller sends (`pr_diff`) may name a base the mirror does not
+hold, so its drift is read off the blobs it names: a file is drifted when the old blob
+its `index` line names is not the file at the path its lines are placed on (its new
+path; its old one for a file the diff deletes) at the commit the rows are at (one `git
+ls-tree`). A file that arrives at its path (one the diff adds, or a rename's or a copy's
+new path) is drifted only when that commit holds another file there; with none, no row
+holds its lines. A file git names with no `index` line and no hunk (a rename, a copy or
+a mode change that changes no line) has no line to place, nor does a post-image sent
+with no diff. A file with hunks and no `index` line, as in a diff not made by git, is
+drifted, as is a file two sections of the diff change (a series of patches). A function
+the PR changes in a test file is not listed: it is no coverage obligation.
 
 A source file is one a lane parser reads for its symbols, by the language its file row
 records; the ingest reads that language off the text, so a Kubernetes manifest, a Helm
@@ -328,15 +349,40 @@ failed read, so the brief is served and not stored. Every line the diff adds the
 no function, and so is each line of a hunk sent with its header alone that replaces
 lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
 changed line is a line in no function, and so is every line of a source file an open PR
-deletes.
+deletes, which is `unmapped_changes` unless it is blank, a comment included.
 
 A changed source line in no function, outside every function or in a class body, is
-`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A
-comment is not: the compiler reads some (a Go build constraint, a cgo preamble, a
-TypeScript reference), and a prototype or a call in a class body can change what the
-class holds. A registration above a changed signature, or a member below a function's
-closing line, is in no function at the side that holds it. The rule reads one line at a
-time, so a blank line inside a multi-line string or a heredoc reads as one.
+`unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and
+carriage returns) or one of these C++ comment lines, none ending with `\` or `??/`
+(which continues it onto the next line) or holding a carriage return (where a compiler
+starts a new line): a line comment, or a line inside a block comment that reads `* `
+(one space) and a doxygen command, or `* ` and two words or more of prose. In a prose
+line, punctuation after the first word, or a word (as the lexer splits it at `-` or `'`)
+spelled as a macro (two characters or more, all capitals, or holding `_`) or as an
+operator, a qualifier or a declarator keyword, makes it a continued expression or
+declarator. In either kind, an end with `;` or `,` does too, and so does a `\u`, `\U`,
+`\u{` or `\N{` escape where a doxygen command would be. A line holding `/*` or `*/` is a
+change, a whole `/* */` comment included: inside a block comment the diff leaves as it
+was, a `*/` ends that comment and turns the code below it on or off, and the hunk need
+not show where the comment opened. A Python `#` line is a change, since it may sit
+inside a module's string, and so is a blank Python line on the first two lines or a
+blank shell line on the first, where it moves the lines an interpreter line and an
+encoding cookie are read on. In C++, Python and shell, a blank line or a comment below a
+line that ends with `\` (or `??/`, which the rule reads as one in each of them) ends
+that line's macro or statement, so it is a change, and so is a comment that starts a run
+the hunk shows no line above (a diff with no context), or follows only blank lines of
+such a run, except at the top of the file, since it may sit below such a line. A blank
+line there is exempt, so the comment below it is what keeps such a change visible. A
+brace, a namespace line, an access specifier and an `#include` are code: each can move
+unchanged code into another scope or change which overload it calls. A comment in
+another language is a change, since the compiler reads some (a Go build constraint, a
+cgo preamble, a TypeScript reference). A prototype or a call in a class body can change
+what the class holds. A registration above a changed signature, or a member below a
+function's closing line, is in no function at the side that holds it. The rule reads the
+changed lines and the line above each run alone, so a blank line inside a multi-line
+string or a heredoc, a comment-like line inside a C++ raw string or a macro argument, or
+a declarator line whose macro is not spelled in capitals or with `_` (`* buf unused`,
+`* NonNull ptr`), reads as blank or as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

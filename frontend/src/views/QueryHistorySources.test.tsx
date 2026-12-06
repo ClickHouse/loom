@@ -3,6 +3,7 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { axeViolations } from "../test/axe";
 import { addQueryHistory, listQueryHistory, removeQueryHistory, type QueryHistorySource } from "../api/queryHistory";
+import { ApiError } from "../lib/errors";
 import { QueryHistorySources } from "./QueryHistorySources";
 
 vi.mock("../api/queryHistory", () => ({
@@ -61,6 +62,30 @@ it("connects only the entered database scope and clears the credential form", as
     },
   );
   expect(screen.queryByLabelText("Password")).toBeNull();
+});
+
+it("shows the server's words when the source refuses the log read", async () => {
+  const words = "query history requires SELECT on system.query_log, its tables and columns included";
+  vi.mocked(listQueryHistory).mockResolvedValue({ enabled: true, sources: [] });
+  vi.mocked(addQueryHistory).mockRejectedValue(
+    new ApiError({ status: 422, code: "VALIDATION_FAILED", message: words }),
+  );
+  render(<QueryHistorySources org="o" namespace="n" />);
+  fireEvent.click(screen.getByRole("button", { name: "Query history" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Connect query history" }));
+  for (const [label, value] of [
+    ["Source name", "metrics"],
+    ["ClickHouse host", "db.example"],
+    ["Read-only username", "reader"],
+    ["Password", "test-credential"],
+    ["Databases (comma separated)", "analytics"],
+  ]) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: /^Connect$/ }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(`Couldn't connect query history — ${words}.`);
+  // Nothing was stored, so the form and its credential stay for a second try.
+  expect(screen.getByLabelText("Password")).toHaveValue("test-credential");
 });
 
 it("keeps disconnect available when the operator turns drafting off", async () => {

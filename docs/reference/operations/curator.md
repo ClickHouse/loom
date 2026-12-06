@@ -10,7 +10,7 @@ Every op is `POST /v1/<op>` over HTTP and the MCP tool `loom_<op>`. The identity
 
 ## `curator.status`
 
-Report a namespace's proposal queue and the facts that need a second look.
+Report what in a namespace needs a person and what its sessions start with.
 
 `POST /v1/curator.status` · MCP `loom_curator_status` · role `admin` · idempotent · not listed under the MCP `all` toolset
 
@@ -18,13 +18,24 @@ Report a namespace's proposal queue and the facts that need a second look.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `sections` | `list[Literal['proposals', 'flagged', 'stale']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`; empty (the default) computes all of them. |
+| `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`; empty (the default) computes all of them. |
 | `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20). |
+| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion, whatever `limit` is. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `mode` | `str` | The curator mode the namespace's registry row holds, `off` for a namespace that set none or takes none; '' from a build that does not state it. |
+| `state` | `Literal['off', 'deployment_off', 'waiting', 'ok', 'failed', 'overdue'] \| None` | Whether the scheduled pass runs in the namespace: the first of `off`, `deployment_off`, `waiting`, `overdue`, `failed`, `ok` that holds; null from a build that does not state it. |
+| `next_due_at` | `str \| None` | When the next pass is due: the newest pass's start plus the cadence, or the time of the call for a namespace with no pass. |
+| `last_pass` | `CuratorLastPass \| None` | The newest pass, whatever the mode is now; null when the namespace has none. |
+| `setup` | `list[CuratorSetup]` | What the curator needs before it runs in the namespace, each with whether it is met and who can change it; empty from a build that does not state it. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
 | `flagged` | `CuratorFindings \| None` | Accepted facts with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
 | `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first. |
+| `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
+| `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, most days first. |
+| `unpin` | `CuratorFindings \| None` | Pinned facts with no `used` label in 30 days, then, while the other pins are over the budget, the least used of them first. |
+| `opinions` | `CuratorOpinions \| None` | What the deployment's model answered about each pending proposal, from the passes of a namespace in `assist` mode; empty in any other mode, without a guide and with no pending proposal. |
+| `budget` | `CuratorBudget \| None` | The namespace's daily cost cap and its spend of the last 24 hours, with the curator's share of each. |
 
 <!-- prettier-ignore-end -->

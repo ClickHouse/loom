@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.errors import BadConfigError
@@ -86,12 +86,17 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _PROJECT_SLUG_ID_RE = re.compile(r"[0-9a-f]{12}")
 
 # The actor the sync worker writes a source's documents as. Its kind is neither
-# `human` nor `process`, the only kinds a token maps to, so no request writes as
-# it. A source's documents are the live documents tagged `source:<name>` that this
-# actor wrote. Their `source:*` tags belong to the worker: a write by anyone else
-# that keeps the worker as the author (a re-save of the same text, a tag edit) may
-# not change them (SOURCE_TAGS_LOCKED). A caller tags its own documents freely, and
-# such a document is never a source's.
+# `human` nor `process`, the only kinds a token maps to, so no token writes as it.
+# One request does: a worker subject's upload to its assigned source, where the
+# server sets this actor after it proved the turn, never from a request field, and
+# the row names the calling subject in its metadata (`source_worker_subject`). A
+# source's documents are the live documents tagged `source:<name>` that this actor
+# wrote; an assigned source's are those at its own addresses. Their `source:*` tags
+# and `source_*` metadata belong to the worker: a write by anyone else that keeps the
+# worker as the author (a re-save of the same text, a tag edit) may not change them
+# (SOURCE_TAGS_LOCKED, SOURCE_METADATA_LOCKED), so what a row of this actor says of its
+# source is what the sync recorded. A caller tags its own documents freely, and such a
+# document is never a source's.
 SYNC_WORKER_ACTOR = "worker:knowledge-source-sync"
 
 # The sync state of a source lives in loom.code_index_state under this key.
@@ -150,12 +155,18 @@ class KnowledgeSource:
     crawl_generation: str = ""
     crawl_customer_id: str = ""
     crawl_credential_hash: str = ""
+    # The worker subject an administrator assigned the source to (`is_assigned`); '' on
+    # every other row, and on one a build without the column rewrote.
+    worker_subject: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
     pending_delete: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    # The row's version as stored, which every rewrite raises; 0 on a row not yet read
+    # back. A worker's turn ends when it changes.
+    version: int = 0
     worker_history: WorkerSourceHistory | None = field(default=None, repr=False)
     # The namespace's mirror, which the sync sets before a mirrored source's turn; never
     # stored.
@@ -239,6 +250,13 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
     return {t for t in tags if t.startswith("source:")}
+
+
+def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The `source_*` keys of a document's `metadata`: what a sync records about its
+    copy (the source, the revision, and for a worker's upload the host's id, the link
+    and the uploader)."""
+    return {key: value for key, value in metadata.items() if key.startswith("source_")}
 
 
 def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
@@ -604,6 +622,22 @@ def is_worker_source(src: KnowledgeSource) -> bool:
     )
 
 
+# The migration that adds `worker_subject`: an assigned source is written only once
+# every live process runs it.
+ASSIGNED_SOURCE_MIGRATION = 124
+
+
+def is_assigned(src: KnowledgeSource) -> bool:
+    """Whether `src` is a source an administrator assigned to a worker subject, whose
+    copies live in the namespace itself. A row a build without the column rewrote has
+    no subject and is not one."""
+    return (
+        src.credential_mode == "worker"
+        and src.access == NAMESPACE_ACCESS
+        and src.worker_subject != ""
+    )
+
+
 def served(src: KnowledgeSource) -> bool:
     """Whether this build serves `src`: one shown to every reader of its namespace. A
     mirrored one, or any `access` a later build writes, is that build's."""
@@ -667,9 +701,12 @@ def takes_later_matches(kind: str, items: list[dict[str, Any]]) -> bool:
 
 def access_rule(src: KnowledgeSource, *, auth_on: bool, mirrors_on: bool) -> AccessRule:
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
-    sign-in; `mirrors_on`: it serves connected and crawl sources. A worker row, and an
-    `access` or mode this build does not write, state no rule, never `collection_wide`;
-    a switch that stops every read answers `unavailable`."""
+    sign-in; `mirrors_on`: it serves connected and crawl sources. An assigned source has
+    one policy: the namespace reads the copy it always keeps. Any other worker row, and
+    an `access` or mode this build does not write, state no rule, never
+    `collection_wide`; a switch that stops every read answers `unavailable`."""
+    if is_assigned(src):
+        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
     if is_worker_source(src):
         return AccessRule(POLICY_NOT_STATED)
     if served(src):
@@ -754,6 +791,20 @@ def sync_of(detail: str) -> dict[str, Any]:
     return {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
 
 
+def prompt_not_before(detail: dict[str, Any], *, gap_s: float) -> datetime | None:
+    """The earliest time the request worker may start a turn on a source with the sync
+    state `detail`: `gap_s` after its last turn finished, so a source gets one turn per
+    gap however often it is asked for. None for a source no turn has finished on, which
+    may start at once."""
+    try:
+        last = datetime.fromisoformat(str(detail.get("last_synced_at") or ""))
+    except ValueError:
+        return None
+    if last.tzinfo is None:
+        return None
+    return last + timedelta(seconds=gap_s)
+
+
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds.
 _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
@@ -768,6 +819,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "ASSIGNED_SOURCE_MIGRATION",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
@@ -807,6 +859,7 @@ __all__ = [
     "id_list_config",
     "include_in",
     "include_mime_types",
+    "is_assigned",
     "is_worker_source",
     "item_ids",
     "item_key",
@@ -822,9 +875,11 @@ __all__ = [
     "parse_config",
     "parse_include",
     "parse_items",
+    "prompt_not_before",
     "served",
     "shown",
     "source_id_tag",
+    "source_metadata",
     "source_tag",
     "source_tags",
     "state_key",

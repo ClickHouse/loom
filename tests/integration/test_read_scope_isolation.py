@@ -42,6 +42,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
@@ -60,11 +61,35 @@ _UNBUILDABLE = {
 
 
 # Required fields whose name other ops use for another shape: filled only when the
-# required field has this container type (a schema's fields, a policy's rule).
-_SHAPED_HINTS: dict[str, tuple[type, Any]] = {
-    "fields": (list, [{"name": "canary"}]),
-    "actions": (list, ["memory.set"]),
-    "condition": (dict, {"op": "formerly", "within": "1h", "operation": "memory.set"}),
+# required field has one of these types (a schema's fields, a policy's rule, a skill
+# folder's files, a worker source's resources, an assigned source's selection word and
+# its host ids, a copy rule's conditions, a review's content hash, a worker upload's
+# text hash and type).
+_SHAPED_HINTS: dict[str, dict[type, Any]] = {
+    "fields": {list: [{"name": "canary"}]},
+    "actions": {list: ["memory.set"]},
+    "condition": {dict: {"op": "formerly", "within": "1h", "operation": "memory.set"}},
+    "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
+    "selection": {list: [{"type": "resource", "id": "doc:canary"}], str: "selected"},
+    "items": {list: [{"id": "doc:canary"}]},
+    # knowledge.suites.publish: the gate refuses it before any rule on the document.
+    "memory_key_prefixes": {list: []},
+    "cases": {list: []},
+    # knowledge.suites.submit_results and results: a content hash is 64 hex characters,
+    # and the gate refuses a result set before any rule on it.
+    "content_sha256": {str: "a" * 64},
+    # stewardship.review: the hash of the content that was read, in the same shape. The
+    # gate refuses the review before the hash is compared with any memory.
+    "if_match_sha256": {str: "a" * 64},
+    "outcomes": {list: [{"case_id": "canary", "candidate": "pass"}]},
+    "config": {dict: {"model": "canary"}},
+    # memory.copy_rule.set: one condition that selects, so its model accepts the body
+    # and the answer is the gate's.
+    "conditions": {CopyRuleConditions: {"key_prefix": "canary"}},
+    # knowledge.source.worker.put: a text hash is 64 hex characters and the text is one
+    # of two types, so its model accepts the body and the answer is the gate's.
+    "text_sha256": {str: "a" * 64},
+    "mime_type": {str: "text/plain"},
 }
 
 
@@ -305,8 +330,11 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         "expected_generation": "0",
         "connection_id": str(uuid.uuid4()),
         "connection_generation": "1",
-        "selection": [{"type": "resource", "id": "doc:canary"}],
         "fingerprint": "a" * 64,
+        # A worker's claim: the gate refuses it before its handler runs, so no source
+        # need be assigned.
+        "readers": ["pages"],
+        "profile_digests": ["a" * 64],
     }
     out: dict[str, Any] = {}
     fields = model.model_fields
@@ -316,10 +344,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
-            shape, value = _SHAPED_HINTS[name]
-            if typing.get_origin(f.annotation) is not shape:
+            shape = typing.get_origin(f.annotation) or f.annotation
+            if shape not in _SHAPED_HINTS[name]:
                 return None
-            out[name] = value
+            out[name] = _SHAPED_HINTS[name][shape]
         elif f.is_required():
             ann = f.annotation
             if ann is str:

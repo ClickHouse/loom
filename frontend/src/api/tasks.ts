@@ -3,9 +3,13 @@
 // is `/v1/<op>`, POST, and every body carries the caller's own `(org, namespace, agent)`.
 // The dashboard writes as `loom-ui` (the picker is "view as", not the writer).
 //
-// Split from `api.ts` so this client rides in the Tasks view's chunk; the header bell
-// imports only `taskCounts`.
+// Split from `api.ts` so this client rides in the Tasks view's chunk. The header bell's
+// one read, `taskCounts`, lives in `api/taskCounts.ts` and is re-exported here: a module
+// rides in one chunk, and the bell loads at boot.
 import { post } from "../api";
+import { body } from "./taskCounts";
+
+export { taskCounts } from "./taskCounts";
 
 export type TaskStatus =
   | "triage"
@@ -151,12 +155,6 @@ export interface Caller {
   namespace: string;
 }
 
-const UI_AGENT = "loom-ui";
-
-function body(id: Caller, extra: object): Record<string, unknown> {
-  return { org: id.org, namespace: id.namespace, agent: UI_AGENT, ...extra };
-}
-
 /** A lease-fenced write from a person. The fence proves the lease is current; agent `-`
  *  lets the owner side act on a task another agent holds (the actor is the token's). */
 function fenced(id: Caller, extra: object): Record<string, unknown> {
@@ -298,13 +296,6 @@ export async function listTasks(
 export async function getTask(id: Caller, taskId: string): Promise<TaskRow | null> {
   const out = await post<{ found: boolean; task: TaskRow | null }>("/v1/task.get", body(id, { task_id: taskId }));
   return out.found ? out.task : null;
-}
-
-/** Per inbox × status counts for the badge — numbers, never rows. Without
- *  `inbox`, every inbox owned by `namespace`. */
-export async function taskCounts(id: Caller, inbox?: string): Promise<InboxCount[]> {
-  const out = await post<{ counts: InboxCount[] }>("/v1/task.counts", body(id, inbox ? { inbox } : {}));
-  return out.counts || [];
 }
 
 export async function taskHistory(id: Caller, taskId: string, limit = 200): Promise<TaskEvent[]> {

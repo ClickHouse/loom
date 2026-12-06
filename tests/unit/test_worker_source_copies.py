@@ -44,6 +44,7 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.operations.base import Role
 from server.settings import settings
+from server.workers import pass_context
 
 _WORKER = UUID(int=3)
 _CONNECTION = UUID(int=4)
@@ -68,7 +69,7 @@ def _config(**fields: Any) -> WorkerSourceConfig:
     return WorkerSourceConfig(**(values | fields))
 
 
-def _source(**fields: Any) -> Any:
+def _source(ids: tuple[str, ...] = _IDS, **fields: Any) -> Any:
     row = encode_worker_source(
         org="org",
         namespace="team",
@@ -76,7 +77,7 @@ def _source(**fields: Any) -> Any:
         source_id=_SOURCE,
         owner="alice",
         config=_config(**fields),
-        selection=tuple(ResourceIdentity(type="resource", id=i) for i in _IDS),
+        selection=tuple(ResourceIdentity(type="resource", id=i) for i in ids),
     )
     return dataclasses.replace(row, mirror=_MIRROR)
 
@@ -94,6 +95,9 @@ def _copies_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    # One request at a time, so a test can name the requests a refusal stops; the tests
+    # under "Requests in flight at once" set more.
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", 1)
 
 
 def test_only_an_active_owner_only_stored_registration_is_copied(monkeypatch) -> None:
@@ -187,6 +191,7 @@ class _World:
             worker=lambda worker: self.worker if worker == _WORKER else None,
             worker_approval=self._approval,
             fence_delivery=AsyncMock(),
+            owner_standing=connected_accounts.worker_owner_standing,
         )
         w = source_sync_worker
         monkeypatch.setattr(w, "current_directory", lambda: self.directory)
@@ -1023,7 +1028,7 @@ async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch
     copied = dataclasses.replace(native, source_id=str(uuid4()))
     turned: list[str] = []
 
-    async def one(src, state, run, result):
+    async def one(src, run, result):
         turned.append(src.source_id)
 
     monkeypatch.setattr(source_sync, "_sync_one", one)
@@ -1163,3 +1168,361 @@ async def test_owner_writes_reads_the_grant_after_the_aliases_refresh(
     monkeypatch.setattr(connected_accounts.authz, "grant_role_for", grant)
     assert await connected_accounts.owner_writes("org", "team", "alice") is writes
     assert events == ["spellings", "drop", "grant"]
+
+
+# Requests in flight at once.
+
+_MANY = tuple(f"doc:{n}" for n in range(7))
+
+
+class _PacedWorker(_Worker):
+    """A worker that answers each resource after its own number of loop turns (3 unless
+    `turns` names one), counting the requests in flight."""
+
+    def __init__(self, ids: tuple[str, ...], turns: dict[str, int] | None = None) -> None:
+        super().__init__()
+        self.texts = {i: f"text of {i}" for i in ids}
+        self.turns = turns or {}
+        self.errors: dict[str, BaseException] = {}
+        self.started: list[str] = []
+        self.finished: list[str] = []
+        self.cancelled = 0
+        self.inflight = self.most = 0
+
+    async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
+        resource = scope.resource_id
+        self.started.append(resource)
+        self.inflight += 1
+        self.most = max(self.most, self.inflight)
+        try:
+            for _ in range(self.turns.get(resource, 3)):
+                await asyncio.sleep(0)
+            if resource in self.errors:
+                raise self.errors[resource]
+            answer = await super()._answer(op, scope, require_current)
+            self.finished.append(resource)
+            return answer
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        finally:
+            self.inflight -= 1
+
+
+def _paced(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    concurrency: int,
+    ids: tuple[str, ...] = _MANY,
+    turns: dict[str, int] | None = None,
+) -> _PacedWorker:
+    monkeypatch.setattr(settings, "knowledge_source_worker_copy_concurrency", concurrency)
+    world.src = _source(ids)
+    world.worker = _PacedWorker(ids, turns)
+    return world.worker
+
+
+def _stored(world: _World, ages: dict[str, int]) -> dict:
+    """Each named resource stored, its access last confirmed `ages[id]` seconds ago."""
+    now = datetime.now(UTC)
+    world.stored = {_uri(i) for i in ages}
+    entries = {
+        resource_digest(i): {
+            "sha": _sha(f"text of {i}"),
+            "copied_at": (now - timedelta(seconds=age)).isoformat(),
+            "verified_at": (now - timedelta(seconds=age)).isoformat(),
+        }
+        for i, age in ages.items()
+    }
+    return {source_sync_worker._COPIES: entries, source_sync_worker._LISTED: ""}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_sends_up_to_its_concurrency_at_once_in_visit_order(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 3)
+    detail = _stored(world, {"doc:4": 3000, "doc:5": 2000, "doc:6": 2500})
+    in_flight_at_listing: list[int] = []
+
+    async def listing(*args: Any) -> None:
+        in_flight_at_listing.append(worker.inflight)
+        await world._listing(*args)
+
+    monkeypatch.setattr(source_sync_worker.mirror_store, "record_listing", listing)
+    result, run = await world.turn(detail)
+    assert worker.most == 3
+    # Resources without a copy first, then the stored copies by oldest confirmation.
+    assert worker.started == ["doc:0", "doc:1", "doc:2", "doc:3", "doc:4", "doc:6", "doc:5"]
+    assert sorted(w["uri"] for w in world.written) == sorted(_uri(i) for i in _MANY[:4])
+    assert (result.status, result.changed, run.left) == ("ok", 4, 36)
+    # The listing is recorded once, after every request finished.
+    assert in_flight_at_listing == [0]
+
+
+@pytest.mark.asyncio
+async def test_copies_in_flight_at_once_never_spend_more_than_the_bound(world, monkeypatch) -> None:
+    worker = _paced(world, monkeypatch, 3, ids=_MANY[:5])
+    result, run = await world.turn(left=2)
+    # Two copies hold the bound's two places while in flight: the others wait a pass.
+    assert worker.started == ["doc:0", "doc:1"] and run.left == 0
+    assert source_sync.TurnMark.PASS_BOUND in result.marks
+
+
+@pytest.mark.asyncio
+async def test_turns_running_at_once_never_spend_more_than_the_bound(world, monkeypatch) -> None:
+    # Two sources' turns share the mirrored phase's bound: each copy reserves its place as
+    # it asks, so the turns side by side send three copies between them, never more.
+    worker = _paced(world, monkeypatch, 3, ids=_MANY[:5])
+    started = time.monotonic()
+    run = source_sync.Pass(PassBudget(started, started + 60), 3)
+    results = [source_sync.TurnResult(mirror=_MIRROR) for _ in range(2)]
+    await asyncio.gather(*(source_sync_worker._sync_copies(world.src, {}, run, r) for r in results))
+    assert len(worker.started) == 3 and worker.most == 3 and run.left == 0
+    assert all(source_sync.TurnMark.PASS_BOUND in r.marks for r in results)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_brings_no_document_gives_its_place_back(world) -> None:
+    world.worker.refusals["doc:one"] = "unsupported"
+    _, run = await world.turn(left=1)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert [w["uri"] for w in world.written] == [_uri("doc:two")] and run.left == 0
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_ends_the_turn_starts_no_new_request(world, monkeypatch) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:4], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:4], 2000))
+    old = detail[source_sync_worker._COPIES][resource_digest("doc:1")]["verified_at"]
+    worker.refusals["doc:0"] = "unavailable"
+    result, _ = await world.turn(detail)
+    # doc:1 was in flight when doc:0 ended the turn: it finishes and its answer applies.
+    assert worker.started == ["doc:0", "doc:1"] and worker.finished == ["doc:1"]
+    entries = result.kind_state[source_sync_worker._COPIES]
+    assert entries[resource_digest("doc:1")]["verified_at"] > old
+    assert entries[resource_digest("doc:2")]["verified_at"] == old
+    assert result.status == "unavailable" and not world.retired and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_that_ended_the_turn_stands_against_a_later_one(
+    world, monkeypatch
+) -> None:
+    # doc:0 ends the turn; doc:1, in flight beside it, answers another refusal later.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "reconnect", "doc:1": "overloaded"}
+    result, _ = await world.turn(detail)
+    assert worker.started == ["doc:0", "doc:1"]
+    assert result.status == "reconnect" and not world.retired
+
+
+def _count_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The resources a turn has started a request for, recorded as each task is made."""
+    begun: list[str] = []
+    visit = source_sync_worker._Turn.visit
+
+    def counted(self, copy, now):
+        begun.append(copy.item.id)
+        return visit(self, copy, now)
+
+    monkeypatch.setattr(source_sync_worker._Turn, "visit", counted)
+    return begun
+
+
+@pytest.mark.asyncio
+async def test_a_turn_out_of_time_starts_nothing_more_while_one_is_in_flight(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:3])
+    begun = _count_starts(monkeypatch)
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(begun))
+    result, _ = await world.turn()
+    assert worker.started == ["doc:0"] and [w["uri"] for w in world.written] == [_uri("doc:0")]
+    assert source_sync.TurnMark.PASS_BOUND in result.marks and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_pass_starts_nothing_more_and_raises_once_in_flight_ends(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:3])
+    begun = _count_starts(monkeypatch)
+
+    def check_stop() -> None:
+        if begun:
+            raise pass_context.PassStopped
+
+    monkeypatch.setattr(source_sync_worker.pass_context, "check_stop", check_stop)
+    with pytest.raises(pass_context.PassStopped):
+        await world.turn()
+    # doc:0 was in flight: it finished before the stop was raised, and nothing else began.
+    assert worker.started == ["doc:0"] and worker.inflight == 0 and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_denial_whose_authority_read_outlasts_a_turn_ending_refusal_keeps_it(
+    world, monkeypatch
+) -> None:
+    # doc:0's upstream denial reads authority again; doc:1 ends the turn meanwhile.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 3})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "denied", "doc:1": "reconnect"}
+
+    async def gone_after_a_while(self) -> bool:
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return False
+
+    monkeypatch.setattr(source_sync_worker._Turn, "_authority_holds", gone_after_a_while)
+    result, _ = await world.turn(detail)
+    assert result.status == "reconnect" and not world.retired
+
+
+@pytest.mark.asyncio
+async def test_a_denial_whose_authority_holds_after_a_turn_ending_refusal_keeps_its_copy(
+    world, monkeypatch
+) -> None:
+    # doc:0's upstream denial reads authority again, which still holds; doc:1 ends the turn
+    # meanwhile, so the copy is kept.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 3})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "denied", "doc:1": "reconnect"}
+
+    async def holds_after_a_while(self) -> bool:
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return True
+
+    monkeypatch.setattr(source_sync_worker._Turn, "_authority_holds", holds_after_a_while)
+    result, _ = await world.turn(detail)
+    assert result.status == "reconnect" and not world.retired and not result.removed
+    assert "sha" in result.kind_state[source_sync_worker._COPIES][resource_digest("doc:0")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["unsupported", "denied"])
+async def test_a_resources_own_answer_after_the_turn_ended_waits_its_interval(
+    world, monkeypatch, answer
+) -> None:
+    # doc:1 has no copy and answers for itself after doc:0 ended the turn.
+    _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    world.src = _source(_MANY[:2], mode="selected_refresh", interval_seconds=300)
+    detail = _stored(world, {"doc:0": 2000})
+    world.worker.refusals = {"doc:0": "reconnect", "doc:1": answer}
+    result, _ = await world.turn(detail)
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+    retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
+    assert result.status == "reconnect" and timedelta(seconds=250) < retry <= timedelta(seconds=300)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "upstream"), [("timeout", True), ("denied", False)])
+async def test_any_other_answer_after_the_turn_ended_waits_half_the_window(
+    world, monkeypatch, answer, upstream
+) -> None:
+    # Not the resource's word, even where the worker names the upstream on it.
+    _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    world.src = _source(_MANY[:2], mode="selected_refresh", interval_seconds=300)
+    detail = _stored(world, {"doc:0": 2000})
+    world.worker.refusals = {"doc:0": "reconnect", "doc:1": answer}
+    world.worker.upstream["doc:1"] = upstream
+    result, _ = await world.turn(detail)
+    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+    retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
+    assert result.status == "reconnect" and timedelta(seconds=1700) < retry <= timedelta(
+        seconds=1800
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_upstream_denial_beside_a_turn_ending_refusal_retires_nothing(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "reconnect", "doc:1": "denied"}
+    result, _ = await world.turn(detail)
+    assert worker.started == ["doc:0", "doc:1"]
+    assert result.status == "reconnect" and not world.retired and not result.removed
+    assert "sha" in result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+
+
+@pytest.mark.asyncio
+async def test_an_upstream_denial_answered_before_a_turn_ending_refusal_retires(
+    world, monkeypatch
+) -> None:
+    # The denial comes first, as it would one request at a time: its copy goes.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:2], 2000))
+    worker.refusals = {"doc:0": "denied", "doc:1": "reconnect"}
+    result, _ = await world.turn(detail)
+    assert worker.started == ["doc:0", "doc:1"]
+    assert world.retired == [_uri("doc:0")] and result.removed == 1
+    assert result.status == "reconnect" and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_lapsing_copy_goes_when_a_check_in_flight_beside_it_confirms(
+    world, monkeypatch
+) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_IDS)
+    world.stored = {_uri(i) for i in _IDS}
+    worker.refusals["doc:one"] = "unsupported"
+    result, _ = await world.turn(_lapsed_detail(4000))
+    assert worker.most == 2
+    assert world.retired == [_uri("doc:one")] and result.note == "copy_unconfirmable"
+    assert len(world.listings) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lapsing_copy_is_kept_when_a_check_beside_it_ends_the_turn(
+    world, monkeypatch
+) -> None:
+    # doc:one answers unsupported after doc:two's check already ended the turn.
+    worker = _paced(world, monkeypatch, 2, ids=_IDS, turns={"doc:one": 8, "doc:two": 1})
+    world.stored = {_uri(i) for i in _IDS}
+    worker.refusals = {"doc:one": "unsupported", "doc:two": "reconnect"}
+    result, _ = await world.turn(_lapsed_detail(4000))
+    assert worker.most == 2
+    assert not world.retired and not world.listings and result.status == "reconnect"
+
+
+@pytest.mark.asyncio
+async def test_an_error_in_one_request_is_raised_once_the_others_finish(world, monkeypatch) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:3], turns={"doc:0": 1, "doc:1": 8})
+    detail = _stored(world, dict.fromkeys(_MANY[:3], 2000))
+    worker.errors["doc:0"] = RuntimeError("store read failed")
+    with pytest.raises(RuntimeError, match="store read failed"):
+        await world.turn(detail)
+    assert worker.started == ["doc:0", "doc:1"] and worker.finished == ["doc:1"]
+    assert worker.inflight == 0 and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_another_requests_error_is_what_the_turn_raises(
+    world, monkeypatch
+) -> None:
+    # doc:0 fails first; doc:1, still in flight, then sees the pass stopped.
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns={"doc:0": 1, "doc:1": 8})
+    worker.errors = {
+        "doc:0": RuntimeError("store read failed"),
+        "doc:1": pass_context.PassStopped(),
+    }
+    with pytest.raises(pass_context.PassStopped):
+        await world.turn()
+    assert worker.inflight == 0 and not world.listings
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_turn_cancels_its_requests_in_flight(world, monkeypatch) -> None:
+    worker = _paced(world, monkeypatch, 2, ids=_MANY[:2], turns=dict.fromkeys(_MANY[:2], 1000))
+    turn = asyncio.create_task(world.turn())
+    for _ in range(100):  # loop turns enough for both requests to reach the worker
+        await asyncio.sleep(0)
+    assert worker.inflight == 2
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert worker.cancelled == 2 and worker.inflight == 0 and not world.written

@@ -897,6 +897,44 @@ test("before a compaction the hook returns with the working-memory note written,
   }
 });
 
+test("before a compaction the hook hands the session's turns to extraction and returns before the answer", async () => {
+  const box = sandbox();
+  // The note and the observation are answered; the hand-off to extraction is held.
+  const loom = await heldLoom({ now: ["working_memory.set", "observe.crystallize"] });
+  try {
+    const r = await runHook("PreCompact", box, loom.url);
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    // Two turns, under a Stop's threshold: a compaction takes them whatever their number.
+    await arrived(loom, ["memory.set_from_messages"]);
+    loom.release();
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a Stop hands the session's turns to extraction once enough follow the last hand-off, and none before", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const quietly = { LOOM_NAMESPACE_HEALTH: "off" };
+    assert.deepEqual(await runHook("Stop", box, loom.url, quietly), { code: 0, stdout: "", stderr: "" });
+    // The Stop's other records have landed, and its two turns were not handed off.
+    await arrived(loom, ["conversation.append", "working_memory.set"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.ok(!loom.ops.includes("memory.set_from_messages"), loom.ops.join(", "));
+    const due = { ...quietly, LOOM_SESSION_MEMORY_EVERY_TURNS: "2" };
+    assert.deepEqual(await runHook("Stop", box, loom.url, due), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["memory.set_from_messages"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("a script the launcher runs beside others reports what it throws under LOOM_HOOK_DEBUG", async () => {
   const box = sandbox();
   const client = pathToFileURL(path.join(root, "lib", "loom-client.mjs")).href;
