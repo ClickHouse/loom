@@ -406,12 +406,15 @@ class _ImportServer:
         if url.endswith("/v1/namespace.get"):
             if self.fail_policy:
                 raise urllib.error.URLError("timeout")
-            return _JsonResp(
-                {
-                    "conversation_logging_enabled": self.recording,
-                    "retention_conversations_days": self.retention_days,
-                }
-            )
+            from server.identity.api.models import NamespaceGetOutput
+
+            payload = NamespaceGetOutput(
+                found=True,
+                namespace=body["namespace"],
+                conversation_logging_enabled=self.recording,
+                retention_days=self.retention_days,
+            ).model_dump(mode="json")
+            return _JsonResp(payload)
         if url.endswith("/v1/conversation.append"):
             key = (body["thread_id"], body["msg_id"])
             if key in self.rows:
@@ -583,6 +586,54 @@ def test_project_import_cli_retention_cannot_widen_namespace_retention(
     assert shell._cmd_ingest_transcript(ns) == 0
     assert "1 past retention" in capsys.readouterr().out
     assert len(srv.rows) == 0
+
+
+def test_project_import_after_rewind_skips_discarded_turns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    srv = _ImportServer(recording=True, retention_days=0)
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "epsilon" / "s1.jsonl",
+        [
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "s-rw",
+                "cwd": "/work/epsilon",
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": {"role": "user", "content": "keep me"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "parentUuid": "u1",
+                "sessionId": "s-rw",
+                "timestamp": "2026-12-01T10:00:05Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "drop me"}]},
+            },
+            {"type": "last-prompt", "leafUuid": "u1", "sessionId": "s-rw"},
+        ],
+    )
+    ns = argparse.Namespace(
+        discover=False,
+        project=["epsilon"],
+        newest=0,
+        retention_days=0,
+        namespace="my-ns",
+        file=None,
+        token="tok-12345678",
+        server_url="http://x",
+        org="o",
+        agent="ingest-cli",
+        thread_id=None,
+        dry_run=False,
+    )
+    assert shell._cmd_ingest_transcript(ns) == 0
+    assert [row["content"] for row in srv.rows.values()] == ["keep me"]
 
 
 def test_project_import_skips_when_recording_disabled(

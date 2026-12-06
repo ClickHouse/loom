@@ -181,17 +181,13 @@ def _fetch_namespace_policy(
     info = _post_json_op(base, "namespace.get", {"org": org, "namespace": namespace}, headers)
     if info is None:
         return None
-    recording = info.get("conversation_logging_enabled")
-    if recording is None:
-        recording = info.get("record_conversations")
-    if recording is None:
-        recording = info.get("logging_enabled", False)
-    retention = info.get("retention_conversations_days") or info.get("retention_days") or 0
+    recording = bool(info.get("conversation_logging_enabled"))
+    retention = info.get("retention_days") or 0
     try:
         retention_days = max(0, int(retention))
     except (TypeError, ValueError):
         retention_days = 0
-    return bool(recording), retention_days
+    return recording, retention_days
 
 
 def _cmd_ingest_project_sessions(
