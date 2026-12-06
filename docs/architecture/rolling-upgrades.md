@@ -1581,6 +1581,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `tests/unit/test_context_pack_skills.py` and `tests/unit/test_skill_listing.py`
     check N's side, and the mixed-version gate does not check this rule.
 
+99. **An MCP worker copy's `synced_from` keys** (no migration): N's copy turn writes
+    `source_document_id` and `source_link` in a copy's metadata and records `described`
+    on the resource's entry in the mirror's sync state; N's search reads them for a
+    hit's `synced_from`. N-1 ignores the marker and writes a copy without the keys, so a
+    copy N-1 rewrites after N marked it reads `synced_from: null` until its next change
+    under N, and N-1's search serves `null` for every MCP worker copy. N re-reads an
+    unmarked stored copy once to add the keys, so the first N turn after the upgrade
+    reads each such copy through the worker once. A rollback leaves the keys and the
+    marker in place, and N-1 reads neither. No gate holds the rollout.
+    `tests/unit/test_worker_source_copies.py` and
+    `tests/unit/test_knowledge_search_synced_from.py` check N's side, and the
+    mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
