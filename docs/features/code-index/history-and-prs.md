@@ -392,31 +392,32 @@ uncovered one answers `gaps`.
 - A line of a class body is placed on the class, on the side that holds it: a line the
   diff removes on the index's class, a line it adds that no function of the new side
   holds on the class that holds the run's lines and the line on each side of it in the
-  index; in Python a run below a class that ends at the line above it is placed on no
-  class, since no line closes a Python class and the run may continue the one above it.
-  In C++ that is a member line, a declaration whole on one line: a member, a static
-  constant, a method prototype or a constructor, ending with `;`, with every bracket it
-  opens closed on the line and none closed it did not open. Any other line stays a
-  change: a brace, a class head or its base clause, an access specifier, a `using`
-  declaration, a `friend` declaration without a body (a friend defined in the class body
-  is a function of its own, below), a namespace or preprocessor line, a line of a
-  prototype or a template head spread over lines (the head they continue may be
-  `virtual`), a macro call, a statement (`return x;`), a line holding `virtual`,
-  `override` or `final` (they change which function a call through a base reaches, an
-  override no claim on the class covers), a line that holds one of those words after a
-  member, `/*`, `*/`, a raw string's opener or a quote no literal closes, and a line
-  below one that does not end a declaration or a scope's head (a `virtual` or a
-  `template <...>` alone on the line above). The words are read as the line spells them:
-  an override declared without `override` reads as a member, and a claim on the class
-  then decides it. In Python an attribute (`retries = 3`, `name: str`) of a class body
-  outside its methods is placed when it leaves no bracket open and the line above it is
-  code that leaves none open either, and a string line (a docstring) when it sits right
-  below the class's head, whole on its line. Any other line stays a change: a `class` or
-  `def` head, a decorator, a compound statement's head, a `return` line, a line with an
-  odd count of `"""` or `'''` (it opens or closes a string around lines the diff
-  leaves), a decorator's argument, which belongs to the method below it, a string line
-  below any other line (an argument's or a value's, below a dict key's `:` too), and a
-  line below a blank or comment line, where the brackets open above are not known.
+  index; in Python a run below a class that ends at the line above it or in the lines
+  the run replaces is placed on no class, since no line closes a Python class and the
+  run may continue the one above it. In C++ that is a member line, a declaration whole
+  on one line: a member, a static constant, a method prototype or a constructor, ending
+  with `;`, with every bracket it opens closed on the line and none closed it did not
+  open. Any other line stays a change: a brace, a class head or its base clause, an
+  access specifier, a `using` declaration, a `friend` declaration without a body (a
+  friend defined in the class body is a function of its own, below), a namespace or
+  preprocessor line, a line of a prototype or a template head spread over lines (the
+  head they continue may be `virtual`), a macro call, a statement (`return x;`), a line
+  holding `virtual`, `override` or `final` (they change which function a call through a
+  base reaches, an override no claim on the class covers), a line that holds one of
+  those words after a member, `/*`, `*/`, a raw string's opener or a quote no literal
+  closes, and a line below one that does not end a declaration or a scope's head (a
+  `virtual` or a `template <...>` alone on the line above). The words are read as the
+  line spells them: an override declared without `override` reads as a member, and a
+  claim on the class then decides it. In Python an attribute (`retries = 3`,
+  `name: str`) of a class body outside its methods is placed when it leaves no bracket
+  open and the line above it is code that leaves none open either, and a string line (a
+  docstring) when it sits right below the class's head, whole on its line. Any other
+  line stays a change: a `class` or `def` head, a decorator, a compound statement's
+  head, a `return` line, a line with an odd count of `"""` or `'''` (it opens or closes
+  a string around lines the diff leaves), a decorator's argument, which belongs to the
+  method below it, a string line below any other line (an argument's or a value's, below
+  a dict key's `:` too), and a line below a blank or comment line, where the brackets
+  open above are not known.
 - A C++ prototype is placed also on the function it declares, when it is a member line
   by the rules above and the diff's files outside tests hold definitions of one
   qualified name for it: in a class body the function whose qualified name is the
@@ -436,21 +437,24 @@ uncovered one answers `gaps`.
   holds a class or struct row and neither is one nor sits in one (a class whose own row
   sits outside the diff's files, with a nested class's row in them, reads as one). A
   function in a scope the diff's files show nothing about may be a method of a class
-  declared elsewhere, so a file-scope prototype is not placed on it, and one the
-  compiler tier names in an anonymous namespace is not placed either. A prototype whose
-  function the diff's files do not define stays a change, in a class body too: its
-  defaults and parameters reach the function's callers, which a claim on the class does
-  not decide. So does a prototype in a class body when a function of its name sits in a
-  scope nested in the class, which it may declare instead, and a class-body line that
-  names something before a `(` but is not read as a prototype (a default argument
-  written with braces). A trailing `//` comment is not read, unless it holds a `#`,
-  `/*`, `*/` or an odd count of `"`, which keep the line a change. The namespace a
-  file-scope prototype sits in is not read either: a free function of its name in
-  another namespace of the same-stem file is its candidate as well. Definitions under
-  two qualified names leave it a change, and so does a file-scope line whose parentheses
-  start with a literal (`static const std::regex re("a+");`), a constant built by a
-  constructor. A registration statement inside a registration function's body is that
-  function's line already.
+  declared elsewhere, so a file-scope prototype is not placed on it, nor on a free
+  function of its name when those files also hold such a function of the name (the line
+  may sit in the body of a class whose head the parser does not read, and so has no row,
+  declaring that method), and one the compiler tier names in an anonymous namespace is
+  not placed either. A prototype whose function the diff's files do not define stays a
+  change, in a class body too: its defaults and parameters reach the function's callers,
+  which a claim on the class does not decide. So does a prototype in a class body when a
+  function of its name sits in a scope nested in the class, which it may declare
+  instead, and a class-body line that names something before a `(` but is not read as a
+  prototype (a default argument written with braces). A trailing `//` comment is not
+  read, unless it holds a `#`, `/*`, `*/` or an odd count of `"`, which keep the line a
+  change. The namespace a file-scope prototype sits in is not read either: a free
+  function of its name in another namespace of the same-stem file is its candidate as
+  well. Definitions under two qualified names leave it a change, and so does a
+  file-scope line whose parentheses start with a literal
+  (`static const std::regex re("a+");`), a constant built by a constructor. A
+  registration statement inside a registration function's body is that function's line
+  already.
 - The rules read the changed line, the line above it and the index's rows, and they are
   as good as those rows. A line of a method the parser did not read as one (a head
   spelled with a macro it cannot expand) sits in the class body by the rows, so a

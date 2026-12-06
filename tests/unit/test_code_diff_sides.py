@@ -951,8 +951,9 @@ def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path)
     for sub, (other, want) in enumerate(
         (
             (_rows("src/ui/widget.cpp", two), [(16, 16, "removed"), (16, 16, "added")]),
-            # a scope nothing in the diff's files shows to be a namespace may be a class
-            (_rows("src/ui/widget.cpp", impl), None),
+            # a scope nothing in the diff's files shows to be a namespace may be a class,
+            # whose method the prototype may declare: neither is a candidate
+            (_rows("src/ui/widget.cpp", impl), [(16, 16, "removed"), (16, 16, "added")]),
             (_rows("src/ui/impl/widget.cpp", impl), None),
             ([anonymous], None),
         )
@@ -1071,6 +1072,29 @@ def test_a_compiler_row_is_matched_by_the_parser_signature_of_its_definition(
     for signatures, placed in ((parser, ["ui::Widget", "ui::Widget::resize"]), ({}, [])):
         got = place_lines(rows, changes, new_side={path: []}, signatures=signatures)
         assert sorted(r["qualified_name"] for r in got.rows) == placed
+
+
+def test_a_prototype_in_a_class_with_no_row_is_not_placed_on_a_free_function(
+    tmp_path: Path,
+) -> None:
+    """A class body the index holds no row of reads as file scope. A prototype there whose
+    name the same-stem source defines both as a free function and as a method that is
+    not known to be free may declare the method: it stays a change. With the free
+    function alone it is placed on it, as any file-scope prototype is."""
+    path = "src/widget.h"
+    before = "#pragma once\n\nclass Widget\n{\npublic:\n    int clamp(int v);\n};\n"
+    after = before.replace("int v);", "int v = 0);")
+    free = "int clamp(int v)\n{\n    return v;\n}\n"
+    method = "\nint Widget::clamp(int v)\n{\n    return v;\n}\n"
+    for sub, (cpp, want) in enumerate(
+        (
+            (free + method, ([(6, 6, "removed"), (6, 6, "added")], [])),
+            (free, (None, ["clamp"])),
+        )
+    ):
+        (tmp_path / str(sub)).mkdir()
+        rows = _rows("src/widget.cpp", cpp)  # no row of the header
+        assert _place_header(tmp_path / str(sub), path, before, after, rows) == want, sub
 
 
 def test_a_hidden_friend_body_is_the_friend_function_not_the_class(tmp_path: Path) -> None:

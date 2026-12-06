@@ -563,8 +563,9 @@ class _FileSpans:
         is found by bisection, once for the file, and the innermost that holds both is the
         nearest row around it that reaches the lower line (`parents`). Where indentation is
         the block structure a class ends at its last line, with no line that closes it, so
-        a run below a class that ends at the upper line may continue that class: None there
-        too, since the new side holds no class to say."""
+        a run below a class that ends before the lower line (at the upper line or in the
+        lines the run replaces) may continue that class: None there too, since the new
+        side holds no class to say."""
         bounds = {b.new: (b.after, b.after + len(b.removed) + 1) for b in blocks}
         inner = _innermost(self.rows, sorted({top for top, _ in bounds.values()}))
         out: dict[int, dict[str, Any] | None] = {}
@@ -1221,10 +1222,13 @@ class _Functions:
         self, name: str, types: tuple[str, ...], path_ok: Callable[[str], bool]
     ) -> list[dict[str, Any]]:
         """The free functions (`_free`) named `name` in files `path_ok` accepts, when they
-        share one qualified name, of parameter types `types`, else none."""
-        named = self.by_name.get(name, [])
-        rows = [r for r in named if self._free(r) and path_ok(str(r["path"]))]
-        if len({str(r["qualified_name"]) for r in rows}) != 1:
+        share one qualified name, of parameter types `types`, else none. None either when
+        those files also define a function of the name that is not known to be free: the
+        line may be a class body's prototype whose class has no row (a head the parser does
+        not read), declaring that method."""
+        named = [r for r in self.by_name.get(name, []) if path_ok(str(r["path"]))]
+        rows = [r for r in named if self._free(r)]
+        if len(rows) < len(named) or len({str(r["qualified_name"]) for r in rows}) != 1:
             return []
         return [r for r in rows if self.types(r) == types]
 
