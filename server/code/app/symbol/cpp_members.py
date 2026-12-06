@@ -16,9 +16,12 @@ from __future__ import annotations
 import re
 
 # A C++ member declaration: one word or more of its type and specifiers (names, `::`,
-# `<>`, `,`, `*`, `&`, `[]`), then its declarator's name, then what may follow a name in
-# a declaration (`;`, `=`, `(`, `{`, `[`, `,`, or `:` of a bit-field).
-_DECLARATION = re.compile(r"\s*(?:[A-Za-z_][\w:<>,*&\[\]]*[\s*&]+)+~?[A-Za-z_]\w*\s*[;=({\[,:]")
+# `<>`, `,` and `[]`), each followed by spaces, `*` or `&`, then its declarator's name,
+# then what may follow a name in a declaration (`;`, `=`, `(`, `{`, `[`, `,`, or `:` of
+# a bit-field). A word holds none of the characters that follow it, so a line splits
+# into words one way and a line that is no declaration fails in time linear in it; a
+# type holding `*` inside its brackets (`std::vector<int*>`) is not read.
+_DECLARATION = re.compile(r"\s*(?:[A-Za-z_][\w:<>,\[\]]*[\s*&]+)+~?[A-Za-z_]\w*\s*[;=({\[,:]")
 # A special member's head, which names no type: `explicit Widget(int w);`, `~Widget();`.
 _SPECIAL = r"\s*(?:(?:explicit|constexpr|inline|virtual)\s+)*~?{name}\s*\("
 # What ends a prototype without a body: `= default;`, `= delete;`, `= 0;`.

@@ -793,8 +793,8 @@ def place_lines(
 
     A C++ `struct` row in `definitions` is read only here, as a scope no claim is read
     for: a line its body holds, at file scope or in a class, is placed on nothing. The
-    functions an open PR adds (`added_functions`, its overlay's) are what a prototype the PR adds
-    with them declares: one is placed on them as on a definition the index holds."""
+    functions an open PR adds (`added_functions`, its overlay's) are what a prototype the
+    PR adds with them declares: one is placed on them as on a definition the index holds."""
     by_path: dict[str, list[dict[str, Any]]] = {}
     structs: dict[str, list[dict[str, Any]]] = {}
     for r in definitions:
@@ -960,7 +960,7 @@ def _place_member(
             return [] if names_call(t) else [holder]
         # a prototype changes what calls of its function do (a default, a parameter):
         # the class's claim decides it only with the function's
-        declared = functions.named([*owner, name])
+        declared = functions.method_rows([*owner, name])
         return [holder, *declared] if declared and not functions.nested(owner, name) else []
     if holder is not None or not member_line(t):
         return []
@@ -969,8 +969,8 @@ def _place_member(
         return []
     stem = _stem(path)
     registration = is_registration_caller(name)
-    return functions.named(
-        [name], lambda p: registration or p == path or _same_unit(p, path, stem), whole=False
+    return functions.free_rows(
+        name, lambda p: registration or p == path or _same_unit(p, path, stem)
     )
 
 
@@ -1047,6 +1047,15 @@ class _Functions:
             for r in [*definitions, *scopes]
             if str(r.get("kind")) in ("class", "struct")
         }
+        # the scopes the index shows to be namespaces: one that holds a class or a struct
+        # and is none itself. A scope nothing shows either way may be a class whose row
+        # sits in a file outside the diff.
+        held = {
+            "::".join(q[:k])
+            for q in (str(c).split("::")[:-1] for c in self.classes)
+            for k in range(1, len(q) + 1)
+        }
+        self.namespaces = held - self.classes
         for r in definitions:
             if (
                 str(r.get("kind")) != "class"
@@ -1056,11 +1065,12 @@ class _Functions:
                 self.by_name.setdefault(_parts(str(r["qualified_name"]))[-1], []).append(r)
 
     def _free(self, r: dict[str, Any]) -> bool:
-        """Whether a function row is a free function: no class or struct the index holds
-        names a scope around it (`ui::Pool::Options::reset` is a method of `ui::Pool`'s
-        even when the parser holds no row of `Options`)."""
+        """Whether a function row is known to be a free function: at global scope, or in
+        a scope the index shows to be a namespace (`namespaces`). `ui::Widget::draw` with
+        no row of `ui::Widget` in the diff's files is no free function, and neither is
+        `ui::Pool::Options::reset`, whose `ui::Pool` is a class."""
         q = _parts(str(r["qualified_name"]))[:-1]
-        return not any("::".join(q[:k]) in self.classes for k in range(1, len(q) + 1))
+        return not q or "::".join(q) in self.namespaces
 
     def nested(self, owner: list[str], name: str) -> bool:
         """Whether a function `name` sits in a scope inside class `owner` (a struct or a
@@ -1071,23 +1081,17 @@ class _Functions:
             for q in (_parts(str(r["qualified_name"])) for r in self.by_name.get(name, []))
         )
 
-    def named(
-        self,
-        parts: list[str],
-        path_ok: Callable[[str], bool] | None = None,
-        *,
-        whole: bool = True,
-    ) -> list[dict[str, Any]]:
-        """The rows whose qualified name is `parts` (with `whole`), or else ends with its
-        one part and is a free function's (`_free`), in
-        files `path_ok` accepts, when they share one qualified name (overloads are one
-        subject of a claim), else none."""
-        rows = [
-            r
-            for r in self.by_name.get(parts[-1], [])
-            if (_parts(str(r["qualified_name"])) == parts if whole else self._free(r))
-            and (path_ok is None or path_ok(str(r["path"])))
-        ]
+    def method_rows(self, parts: list[str]) -> list[dict[str, Any]]:
+        """The rows whose qualified name is `parts`: a method of one class, its overloads
+        one subject of a claim."""
+        rows = self.by_name.get(parts[-1], [])
+        return [r for r in rows if _parts(str(r["qualified_name"])) == parts]
+
+    def free_rows(self, name: str, path_ok: Callable[[str], bool]) -> list[dict[str, Any]]:
+        """The free functions (`_free`) named `name` in files `path_ok` accepts, when they
+        share one qualified name (overloads are one subject of a claim), else none."""
+        named = self.by_name.get(name, [])
+        rows = [r for r in named if self._free(r) and path_ok(str(r["path"]))]
         return rows if len({str(r["qualified_name"]) for r in rows}) == 1 else []
 
 

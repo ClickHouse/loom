@@ -933,13 +933,17 @@ def test_a_file_scope_prototype_is_placed_only_on_one_definition(tmp_path: Path)
     path = "src/ui/widget.h"
     changed = WIDGET_H.replace("x);\n", "x, int scale);\n")
     impl = "namespace ui::impl\n{\nint area(int x)\n{\n}\n}\n"
+    # a free function at global scope beside `ui::area`: two qualified names
+    two = "int area(int x)\n{\n}\n"
     anonymous = {
         **_rows("src/ui/widget.cpp", impl)[0],
         "qualified_name": "ui::$anonymous_namespace_src/ui/widget.cpp::area",
     }
     for sub, (other, want) in enumerate(
         (
-            (_rows("src/ui/widget.cpp", impl), [(16, 16, "removed"), (16, 16, "added")]),
+            (_rows("src/ui/widget.cpp", two), [(16, 16, "removed"), (16, 16, "added")]),
+            # a scope nothing in the diff's files shows to be a namespace may be a class
+            (_rows("src/ui/widget.cpp", impl), None),
             (_rows("src/ui/impl/widget.cpp", impl), None),
             ([anonymous], None),
         )
@@ -975,7 +979,9 @@ def test_a_prototype_is_placed_on_the_function_of_its_class_outside_tests(
 
 def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> None:
     """A free prototype whose only definition of its name in the diff's files is a method
-    of a class they hold declares that method no more than any other: it stays a change."""
+    declares that method no more than any other: it stays a change, whether the diff's
+    files hold the method's class (or struct) or not, as when a diff changes a source
+    file alone and the class sits in its unchanged header."""
     path = "src/ui/widget.h"
     before = WIDGET_H.replace("int area(", "void draw(int scale = 1);\nint area(")
     after = before.replace("scale = 1", "scale = 2")
@@ -993,6 +999,27 @@ def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> Non
         (tmp_path / str(sub)).mkdir()
         got = _place_header(tmp_path / str(sub), path, before, after, rows)
         assert got == ([(16, 16, "removed"), (16, 16, "added")], []), sub
+    # a source-only diff: the prototype and the method in `widget.cpp`, no class row
+    source = "namespace ui\n{\nvoid draw(int scale = 1);\nvoid Widget::draw(int s)\n{\n}\n}\n"
+    cpp = "src/ui/widget.cpp"
+    (tmp_path / "cpp").mkdir()
+    changed = source.replace("scale = 1", "scale = 2")
+    got = _place_header(tmp_path / "cpp", cpp, source, changed, _rows(cpp, source))
+    assert got == ([(3, 3, "removed"), (3, 3, "added")], [])
+
+
+def test_reading_a_long_line_that_declares_nothing_costs_time_linear_in_it() -> None:
+    """A changed line of many words and `*`s that is no declaration fails the member-line
+    and prototype reads in time linear in its length: its words split one way."""
+    from server.code.app.symbol.cpp_members import declared_name, member_line, names_call
+    from tests.unit.code_fixtures import grows_linearly
+
+    def run(n: int) -> None:
+        for text in ("a*" * n + "-1;", "a " * n + "-1;", "a&" * n + "("):
+            assert not member_line(text) and not declared_name(text, in_class=True)
+            names_call(text)
+
+    grows_linearly(run, 2_000, 8_000)
 
 
 def test_a_prototype_an_open_pr_adds_is_placed_on_the_function_it_adds(tmp_path: Path) -> None:

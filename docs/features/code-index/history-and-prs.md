@@ -415,25 +415,28 @@ uncovered one answers `gaps`.
   other line (an argument's or a value's), and a line below a blank or comment line,
   where the brackets open above are not known.
 - A C++ prototype is placed also on the function it declares, when it is a member line
-  by the rules above and the diff's files outside tests hold one definition of it: in
-  a class body the function whose qualified name is the class's and the prototype's;
-  at file scope a free function of its name (not a method: no class or struct the
-  index holds names a scope around it; nor one the compiler tier names in an anonymous
-  namespace) in the same file or a file of the same stem in its directory (`widget.h`
-  and `widget.cpp`), or a
-  registration function by the index's registration rule (`registerWidgets`), which
-  is often declared beside the call that runs it. A prototype whose function the
-  diff's files do not define stays a change, in a class body too: its defaults and
-  parameters reach the function's callers, which a claim on the class does not
-  decide. So does a prototype in a class body when a function of its name sits in a
-  scope nested in the class, which it may declare instead, and a class-body line that
-  names something before a `(` but is not read as a prototype (`void f(Size s =
-{});`). A trailing `//` comment is not read. The namespace a file-scope prototype
-  sits in is not read either: a free function of its name in another namespace of the
-  same-stem file is its candidate as well. Two definitions of the
-  name under different qualified names leave it a change, and so does a file-scope
-  line whose parentheses start with a literal (`static const std::regex re("a+");`),
-  a constant built by a constructor. A registration statement inside a registration
+  by the rules above and the diff's files outside tests hold definitions of one
+  qualified name for it: in a class body the function whose qualified name is the
+  class's and the prototype's; at file scope a free function of its name in the same
+  file or a file of the same stem in its directory (`widget.h` and `widget.cpp`), or a
+  registration function by the index's registration rule (`registerWidgets`), which is
+  often declared beside the call that runs it. A free function is one at global scope or
+  in a scope the index shows to be a namespace: a scope that holds a class or struct row
+  and is none itself (a class whose own row sits outside the diff's files, with a nested
+  class's row in them, reads as one). A function in a scope the diff's files show
+  nothing about may be a method of a class declared elsewhere, so a file-scope prototype
+  is not placed on it, and one the compiler tier names in an anonymous namespace is not
+  placed either. A prototype whose function the diff's files do not define stays a
+  change, in a class body too: its defaults and parameters reach the function's callers,
+  which a claim on the class does not decide. So does a prototype in a class body when a
+  function of its name sits in a scope nested in the class, which it may declare
+  instead, and a class-body line that names something before a `(` but is not read as a
+  prototype (a default argument written with braces). A trailing `//` comment is not
+  read. The namespace a file-scope prototype sits in is not read either: a free function
+  of its name in another namespace of the same-stem file is its candidate as well.
+  Definitions under two qualified names leave it a change, and so does a file-scope line
+  whose parentheses start with a literal (`static const std::regex re("a+");`), a
+  constant built by a constructor. A registration statement inside a registration
   function's body is that function's line already.
 - The rules read the changed line, the line above it and the index's rows, and they
   are as good as those rows. A line of a method the parser did not read as one (a head
