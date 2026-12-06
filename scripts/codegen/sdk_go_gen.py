@@ -396,6 +396,15 @@ def build_sources() -> tuple[str, str]:
         descriptions,
         {op: definitions[key] for _, key, op, suffix in op_types if suffix == "Input"},
     )
+    policies = "\n".join(
+        f'"{op.name}": {{idempotent: {str(op.idempotent).lower()}, '
+        f"readOnly: {str(op.read_only).lower()}}},"
+        for op in sorted(ALL_OPERATIONS, key=lambda item: item.name)
+    )
+    client += (
+        "\n// Read-only operations bypass the server replay cache.\n"
+        "var operationPolicies = map[string]operationPolicy{\n" + policies + "\n}\n"
+    )
     return "\n\n".join(parts) + "\n", client
 
 
@@ -499,20 +508,20 @@ def _client_methods(
         doc += "\n// The namespace must be named explicitly."
         body.append(
             f'if err := requireNamedNamespace("{op}", in.Namespace); err != nil {{\n'
-            "return nil, err\n}"
+            "responseCapture(ctx).store(nil)\nreturn nil, err\n}"
         )
     elif op in _POLICY_NAMESPACE_OPS:
         doc += '\n// Scope "namespace" requires the target namespace in the input.'
         body.append(
             f'if err := requirePolicyNamespace("{op}", in.Scope, in.Namespace); err != nil {{\n'
-            "return nil, err\n}"
+            "responseCapture(ctx).store(nil)\nreturn nil, err\n}"
         )
     elif op == "namespace.rollback":
         doc += "\n// Applying a rollback requires an explicit namespace."
         body.append(
             "if in.DryRun != nil && !*in.DryRun {\n"
             f'if err := requireNamedNamespace("{op}", in.Namespace); err != nil {{\n'
-            "return nil, err\n}\n}"
+            "responseCapture(ctx).store(nil)\nreturn nil, err\n}\n}"
         )
 
     for field in sorted(defaults & properties.keys()):
