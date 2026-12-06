@@ -495,6 +495,18 @@ async def test_refused_token_private_observation_hides_replaced_row_when_the_sec
 
 
 @pytest.mark.asyncio
+async def test_refused_token_public_observation_leaves_replaced_row_available(env, monkeypatch):
+    """Fails when a refused token followed by a failed mint hides the replaced row
+    whatever was observed: a public observation restricts nothing."""
+    _refuse_first_scan(
+        env, monkeypatch, observations=[_seen(False)], mints=["token-1", _failure(403)]
+    )
+    with pytest.raises(app.provider.FeedProviderError, match="http_403"):
+        await sync(APPLICATION)
+    assert env.row["available"] == 1 and REPLACED.items() <= env.row.items() and not env.writes
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("registered", ["widgets/repo", "Widgets/Repo"])
 async def test_configure_preserves_registered_repository_spelling(env, monkeypatch, registered):
     env.row["repository"] = registered
