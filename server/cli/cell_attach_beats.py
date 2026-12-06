@@ -182,8 +182,8 @@ def judge(
             out.refusals.append(
                 Refusal(
                     who,
-                    f"reports cell state {b.mode!r} after the mode commit: check its "
-                    "LOOM_PG_DSN and its log for 'cell state: read failed'",
+                    f"reports cell state {b.mode!r} after the mode commit: check that its "
+                    "LOOM_PG_DSN is this cell's Postgres, then run loom doctor with its settings",
                 )
             )
             continue

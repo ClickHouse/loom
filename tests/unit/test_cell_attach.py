@@ -150,8 +150,8 @@ def test_once_the_mode_is_committed_a_partial_state_refuses_at_once() -> None:
     found = [_beat("a", mode="partial"), _beat("b", mode="partial", value=drifted)]
     verdict = beats.judge(found, "first", (CURRENT, NEXT), "refuse", enforced=True)
     assert _reasons(verdict) == [
-        "process a: reports cell state 'partial' after the mode commit: check its LOOM_PG_DSN "
-        "and its log for 'cell state: read failed'",
+        "process a: reports cell state 'partial' after the mode commit: check that its "
+        "LOOM_PG_DSN is this cell's Postgres, then run loom doctor with its settings",
         "process b: runs neither loom.cell_self's current nor its next configuration",
     ]
 
