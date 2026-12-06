@@ -402,8 +402,10 @@ async with Agent(org="acme", namespace="platform-team", agent="setup") as agent:
         description="Conventions, decisions and runbooks of the platform team",
         default_conflict_policy="newest_wins",
     )
-    for subject in ("dev-one@acme.example", "dev-two@acme.example"):
-        await agent.grants.create(subject, "writer")
+    for person in ("dev-one@acme.example", "dev-two@acme.example"):
+        added = await agent.client.grants.invite({"to": person, "role": "writer"})
+        if added["outcome"] == "invited" and not added["emailed"]:
+            print(person, added["url"] or added["link_path"])  # a link to pass on
 ```
 
 What its members can then count on:
