@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from server.observability import degradations
 from server.settings import settings
 
 
@@ -43,6 +44,7 @@ class _Repo:
         self.rows = rows
         self.lookups: list[str] = []
         self.bodies: list[str] = []
+        self.file_reads: list[str] = []
 
     async def symbols_by_name(self, org, ns, name, *, limit=50, path=""):
         self.lookups.append(name)
@@ -50,6 +52,7 @@ class _Repo:
         return [r for r in self.rows if r["name"] == bare and path in ("", r["path"])]
 
     async def functions_for_paths(self, org, ns, paths, **_kw):
+        self.file_reads.extend(paths)
         return [r for r in self.rows if r["path"] in paths]
 
     async def file_rows_for_paths(self, org, ns, paths):
@@ -81,7 +84,8 @@ def _intel_on(monkeypatch):
     monkeypatch.setattr(settings, "code_namespace", "n")
 
 
-def _edit(repo: _Repo, **fields: Any) -> Any:
+def _edit(repo: _Repo, after: Any = None, **fields: Any) -> Any:
+    """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers."""
     from server.code.api.models_symbol import CodeEditContextInput
     from server.code.app.symbol import outline
     from server.code.app.symbol import symbol as h
@@ -91,15 +95,20 @@ def _edit(repo: _Repo, **fields: Any) -> Any:
         return f"<body {sym['symbol_id']}>"
 
     async def go():
+        degradations.begin()
         with (
             patch.object(h, "CodeRepo", return_value=repo),
             patch.object(h, "symbol_body", new=body),
             patch.object(outline, "symbol_body", new=body),
             patch.object(h, "schedule_code_trace", new=lambda **k: None),
         ):
-            return await h.handle_code_edit_context(
+            out = await h.handle_code_edit_context(
                 CodeEditContextInput(include_lessons=False, include_related_source=False, **fields)
             )
+        if after is not None:
+            await asyncio.sleep(0)
+            after()
+        return out
 
     return asyncio.run(go())
 
@@ -373,3 +382,170 @@ def test_a_line_inside_a_lambda_resolves_with_its_enclosing_function():
     assert [out.definitions[i].unit_id for i in lambda_line.definition_indices] == ["cb", "run"]
     assert _target(out, "jobs/publish.py:30").status == "resolved"
     assert _edit(repo, name="jobs/publish.py:22").ambiguous is False
+
+
+def test_changed_lines_of_one_definition_read_it_once():
+    """Lines of one hunk read their file's rows once, and names that resolve to the same
+    definition share one read; each name still points at it."""
+    span = {"start_line": 30, "end_line": 40}
+    close = {**_row("close", "pkg.a.x::close_reader", "pkg/a/x.py"), **span}
+    repo = _Repo([GET_IN_X, close])
+    names = ["pkg/a/x.py:31", "pkg/a/x.py:35", "pkg/a/x.py:12", "pkg/a/x.py:50"]
+    out = _edit(repo, names=names)
+    # one read resolves all four lines, one lists the miss's nearest functions, and each
+    # of the two definitions reads its test links once
+    assert repo.file_reads.count("pkg/a/x.py") == 1 + 1 + 2
+    assert [d.unit_id for d in out.definitions] == ["close", "get-x"]
+    assert sorted(repo.bodies) == ["close", "get-x"]
+    assert [(t.status, t.definition_indices) for t in out.edit_targets] == [
+        ("resolved", [0]),
+        ("resolved", [0]),
+        ("resolved", [1]),
+        ("not_found", []),
+    ]
+
+
+@pytest.mark.parametrize("owner_has_examples", [True, False])
+def test_the_owning_type_and_the_test_links_are_read_together(owner_has_examples):
+    """The test links stand in only when the owning type has no example either, but
+    their read starts beside the owning type's: with the owner's example the two meet
+    before either answers."""
+    from server.code.app.symbol import symbol as h
+
+    started: dict[str, asyncio.Event] = {}
+
+    async def met(name: str, other: str) -> None:
+        started.setdefault(name, asyncio.Event()).set()
+        await asyncio.wait_for(started.setdefault(other, asyncio.Event()).wait(), 5)
+
+    example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+
+    async def owner(*_a, **_k):
+        await met("owner", "links")
+        return {"examples": [example]} if owner_has_examples else {}
+
+    async def links(*_a, **_k):
+        await met("links", "owner")
+        return {"tests": [{"test_path": "tests/test_x.py"}], "test_link_state": "linked"}
+
+    repo = _Repo([_row("open", "pkg.a::open_reader", "pkg/a/x.py")])
+    with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
+        (unit,) = _edit(repo, names=["open_reader"]).definitions
+    if owner_has_examples:
+        assert unit.examples == [example] and not unit.tests
+    else:
+        assert unit.test_link_state == "linked" and unit.tests
+
+
+def test_two_spellings_of_one_definition_keep_each_its_own_disclosure():
+    """A name that reached the definition through another form (`resolved_by`) reads it
+    apart from a name that reached it directly, so each target discloses its own form."""
+    from server.code.app.symbol import symbol as h
+
+    repo = _Repo([GET_IN_X])
+
+    async def resolve(r, org, ns, *, symbol_id, name):
+        row = dict(GET_IN_X)
+        if name == "pkg/a/x.py:get":
+            row["resolved_by"] = "file_symbol"
+        return [row]
+
+    with patch.object(h, "_resolve_symbols", new=resolve):
+        out = _edit(repo, names=["pkg.a.x::Reader::get", "pkg/a/x.py:get"])
+    assert [(t.name, t.resolved_by) for t in out.edit_targets] == [
+        ("pkg.a.x::Reader::get", ""),
+        ("pkg/a/x.py:get", "file_symbol"),
+    ]
+    assert [d.unit_id for d in out.definitions] == ["get-x"]
+
+
+@pytest.mark.parametrize("owner_has_examples", [True, False])
+def test_a_dropped_test_link_read_leaves_no_degradation(owner_has_examples):
+    """The links read runs beside the owning type's; when the owner's example drops the
+    links, the note their read recorded (a timeout) goes with them."""
+    from server.code.app.symbol import symbol as h
+
+    example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+    noted = asyncio.Event()
+
+    async def owner(*_a, **_k):
+        await noted.wait()  # the links read has recorded its note before the owner answers
+        return {"examples": [example]} if owner_has_examples else {}
+
+    async def links(*_a, **_k):
+        degradations.partial("code_index", "enrichment_skipped", "TimeoutError")
+        noted.set()
+        return {}
+
+    notes: list[Any] = []
+    with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
+        _edit(
+            _Repo([_row("o", "pkg.a::f", "pkg/a/x.py")]),
+            after=lambda: notes.extend(degradations.current()),
+            names=["f"],
+        )
+    # the fake repo has no hash or neighbour reads: those legs note an AttributeError
+    timed_out = [n for n in notes if "(TimeoutError)" in n]
+    expected = [] if owner_has_examples else ["code_index: enrichment_skipped (TimeoutError)"]
+    assert timed_out == expected
+
+
+def test_a_line_and_a_name_with_the_same_rows_keep_each_its_own_read():
+    """A `path:line` reads the definitions nested at the line as its context, a name as
+    alternatives: the two read apart even when they reach the same rows."""
+    from server.code.app.symbol import symbol as h
+
+    outer = {**_row("run", "jobs.publish::publish", "jobs/publish.py"), "end_line": 40}
+    inner = {**_row("cb", "jobs.publish::callback", "jobs/publish.py"), "start_line": 20}
+    inner["end_line"] = 25
+    repo = _Repo([outer, inner])
+
+    async def at_lines(r, org, ns, locations):
+        return {loc: [dict(inner), dict(outer)] for loc in locations}
+
+    async def resolve(r, org, ns, *, symbol_id, name):
+        return [dict(inner), dict(outer)]
+
+    with (
+        patch.object(h, "symbols_at_locations", new=at_lines),
+        patch.object(h, "_resolve_symbols", new=resolve),
+    ):
+        out = _edit(repo, names=["jobs/publish.py:22", "callback"])
+    assert [(t.name, t.status) for t in out.edit_targets] == [
+        ("jobs/publish.py:22", "resolved"),
+        ("callback", "ambiguous"),
+    ]
+
+
+def test_a_test_link_walk_the_owner_drops_is_not_waited_for(monkeypatch):
+    """With the owning type's example the links read is cancelled before the call answers;
+    the long bound leaves the cancel as the only way the walk can end that soon."""
+    from server.code.app.symbol import symbol as h
+
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 60.0)
+
+    example = {"path": "tests/test_x.py", "line": 3, "evidence": "call"}
+    cancelled = []
+    walking = asyncio.Event()
+
+    async def owner(*_a, **_k):
+        await walking.wait()
+        return {"examples": [example]}
+
+    async def links(*_a, **_k):
+        walking.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        return {}
+
+    repo = _Repo([_row("open", "pkg.a::open_reader", "pkg/a/x.py")])
+    seen_on_return: list[bool] = []
+    with patch.object(h, "_owner_context", new=owner), patch.object(h, "_test_links", new=links):
+        (unit,) = _edit(
+            repo, after=lambda: seen_on_return.extend(cancelled), names=["open_reader"]
+        ).definitions
+    assert unit.examples == [example]
+    assert seen_on_return == [True]
