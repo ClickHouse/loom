@@ -1019,12 +1019,17 @@ async def _open_stale_row(demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch)
     payload = {**json.loads(stale["payload"]), "overlay": True, "merge_sha": ""}
     payload["head_sha"] = DEMO_HEAD
     demo["repo"].stored = {**stale, "merge_sha": DEMO_HEAD, "payload": json.dumps(payload)}
+    _open_at_head(monkeypatch)
+    return payload
+
+
+def _open_at_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The open PR's head as the tracker names it."""
 
     async def _head(repo: Any, org: str, ns: str, pr_number: int) -> tuple[str, str]:
         return DEMO_HEAD, ""
 
     monkeypatch.setattr(h, "_open_head", _head)
-    return payload
 
 
 @pytest.mark.asyncio
@@ -1089,8 +1094,7 @@ async def test_an_open_build_without_its_items_row_answers_unstored(
     """An open PR with no stored brief whose items row cannot be read is built and served,
     and answers `stored: false`: nothing is kept."""
     repo = demo["repo"]
-    await _open_stale_row(demo, monkeypatch)
-    repo.stored = None
+    _open_at_head(monkeypatch)
 
     async def _item_unread(org: str, ns: str, pr_number: int) -> dict[str, Any]:
         raise TimeoutError("items read timed out")

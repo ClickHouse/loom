@@ -323,8 +323,7 @@ async def _rebuild(
     """Build a stored brief of an older payload version again at `sha`, its row's key (an
     open PR's head or the merge commit), and store it in its place, at most once per row
     and version; docs/features/code-index/history-and-prs.md says when the stored one is
-    served instead. A merged row is built from its PR number and its own merge commit, so
-    the build lands on the row's key."""
+    served instead."""
     from server.code.domain.index.repos import repo_for_namespace
 
     pr_number = int(stale.get("pr_number") or 0)
