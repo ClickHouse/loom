@@ -362,7 +362,8 @@ async def embedding_state(
                    countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
                    countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
                            AND embedding_dim > 0) AS key_current,
-                   countIf(tombstoned_at IS NULL
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND embedding_dim > 0
                            AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
                    maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
             FROM loom.conversation_embeddings FINAL
