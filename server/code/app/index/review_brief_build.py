@@ -894,21 +894,16 @@ def _history_name(name: str, path: str) -> str:
     return form if carried else name
 
 
-async def _tracker_closed(org: str, results: list[Any]) -> bool:
-    """Whether the tracker namespace the history records read from is restricted, or its
+async def _tracker_closed(org: str, ns: str) -> bool:
+    """Whether the tracker namespace bound to the code namespace is restricted, or its
     classification could not be read. A stored brief is read by every viewer of the code
     namespace, so as for the `qa` section, none of that tracker's rows may enter it."""
     from server.auth.directory import ClassificationUnavailable
     from server.identity.app.namespace_classification import is_restricted
+    from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
 
-    tracker = next(
-        (
-            str(r.get("tracker_namespace") or "")
-            for r in results
-            if not isinstance(r, BaseException) and r.get("regression_prs")
-        ),
-        "",
-    )
+    await refresh_overrides()  # the links as of the refresh interval, branches included
+    tracker = tracker_namespace_for(org, ns)
     if not tracker:
         return False
     try:
@@ -945,8 +940,8 @@ async def _history_section(
     causes: list[str] = []
     unavailable = 0
     left = 0  # functions an op refused to read: a cap
-    # every record reads the one tracker bound to the code namespace
-    closed = await _tracker_closed(inp.org, results)
+    named = any(not isinstance(r, BaseException) and r.get("regression_prs") for r in results)
+    closed = named and await _tracker_closed(inp.org, inp.ns)
     for (name, path), res in zip(defs, results, strict=True):
         if isinstance(res, BaseException):
             if refused(res):

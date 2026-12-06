@@ -299,9 +299,14 @@ def regression_prs(
     changed test files (`_test_files`), the `code.test_gate` arguments that list how to
     run them in this namespace. `run_templates` is the deployment's run recipes, as
     code.test_gate reads them."""
+
+    def strength(entry: tuple[PrRow, list[str], str]) -> tuple[int, bool, int]:
+        _, kinds, fix_by = entry
+        return -len(kinds), fix_by == "linked_issue", _KIND_ORDER[kinds[0]]
+
     picked = [(r, k, _fix_by(r, k)) for r in rows if (k := _evidence_kinds(r))]
-    picked.sort(key=lambda p: p[0].merged_at, reverse=True)
-    picked.sort(key=lambda p: (-len(p[1]), p[2] == "linked_issue", _KIND_ORDER[p[1][0]]))
+    picked.sort(key=lambda entry: entry[0].merged_at, reverse=True)  # ties: the newest
+    picked.sort(key=strength)
     out: list[dict[str, Any]] = []
     for row, kinds, fix_by in picked[:EVIDENCE_PRS]:
         item: dict[str, Any] = {

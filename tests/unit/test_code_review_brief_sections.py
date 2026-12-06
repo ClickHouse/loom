@@ -3628,14 +3628,21 @@ async def test_history_rows_name_no_pr_a_restricted_tracker_read(
     through a restricted tracker (or one whose classification is unread) names no PR in
     it, as that tracker stays out of its `qa` section."""
     import server.identity.app.namespace_classification as nc
+    import server.tracker.app.binding as binding_mod
     from server.auth.directory import ClassificationUnavailable
 
     async def is_restricted(org: str, ns: str) -> bool:
+        assert ns == "tracker-shop"  # the binding's namespace, whatever a record says
         if binding == "unclassified":
             raise ClassificationUnavailable("directory unread")
         return binding == "restricted"
 
+    async def refresh() -> None:
+        return None
+
     monkeypatch.setattr(nc, "is_restricted", is_restricted)
+    monkeypatch.setattr(binding_mod, "refresh_overrides", refresh)
+    monkeypatch.setattr(binding_mod, "tracker_namespace_for", lambda org, ns: "tracker-shop")
     evidence = [
         {"pr_number": 3, "kinds": ["fix", "caused_issue"], "caused_issues": [9]},
         {"pr_number": 2, "kinds": ["revert"]},
@@ -3648,7 +3655,8 @@ async def test_history_rows_name_no_pr_a_restricted_tracker_read(
             "symbol": {"path": "app/counter.py"},
             "summary": {"named_fix_prs": 1, "reverts": 1, "caused_issues": [8, 9]},
             "regression_prs": evidence,
-            "tracker_namespace": "tracker-shop",
+            # a record whose tracker side raised names no namespace
+            "tracker_namespace": "",
         }
 
     hist = await review_brief_build._history_section(

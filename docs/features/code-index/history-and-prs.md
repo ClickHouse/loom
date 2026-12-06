@@ -219,9 +219,10 @@ name such as `(anonymous namespace)::f`, reads the bare name, as does a form pas
 op's 300-character name bound; a record of another file's definition is `unknown`.
 A row whose counts make the section `regressions` carries that record's `regression_prs`,
 so the brief names the earlier fixes, reverts and culprit PRs with their test files; a
-brief stored by an earlier build has the counts without it. When the records' tracker
-namespace is restricted, or its classification cannot be read, the brief carries the
-counts without `regression_prs`, as it leaves that tracker out of its `qa` section.
+brief stored by an earlier build has the counts without it. When the tracker
+namespace bound to the code namespace is restricted, or its classification cannot be
+read, the brief carries the counts without `regression_prs`, as it leaves that tracker
+out of its `qa` section.
 
 The answer comes first: `verdict` and `verdict_causes`, read off every section the brief
 holds, whatever the tier serves, and off `rationale` when this read serves it. A verdict
