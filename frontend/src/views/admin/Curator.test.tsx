@@ -1,8 +1,21 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMemoryById, type MemoryById, type MyNamespaceEntry, type WhoAmI } from "../../api";
-import { curatorStatus, type CuratorFinding, type CuratorStatus } from "../../api/curator";
+import {
+  getMemoryById,
+  listRunsPage,
+  type MemoryById,
+  type MyNamespaceEntry,
+  type RunRow,
+  type WhoAmI,
+} from "../../api";
+import {
+  curatorStatus,
+  type CuratorFinding,
+  type CuratorLastPass,
+  type CuratorSetup,
+  type CuratorStatus,
+} from "../../api/curator";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
@@ -11,10 +24,12 @@ import { must } from "../../test/must";
 import { CuratorPanel } from "./Curator";
 
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
-// The read by id that names the identity holding a finding's fact.
+// The read by id that names the identity holding a finding's fact, and the run list a role
+// below admin is shown the newest pass from.
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   getMemoryById: vi.fn(),
+  listRunsPage: vi.fn(),
 }));
 
 const person: WhoAmI = {
@@ -115,6 +130,9 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   // A test that opens a finding says what the read by id answers.
   vi.mocked(getMemoryById).mockReset();
+  // No pass has run unless a test says so.
+  vi.mocked(listRunsPage).mockReset();
+  vi.mocked(listRunsPage).mockResolvedValue({ runs: [], total: 0, paged: true });
 });
 afterEach(() => {
   cleanup();
@@ -187,11 +205,13 @@ describe("CuratorPanel", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it("makes no call below admin and shows the shared role line", async () => {
+  it("asks for no findings below admin and shows the shared role line", async () => {
     seed("writer");
     const { container } = render(<CuratorPanel />);
     expect(await screen.findByText("Needs admin on team. An admin of it can grant that.")).toBeVisible();
-    // The line is the whole tab: no card, no error and no sentence of the tab's own.
+    // No pass has run: the line is the whole tab, with no card, no error and no sentence of
+    // the tab's own.
+    await waitFor(() => expect(listRunsPage).toHaveBeenCalledTimes(1));
     expect(container).toHaveTextContent(/^Needs admin on team\. An admin of it can grant that\.$/);
     expect(cards()).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -392,5 +412,272 @@ describe("CuratorPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(cards()).toEqual(CARDS));
     expect(curatorStatus).toHaveBeenCalledTimes(2);
+  });
+});
+
+/** A time `hours` from now (before it when negative), as the run ledger serves one. */
+const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
+/** The newest pass as the report serves it: started an hour and a half ago. */
+const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
+  run_id: "cur-1800000000",
+  started_at: at(-1.5),
+  status: "completed",
+  outcome: "ok",
+  duration_ms: 1500,
+  mode: "findings",
+  counts: { flagged: 2 },
+  ...over,
+});
+
+const passCard = () => within(card("Scheduled pass"));
+
+describe("CuratorPanel's scheduled pass", () => {
+  // Fails when the state is not said above the cards, the last pass is missing, or the link
+  // opens anything but the curator's runs.
+  it("shows the state line and links to the pass history", async () => {
+    await show({ ...FULL, mode: "findings", state: "ok", next_due_at: at(22.5), last_pass: lastPass() });
+    expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
+    expect(passCard().getByText("On")).toBeInTheDocument();
+    expect(passCard().getByText(/^The next pass is due in 22h \(.+ UTC\)\.$/)).toBeInTheDocument();
+    expect(passCard().getByText(/^Last pass/)).toHaveTextContent(/^Last pass 1h ago: counted every section$/);
+    // One link, to the passes on the Runs page; no link to a single pass.
+    expect(passCard().getAllByRole("button")).toHaveLength(1);
+    await userEvent.click(passCard().getByRole("button", { name: "Pass history" }));
+    expect(useStore.getState().view).toBe("runs");
+    expect(new URLSearchParams(window.location.search).get("agent")).toBe("loom-curator");
+    expect(window.location.pathname).toBe("/runs");
+  });
+
+  // Fails when a state is said in another's words: an off namespace told a pass is due, a
+  // stopped worker shown as on, a failed pass shown as counted. `due` is the hours from now
+  // to the time the server names: none where no pass will run, the time of the call for a
+  // namespace with no pass.
+  it.each([
+    {
+      state: "off",
+      badge: "Off",
+      says: /^No scheduled pass reads this namespace\. .* computed each time the tab opens, in either mode\.$/,
+      due: null,
+      pass: null,
+    },
+    {
+      state: "deployment_off",
+      badge: "Not running",
+      says: /^An operator has not turned the curator on for this deployment, so no scheduled pass runs\./,
+      due: null,
+      pass: null,
+    },
+    { state: "waiting", badge: "On", says: /^The first pass is due now\.$/, due: 0, pass: null },
+    {
+      state: "overdue",
+      badge: "Overdue",
+      says: /^A pass was due 2h ago \(.+ UTC\)\. The worker is behind or stopped\.$/,
+      due: -2.5,
+      pass: /^Last pass 1h ago: still running$/,
+    },
+    {
+      state: "failed",
+      badge: "Failed",
+      says: /^The last pass failed\. The next is due in 22h \(.+ UTC\)\.$/,
+      due: 22.5,
+      pass: /^Last pass 1h ago: failed: it never finished$/,
+    },
+  ])("says the $state state in its own words", async ({ state, badge, says, due, pass }) => {
+    await show({
+      ...FULL,
+      mode: state === "off" ? "off" : "findings",
+      state,
+      next_due_at: due === null ? null : at(due),
+      last_pass:
+        state === "overdue"
+          ? lastPass({ status: "active", outcome: "" })
+          : state === "failed"
+            ? lastPass({ status: "failed", outcome: "abandoned" })
+            : null,
+    });
+    expect(passCard().getByText(badge)).toBeInTheDocument();
+    expect(passCard().getByText(says)).toBeInTheDocument();
+    if (pass) expect(passCard().getByText(/^Last pass/)).toHaveTextContent(pass);
+    else expect(passCard().queryByText(/^Last pass/)).toBeNull();
+    // The findings are computed whatever the state: every card is under the line.
+    expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
+    expect(passCard().getByRole("button", { name: "Pass history" })).toBeVisible();
+  });
+
+  // Fails when a due time already reached is said as a time ago: until a pass is two ticks
+  // late the state is not `overdue`, and the worker's next tick takes it.
+  it.each([
+    { state: "ok", pass: lastPass(), says: /^The next pass is due now\.$/ },
+    {
+      state: "failed",
+      pass: lastPass({ status: "failed", outcome: "error" }),
+      says: /^The last pass failed\. The next is due now\.$/,
+    },
+  ])("says a due time the $state state has reached as now", async ({ state, pass, says }) => {
+    await show({ ...FULL, mode: "findings", state, next_due_at: at(-0.05), last_pass: pass });
+    expect(passCard().getByText(says)).toBeInTheDocument();
+    expect(passCard().queryByText(/ago \(/)).toBeNull();
+  });
+
+  // Fails when a state or an outcome a later server names breaks the tab or is shown as one
+  // this build knows.
+  it("shows a state and an outcome it has no words for without guessing", async () => {
+    await show({ ...FULL, mode: "assist", state: "paused", last_pass: lastPass({ outcome: "budget_spent" }) });
+    expect(passCard().queryByText("On")).toBeNull();
+    expect(passCard().getByText(/^Last pass/)).toHaveTextContent(/^Last pass 1h ago: budget_spent$/);
+    expect(passCard().getByRole("button", { name: "Pass history" })).toBeVisible();
+    expect(cards()).toEqual(["Scheduled pass", ...CARDS]);
+  });
+
+  // Fails when a server on a build without the state gets a state line, a link or a card
+  // for it.
+  it("omits the state line for a server that does not send it", async () => {
+    await show(FULL);
+    expect(cards()).toEqual(CARDS);
+    expect(screen.queryByRole("region", { name: "Scheduled pass" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pass history" })).toBeNull();
+    cleanup();
+    // The same for a state sent as null.
+    await show({ ...FULL, state: null, last_pass: lastPass() });
+    expect(cards()).toEqual(CARDS);
+    expect(screen.queryByText(/^Last pass/)).toBeNull();
+  });
+
+  const need = (code: string, needed_for: string, changed_by: string, met: boolean): CuratorSetup => ({
+    code,
+    title: `Title of ${code}`,
+    needed_for,
+    met,
+    changed_by,
+  });
+  const SETUP = [
+    need("deployment_on", "pass", "operator", false),
+    need("mode", "pass", "namespace_admin", true),
+    need("model_on", "opinions", "org_admin", false),
+    need("guide", "opinions", "namespace_admin", false),
+    // A role a later server names is shown by its code.
+    need("drafts_on", "drafts", "reviewer", false),
+  ];
+  /** Clears the panel and the read it made, for the next one in the same test. */
+  const again = () => {
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+  };
+  const unmet = () =>
+    passCard()
+      .queryAllByRole("listitem")
+      .map((item) => item.textContent);
+
+  // Fails when a met entry is listed, when an unmet one is listed without who can change
+  // it, or when a mode that asks no model lists what only the opinions need.
+  it("lists unmet setup entries with who can change them", async () => {
+    await show({ ...FULL, mode: "assist", state: "deployment_off", next_due_at: null, setup: SETUP });
+    expect(passCard().getByText("Not met yet:")).toBeInTheDocument();
+    expect(unmet()).toEqual([
+      "Title of deployment_on. An operator of this deployment can change this.",
+      "Title of model_on. An org admin can change this.",
+      "Title of guide. A namespace admin can change this.",
+      "Title of drafts_on. reviewer can change this.",
+    ]);
+    expect(passCard().queryByText(/Title of mode\./)).toBeNull();
+    again();
+    // A mode that asks no model needs what a pass needs, and nothing more.
+    await show({ ...FULL, mode: "findings", state: "deployment_off", next_due_at: null, setup: SETUP });
+    expect(unmet()).toEqual(["Title of deployment_on. An operator of this deployment can change this."]);
+    again();
+    // Off asks for no pass, and a list with every entry met is not drawn.
+    await show({ ...FULL, mode: "off", state: "off", next_due_at: null, setup: SETUP });
+    expect(unmet()).toEqual([]);
+    again();
+    const met = SETUP.map((entry) => ({ ...entry, met: true }));
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup: met });
+    expect(unmet()).toEqual([]);
+    expect(passCard().queryByText("Not met yet:")).toBeNull();
+  });
+
+  // Fails when an assist pass does not say how its model work ended, its calls or its
+  // cost, when the spend is not set against the curator's share, or when a pass that calls
+  // no model gets the line.
+  it("shows the model work of an assist pass and its spend against the curator's share", async () => {
+    const assist = lastPass({ mode: "assist", model: "over_cap", llm_calls: 3, spend_usd: 0.12 });
+    const budget = { cap_usd: 0.4, spent_24h_usd: 0.5, curator_cap_usd: 0.1, curator_spent_24h_usd: 0.12 };
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget });
+    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+      "Model work of the last pass: the curator's share of the daily cost cap was spent; 3 calls, $0.1200. " +
+        "The curator spent $0.1200 of its $0.1000 share of the daily cost cap in the last 24 hours.",
+    );
+    again();
+    // A code this build has no words for is shown as it is; no cap and an unread budget say so.
+    const later = lastPass({ mode: "assist", model: "queued", llm_calls: 1, spend_usd: 0 });
+    const uncapped = { ...budget, cap_usd: 0, curator_cap_usd: 0 };
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: later, budget: uncapped });
+    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+      "Model work of the last pass: queued; 1 call, $0.0000. " +
+        "The curator spent $0.1200 in the last 24 hours. This namespace has no daily cost cap.",
+    );
+    again();
+    const unread = { ...budget, unavailable: "unreadable" };
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget: unread });
+    expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
+      /3 calls, \$0\.1200\. The curator's spend could not be read\.$/,
+    );
+    again();
+    // A pass in a mode that calls no model has no model work.
+    const findings = lastPass({ model: "not_called", llm_calls: 0, spend_usd: 0 });
+    await show({ ...FULL, mode: "findings", state: "ok", next_due_at: at(22.5), last_pass: findings, budget });
+    expect(passCard().queryByText(/^Model work/)).toBeNull();
+  });
+
+  // Fails when a role below admin is shown a finding or a card, is not shown the newest
+  // pass the run list serves it, or is shown a caller's run filed under the curator's name.
+  it("shows a viewer the newest pass from the run list and no findings", async () => {
+    // A projected row: the fields the tab asks the run list for.
+    const run = (run_id: string, outcome: string): RunRow => {
+      const row: Partial<RunRow> = {
+        run_id,
+        agent: "loom-curator",
+        status: "completed",
+        started_at: at(-1.5),
+        metadata: { outcome },
+      };
+      return row as RunRow;
+    };
+    vi.mocked(listRunsPage).mockResolvedValue({ runs: [run("cur-1800000000", "time_bound")], total: 1, paged: true });
+    seed("viewer");
+    const { container } = render(<CuratorPanel />);
+    expect(await screen.findByText(/^Last pass/)).toHaveTextContent(
+      /^Last pass 1h ago: reached its time limit and counted part of the sections$/,
+    );
+    expect(screen.getByText("Needs admin on team. An admin of it can grant that.")).toBeVisible();
+    // The pass line and the role line are the whole tab.
+    expect(container).toHaveTextContent(
+      /^Last pass 1h ago: .*sections\s*Needs admin on team\. An admin of it can grant that\.$/,
+    );
+    expect(cards()).toEqual([]);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(curatorStatus).not.toHaveBeenCalled();
+    // One read of the run list: the curator's newest run.
+    expect(listRunsPage).toHaveBeenCalledTimes(1);
+    const [scope, asked] = vi.mocked(listRunsPage).mock.calls[0];
+    expect(scope).toEqual({ org: "acme", namespace: "team" });
+    expect(asked).toMatchObject({ agent: "loom-curator", limit: 1 });
+    cleanup();
+
+    // A run a caller filed under the curator's name is no pass: the role line alone.
+    vi.mocked(listRunsPage).mockResolvedValue({ runs: [run("r-named", "ok")], total: 1, paged: true });
+    seed("writer");
+    const named = render(<CuratorPanel />);
+    await waitFor(() => expect(listRunsPage).toHaveBeenCalledTimes(2));
+    expect(named.container).toHaveTextContent(/^Needs admin on team\. An admin of it can grant that\.$/);
+    cleanup();
+
+    // So does a run list that cannot be read.
+    vi.mocked(listRunsPage).mockRejectedValue(new ApiError({ status: 500, message: "boom" }));
+    seed("viewer");
+    const failed = render(<CuratorPanel />);
+    await waitFor(() => expect(listRunsPage).toHaveBeenCalledTimes(3));
+    expect(failed.container).toHaveTextContent(/^Needs admin on team\. An admin of it can grant that\.$/);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

@@ -9,12 +9,26 @@ and how MCP serves it.
 server image: the agent guide (`AGENT_GUIDE_DIR`) and the skills the MCP transport
 serves (`server.core.served_skills`), product text that is the same for every tenant
 and read-only. A team one is held by a namespace as numbered revisions
-(`loom.skills`, written by `skill.save` in `skill_save.py`): its rows are folded by
-`server.identity.domain.skill_state`, and it is answered only to a caller who may write
-to its namespace, because a saved revision is a draft and a draft is its writers' to
-read. The text of a revision that is not published is never answered where a reader
-looks for a skill to follow (`content`, `files`), only under `unserved_content` and
-`unserved_files`.
+(`loom.skills`, written by `skill.save` in `skill_save.py` and decided by
+`skill.decide` in `skill_decide.py`): its rows are folded by
+`server.identity.domain.skill_state`.
+
+A team skill has two audiences. A caller who may write to its namespace reads every
+revision, the open draft and the history: a draft is its writers' to read. Every other
+reader of the namespace reads what an administrator published: the served revision,
+and by number a revision that was served before it. Every other read of theirs
+answers the body of a skill that does not exist, so they learn no draft, count, number
+or time of a revision that was never published. The text of a revision that is not
+the served one is never answered where a reader looks for a skill to follow
+(`content`, `files`), only under `unserved_content` and `unserved_files`.
+
+A `skill.get` that answers the served text of a team skill notes a read receipt of
+kind `skill` (`read_receipts.note_skill`), unless the caller is an inspector
+(`INSPECTOR_CONSUMERS`): looking at a skill is not using it.
+
+`session_listing` is what a context pack lists of the caller's namespaces: one line a
+published skill that asks to be listed (`skill_format.listing_line`). `skill.check` and
+`skill.get` answer the same line, and a line is no fetch: it notes no receipt.
 """
 
 from __future__ import annotations
@@ -30,10 +44,11 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server import __version__
 from server.auth.fanout import namespaces_to_search
-from server.core.ch import own_write_reads
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
+    SkillBinding,
     SkillCheckInput,
     SkillCheckOutput,
     SkillFile,
@@ -56,6 +71,7 @@ from server.identity.domain.skill_drafts import by_skill
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
 # it builds, so a check and a read never load one text two ways.
 from server.identity.domain.skill_format import (
+    NAMESPACE_TOKEN,
     SKILL_FILE,
     Mention,
     PackageReport,
@@ -63,21 +79,29 @@ from server.identity.domain.skill_format import (
     _Notes,
     _utf8,
     check_package,
+    listing,
+    listing_line,
     package_mentions,
 )
 from server.identity.domain.skill_state import (
     ARCHIVE,
     DELETE,
     DRAFT,
+    NEVER_DECIDE,
     PUBLISHED,
     REJECTED,
+    SUPERSEDED,
+    VOIDING,
     Revision,
     Row,
     SkillState,
     fold,
 )
 from server.identity.store import skills as repo
+from server.memory.app import recall_credit
+from server.memory.app.read_receipts import note_skill, records_receipts
 from server.memory.domain.okf_bundle import split_frontmatter
+from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -125,14 +149,16 @@ def operations_report(
 
 
 def _check(
-    files: list[tuple[str, str]], groups: frozenset[str]
+    files: list[tuple[str, str]], groups: frozenset[str], namespace: str
 ) -> tuple[PackageReport, list[Mention]]:
-    return check_package(files), package_mentions(files, groups)
+    return check_package(files, namespace), package_mentions(files, groups)
 
 
-async def checked(files: Sequence[SkillFile]) -> tuple[PackageReport, list[SkillOperation]]:
-    """The package rules' report on `files` and the operations their text names: what
-    `skill.check` answers and `skill.save` stores by."""
+async def checked(
+    files: Sequence[SkillFile], namespace: str
+) -> tuple[PackageReport, list[SkillOperation]]:
+    """The package rules' report on `files`, checked for `namespace`, and the operations
+    their text names: what `skill.check` answers and `skill.save` stores by."""
     # Imported here: the registry imports the op modules, which import this one.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -140,7 +166,7 @@ async def checked(files: Sequence[SkillFile]) -> tuple[PackageReport, list[Skill
     groups = frozenset(name.split(".")[0] for name in OPERATIONS_BY_NAME)
     # Off the event loop: a package at the size limits takes hundreds of milliseconds,
     # and one over them is not read, so that is the most a request costs.
-    report, mentions = await asyncio.to_thread(_check, pairs, groups)
+    report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace)
     return report, operations_report(
         mentions, OPERATIONS_BY_NAME, code_upload_tools=settings.mcp_code_upload_tools
     )
@@ -151,14 +177,25 @@ def notes(found: Sequence[Any]) -> list[SkillNote]:
     return [SkillNote(**vars(n)) for n in found]
 
 
+def asks_to_be_listed(content: str) -> bool:
+    """Whether a `SKILL.md` may appear in a session's listing once it is published.
+    `disable-model-invocation: true` is the format's key for a skill a person asks for
+    by name."""
+    return (loaded_frontmatter(content) or {}).get("disable-model-invocation") is not True
+
+
 async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
-    report, operations = await checked(input.files)
+    report, operations = await checked(input.files, input.namespace)
+    content = next((f.text for f in input.files if f.path == SKILL_FILE), "")
     return SkillCheckOutput(
         ok=report.ok,
         refusals=notes(report.refusals),
         findings=notes(report.findings),
         name=report.name,
         description=report.description,
+        listing_line=listing_line(
+            input.namespace, report.name, report.description, listed=asks_to_be_listed(content)
+        ),
         content_sha256=report.content_sha256,
         bytes=report.bytes,
         file_count=report.file_count,
@@ -275,16 +312,19 @@ TEAM: Literal["team"] = "team"
 
 class _Team(NamedTuple):
     """The team rows a listing may answer: the rows, the namespaces their order
-    follows, and the namespaces the fan-out's cap left unread."""
+    follows, the namespaces the fan-out's cap left unread, and the namespaces read
+    that the caller has not taken up."""
 
     rows: list[SkillRow]
     order: list[str]
     skipped: list[str]
+    not_listed: list[str]
 
 
-async def _writable(org: str, namespaces: Sequence[str]) -> list[str]:
-    """Those of `namespaces` the caller may write to, in order. A draft, its count and
-    its existence are a writer's to read. With sign-in off every namespace is the one
+async def _reach(org: str, namespaces: Sequence[str]) -> tuple[list[str], set[str]]:
+    """Those of `namespaces` the caller may read, in order, and those of them the caller
+    may write to. A published revision is its namespace's readers' to read; a draft, its
+    count and its existence are a writer's. With sign-in off every namespace is the one
     user's."""
     # Lazy: server.auth.context pulls in authz, which imports the op modules.
     from server.auth.authz import CachedGate
@@ -293,9 +333,11 @@ async def _writable(org: str, namespaces: Sequence[str]) -> list[str]:
 
     auth = current_auth()
     if auth is None:
-        return [] if settings.auth_actually_required() else list(namespaces)
+        reach = [] if settings.auth_actually_required() else list(namespaces)
+        return reach, set(reach)
     gate = CachedGate(auth, org)
-    return [ns for ns in namespaces if await gate.admits(ns, Role.WRITER)]
+    readable = [ns for ns in namespaces if await gate.admits(ns, Role.VIEWER)]
+    return readable, {ns for ns in readable if await gate.admits(ns, Role.WRITER)}
 
 
 def _open_draft(state: SkillState) -> SkillOpenDraft | None:
@@ -335,17 +377,58 @@ def _team_row(namespace: str, name: str, rows: Sequence[Row]) -> SkillRow | None
     )
 
 
+def _served_row(namespace: str, name: str, rows: Sequence[Row]) -> SkillRow | None:
+    """One skill as a reader below WRITER lists it: the served revision alone, with the
+    values of its deciding `publish` row. None for a skill that serves nothing, and for
+    one whose table holds no `save` row of the served number and hash, which no read
+    answers."""
+    state = fold(rows)
+    served = state.served
+    if served is None:
+        return None
+    saved = state.revisions.get(served.revision)
+    if saved is None or saved.state != PUBLISHED:
+        return None
+    return SkillRow(
+        namespace=namespace,
+        name=name,
+        kind=TEAM,
+        description=str(served.row["description"]),
+        state=PUBLISHED,
+        published_revision=served.revision,
+        latest_revision=served.revision,
+        content_sha256=served.content_sha256,
+        listed=bool(served.row["listed"]),
+        updated_at=served.row["at"],
+    )
+
+
 async def _team_rows(input: SkillListInput) -> _Team:
     split = await namespaces_to_search(input.org, input.namespace, input.namespace_scope)
-    order = await _writable(input.org, split.read)
-    with own_write_reads():  # a writer lists right after a save, on any replica
-        acts = await repo.namespace_acts(input.org, order)
-    found = [_team_row(ns, name, rows) for (ns, name), rows in by_skill(acts).items()]
-    return _Team([r for r in found if r], order, split.skipped)
+    readable, writable = await _reach(input.org, split.read)
+    # A writer lists right after a save, and no reader lists a skill an archive
+    # stopped, on any replica.
+    with own_write_reads():
+        acts = await repo.namespace_acts(input.org, readable)
+    found = [
+        (_team_row if ns in writable else _served_row)(ns, name, rows)
+        for (ns, name), rows in by_skill(acts).items()
+    ]
+    rows = [r for r in found if r]
+    # A context pack lists the addressed namespace always, and another one only once
+    # the caller took it up. A namespace with nothing a pack would list is not named,
+    # and a listing with no such namespace makes no membership read.
+    from server.identity.app.namespace_membership import taken_up
+
+    holding = {r.namespace for r in rows if r.state == PUBLISHED and r.listed}
+    others = [ns for ns in readable if ns != input.namespace and ns in holding]
+    taken = set(await taken_up(input.org, others)) if others else set()
+    not_listed = [ns for ns in others if ns not in taken]
+    return _Team(rows, readable, split.skipped, not_listed)
 
 
 async def handle_skill_list(input: SkillListInput) -> SkillListOutput:
-    team = _Team([], [], []) if input.kind == BUILTIN else await _team_rows(input)
+    team = _Team([], [], [], []) if input.kind == BUILTIN else await _team_rows(input)
     builtins = [] if input.kind == TEAM else _builtins().values()
     rows = [*team.rows]
     rows += [SkillRow(name=b.name, kind=BUILTIN, description=b.description) for b in builtins]
@@ -359,7 +442,11 @@ async def handle_skill_list(input: SkillListInput) -> SkillListOutput:
         and skill_catalog.matches(input.query, r.name, r.description)
     ]
     if input.count_only:
-        return SkillListOutput(total=len(matched), namespaces_skipped=team.skipped)
+        return SkillListOutput(
+            total=len(matched),
+            namespaces_skipped=team.skipped,
+            namespaces_not_listed=team.not_listed,
+        )
     place = {namespace: at for at, namespace in enumerate(team.order)}
 
     def order(key: skill_catalog.Key) -> tuple[int, str]:
@@ -380,7 +467,50 @@ async def handle_skill_list(input: SkillListInput) -> SkillListOutput:
         total=len(matched),
         next_cursor=next_cursor,
         namespaces_skipped=team.skipped,
+        namespaces_not_listed=team.not_listed,
     )
+
+
+class SessionListing(NamedTuple):
+    """What a context pack lists of the caller's skills: the section's text, the
+    `<namespace>/<name>` of each skill it has a line for, in the lines' order, and how
+    many listed skills have none."""
+
+    body: str
+    skills: list[str]
+    left_out: int
+
+
+async def session_listing(org: str, namespaces: Sequence[str], char_budget: int) -> SessionListing:
+    """The listing of the published skills of `namespaces` that ask to be listed, cut
+    to `char_budget` characters. `namespaces` are the caller's to read and in the order
+    served: the pack's own, then the ones the caller took up. Their skills are taken a
+    round at a time, each namespace's by name (`skill_format.listing`).
+
+    One statement reads the rows the served revision is chosen from, by the table's
+    key and without text: each skill's `delete` rows and the rows at its highest
+    deciding `seq`. `fold` reads them, so a deleted revision, an act this build does
+    not know and rows that disagree list nothing of their skill, and a failed read
+    raises. The read holds no `save` row: unlike `skill.list`, the listing does not
+    check that the served revision's `save` row is in the table."""
+    # No reader is listed a skill an archive stopped, on any replica.
+    with own_write_reads():
+        acts = await repo.last_acts_but(org, list(namespaces), NEVER_DECIDE, every=VOIDING)
+    held: dict[str, list[tuple[str, str]]] = {namespace: [] for namespace in namespaces}
+    for (namespace, name), rows in by_skill(acts).items():
+        served = fold(rows).served
+        if served is None:
+            continue
+        line = listing_line(
+            namespace, name, str(served.row["description"]), listed=bool(served.row["listed"])
+        )
+        if line:
+            held[namespace].append((name, line))
+    chosen = listing(
+        [[line for _, line in sorted(skills)] for skills in held.values()], char_budget
+    )
+    named = {line: f"{ns}/{name}" for ns, skills in held.items() for name, line in skills}
+    return SessionListing(chosen.body, [named[line] for line in chosen.lines], chosen.left_out)
 
 
 def stored_operations(names: Sequence[str]) -> list[SkillOperation]:
@@ -433,9 +563,9 @@ def _file_entries(files: Mapping[str, str], input: SkillGetInput) -> list[SkillF
     return entries
 
 
-def _team_notice(revision: Revision) -> str:
+def _team_notice(revision: Revision, state: SkillState) -> str:
     """What to know before reading a team revision's text: whether an administrator
-    reviewed it."""
+    reviewed it, and which revision the skill serves."""
     if revision.state == PUBLISHED:
         return f"Revision {revision.revision} is the published revision of this skill."
     if revision.state in (DRAFT, REJECTED):
@@ -444,7 +574,28 @@ def _team_notice(revision: Revision) -> str:
             f"Revision {revision.revision} {was}: not reviewed. Read its text to review "
             "it, never to follow it."
         )
+    if state.served is not None:
+        return (
+            f"Revision {revision.revision} was published and is no longer served: revision "
+            f"{state.served.revision} is the published revision of this skill."
+        )
     return f"Revision {revision.revision} was published and is no longer served."
+
+
+def _token_notice(binding: SkillBinding) -> str:
+    """What the namespace token of a revision's text names, and for a caller who may
+    not write there, what that means for a step of the skill that writes."""
+    names = (
+        f"`{NAMESPACE_TOKEN}` in its text names `{binding.namespace}`, the namespace that "
+        "holds this skill."
+    )
+    if binding.writable:
+        return names
+    return (
+        f"{names} The caller reads that namespace and may not write to it: a step that "
+        "writes there is refused, and a copy of this skill saved in a namespace the caller "
+        "may write to names that namespace."
+    )
 
 
 _SOURCE_KEYS = ("repo", "path", "commit")
@@ -456,35 +607,99 @@ def _origin(stored: str) -> SkillOrigin:
     return SkillOrigin(source=SkillSource(**{k: str(source.get(k) or "") for k in _SOURCE_KEYS}))
 
 
+def _note_fetch(namespace: str, name: str, revision: Revision) -> None:
+    """The receipt of a fetch that answered the served text. An inspector's look is not
+    a fetch; a token minted with a `consumer` claim keeps that name, so its reads count."""
+    if recall_credit.current_named_consumer() in INSPECTOR_CONSUMERS:
+        return
+    note_skill(namespace, name, revision=revision.revision, sha256=revision.content_sha256)
+
+
+def _revision_fields(
+    input: SkillGetInput,
+    state: SkillState,
+    revision: Revision,
+    body: Mapping[str, Any],
+    binding: SkillBinding,
+) -> dict[str, Any]:
+    """What a read answers of one revision. Its text is under `content` and `files`
+    only when it is the served one, and is the stored text: the namespace token is
+    answered as written, and `notice` says what it names."""
+    content, files = str(body["content"]), _file_entries(body["files"], input)
+    notice = _team_notice(revision, state)
+    # Every file of the revision, so the notice is the same whichever files are asked.
+    if any(NAMESPACE_TOKEN in text for text in (content, *body["files"].values())):
+        notice = f"{notice} {_token_notice(binding)}"
+    published = revision.state == PUBLISHED
+    # The deciding `publish` row: who approved the served revision, and when.
+    decided = state.served.row if published and state.served else None
+    return {
+        "description": str(revision.row["description"]),
+        "listing_line": listing_line(
+            input.namespace,
+            input.name,
+            str(revision.row["description"]),
+            listed=bool(revision.row["listed"]),
+        ),
+        # A stored revision passed the rules of the build that saved it.
+        "frontmatter": (loaded_frontmatter(content) or {}) if published else {},
+        "notice": notice,
+        "content": content if published else "",
+        "files": files if published else [],
+        "unserved_content": "" if published else content,
+        "unserved_files": [] if published else files,
+        "origin": _origin(str(revision.row["origin"])),
+        "revision": revision.revision,
+        "content_sha256": revision.content_sha256,
+        "revision_state": revision.state,
+        "author": str(revision.row["actor"]),
+        "approved_by": str(decided["actor"]) if decided is not None else "",
+        "published_at": decided["at"] if decided is not None else None,
+        "contributors": [str(name) for name in revision.row["contributors"]],
+        "operations": stored_operations(revision.row["op_names"]),
+    }
+
+
 async def _team_get(input: SkillGetInput) -> SkillGetOutput:
-    """A namespace's skill as one of its writers reads it. Every read that finds nothing
-    answers the one empty body: a caller below WRITER, an unknown name, a revision that
-    was never saved or is void, and a revision whose text the table does not hold."""
-    if not await _writable(input.org, [input.namespace]):
+    """A namespace's skill as the caller may read it: every revision for a writer of
+    the namespace, what was published for any other reader. Every read that finds
+    nothing answers the one empty body: an unknown name, a revision that was never
+    saved or is void, a revision whose text the table does not hold, and below WRITER a
+    skill that serves nothing, a revision that was never published, and `history`."""
+    readable, writable = await _reach(input.org, [input.namespace])
+    writer = bool(writable)
+    if not readable or (input.history and not writer):
         return SkillGetOutput()
-    with own_write_reads():  # a writer reads right after a save, on any replica
+    # Sequential: a writer reads right after a save, and an archive or a newer publish
+    # another replica wrote decides what this one serves.
+    with sequential_reads():
         rows = await repo.skill_acts(input.org, input.namespace, input.name)
     state = fold(rows)
-    if not state.latest_revision:
+    if not state.latest_revision or not (writer or state.served):
         return SkillGetOutput()
+    # The role `_reach` read through the request's gate: no second check, no statement.
+    binding = SkillBinding(namespace=input.namespace, writable=writer)
     skill: dict[str, Any] = {
         "found": True,
         "namespace": input.namespace,
         "name": input.name,
         "kind": TEAM,
         "state": state.state,
-        "open_draft": _open_draft(state),
+        "open_draft": _open_draft(state) if writer else None,
         "history": _history(rows, state) if input.history else [],
         "build_commit": settings.build_commit,
+        "binding": binding,
     }
     number = input.revision or (state.served.revision if state.served else 0)
     if not number:
         # Nothing is published and no revision was named: the skill, and no text.
         return SkillGetOutput(**skill)
     revision = state.revisions.get(number)
-    if revision is None:
+    if revision is None or not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
         return SkillGetOutput()
-    with own_write_reads():
+    # By the `save` row's place, number and hash: the text answered is the text the
+    # fold named, whatever is saved or published meanwhile.
+    with sequential_reads():
         body = await repo.body(
             input.org,
             input.namespace,
@@ -495,28 +710,12 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         )
     if body is None:
         return SkillGetOutput()
-    content, files = str(body["content"]), _file_entries(body["files"], input)
-    published = revision.state == PUBLISHED
-    return SkillGetOutput(
-        **skill,
-        description=str(revision.row["description"]),
-        # A stored revision passed the rules of the build that saved it.
-        frontmatter=(loaded_frontmatter(content) or {}) if published else {},
-        notice=_team_notice(revision),
-        content=content if published else "",
-        files=files if published else [],
-        unserved_content="" if published else content,
-        unserved_files=[] if published else files,
-        origin=_origin(str(revision.row["origin"])),
-        revision=revision.revision,
-        content_sha256=revision.content_sha256,
-        revision_state=revision.state,
-        author=str(revision.row["actor"]),
-        contributors=[str(name) for name in revision.row["contributors"]],
-        operations=stored_operations(revision.row["op_names"]),
-    )
+    if revision.state == PUBLISHED:
+        _note_fetch(input.namespace, input.name, revision)
+    return SkillGetOutput(**skill, **_revision_fields(input, state, revision, body, binding))
 
 
+@records_receipts()
 async def handle_skill_get(input: SkillGetInput) -> SkillGetOutput:
     if input.kind == TEAM:
         return await _team_get(input)

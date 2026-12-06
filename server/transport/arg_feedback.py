@@ -15,12 +15,19 @@ misspelled keys.
 from __future__ import annotations
 
 import json
-from typing import Any
+import types
+from typing import Annotated, Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
-from server.transport.arg_check import IDENTITY_KEYS, TRANSPORT_KEYS, did_you_mean, unknown_args
+from server.transport.arg_check import (
+    IDENTITY_KEYS,
+    TRANSPORT_KEYS,
+    did_you_mean,
+    known_fields,
+    unknown_args,
+)
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
@@ -48,9 +55,26 @@ def optional_args(model: type[BaseModel]) -> list[str]:
     return _args(model, required=False)
 
 
-def _nested_model(model: type[BaseModel], field: str) -> type[BaseModel] | None:
+def _model_from_annotation(ann: Any) -> type[BaseModel] | None:
+    if isinstance(ann, type) and issubclass(ann, BaseModel):
+        return ann
+    origin = get_origin(ann)
+    if origin is Annotated:
+        return _model_from_annotation(get_args(ann)[0])
+    if origin in (Union, types.UnionType):
+        non_none = [arg for arg in get_args(ann) if arg is not type(None)]
+        if len(non_none) == 1:
+            return _model_from_annotation(non_none[0])
+    return None
+
+
+def _nested_model(
+    model: type[BaseModel], field: str, *, unwrap_optional: bool = False
+) -> type[BaseModel] | None:
     info = model.model_fields.get(field)
     ann = getattr(info, "annotation", None)
+    if unwrap_optional:
+        return _model_from_annotation(ann)
     return ann if isinstance(ann, type) and issubclass(ann, BaseModel) else None
 
 
@@ -65,27 +89,39 @@ def shaped(model: type[BaseModel], field: str) -> str:
     return f"{field}{{{'|'.join(inner)}}}" if inner else field
 
 
+def _unknown_nested_keys(model: type[BaseModel], value: dict[str, Any]) -> list[str]:
+    known = known_fields(model, include_forbidden=True)
+    if known is None:
+        return []
+    return sorted(k for k in value if isinstance(k, str) and k not in known)
+
+
+def _walk_guesses(
+    model: type[BaseModel],
+    arguments: dict[str, Any],
+    prefix: str,
+    out: dict[str, str | None],
+    seen: frozenset[type[BaseModel]],
+) -> None:
+    keys = unknown_args(model, arguments) if not prefix else _unknown_nested_keys(model, arguments)
+    near = did_you_mean(model, keys)
+    out.update({f"{prefix}{k}": (f"{prefix}{near[k]}" if k in near else None) for k in keys})
+    for field, value in arguments.items():
+        if not isinstance(field, str) or not isinstance(value, dict):
+            continue
+        sub = _nested_model(model, field, unwrap_optional=True)
+        if sub is None or sub in seen:
+            continue
+        _walk_guesses(sub, value, f"{prefix}{field}.", out, seen | {sub})
+
+
 def guesses(model: type[BaseModel], arguments: Any) -> dict[str, str | None]:
-    """`{unknown key path: field it meant or None}` at the top level and one
-    level into each nested-model argument."""
+    """`{unknown key path: field it meant or None}` at the top level and into
+    each nested-model argument."""
     out: dict[str, str | None] = {}
     if not isinstance(arguments, dict):
         return out
-    keys = unknown_args(model, arguments)
-    near = did_you_mean(model, keys)
-    out.update({k: near.get(k) for k in keys})
-    for field, value in arguments.items():
-        sub = _nested_model(model, field) if isinstance(field, str) else None
-        if sub is None or not isinstance(value, dict):
-            continue
-        sub_keys = unknown_args(sub, value)
-        sub_near = did_you_mean(sub, sub_keys)
-        out.update(
-            {
-                f"{field}.{k}": (f"{field}.{sub_near[k]}" if k in sub_near else None)
-                for k in sub_keys
-            }
-        )
+    _walk_guesses(model, arguments, "", out, frozenset({model}))
     return out
 
 
@@ -122,6 +158,29 @@ def _renamed(
     return out
 
 
+def _rename_nested(
+    model: type[BaseModel],
+    value: dict[str, Any],
+    near: dict[str, str | None],
+    prefix: str,
+    seen: frozenset[type[BaseModel]],
+) -> dict[str, Any] | None:
+    renamed = _renamed(value, near, prefix)
+    if renamed is None:
+        return None
+    for field, item in list(renamed.items()):
+        if not isinstance(field, str) or not isinstance(item, dict):
+            continue
+        sub = _nested_model(model, field, unwrap_optional=True)
+        if sub is None or sub in seen:
+            continue
+        child = _rename_nested(sub, item, near, f"{prefix}{field}.", seen | {sub})
+        if child is None:
+            return None
+        renamed[field] = child
+    return renamed
+
+
 def example(
     model: type[BaseModel],
     arguments: dict[str, Any],
@@ -133,15 +192,15 @@ def example(
     skip = IDENTITY_KEYS | TRANSPORT_KEYS
     if any(target in skip for target in near.values()):
         return None
-    call = _renamed({k: v for k, v in arguments.items() if k not in skip}, near, "")
+    call = _rename_nested(
+        model,
+        {k: v for k, v in arguments.items() if k not in skip},
+        near,
+        "",
+        frozenset({model}),
+    )
     if call is None:
         return None
-    for field, value in list(call.items()):
-        if isinstance(value, dict) and _nested_model(model, field) is not None:
-            renamed = _renamed(value, near, f"{field}.")
-            if renamed is None:
-                return None
-            call[field] = renamed
     if fill_missing:
         for field in required_args(model):
             call.setdefault(field, _placeholder(model, field))

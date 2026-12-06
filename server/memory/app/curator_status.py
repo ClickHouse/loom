@@ -6,29 +6,45 @@ hash, for a person to run under their own name. The primer measures the guide an
 pinned facts against the startup context's budgets, and two more lists name the facts
 served day after day (`memory.pin`) and the pins nobody labels as used
 (`memory.unpin`). The sections are read side by side, then one read cites the live
-revision of every fact they list. No model is called and nothing is written. The
-transport admits a namespace admin with a whole-namespace read scope before any read
-here (docs/architecture/curator.md)."""
+revision of every fact they list. Every answer also says whether the curator's
+scheduled pass runs in the namespace, when its next pass is due and how its newest pass
+ended, from the namespace's registry row and its newest pass row, and lists what the
+curator needs there with whether each is met, read through the functions the worker
+reads them by (`curator_gates`). For a namespace in `assist` mode the `opinions` section
+lists what the model answered about each pending proposal, read back from the pass rows
+(`curator_opinions`). The `budget` section gives the namespace's daily cost cap and the
+curator's share of it. No model is called and nothing is written. The transport admits
+a namespace admin with a whole-namespace read scope before any read here
+(docs/architecture/curator.md)."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
+from server.core.datetimes import to_naive_utc
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_curator import (
+    CuratorBudget,
     CuratorFinding,
     CuratorFindings,
+    CuratorLastPass,
+    CuratorOpinions,
     CuratorPrimer,
     CuratorProposals,
+    CuratorSetup,
     CuratorStatusInput,
     CuratorStatusOutput,
 )
+from server.memory.app import curator_gates as gates
+from server.memory.app import curator_opinions
 from server.memory.app.code_link_reads import stale_links
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.domain import curator as codes
@@ -43,7 +59,11 @@ from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store.reads import statuses_by_ids
+from server.observability import degradations
+from server.observability.budget import budget_snapshot
 from server.settings import settings
+from server.tasks.app import run
+from server.tasks.domain.session_runs import pass_started_s
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -77,15 +97,29 @@ class _Pin:
 
 
 async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutput:
-    wanted = set(input.sections) or set(codes.SECTIONS)
+    wanted = set(input.sections) or set(codes.STATUS_SECTIONS)
     org, ns = input.org, input.namespace
-    proposals, flagged, stale, pin, (primer, unpin) = await asyncio.gather(
-        _proposals(org, ns) if "proposals" in wanted else _not_asked(),
-        _flagged(org, ns, input.limit) if "flagged" in wanted else _not_asked(),
-        _stale(org, ns, input.limit) if "stale" in wanted else _not_asked(),
-        _pin(org, ns, input.limit) if "pin" in wanted else _not_asked(),
-        _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
+    (
+        (running, proposals, flagged, stale, pin, (primer, unpin)),
+        opinions,
+        budget,
+    ) = await asyncio.gather(
+        asyncio.gather(
+            _running(org, ns),
+            _proposals(org, ns) if "proposals" in wanted else _not_asked(),
+            _flagged(org, ns, input.limit) if "flagged" in wanted else _not_asked(),
+            _stale(org, ns, input.limit) if "stale" in wanted else _not_asked(),
+            _pin(org, ns, input.limit) if "pin" in wanted else _not_asked(),
+            _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
+        ),
+        # One read serves the section and the count the queue's section shows of it.
+        curator_opinions.current_opinions(org, ns)
+        if wanted & {"proposals", codes.OPINIONS}
+        else _not_asked(),
+        _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
     )
+    if proposals is not None and opinions is not None:
+        proposals = proposals.model_copy(update={"with_opinion": len(opinions.items)})
     # One read for the report: the live revision of every fact its lists show.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
@@ -93,17 +127,127 @@ async def handle_curator_status(input: CuratorStatusInput) -> CuratorStatusOutpu
         org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()
     )
     return CuratorStatusOutput(
+        mode=running.mode,
+        state=running.state,
+        next_due_at=running.next_due_at,
+        last_pass=running.last_pass,
+        setup=running.setup,
         proposals=proposals,
         flagged=_findings(org, ns, flagged, revisions),
         stale=_findings(org, ns, stale, revisions),
         primer=primer,
         pin=_findings(org, ns, pin, revisions),
         unpin=_findings(org, ns, unpin, revisions),
+        opinions=_asked_opinions(opinions, input) if codes.OPINIONS in wanted else None,
+        budget=budget,
     )
 
 
 async def _not_asked() -> None:
     return None
+
+
+def _asked_opinions(
+    opinions: CuratorOpinions | None, input: CuratorStatusInput
+) -> CuratorOpinions | None:
+    """The opinions the call asked for: those on `memory_ids` when it names any, else
+    the ones on the newest proposals, `limit` of them."""
+    if opinions is None:
+        return None
+    named = set(input.memory_ids)
+    items = (
+        [o for o in opinions.items if o.memory_id in named]
+        if named
+        else opinions.items[: input.limit]
+    )
+    return CuratorOpinions(items=items, unavailable=opinions.unavailable)
+
+
+@dataclass(frozen=True, slots=True)
+class _Running:
+    """Whether the scheduled pass runs in a namespace, and its newest pass."""
+
+    mode: str
+    state: codes.State
+    next_due_at: str | None
+    last_pass: CuratorLastPass | None
+    setup: list[CuratorSetup]
+
+
+def _at(at: datetime) -> str:
+    """`at` as the run ledger serves a time: UTC, to the millisecond."""
+    return to_naive_utc(at).isoformat(timespec="milliseconds") + "Z"
+
+
+async def _running(org: str, ns: str) -> _Running:
+    """The state of the scheduled pass in the namespace: one read of its registry row
+    and one of its newest pass row, of any age, through the statement every read of a
+    pass uses, beside the read of every prerequisite. A pass can run on a deployment
+    whose switch is set and whose every live replica has the mode's migration, which is
+    what a tick waits for: the state takes both from the `setup` entries the answer
+    lists, so it never reads `ok` where the list says a pass cannot run."""
+    mode, rows, setup = await asyncio.gather(
+        store.pass_mode(org, ns), run.pass_rows(org, [ns], 0, 1), gates.setup(org, ns)
+    )
+    met = {entry.code: entry.met for entry in setup}
+    row = rows[0] if rows else None
+    newest = None if row is None else (pass_started_s(str(row["run_id"])), str(row["status"]))
+    state, due_s = codes.run_state(
+        mode=mode,
+        deployment_on=met["deployment_on"] and met["fleet_ready"],
+        newest=newest,
+        now_s=int(time.time()),
+        cadence_s=int(settings.curator_cadence_seconds),
+    )
+    return _Running(
+        mode=mode,
+        state=state,
+        next_due_at=None if due_s is None else _at(datetime.fromtimestamp(due_s, UTC)),
+        last_pass=None if row is None else _last_pass(row),
+        setup=setup,
+    )
+
+
+async def _budget(org: str, ns: str) -> CuratorBudget:
+    """The namespace's daily cost cap and its spend of the last 24 hours, with the
+    curator's share of each: the read the cap gates make (`budget_snapshot`), for the
+    operation the model step's calls are recorded under. The spend is read for a
+    namespace with no cap too. A cap or a spend that cannot be read says so, in the
+    section and in `degraded`, and shows no figure."""
+    try:
+        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, read_uncapped=True)
+    except Exception as e:  # noqa: BLE001 — an unread budget is said, never shown as nothing spent
+        degradations.partial("curator.status", "budget_unread", e)
+        return CuratorBudget(unavailable=codes.UNREADABLE)
+    # The cap is stored as a 32-bit float: rounded, it reads as it was set.
+    cap = round(snapshot.cap, 6)
+    return CuratorBudget(
+        cap_usd=cap,
+        spent_24h_usd=round(snapshot.spent, 6),
+        curator_cap_usd=codes.curator_cap(cap, float(settings.curator_cap_share)),
+        curator_spent_24h_usd=round(snapshot.own, 6),
+    )
+
+
+def _last_pass(row: Any) -> CuratorLastPass:
+    """A pass row as the answer shows it: the row's own columns, and of its metadata the
+    mode, the outcome, the counts and what its model work did. A metadata that is no
+    JSON object reads as empty."""
+    metadata = run.pass_metadata(row)
+    mode, outcome, counts = codes.pass_facts(metadata)
+    model, llm_calls, spend_usd = codes.model_facts(metadata)
+    return CuratorLastPass(
+        run_id=str(row["run_id"]),
+        started_at=_at(row["started_at"]),
+        status=str(row["status"]),
+        outcome=outcome,
+        duration_ms=int(row.get("duration_ms") or 0),
+        mode=mode,
+        counts=counts,
+        model=model,
+        llm_calls=llm_calls,
+        spend_usd=spend_usd,
+    )
 
 
 async def count_sections(

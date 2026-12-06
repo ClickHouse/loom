@@ -1,0 +1,233 @@
+"""When a source assigned to a worker subject is due, when its turn lists everything, and
+what a turn's outcome leaves in its sync state (`domain.source_worker_schedule`)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCounts
+from server.knowledge.domain import source_worker_schedule as schedule
+
+NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+INTERVAL = 900
+FULL = 86_400
+VERSION = 7
+
+
+def _iso(at: datetime) -> str:
+    return at.replace(microsecond=0).isoformat()
+
+
+def _state(**detail: Any) -> schedule.TurnState:
+    return schedule.turn_state(detail)
+
+
+def _ended(detail: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "version": VERSION,
+        "listing": "complete",
+        "error": "",
+        "interval": INTERVAL,
+        "full_interval": FULL,
+        "claimed_at": NOW - timedelta(seconds=30),
+        "now": NOW,
+    }
+    return schedule.ended(detail, **{**args, **changes})
+
+
+def test_due_by_interval() -> None:
+    """Fails when a source is claimed again before its interval has passed, or is not
+    claimed once it has; a source that never ran is due at once."""
+    assert schedule.due(_state(), version=VERSION, interval=INTERVAL, now=NOW)
+    ended = _state(turn_ended_at=_iso(NOW - timedelta(seconds=INTERVAL - 1)), turn_version=VERSION)
+    assert not schedule.due(ended, version=VERSION, interval=INTERVAL, now=NOW)
+    assert schedule.due_at(ended, version=VERSION, interval=INTERVAL, now=NOW) == NOW + timedelta(
+        seconds=1
+    )
+    assert schedule.due(ended, version=VERSION, interval=INTERVAL, now=NOW + timedelta(seconds=1))
+    # A registration changed since the last turn does not wait for the interval.
+    assert schedule.due(ended, version=VERSION + 1, interval=INTERVAL, now=NOW)
+    # A listed container without `changed_since` waits the full interval.
+    kinds = {"sync_interval": INTERVAL, "full_interval": FULL}
+    assert schedule.interval_seconds(selection="selected", changed_since=False, **kinds) == INTERVAL
+    assert schedule.interval_seconds(selection="listed", changed_since=True, **kinds) == INTERVAL
+    assert schedule.interval_seconds(selection="listed", changed_since=False, **kinds) == FULL
+
+
+def test_due_by_request() -> None:
+    """Fails when a request waits for the interval or for a failure's back-off."""
+    waiting = _state(
+        turn_ended_at=_iso(NOW),
+        turn_version=VERSION,
+        not_before=_iso(NOW + timedelta(hours=1)),
+        requested_at=_iso(NOW),
+    )
+    assert schedule.due(waiting, version=VERSION, interval=INTERVAL, now=NOW)
+    held = _state(
+        turn_ended_at=_iso(NOW - timedelta(days=1)),
+        turn_version=VERSION,
+        not_before=_iso(NOW + timedelta(hours=1)),
+    )
+    assert not schedule.due(held, version=VERSION, interval=INTERVAL, now=NOW)
+    assert schedule.due_at(held, version=VERSION, interval=INTERVAL, now=NOW) == NOW + timedelta(
+        hours=1
+    )
+
+
+def test_a_partial_turn_is_due_at_once() -> None:
+    """Fails when a listing that stopped part-way waits an interval for its next turn."""
+    partial = _state(turn_ended_at=_iso(NOW), turn_version=VERSION, turn_partial=True)
+    assert schedule.due(partial, version=VERSION, interval=INTERVAL, now=NOW)
+    after = _ended({}, listing="partial")
+    assert (after["status"], after["turn_partial"]) == ("importing", True)
+    assert schedule.due(schedule.turn_state(after), version=VERSION, interval=INTERVAL, now=NOW)
+
+
+def test_full_turn_by_age_and_by_a_changed_registration() -> None:
+    """Fails when a turn lists only changes although no full listing completed within
+    the full interval, the registration changed, or a request asked for one; and when a
+    full listing that did not complete is forgotten."""
+    fresh = _state(last_full_at=_iso(NOW - timedelta(seconds=FULL - 1)), turn_version=VERSION)
+
+    def full(state: schedule.TurnState, version: int = VERSION) -> bool:
+        return schedule.full(state, version=version, full_interval=FULL, now=NOW)
+
+    assert not full(fresh)
+    assert full(_state(turn_version=VERSION))  # no full listing yet
+    assert full(_state(last_full_at=_iso(NOW - timedelta(seconds=FULL)), turn_version=VERSION))
+    assert full(fresh, version=VERSION + 1)
+    asked = {"last_full_at": fresh.last_full_at, "turn_version": VERSION}
+    assert full(_state(**asked, requested_at=_iso(NOW), full=True))
+    assert not full(_state(**asked, requested_at=_iso(NOW), full=False))
+
+    # A complete listing that was not full leaves the last full listing's time alone.
+    kept = _ended({"last_full_at": fresh.last_full_at, "turn_version": VERSION})
+    assert kept["last_full_at"] == fresh.last_full_at
+    # A full one stamps it, and one that stopped part-way or failed leaves none, so the
+    # next turn is full again although the registration's version is now recorded.
+    changed = {"last_full_at": fresh.last_full_at, "turn_version": VERSION - 1}
+    assert _ended(changed)["last_full_at"] == _iso(NOW)
+    for unfinished in ({"listing": "partial"}, {"listing": "partial", "error": "timeout"}):
+        after = _ended(changed, **unfinished)
+        assert after["turn_version"] == VERSION and after["last_full_at"] == ""
+        assert full(schedule.turn_state(after))
+
+
+_TABLE = [
+    ("", "complete", "ok", ""),
+    ("", "partial", "importing", ""),
+    ("reconnect_required", "partial", "needs_reconnect", ""),
+    ("tool_not_allowed", "partial", "blocked", "tool_not_allowed"),
+    ("server_off", "partial", "blocked", "server_off"),
+    ("mapping_changed", "partial", "blocked", "mapping_changed"),
+    ("rate_limited", "partial", "failed", "rate_limited"),
+    ("upstream_unavailable", "partial", "failed", "upstream_unavailable"),
+    ("timeout", "partial", "failed", "timeout"),
+    ("protocol", "partial", "failed", "protocol"),
+    ("internal", "partial", "failed", "internal"),
+    ("access_revoked", "partial", "revoked", ""),
+]
+
+
+@pytest.mark.parametrize(("error", "listing", "status", "reason"), _TABLE)
+def test_each_error_code_has_its_status(error: str, listing: str, status: str, reason: str) -> None:
+    """Fails when an error code leaves another status or reason than its row of the
+    table, or a status that needs a person is not pinned to the row version."""
+    after = _ended({}, listing=listing, error=error)
+    assert (after["status"], after["reason"]) == (status, reason)
+    assert after.get("decided_version") == (VERSION if status in schedule.NEEDS_PERSON else None)
+    assert ("not_before" in after) == (status == "failed")
+    assert after.get("verified_at", "") == ("" if error else _iso(NOW))
+    assert after["failures"] == (1 if error else 0)
+
+
+def test_the_table_holds_every_error_code_and_no_refusal_of_looms_own() -> None:
+    """Fails when a code is added without its case above, or a cap or a budget, which
+    Loom itself refuses, becomes a status that stops a source."""
+    assert {row[0] for row in _TABLE if row[0]} == set(schedule.ERROR_CODES)
+    assert not {"over_document_cap", "over_budget"} & set(schedule.ERROR_CODES)
+    with pytest.raises(KeyError):
+        schedule.outcome("over_budget", "partial")
+    # They are counts of the turn, which never stop a source: its status stays `ok`.
+    assert {"over_cap", "over_budget"} <= set(KnowledgeSourceWorkerCounts.model_fields)
+
+
+def test_a_failed_turn_backs_off_to_six_hours_at_most() -> None:
+    """Fails when a failing source is retried at the plain interval, or waits longer
+    than six hours however often it failed."""
+    detail: dict[str, Any] = {}
+    waits = []
+    for _ in range(8):
+        detail = _ended(detail, listing="partial", error="upstream_unavailable")
+        waits.append(datetime.fromisoformat(detail["not_before"]) - NOW)
+    assert waits[:4] == [timedelta(seconds=INTERVAL * 2**n) for n in (1, 2, 3, 4)]
+    assert waits[-1] == timedelta(hours=6) and max(waits) == timedelta(hours=6)
+    assert schedule.backoff_seconds(INTERVAL, 10**6) == schedule.MAX_BACKOFF_SECONDS
+    # A turn without an error ends the back-off.
+    healed = _ended(detail)
+    assert healed["failures"] == 0 and "not_before" not in healed
+
+
+def test_a_status_that_needs_a_person_waits_for_the_row_or_a_request() -> None:
+    """Fails when a blocked source is offered again by itself, when a request does not
+    offer it, or when anything but a new row version offers a revoked one."""
+    for status in ("needs_reconnect", "blocked"):
+        state = _state(status=status, decided_version=VERSION)
+        assert schedule.needs_person(state, VERSION)
+        assert not schedule.needs_person(state, VERSION + 1)
+        asked = _state(status=status, decided_version=VERSION, requested_at=_iso(NOW))
+        assert not schedule.needs_person(asked, VERSION)
+    revoked = _state(status="revoked", decided_version=VERSION, requested_at=_iso(NOW))
+    assert schedule.needs_person(revoked, VERSION)
+    assert not schedule.needs_person(revoked, VERSION + 1)
+    assert not schedule.needs_person(_state(status="failed", decided_version=VERSION), VERSION)
+
+
+def test_a_turn_answers_only_the_request_it_started_with() -> None:
+    """Fails when a request made after the turn's claim is cleared by that turn, or a
+    request the turn started with outlives its complete listing or its error."""
+    claimed = NOW - timedelta(seconds=30)
+    own = {"requested_at": (claimed - timedelta(seconds=1)).isoformat(), "full": True}
+    later = {"requested_at": (claimed + timedelta(seconds=1)).isoformat(), "full": True}
+    assert "requested_at" not in _ended(own) and "full" not in _ended(own)
+    assert "requested_at" not in _ended(own, listing="partial", error="timeout")
+    # Its listing goes on: the request stays for the next turn.
+    assert _ended(own, listing="partial")["requested_at"] == own["requested_at"]
+    for outcome in ({}, {"listing": "partial", "error": "timeout"}):
+        assert _ended(later, **outcome)["requested_at"] == later["requested_at"]
+
+
+def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
+    """Fails when a reader is shown the checkpoint or the turn's id, or the counts and
+    the copies the turn retired land under another name than the sync block's."""
+    detail = _ended(
+        {
+            "checkpoint": "cursor-1",
+            "turn": "7.ws:abc",
+            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
+            "retired": 5,
+        },
+        listing="partial",
+        error="rate_limited",
+    )
+    shown = schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown == {
+        "requested_at": "",
+        "last_synced_at": _iso(NOW),
+        "status": "failed",
+        "reason": "rate_limited",
+        "verified_at": "",
+        "copies_expired_at": "",
+        "next_due_at": detail["not_before"],
+        "documents_seen": 9,
+        "changed": 4,
+        "removed": 5,
+        "unconverted": 3,
+        "unconverted_reasons": {"too_large": 1, "over_cap": 2},
+    }
+    waiting = _ended({}, listing="partial", error="access_revoked")
+    shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
+    assert (shown["next_due_at"], shown["removed"]) == ("", 0)

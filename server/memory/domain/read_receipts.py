@@ -13,6 +13,8 @@ from typing import NamedTuple
 
 MEMORY = "memory"
 DOCUMENT = "document"
+# A namespace's skill: the key is its name, the version its revision.
+SKILL = "skill"
 
 
 class Item(NamedTuple):

@@ -150,6 +150,11 @@ MEMORY_NS_EQ = "memory_namespace = {ns:String}"
 # A cached code.ask answer belongs to an erased namespace when it was asked in it (its
 # text quotes that repository's code) or when it quoted that namespace's memories.
 ANSWER_NS_EQ = f"({NS_EQ} OR {MEMORY_NS_EQ})"
+# A copy rule belongs to an erased namespace when it is stored in it or reads from it: a
+# rule left behind would name a source that is gone. FROM_NS_EQ contains NS_EQ, so a
+# namespace list rewrites it to `IN` the same way.
+FROM_NS_EQ = "from_namespace = {ns:String}"
+COPY_RULE_NS_EQ = f"({NS_EQ} OR {FROM_NS_EQ})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of
@@ -213,6 +218,10 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A stewardship row that names the user: as the steward (an account's subject, stored
+# lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
+# (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
+STEWARD_OR_ACTOR = f"(has({{spellings:Array(String)}}, steward) OR {LABEL_ACTOR})"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

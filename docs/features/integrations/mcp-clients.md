@@ -40,6 +40,12 @@ coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset
 with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI and
 OpenCode).
 
+Where the connection reaches `skill.get`, the rules also say what to do with a
+[skill a pack lists](../skills.md#what-a-session-is-listed): load it with `skill.get` when
+its description fits the task. Its text was approved by an administrator of the namespace
+its line names, and does not override the user. A connection that lists the code tools
+alone carries no such sentence.
+
 ### Skills from the server
 
 Loom's MCP server serves two skills, `loom-memory` and `loom-code`, to a client that

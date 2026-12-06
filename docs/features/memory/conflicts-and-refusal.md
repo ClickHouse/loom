@@ -53,7 +53,10 @@ refinement or a pinned refusal, only a conflict ([decisions](../tasks-and-decisi
 A `definition` row is identified by its key too, and is judged against no row under
 another key: no write-time verdict, no supersession by the value-update pass, the
 `newest_wins` named-fact path or a templated pair inside one batch, and no conflict mark.
-`memory.consolidate` never takes it and the conflict resolver never judges one. Its
+`memory.consolidate` never takes it and the conflict resolver never judges one. Two
+definitions under different keys that hold one name with different text are listed by
+`memory.definitions.disputes`, which prefers neither and marks no row
+([definitions that differ](../../concepts/identities-and-namespaces.md#definitions-that-differ)). Its
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
@@ -385,6 +388,14 @@ that is, or contains, the deleted one. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 
+A copy rule's run writes copies, not `memory.set` writes
+([run a rule](../namespaces-and-sharing.md#run-a-rule)). Each copy passes the blacklist
+(the memory is `refused` with `blacklisted`), the refusal of a deleted value (`refused`
+with `removed`), the hold of an unfinished erasure, the review fence and the lock on a row
+it would replace (`refused` with `held`). It does not pass conflict surfacing, duplicate
+detection or the pinned-peer check: the copy is a proposal, and the administrator who
+accepts it judges it against what the namespace holds.
+
 | Field          | Values                                                                             |
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pattern`      | Up to 4,096 characters.                                                            |
@@ -462,9 +473,16 @@ bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it e
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
 still accept a newly refused value.
 
-The dashboard's Guardrails page (`<server>/admin/guardrails`) manages patterns, and each
-pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a person's
-data, use [erasure](./retention-and-erasure.md#erasure).
+The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
+section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's
+**Match as** adds a pattern as **Contains text** (`substring`, chosen when the form opens
+and after each add) or as **Regular expression** (`regex`), and each listed pattern names
+its type in the same words. The patterns Settings suggests are regular expressions, and
+choosing one sets that type. Two notes under the form state the matching rule above: text
+matches wherever it appears, capitals included; a regular expression is RE2 syntax of at
+most 256 characters; and a pattern is matched against the value as stored, its JSON text.
+Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
+person's data, use [erasure](./retention-and-erasure.md#erasure).
 
 ## Settings
 

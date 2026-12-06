@@ -37,7 +37,7 @@ from server.identity.api.models_skills import (
 )
 from server.identity.app.caller_home import is_memory_home
 from server.identity.app.namespace_kinds import kind_map
-from server.identity.app.skills import checked, loaded_frontmatter, notes
+from server.identity.app.skills import asks_to_be_listed, checked, notes
 from server.identity.domain.skill_drafts import (
     NOTE_CHARS_MAX,
     SOURCE_CHARS_MAX,
@@ -67,22 +67,23 @@ def lease_name(org: str, namespace: str) -> str:
     return "skills:" + json.dumps([org, namespace])
 
 
+def refuse_label(field: str, text: str, most: int) -> None:
+    """A label is stored beside the files and shown to a reviewer, so it keeps a bound
+    and the two content rules that refuse a file. The refusal names the field, never its
+    value."""
+    if len(text) > most:
+        raise ValidationError(f"{field} is over {most} characters")
+    if fault := label_fault(text):
+        raise ValidationError(f"{field} {_LABEL_RULES[fault]}")
+
+
 def _refuse_labels(input: SkillSaveInput) -> None:
-    """The note and the source are stored beside the files and shown to a reviewer, so
-    they keep a bound and the two content rules that refuse a file. The refusal names
-    the field, never its value."""
+    """The labels of a save: its note and its source."""
     source = input.source
-    labels = (
-        ("note", input.note, NOTE_CHARS_MAX),
-        ("source.repo", source.repo, SOURCE_CHARS_MAX),
-        ("source.path", source.path, SOURCE_CHARS_MAX),
-        ("source.commit", source.commit, SOURCE_CHARS_MAX),
-    )
-    for field, text, most in labels:
-        if len(text) > most:
-            raise ValidationError(f"{field} is over {most} characters")
-        if fault := label_fault(text):
-            raise ValidationError(f"{field} {_LABEL_RULES[fault]}")
+    refuse_label("note", input.note, NOTE_CHARS_MAX)
+    refuse_label("source.repo", source.repo, SOURCE_CHARS_MAX)
+    refuse_label("source.path", source.path, SOURCE_CHARS_MAX)
+    refuse_label("source.commit", source.commit, SOURCE_CHARS_MAX)
 
 
 async def _refuse_namespace(org: str, namespace: str) -> None:
@@ -109,7 +110,6 @@ def _row(
     """The `save` row: the next revision and `seq` of the name, the files, and who is
     behind them."""
     content = next(f.text for f in input.files if f.path == SKILL_FILE)
-    frontmatter = loaded_frontmatter(content) or {}
     latest = state.revisions.get(state.latest_revision)
     source = input.source.model_dump()
     return {
@@ -121,8 +121,7 @@ def _row(
         "revision": state.next_revision,
         "content_sha256": report.content_sha256,
         "description": report.description,
-        # `disable-model-invocation` is the format's key for "a person asks for this one".
-        "listed": 0 if frontmatter.get("disable-model-invocation") is True else 1,
+        "listed": int(asks_to_be_listed(content)),
         "content": content,
         "files": {f.path: f.text for f in input.files if f.path != SKILL_FILE},
         "op_names": [op.name for op in operations],
@@ -161,7 +160,7 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
             "not every replica stores skills yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    report, operations = await checked(input.files)
+    report, operations = await checked(input.files, input.namespace)
     answer = functools.partial(
         SkillSaveOutput,
         namespace=input.namespace,
@@ -203,12 +202,11 @@ async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:
         refusal = bound_refusal(
             report.name,
             states,
-            rows,
             service_account=auth is not None and auth.is_service_account,
         )
         if refusal is not None:
             return seen(refusals=[SkillNote(code=refusal.code, message=refusal.message)])
-        await repo.insert_row(_row(input, report, operations, state, author, auth))
+        await repo.insert_rows([_row(input, report, operations, state, author, auth)])
     return answer(written=True, revision=state.next_revision, revision_state=DRAFT)
 
 

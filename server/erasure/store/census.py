@@ -36,6 +36,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     RECEIPT_READER_UP_TO,
+    STEWARD_OR_ACTOR,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -428,9 +429,30 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # A namespace's guide: free text its writers wrote about the namespace.
     Substrate("loom.namespace_guides", "1", None, "namespace_guides.delete", None),
+    # Who answers for a shared memory and each review of it: keys, principals and
+    # content hashes. A namespace erasure deletes the namespace's rows; a user's blanks
+    # the user as steward and as the principal that assigned or reviewed, and the item
+    # stays, unassigned.
+    Substrate(
+        "loom.stewardship_events",
+        "1",
+        STEWARD_OR_ACTOR,
+        "stewardship.delete",
+        "stewardship.scrub",
+    ),
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", "1", None, "skills.delete", None),
+    # A namespace's regression suites: cases its administrators wrote, which quote the
+    # expected answers. No user axis: a user's erasure does not reach a case.
+    Substrate("loom.knowledge_suites", "1", None, "knowledge_suites.delete", None),
+    # The results a runner recorded for a suite's cases: no case text, but `config`
+    # values are free text the runner wrote. No user axis.
+    Substrate("loom.knowledge_suite_results", "1", None, "knowledge_suites.delete", None),
+    # The draft cases writers filed for a suite: each holds a prompt and an expected
+    # answer, and a dismissed draft's text stays until this step. No user axis: a
+    # user's erasure does not reach a draft.
+    Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace, no user axis.
     Substrate("loom.tasks", "is_deleted = 0", None, "tasks.delete", None),
@@ -598,6 +620,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
+    # A namespace's copy rules: namespace names, typed predicates and the owner's
+    # subject, no memory value; deleted for the destination and for the source alike,
+    # not counted.
+    "copy_rules.delete": ("loom.memory_copy_rules",),
     # Which `acl-` namespaces hold a namespace's mirrored documents: names only, no
     # content. Every step also purges the mirrors; this one writes them `deleted`.
     "knowledge_mirrors.forget": ("loom.knowledge_mirrors",),
@@ -713,7 +739,11 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "the namespace a pass reached, not a tenant axis over memory rows; the sensitivity "
         "sweep's cursor names an org, a namespace and an agent, never a user or a memory "
         "key; the document_blob_gc cursor is a bucket key: an org, a namespace and an "
-        "original's sha256, no bytes; no user axis, no memory row; 30-day TTL."
+        "original's sha256, no bytes; the knowledge_source_requests cursor names an org, a "
+        "namespace and a document source, no document; the knowledge_source_retire cursor "
+        "names a queued source's id and its org's hash, and for the copy age scan an org's "
+        "hash, a namespace and an assigned document source, no document; no user axis, no "
+        "memory row; 30-day TTL."
     ),
     "loom.qa_link_candidates": (
         "issue and PR numbers of the public tracker record with scores and titles, keyed by "

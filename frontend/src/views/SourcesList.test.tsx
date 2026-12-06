@@ -1,15 +1,19 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import type { KnowledgeSource, KnowledgeSourceList } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
+import { entry } from "../test/libraryCollections";
 import { SourcesList } from "./SourcesList";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
 // reads them again; a reader who cannot manage the sources gets no section at all.
 
 const sources = vi.hoisted(() => ({
+  addKnowledgeSource: vi.fn(),
+  inspectKnowledgeSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   updateKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
@@ -17,6 +21,12 @@ const sources = vi.hoisted(() => ({
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
+}));
+const grants = vi.hoisted(() => ({ listGrants: vi.fn() }));
+vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...grants }));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
 }));
 
 const LISTED: KnowledgeSourceList = {
@@ -306,7 +316,7 @@ describe("SourcesList", () => {
     expect(await screen.findByText("worker source")).toBeInTheDocument();
   });
 
-  it("names who syncs and who manages an assigned source, and offers no action on it", async () => {
+  it("names who syncs and who manages an assigned source, and offers only Sync now on it", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -325,9 +335,92 @@ describe("SourcesList", () => {
     const name = await screen.findByRole("button", { name: "design-docs" });
     const row = name.closest("li")!;
     expect(row).toHaveTextContent("Synced by sa:fleet:scout. Managed by sa:host-control.");
-    // The row is changed where it was assigned: no Edit, Check, credential or Push item.
-    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    // Its sync state is every reader's to see.
+    expect(within(row).getByText("Synced")).toBeInTheDocument();
     expect(screen.queryByText("Sync state is not shown for worker sources")).not.toBeInTheDocument();
+    // The row is changed where it was assigned: no Edit, Check, credential, Retire or Push item.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Sync now"]);
+    expect(items[0]).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("says what a blocked assigned source waits for, and why a withdrawn one cannot be synced", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const assigned = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      items: [{ id: "page-1" }],
+      worker_subject: "sa:fleet:scout",
+      managed_by: "sa:host-control",
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...assigned, name: "blocked-notes", sync: { ...assigned.sync, status: "blocked", reason: "server_off" } },
+        { ...assigned, name: "withdrawn-notes", sync: { ...assigned.sync, status: "revoked", reason: "" } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const blocked = (await screen.findByRole("button", { name: "blocked-notes" })).closest("li")!;
+    expect(within(blocked).getByText("Blocked")).toBeInTheDocument();
+    expect(blocked).toHaveTextContent("The connection was turned off for this agent.");
+    const withdrawn = screen.getByRole("button", { name: "withdrawn-notes" }).closest("li")!;
+    expect(within(withdrawn).getByText("Access withdrawn")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Actions for withdrawn-notes" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for withdrawn-notes" });
+    expect(within(menu).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
+    expect(
+      within(menu).getByText("Access was withdrawn at the provider. Assign the source again to sync it."),
+    ).toBeInTheDocument();
+  });
+
+  it("says an assigned source's copies were removed because nobody checked its connection", async () => {
+    const assigned = {
+      ...LISTED.sources[0]!,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:fleet:scout",
+      managed_by: "sa:host-control",
+    };
+    const sync = { ...assigned.sync, status: "ok", last_synced_at: "2026-03-02T09:00:00+00:00" };
+    const expired = { ...sync, verified_at: sync.last_synced_at, copies_expired_at: "2026-03-09T09:20:00+00:00" };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...assigned, name: "expired-notes", sync: expired },
+        { ...assigned, name: "served-notes", sync: { ...sync, verified_at: sync.last_synced_at } },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "expired-notes" })).closest("li")!;
+    expect(row).toHaveTextContent(
+      "Copies removed: the connection was not checked for 7 days. They are imported again at the next sync.",
+    );
+    expect(screen.getByRole("button", { name: "served-notes" }).closest("li")).not.toHaveTextContent("Copies removed");
+  });
+
+  it("offers a reader no action on an assigned source", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...LISTED.sources[0]!,
+          kind: "mcp",
+          credential_mode: "worker",
+          items: [{ id: "page-1" }],
+          worker_subject: "sa:fleet:scout",
+          managed_by: "sa:host-control",
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getByText("Synced")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
   });
 
   it("keeps a worker row that names no manager as an unassigned worker source", async () => {
@@ -810,5 +903,99 @@ describe("SourcesList", () => {
       "own-selection",
       { remove_items: [{ type: "file", id: "remaining-file" }] },
     );
+  });
+
+  it("words a source's details and the add dialog for the place the list belongs to", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    const listed = LISTED.sources[0]!;
+    const access_rule = { reader_policy: "collection_wide", stores_copy: true, later_matches: true };
+    sources.listKnowledgeSources.mockResolvedValue(LISTED);
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...listed, access_rule, documents: [] });
+    render(
+      <SourcesList org="acme" namespace="col-research" place={{ label: "Research", noun: "collection" }} manageable />,
+    );
+    // A collection's copy never calls it a namespace or a repository.
+    const rule =
+      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.";
+    await userEvent.click(await screen.findByRole("button", { name: "design-docs" }));
+    expect(await screen.findByText(rule)).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Add a source" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Shared credential" }));
+    expect(screen.getByText(rule)).toBeInTheDocument();
+  });
+
+  it("names the collection in the toast and offers Open when the source lands elsewhere", async () => {
+    // A service account has no connected account of its own: the form opens on a shared credential.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "sa:loader", org: "acme", roles: ["admin"], is_service_account: true },
+    });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
+    sources.addKnowledgeSource.mockImplementation(
+      async (id: { namespace: string }, _form: unknown, dry_run: boolean) => ({
+        name: "design-docs",
+        kind: "gdrive",
+        namespace: id.namespace,
+        config: {},
+        probe: { documents: 3, more: false, sample: [] },
+        dry_run,
+        access_rule: { reader_policy: "collection_wide", stores_copy: true, later_matches: true },
+      }),
+    );
+    grants.listGrants.mockResolvedValue({ rows: [], next_cursor: null });
+    const rows = [entry("col-team", { title: "Team library" }), entry("col-research", { title: "Research" })];
+    const onOpenPlace = vi.fn();
+    const destinations = {
+      collections: { kept: { rows, truncated: false }, error: null },
+      repeated: new Set<string>(),
+      byName: new Map(rows.map((c) => [c.namespace, c])),
+      onOpenPlace,
+    };
+    render(
+      <SourcesList
+        org="acme"
+        namespace="col-team"
+        place={{ label: "Team library", noun: "collection" }}
+        manageable
+        destinations={destinations}
+      />,
+    );
+    const addTo = async (label: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+      await userEvent.click(await screen.findByRole("button", { name: /Destination/ }));
+      const item = () =>
+        [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === label);
+      await waitFor(() => expect(item()).toBeTruthy());
+      await userEvent.click(item() as HTMLElement);
+      await userEvent.type(screen.getByLabelText(/^Name/), "design-docs");
+      await userEvent.type(screen.getByLabelText(/^Folders/), "1AbCdEfGhIjKlMnOp");
+      await userEvent.click(screen.getByLabelText(/^Service account key/));
+      await userEvent.paste('{"type": "service_account"}');
+      await waitFor(() => expect(screen.getByRole("button", { name: "Check" })).toBeEnabled());
+      await userEvent.click(screen.getByRole("button", { name: "Check" }));
+      await screen.findByText(/lists 3 documents/);
+      await userEvent.click(screen.getByRole("button", { name: "Add source" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    };
+    const listed = (namespace: string) =>
+      sources.listKnowledgeSources.mock.calls.filter(([id]) => id.namespace === namespace).length;
+
+    await addTo("Research");
+    expect(sources.addKnowledgeSource.mock.calls.map(([id, , dry]) => [id.namespace, dry])).toEqual([
+      ["col-research", true],
+      ["col-research", false],
+    ]);
+    const [message, kind, opts] = vi.mocked(toast).mock.calls.at(-1) ?? [];
+    expect([message, kind, opts?.action?.label]).toEqual(["Added design-docs to Research", "ok", "Open"]);
+    opts?.action?.run();
+    expect(onOpenPlace).toHaveBeenCalledWith("col-research");
+    // The list in view holds nothing new: it was read once, when it opened.
+    expect(listed("col-team")).toBe(1);
+
+    // Added to the place in view: the plain toast, and the list is read again.
+    await addTo("Team library");
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added design-docs", "ok"]);
+    await waitFor(() => expect(listed("col-team")).toBe(2));
   });
 });

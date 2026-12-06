@@ -109,6 +109,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "help.search",
             "knowledge.outline",
             "knowledge.query",
+            # an agent files a draft case; the suite's page lists it under Draft cases
+            "knowledge.suites.add_draft",
             "knowledge.synthesize",
             "memory.aggregate",
             "memory.ask",
@@ -169,6 +171,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.scip_status",
             "cost.record_turns",
             "knowledge.bulk_add",
+            # an evaluation job records how a suite's cases went
+            "knowledge.suites.submit_results",
             "memory.append_batch",
             "memory.bulk_set",
             "memory.delete_version",
@@ -222,8 +226,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's keep-alive on memories it relies on; the memory drawer changes an "
             "expiry with memory.set, which audits the change"
         ),
-        "memory.update": "the memory drawer saves an edit with memory.set",
-        "memory.update_by_id": "the memory drawer saves an edit with memory.set",
+        "memory.update": (
+            "the memory drawer saves an edit with memory.set and brings an earlier version "
+            "back with memory.update_by_id, by the id it holds"
+        ),
         "namespace.list": (
             "the namespace picker lists namespace.list_mine and finds others with namespace.browse"
         ),
@@ -233,7 +239,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "namespace.worklist": (
             "the Review queue lists the same conflicts and proposals with conflicts.list and "
-            "memory.proposals"
+            "memory.proposals, and the memory drawer shows a stale verification"
         ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
@@ -257,6 +263,22 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
+        "knowledge.source.worker.claim": (
+            "a worker subject's protocol with the server: no person opens a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
+        "knowledge.source.worker.commit": (
+            "a worker subject's protocol with the server: no person ends a turn; the "
+            "Sources page shows each assigned source's sync state"
+        ),
+        "knowledge.source.worker.put": (
+            "a worker subject's protocol with the server: no person uploads a source's "
+            "document; the Library shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.stored": (
+            "a worker subject's protocol with the server: it answers ids and hashes for "
+            "the worker to compare; the Library shows the copies as documents"
+        ),
         "knowledge.source.worker_accounts": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
@@ -270,6 +292,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
+        "knowledge.source.worker_link": (
+            "Experimental source worker setup; the dashboard has no team source view yet"
+        ),
         "knowledge.source.worker_preview": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
@@ -279,9 +304,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_register": (
             "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
-        "skill.check": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.get": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.list": "Experimental skills library; the dashboard has no Skills page yet",
-        "skill.save": "Experimental skills library; the dashboard has no skill editor yet",
+        "knowledge.source.worker_unlink": (
+            "Experimental source worker setup; the dashboard has no team source view yet"
+        ),
     },
 )

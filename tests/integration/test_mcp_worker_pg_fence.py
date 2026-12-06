@@ -402,6 +402,74 @@ async def _assert_accounts_stay_in_their_collection(case: _Case) -> None:
     )
 
 
+async def _assert_links_found_by_spelling(case: _Case) -> None:
+    """A reader's active links are found by any spelling in any case, within one
+    collection's source only, and an unlinked or another subject's link never is."""
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import pg_mcp_worker_readers as readers
+
+    scope = case.scope
+    origin = case.origin
+    other_source = uuid4()
+    links = [
+        (scope.source_id, "Erin@Corp.Example"),
+        (scope.source_id, "frank@corp.example"),
+        (scope.source_id, "erin.personal@example.org"),
+        # Two subjects that differ only in a capital beyond ASCII: two people.
+        (scope.source_id, "ÉLODIE@corp.example"),
+        (scope.source_id, "élodie@corp.example"),
+        # The same reader's link to another source of the collection.
+        (other_source, "erin@corp.example"),
+    ]
+    async with approvals.scope_transaction(case.approval_key) as conn:
+        for source_id, subject in links:
+            assert await readers.set_on(
+                conn,
+                readers.LinkKey(scope.org, scope.namespace, source_id, subject),
+                selection_generation=1,
+                connection_id=case.reader.connection_id,
+                connection_generation=1,
+                expected_link_generation=0,
+                origin=origin,
+            )
+        alias = readers.LinkKey(
+            scope.org, scope.namespace, scope.source_id, "erin.personal@example.org"
+        )
+        current = await readers.current_on(conn, alias)
+        assert current is not None
+        assert await readers.revoke_on(
+            conn, alias, expected_link_generation=current.link_generation, origin=origin
+        )
+        found = await readers.active_spelled_on(
+            conn,
+            scope.org,
+            scope.namespace,
+            scope.source_id,
+            ["erin@corp.example", "Erin.Personal@Example.org"],
+        )
+        assert set(found) == {"Erin@Corp.Example"}
+        assert found["Erin@Corp.Example"].active
+        # Only ASCII letters fold, as in the directory: the accented capital never
+        # matches its lower case, whatever the database's locale.
+        accented = await readers.active_spelled_on(
+            conn, scope.org, scope.namespace, scope.source_id, ["Élodie@Corp.Example"]
+        )
+        assert set(accented) == {"ÉLODIE@corp.example"}
+        assert not await readers.active_spelled_on(
+            conn, scope.org, "elsewhere", scope.source_id, ["erin@corp.example"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_readers_links_are_found_by_every_spelling(pg_conn: Connection) -> None:
+    org = unique_org("worker-pg-spellings")
+    try:
+        async with asyncio.timeout(15):
+            await _assert_links_found_by_spelling(await _seed_source(org))
+    finally:
+        await _cleanup(pg_conn, org)
+
+
 @pytest.mark.asyncio
 async def test_a_worker_account_serves_only_its_own_collection(pg_conn: Connection) -> None:
     org = unique_org("worker-pg-collection")

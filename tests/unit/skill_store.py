@@ -6,9 +6,13 @@
     assert [r["revision"] for r in store.rows] == [1]
 
 `install` replaces the repository's statements with reads of `Skills.rows`, and the
-seams of a save that reach other stores: the fleet gate, the namespace kinds, the
-namespace's claim and the role gate. The role gate answers from the token's role
-claims, as `tests/unit/test_reviewer_rule.py` does.
+seams of a save, a delete, a decision or a listing that reach other stores: the fleet
+gate, the namespace kinds, the namespace's claim, the role gate, the alias directory,
+the namespaces the caller took up and the audit log. The role gate answers from the
+token's role claims, as `tests/unit/test_reviewer_rule.py` does.
+
+A removal a delete starts stays in `Skills.running` until `finish()` applies it, as
+ClickHouse finishes a mutation nobody waits for.
 """
 
 from __future__ import annotations
@@ -20,10 +24,10 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import aliases, authz
 from server.auth.fanout import Split
 from server.identity.api.models_skills import SkillFile, SkillSaveInput
-from server.identity.app import skill_save, skills
+from server.identity.app import namespace_membership, skill_delete, skill_save, skills
 from server.identity.store import skills as repo
 from server.operations.base import Role
 from tests.unit.principals import NAMESPACE, ORG
@@ -41,6 +45,16 @@ _LIST = (
     "source_class",
     "at",
 )
+_LINE = (
+    "namespace",
+    "name",
+    "seq",
+    "act",
+    "revision",
+    "content_sha256",
+    "description",
+    "listed",
+)
 _SKILL = (
     "seq",
     "act",
@@ -57,9 +71,21 @@ _SKILL = (
     "at",
 )
 
+# The defaults of the columns a row without text leaves out (128_skills.sql).
+_COLUMN_DEFAULTS: dict[str, Any] = {
+    "description": "",
+    "listed": 1,
+    "content": "",
+    "files": {},
+    "op_names": [],
+    "contributors": [],
+    "note": "",
+    "origin": "",
+}
+
 
 class Skills:
-    """The rows of `loom.skills`, and what each seam of a save was asked."""
+    """The rows of `loom.skills`, and what each seam of a save or a delete was asked."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
@@ -72,6 +98,20 @@ class Skills:
         # namespace, and what its cap cut.
         self.others: list[str] = []
         self.skipped: list[str] = []
+        # Of the namespaces a listing asks about, the ones the caller has not taken up.
+        self.not_taken_up: list[str] = []
+        # What a delete did, in order (`audit`, `insert`, `remove`), the audit rows it
+        # wrote, and the removals it started: every one, and those not finished.
+        self.events: list[str] = []
+        self.audit: list[dict[str, Any]] = []
+        self.audit_fails = False
+        self.removals: list[dict[str, Any]] = []
+        self.running: list[dict[str, Any]] = []
+        self.removal_fails = False
+        # The other subjects the alias directory ties to a subject, and whether its
+        # read fails.
+        self.aliases: dict[str, list[str]] = {}
+        self.alias_read_fails = False
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -105,13 +145,86 @@ class Skills:
         kept = [r for r in self.rows if r["org"] == org and r["namespace"] in namespaces]
         return sorted(kept, key=lambda r: (r["namespace"], r["name"], r["seq"]))
 
-    async def insert_row(self, row: dict[str, Any], *, ch: Any = None) -> None:
-        self.rows.append(dict(row))
+    async def insert_rows(self, rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        self.events.append("insert")
+        # A column the row leaves out takes the table's default, as an insert gives it.
+        self.rows.extend({**_COLUMN_DEFAULTS, **row} for row in rows)
+
+    async def removal_unfinished(
+        self, org: str, namespace: str, name: str, seq: int, *, revision: int = 0, ch: Any = None
+    ) -> bool:
+        asked = {"org": org, "namespace": namespace, "name": name, "seq": seq, "revision": revision}
+        return any({k: r[k] for k in asked} == asked for r in self.running)
+
+    async def remove_below(
+        self,
+        org: str,
+        namespace: str,
+        name: str,
+        seq: int,
+        *,
+        revision: int = 0,
+        acts: Sequence[str] = (),
+        ch: Any = None,
+    ) -> None:
+        if self.removal_fails:
+            raise RuntimeError("the mutation was not queued")
+        self.events.append("remove")
+        removal = {
+            "org": org,
+            "namespace": namespace,
+            "name": name,
+            "seq": seq,
+            "revision": revision,
+            "acts": tuple(acts),
+        }
+        self.removals.append(removal)
+        self.running.append(removal)
+
+    def finish(self) -> None:
+        """Every removal started finishes: the rows it names leave."""
+
+        def named(row: dict[str, Any], r: dict[str, Any]) -> bool:
+            scope = (row["org"], row["namespace"], row["name"])
+            return (
+                scope == (r["org"], r["namespace"], r["name"])
+                and row["seq"] < r["seq"]
+                and (
+                    not r["revision"]
+                    or (row["revision"] == r["revision"] and row["act"] in r["acts"])
+                )
+            )
+
+        self.rows = [row for row in self.rows if not any(named(row, r) for r in self.running)]
+        self.running = []
 
     async def namespace_acts(
         self, org: str, namespaces: list[str], *, ch: Any = None
     ) -> list[dict[str, Any]]:
         return [{c: r[c] for c in _LIST} for r in self._of(org, namespaces)]
+
+    async def last_acts_but(
+        self,
+        org: str,
+        namespaces: list[str],
+        skipped: Sequence[str],
+        *,
+        every: Sequence[str],
+        ch: Any = None,
+    ) -> list[dict[str, Any]]:
+        rows = self._of(org, namespaces)
+        top: dict[tuple[str, str], int] = {}
+        for r in rows:
+            if r["act"] not in skipped:
+                skill = (r["namespace"], r["name"])
+                top[skill] = max(top.get(skill, 0), r["seq"])
+        last = [
+            r
+            for r in rows
+            if r["act"] in every
+            or (r["act"] not in skipped and r["seq"] == top[(r["namespace"], r["name"])])
+        ]
+        return [{c: r[c] for c in _LINE} for r in last]
 
     async def skill_acts(
         self, org: str, namespace: str, name: str, *, ch: Any = None
@@ -139,7 +252,16 @@ class Skills:
 
 def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     store = Skills()
-    for name in ("insert_row", "namespace_acts", "skill_acts", "body"):
+    statements = (
+        "insert_rows",
+        "namespace_acts",
+        "last_acts_but",
+        "skill_acts",
+        "body",
+        "removal_unfinished",
+        "remove_below",
+    )
+    for name in statements:
         monkeypatch.setattr(repo, name, getattr(store, name))
 
     async def fleet_at(ch: Any, migration: int) -> bool:
@@ -163,12 +285,30 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
             return Split([namespace], [])
         return Split([namespace, *store.others], list(store.skipped))
 
+    async def taken_up(org: str, namespaces: Sequence[str], **_: Any) -> list[str]:
+        return [ns for ns in namespaces if ns not in store.not_taken_up]
+
+    async def emit_strict(event_type: str, **row: Any) -> str:
+        if store.audit_fails:
+            raise RuntimeError("the audit insert failed")
+        store.events.append("audit")
+        store.audit.append({"event_type": event_type, **row})
+        return "hash"
+
+    async def read_aliases(org: str, subject: str, ch: Any) -> list[str]:
+        if store.alias_read_fails:
+            raise RuntimeError("the alias read failed")
+        return list(store.aliases.get(subject, []))
+
+    monkeypatch.setattr(aliases, "read_aliases", read_aliases)
+    monkeypatch.setattr(skill_delete.audit, "emit_strict", emit_strict)
     monkeypatch.setattr(skill_save.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(skill_save, "get_client", lambda: None)
     monkeypatch.setattr(skill_save, "kind_map", kind_map)
     monkeypatch.setattr(skill_save.leases, "holding", holding)
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
+    monkeypatch.setattr(namespace_membership, "taken_up", taken_up)
     return store
 
 

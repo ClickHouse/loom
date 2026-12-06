@@ -39,6 +39,8 @@ NO_PROPOSALS = {
     "decided_7d": 0,
     "over_scan_cap": False,
     "unavailable": "",
+    # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
+    "with_opinion": 0,
 }
 NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": ""}
 NO_PRIMER = {
@@ -273,6 +275,8 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
     printed = capsys.readouterr()
     assert code == 0, printed.err
     assert printed.out.split("\n") == [
+        # The state leads: this namespace set no curator mode.
+        "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
         "flagged: 4",
         "  Reported harmful (3): door-code  no guarded write",
@@ -569,15 +573,51 @@ async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespa
 
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
+    # What the curator needs is listed in every mode, each entry once: the namespace set
+    # no mode and has no guide. The deployment's entries are the server's own.
+    setup = {entry["code"]: entry for entry in out.pop("setup")}
+    assert list(setup) == [
+        "deployment_on",
+        "fleet_ready",
+        "mode",
+        "restricted_serve",
+        "provider",
+        "model_on",
+        "under_cap",
+        "guide",
+    ]
+    assert [setup[code]["met"] for code in ("mode", "guide", "under_cap")] == [False, False, True]
+    assert all(
+        entry["title"] and entry["needed_for"] in ("pass", "opinions") and entry["changed_by"]
+        for entry in setup.values()
+    )
+    # Nothing was spent, and the curator's cap is within the namespace's.
+    budget = out.pop("budget")
+    assert (budget["unavailable"], budget["spent_24h_usd"], budget["curator_spent_24h_usd"]) == (
+        "",
+        0.0,
+        0.0,
+    )
+    assert 0.0 <= budget["curator_cap_usd"] <= budget["cap_usd"]
     assert out == {
+        # No curator mode is set: no pass runs, none is due and none has run.
+        "mode": "off",
+        "state": "off",
+        "next_due_at": None,
+        "last_pass": None,
         "proposals": NO_PROPOSALS,
         "flagged": NO_FINDINGS,
         "stale": NO_FINDINGS,
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
+        # The opinions section has the shape of a list section, and is empty here.
+        "opinions": NO_FINDINGS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)
     assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FINDINGS, NO_FINDINGS)
     assert (one["primer"], one["pin"], one["unpin"]) == (None, None, None)
+    # The budget is a section, left out like any other; the list of what the curator
+    # needs comes with every answer.
+    assert one["budget"] is None and len(one["setup"]) == len(setup)

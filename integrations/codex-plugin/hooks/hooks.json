@@ -136,6 +136,12 @@
           },
           {
             "type": "command",
+            "statusMessage": "Loom: Save session memories",
+            "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-session-memory.mjs\" PreCompact codex",
+            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-session-memory.mjs\" PreCompact codex"
+          },
+          {
+            "type": "command",
             "statusMessage": "Loom: Save a session brief",
             "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-session-brief.mjs\" PreCompact codex",
             "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-session-brief.mjs\" PreCompact codex"
@@ -187,6 +193,12 @@
             "statusMessage": "Loom: Save working context",
             "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-working-memory.mjs\" Stop codex",
             "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-working-memory.mjs\" Stop codex"
+          },
+          {
+            "type": "command",
+            "statusMessage": "Loom: Save session memories",
+            "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-session-memory.mjs\" Stop codex",
+            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-session-memory.mjs\" Stop codex"
           }
         ]
       }

@@ -81,6 +81,34 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
 
 
 @pytest.mark.parametrize(
+    ("namespace", "scope"),
+    [
+        ("a", "(namespace = {ns:String} OR from_namespace = {ns:String})"),
+        (["a", "b"], "(namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})"),
+    ],
+    ids=["one namespace", "a list"],
+)
+def test_copy_rules_leave_with_their_destination_and_with_their_source(
+    namespace: Any, scope: str
+) -> None:
+    """A rule is deleted when the erased namespace stores it or is the one it reads, in
+    one org, counted and deleted by the same predicate, tombstones included."""
+    ch = _StubCH(count=3)
+    assert asyncio.run(ledger_steps.delete_copy_rules_by_namespace("o", namespace, ch=ch)) == 3
+    [(counted, _)] = ch.counts
+    [(sql, params)] = ch.commands
+    assert _tables(ch) == ["loom.memory_copy_rules"] and " DELETE" in sql
+    for statement in (counted, sql):
+        assert f"org = {{org:String}} AND {scope}" in statement
+        assert "tombstoned_at" not in statement and " FINAL" not in statement
+    assert (params["org"], params["ns"]) == ("o", namespace)
+    assert saga_steps.NAMESPACE_STEPS[-1] == (
+        "copy_rules.delete",
+        ledger_steps.delete_copy_rules_by_namespace,
+    )
+
+
+@pytest.mark.parametrize(
     ("fn", "tables"),
     [
         (ledger_steps.delete_search_trace_log_by_namespace, ["loom.search_trace_log"]),
@@ -97,6 +125,14 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
         (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (
+            ledger_steps.delete_knowledge_suites_by_namespace,
+            [
+                "loom.knowledge_suites",
+                "loom.knowledge_suite_results",
+                "loom.knowledge_suite_drafts",
+            ],
+        ),
         (ledger_steps.delete_consolidation_runs_by_namespace, ["loom.consolidation_runs"]),
         (ledger_steps.delete_projection_failures_by_namespace, ["loom.memory_projection_failures"]),
     ],

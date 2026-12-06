@@ -52,7 +52,7 @@ class _Turns:
         self.cancelled = 0
         self.most = 0
 
-    async def one(self, src: Any, state: dict, run: source_sync.Pass, result: Any) -> None:
+    async def one(self, src: Any, run: source_sync.Pass, result: Any) -> None:
         self.beside[src.name] = set(self.running)
         self.started.append(src.name)
         self.running.add(src.name)
@@ -112,6 +112,64 @@ async def test_worker_turns_overlap_up_to_the_limit_in_order(monkeypatch, concur
     # The one synced longest ago first.
     assert turns.started == list(reversed(names))
     assert turns.most == concurrency and sorted(turns.finished) == sorted(names)
+
+
+def _of(org: str, namespace: str, name: str) -> Any:
+    return SimpleNamespace(org=org, namespace=namespace, name=name)
+
+
+async def _run_sources(sources: list[Any], synced: dict[str, str] | None = None) -> None:
+    """The phase over `sources`, each named in `synced` last synced then, the rest never."""
+    started = time.monotonic()
+    states = {
+        source_sync.source_key(s.org, s.namespace, s.name): {
+            "detail": json.dumps({"last_synced_at": synced[s.name]})
+        }
+        for s in sources
+        if s.name in (synced or {})
+    }
+    await source_sync._sync_mirrored(
+        sources, states, PassBudget(started, started + 60), source_sync.PassResult()
+    )
+
+
+@pytest.mark.asyncio
+async def test_never_synced_sources_of_several_orgs_take_turns(monkeypatch) -> None:
+    turns = _phase(monkeypatch, 1)
+    # Grouped by org, as the registry lists them.
+    sources = [_of(org, "team", f"w{org}{i}") for org in "abc" for i in range(3)]
+    await _run_sources(sources)
+    assert turns.started == ["wa0", "wb0", "wc0", "wa1", "wb1", "wc1", "wa2", "wb2", "wc2"]
+
+
+@pytest.mark.asyncio
+async def test_the_one_synced_longest_ago_goes_first_whatever_its_org(monkeypatch) -> None:
+    turns = _phase(monkeypatch, 1)
+    sources = [_of(org, "team", f"w{org}{i}") for org in "abc" for i in range(2)]
+    tie = "2000-01-02T00:00:00+00:00"
+    synced = {"wc1": "2000-01-01T00:00:00+00:00", "wa0": tie, "wa1": tie, "wb0": tie}
+    synced |= {"wb1": "2000-01-03T00:00:00+00:00"}
+    await _run_sources(sources, synced)
+    # Never synced first, then by last sync; at one time the orgs take turns, so wb0 goes
+    # between org a's two sources.
+    assert turns.started == ["wc0", "wc1", "wa0", "wb0", "wa1", "wb1"]
+
+
+@pytest.mark.asyncio
+async def test_the_namespaces_of_one_org_take_turns(monkeypatch) -> None:
+    turns = _phase(monkeypatch, 1)
+    sources = [_of("a", ns, f"w{ns}{i}") for ns in ("x", "y") for i in range(3)]
+    sources += [_of("b", "z", "wz0")]
+    await _run_sources(sources)
+    assert turns.started == ["wx0", "wz0", "wy0", "wx1", "wy1", "wx2", "wy2"]
+
+
+@pytest.mark.asyncio
+async def test_never_synced_sources_of_one_namespace_keep_their_order(monkeypatch) -> None:
+    turns = _phase(monkeypatch, 1)
+    names = ["w2", "w0", "w1"]
+    await _run_sources([_src(n) for n in names])
+    assert turns.started == names
 
 
 @pytest.mark.asyncio
@@ -247,7 +305,11 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     async def write_state(src: Any, read: dict, result: source_sync.TurnResult) -> None:
         written[src.name] = (src.namespace, result.changed)
 
+    async def start(src: Any, *, prompt: bool = False) -> tuple[Any, dict]:
+        return src, {}
+
     monkeypatch.setattr(source_sync.leases, "cluster_lease", lease)
+    monkeypatch.setattr(source_sync, "_turn_start", start)
     monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
     monkeypatch.setattr(source_sync, "_write_state", write_state)
     started = time.monotonic()

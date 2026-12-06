@@ -311,6 +311,7 @@ candidate does. Field lists:
 
 Definition drafts from knowledge gaps and query history are visible only to namespace
 admins, including their queue counts and lineage. Approving one publishes its complete
-value, including supporting SQL, to namespace readers. See [definition
+value, including supporting SQL and the tables and columns the source read for it, to
+namespace readers. See [definition
 drafts](../../architecture/definition-drafts.md) for source setup, review conflicts and
 interrupted promotion.

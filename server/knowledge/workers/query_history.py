@@ -20,6 +20,25 @@ from server.workers.cost_event import emit_worker_cost_event_for
 from server.workers.status import record_pass
 
 _START_CURSOR = str(uuid.UUID(int=0))
+_LOG_NOTE = (
+    "The SQL, tables and columns come from the source's query log, "
+    "for the latest run of this query."
+)
+_CUT_NOTE = " A list is cut at its limit: the source read more than it names."
+
+
+def _log_record(group: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """What a draft rests on, as the source's log recorded it, and the row's note on it."""
+    tables_capped, columns_capped = bool(group["tables_capped"]), bool(group["columns_capped"])
+    rests_on = {
+        "sql": group["sql"],
+        "lists_from": "query_log",
+        "tables_capped": tables_capped,
+        "columns_capped": columns_capped,
+        "tables": list(group["read_tables"]),
+        "columns": list(group["read_columns"]),
+    }
+    return rests_on, _LOG_NOTE + (_CUT_NOTE if tables_capped or columns_capped else "")
 
 
 def _cursor() -> str:
@@ -102,14 +121,17 @@ async def _source(source: dict[str, Any], deadline: float) -> int:
         started = time.monotonic()
         cost_accumulator.begin_op()
         try:
+            rests_on, note = _log_record(group)
             await draft(
                 org,
                 namespace,
                 kind="query_history",
                 resource_id=resource,
                 evidence={"sql": group["sql"]},
+                rests_on=rests_on,
                 supporters=int(group["users"]),
                 still_valid=group_valid,
+                note=note,
             )
         except customer.HOLDS:
             raise

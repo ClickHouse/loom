@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 199 tables + 5 views + 19 materialized views.
+-- Counts: 204 tables + 5 views + 19 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (199)
+-- Tables (204)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2334,6 +2334,60 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, name)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_suite_drafts
+CREATE TABLE IF NOT EXISTS loom.knowledge_suite_drafts
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `suite` String,
+    `case_id` String,
+    `content` String,
+    `drafted_by` String,
+    `drafted_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, suite, case_id, drafted_at)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_suite_results
+CREATE TABLE IF NOT EXISTS loom.knowledge_suite_results
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `suite` String,
+    `memory_key` String,
+    `content_sha256` String,
+    `suite_revision` UInt32,
+    `case_ids` Array(String),
+    `candidate` Array(LowCardinality(String)),
+    `baseline` Array(LowCardinality(String)),
+    `config` Map(LowCardinality(String), String),
+    `runner` String,
+    `recorded_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, memory_key, suite, recorded_at)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_suites
+CREATE TABLE IF NOT EXISTS loom.knowledge_suites
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `suite` String,
+    `revision` UInt32,
+    `memory_keys` Array(String),
+    `memory_key_prefixes` Array(String),
+    `case_ids` Array(String),
+    `case_kinds` Array(LowCardinality(String)),
+    `cases` String,
+    `written_by` String,
+    `written_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, suite, revision)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_uploads
 CREATE TABLE IF NOT EXISTS loom.knowledge_uploads
 (
@@ -2717,6 +2771,26 @@ CREATE TABLE IF NOT EXISTS loom.memory_code_links
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, code_namespace, path, qualified_name, namespace, memory_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_copy_rules
+CREATE TABLE IF NOT EXISTS loom.memory_copy_rules
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `rule_id` String,
+    `revision` UInt32,
+    `owner` String,
+    `enabled` Bool DEFAULT false,
+    `from_namespace` LowCardinality(String),
+    `conditions` String,
+    `created_at` DateTime64(3),
+    `updated_at` DateTime64(3),
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, rule_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.memory_doc_stats
 CREATE TABLE IF NOT EXISTS loom.memory_doc_stats
@@ -4315,6 +4389,27 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (email, org, namespace)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.stewardship_events
+CREATE TABLE IF NOT EXISTS loom.stewardship_events
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `target_kind` LowCardinality(String),
+    `target_key` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `at` DateTime64(3, 'UTC'),
+    `event` LowCardinality(String),
+    `steward` String DEFAULT '',
+    `review_every_days` UInt16 DEFAULT 0,
+    `result` Enum8('' = 0, 'confirmed' = 1, 'correction_requested' = 2, 'needs_evidence' = 3),
+    `sha256` String DEFAULT '',
+    `target_version` UInt64 DEFAULT 0,
+    `actor` String
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, target_kind, target_key, agent, at)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.storage_authority

@@ -454,6 +454,93 @@ Periodic consolidation pass — merges fragmented memories about the same subjec
 | `tokens_in` | `int` | Prompt tokens of the merge LLM calls. |
 | `tokens_out` | `int` | Completion tokens of the merge LLM calls. |
 
+## `memory.copy_rule.delete`
+
+Delete a copy rule.
+
+`POST /v1/memory.copy_rule.delete` · MCP `loom_memory_copy_rule_delete` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `rule_id` | `str` | required | The rule to delete; an id the namespace never held answers 404. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule_id` | `str` | The id the call named. |
+| `deleted` | `bool` | False when the rule was deleted already. |
+
+## `memory.copy_rule.list`
+
+List the namespace's copy rules by id, or the one named.
+
+`POST /v1/memory.copy_rule.list` · MCP `loom_memory_copy_rule_list` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `rule_id` | `str \| None` | `None` | Read this rule alone; an id the namespace does not hold answers an empty list. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rules` | `list[CopyRule]` | The namespace's live rules ordered by `rule_id`, or the one named; empty when the namespace holds none. |
+
+## `memory.copy_rule.run`
+
+Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
+
+`POST /v1/memory.copy_rule.run` · MCP `loom_memory_copy_rule_run` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
+| `rule_id` | `str` | required | The rule to evaluate; an id the namespace does not hold, or a deleted rule, answers 404. |
+| `limit` | `int` | `100` | The most rows in the answer, 1 to 1000, default 100; the counts cover every memory evaluated, whatever the limit. |
+| `dry_run` | `bool` | `True` | True, the default, previews and writes nothing; false writes each new match as a proposal, and needs the owner's token, an enabled rule and `revision`. |
+| `revision` | `int \| None` | `None` | The rule's revision the caller previewed, required when `dry_run` is false: a run of a rule that changed since answers 409. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule_id` | `str` | The rule evaluated. |
+| `revision` | `int` | The revision of the rule's conditions that was evaluated. |
+| `from_namespace` | `str` | The namespace the rule reads. |
+| `conditions_sha256` | `str` | The sha256 of the stored conditions that were evaluated. |
+| `matched` | `int` | Source memories the conditions select that the caller reads, at most 1000. |
+| `would_apply` | `int` | Memories a run would propose; 0 in the answer of a run that wrote. |
+| `noop` | `int` | Memories whose copy the destination holds, or that wait for room under the rule's bound of 25 undecided proposals, and that a run leaves as they are. |
+| `refused` | `int` | Memories a run does not copy. |
+| `already_copied` | `int` | Memories whose copy the destination already holds with the same content, in any status but `proposed` or `rejected`; counted here and left out of `rows`. |
+| `truncated` | `bool` | True when more than 1000 memories matched: the first 1000 by key, agent and session were evaluated. |
+| `reasons` | `dict[str, int]` | How many memories each `reason` names. |
+| `rows` | `list[CopyRuleRow]` | The evaluated memories that are not already copied, ordered by key, agent and session, then the copies whose source stopped matching, by key; at most `limit`. |
+| `dry_run` | `bool` | False when the call wrote proposals; true for a preview. |
+| `applied` | `int` | Proposals this call wrote. |
+| `failed` | `int` | Memories whose write failed; the next run tries them again. |
+| `pending` | `int` | The rule's undecided proposals the destination held when the call read it; a run's `applied` are not among them. |
+
+## `memory.copy_rule.set`
+
+Save a copy rule in the namespace it writes into; a field left out stores its default.
+
+`POST /v1/memory.copy_rule.set` · MCP `loom_memory_copy_rule_set` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The destination: the namespace that keeps the rule. |
+| `rule_id` | `str` | required | Lowercase letters, digits, `_` and `-`, at most 64 characters, starting with a letter or a digit. |
+| `from_namespace` | `str` | required | The namespace of the same org to read; the caller must be able to read it, and a saved rule keeps it. |
+| `conditions` | `CopyRuleConditions` | required | What the rule selects: every condition given must hold, and one of `memory_type`, `key_prefix`, `tags_all`, `tags_any`, `pinned` or `verified` is given; `updated_within_days` and `agent` only narrow it. |
+| `enabled` | `bool` | `False` | A rule is saved paused unless this is true. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rule` | `CopyRule` | The rule as stored after the call. |
+| `revised` | `bool` | True when this call stored a new revision: a new rule, or changed conditions. |
+
 ## `memory.copy_to`
 
 Self-service copy of a memory into another namespace.
@@ -573,6 +660,26 @@ Resolve one duplicate pair.
 | `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row. |
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
+
+## `memory.definitions.disputes`
+
+Names whose current definitions differ; none is preferred, so show both or ask which applies.
+
+`POST /v1/memory.definitions.disputes` · MCP `loom_memory_definitions_disputes` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `term` | `str \| None` | `None` | A definition's term or one of its aliases, compared as names are (case and spacing folded): only the dispute that holds it is returned. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `disputes` | `list[DefinitionDispute]` | By each dispute's first name. |
+| `compared` | `int` | Live namespace-wide definitions whose names were compared. |
+| `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
+| `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, or names past the request's bound. |
+| `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
 
 ## `memory.definitions.list`
 
@@ -1467,7 +1574,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` or `copy_rule:` is refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |
@@ -1567,12 +1674,13 @@ List facts on trial (memory.set proposed=true) with the graded runs that relied 
 | `tags` | `list[str]` | *(computed)* | Only proposals carrying any of these tags; empty = no tag filter. |
 | `memory_keys` | `list[str]` | *(computed)* | Only pending proposals under these keys, cut by `limit` like any listing; empty lists every proposal. |
 | `only` | `Literal['', 'ready']` | `''` | `ready` keeps only proposals with enough passes for a person to review (`accept`) or at the fail limit (`reject`); "" lists every proposal. |
-| `limit` | `int` | `50` | At most this many proposals returned, newest first. |
+| `limit` | `int` | `50` | At most this many proposals returned, from the end `order` names. |
+| `order` | `Literal['newest', 'oldest']` | `'newest'` | Which end of the queue is listed first, by when each proposal was first written: `newest` (the default) or `oldest`, the proposals that waited longest. |
 | `count_only` | `bool` | `False` | Answer `total`, the exact number of pending proposals that match prefix, tags and memory_keys, and the namespace's `policy`, with no proposal or graded count read; default off. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `proposals` | `list[MemoryProposal]` | The proposals in scope, newest first, with graded counts and `ready`. |
+| `proposals` | `list[MemoryProposal]` | The proposals in scope, in the asked `order` (newest first by default), with graded counts and `ready`. |
 | `total` | `int` | Proposals in scope before `only` and `limit`, up to the scan cap; exact with `count_only`. |
 | `policy` | `ProposalPolicy` | The namespace's proposal policy: `mode` (manual / auto) and thresholds. |
 
@@ -2141,7 +2249,7 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` is refused. |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one starting with `memory.delete_version:` or `copy_rule:` is refused. |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
 | `ttl_seconds` | `int \| None` | `None` | Expire the row this many seconds from now. |

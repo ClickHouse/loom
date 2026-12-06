@@ -50,6 +50,7 @@ _LABELLED_READS = frozenset(
         "memory.get_by_id",
         "procedure.match",
         "memory.for_file",
+        "skill.get",
     }
 )
 

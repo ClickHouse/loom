@@ -28,8 +28,10 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import naive_utc_now_seconds
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
+from server.core.hashing import hash_text
+from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import assigned_prefix, decode_assigned_source
@@ -69,7 +71,9 @@ DOCUMENTS_LIMIT = 200
 # Rows one statement of a revision read returns; the read pages by address to the end.
 REVISIONS_PAGE = 10_000  # not a setting: a bound on one statement
 
-_COLUMNS = (
+# A registry row without its version: the raw history read tells versions apart by
+# what they hold.
+_HISTORY_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, config_json, items_json, "
     "credential_enc, secret_enc, access, credential_mode, owner_subject, connection_id, "
     "options_json, registrant_subject, approval_enc, crawl_generation, "
@@ -77,6 +81,7 @@ _COLUMNS = (
     "created_by, active, pending_delete, created_at, "
     "updated_at"
 )
+_COLUMNS = f"{_HISTORY_COLUMNS}, version"
 
 
 async def crawl_approval_page(
@@ -148,7 +153,7 @@ async def crawl_history(
         raise ValueError("crawl history scope refused")
     with own_write_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT DISTINCT {_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
+            f"SELECT DISTINCT {_HISTORY_COLUMNS} FROM {TABLE} WHERE org = {{org:String}} "
             "AND credential_mode = 'crawl' "
             "ORDER BY namespace, name, source_id, updated_at LIMIT {limit:UInt32}",
             params={"org": org, "limit": maximum + 1},
@@ -259,6 +264,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         pending_delete=bool(row.get("pending_delete")),
         created_at=created if isinstance(created, datetime) else None,
         updated_at=updated if isinstance(updated, datetime) else None,
+        version=int(row.get("version") or 0),
     )
 
 
@@ -606,6 +612,91 @@ async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = Non
     return row is not None
 
 
+async def assigned_to(
+    org: str, namespace: str, subject: str, *, limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The namespace's active sources assigned to the worker subject `subject`, by name,
+    `limit` at most: one read of the namespace's key range."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject = {subject:String} AND worker_subject != '' "
+        "ORDER BY name LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "subject": subject, "limit": limit},
+    )
+    return [_source(r) for r in rows]
+
+
+# Rows one scan of the assigned sources returns; the scan resumes past the last.
+ASSIGNED_PAGE_SIZE = 1000  # not a setting: a bound on one statement
+
+
+class AssignedRow(NamedTuple):
+    """An active assigned source as the copy age scan reads it: its identity, when it
+    was created, and its org's SHA-256 in hex, which the scan orders and resumes by (an
+    org is up to 2,048 bytes, a worker's resume cursor 512 characters)."""
+
+    org: str
+    namespace: str
+    name: str
+    source_id: str
+    created_at: datetime
+    org_cursor: str
+
+
+async def assigned_sources_page(
+    after: tuple[str, str, str], *, ch: _CHClient | None = None
+) -> list[AssignedRow]:
+    """The active sources assigned to a worker subject, of every org, past `after` (an
+    org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
+    retirement worker's discovery, which reads no config, item or subject."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '' "
+        "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
+        f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
+        params={"org_hash": after[0], "ns": after[1], "name": after[2]},
+    )
+    return [
+        AssignedRow(
+            str(r["org"]),
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            as_aware_utc(r["created_at"]),
+            str(r["org_cursor"]),
+        )
+        for r in rows
+    ]
+
+
+class TurnHolder(NamedTuple):
+    """Who holds a source's turn lease, since when, and whether the hold has lapsed, all
+    on the lease store's clock."""
+
+    holder: str
+    acquired_at: datetime
+    stale: bool
+
+
+async def turn_holder(lease_name: str, *, ch: _CHClient | None = None) -> TurnHolder | None:
+    """The row of a source's turn lease (`domain.turn_lease_name`), or None when nobody
+    holds it."""
+    row = await (ch or _default_client()).query_one(LOCK_HOLDER, {"name": lease_name})
+    if row is None:
+        return None
+    return TurnHolder(str(row["holder"]), as_aware_utc(row["acquired_at"]), bool(row["stale"]))
+
+
+async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = None) -> None:
+    """Delete a source's turn lease while `holder` holds it: a turn a worker subject
+    claimed is released by a later request, which holds no `Lease` of it."""
+    await (ch or _default_client()).execute(LOCK_RELEASE, params={"name": lease_name, "me": holder})
+
+
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
     now = naive_utc_now_seconds()
     row = {
@@ -774,13 +865,15 @@ async def source_documents(
 
 async def copies_at(
     org: str, namespace: str, tag: str, uris: list[str], *, ch: _CHClient | None = None
-) -> set[str]:
-    """Which of `uris` hold a live document the sync wrote under `tag`: every one asked
-    for, however many the namespace holds."""
+) -> dict[str, bool]:
+    """Which of `uris` hold a live document the sync wrote under `tag`, every one asked
+    for however many the namespace holds, each with whether its metadata names the
+    host's document (`source_document_id`), which a search hit's `synced_from` needs."""
     if not uris:
-        return set()
+        return {}
     rows = await (ch or _default_client()).query_all(
-        "SELECT source_uri FROM loom.documents FINAL "
+        "SELECT source_uri, JSONExtractString(metadata, 'source_document_id') != '' AS named "
+        "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND source_uri IN {uris:Array(String)} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -794,7 +887,7 @@ async def copies_at(
             "limit": len(set(uris)),
         },
     )
-    return {str(r["source_uri"]) for r in rows}
+    return {str(r["source_uri"]): bool(r["named"]) for r in rows}
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -962,6 +1055,147 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def assigned_stored(
+    org: str,
+    namespace: str,
+    source_id: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """One page of what the assigned source `source_id` holds (`assigned_copies`), in
+    address order past `after`: each live copy's address, the host's document id and
+    revision its metadata names, its document hash, and whether its chunks are live
+    (`searchable`): a write cut between its document row and its chunks leaves a copy
+    nobody can search. No document text is read.
+
+    Two statements: the page's addresses, then the copies, with the chunks read up to
+    the page's last address, so a page reads its own chunks and not the rest of the
+    source's. When a copy of the page is retired between the two, the copy that takes
+    its place lies past that address and reads as not searchable: its next upload is
+    answered `unchanged`."""
+    client = ch or _default_client()
+    uris = await assigned_copies(org, namespace, source_id, after, limit, ch=client)
+    if not uris:
+        return []
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) "
+        "AND source_uri > {after:String} AND source_uri <= {last:String}"
+    )
+    rows = await client.query_all(
+        "SELECT source_uri, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        f"content_sha256, {has_live_chunks} AS searchable "
+        f"{_ASSIGNED_COPIES} AND source_uri > {{after:String}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "after": after,
+            "last": uris[-1],
+            "limit": limit,
+        },
+    )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "document_id": str(r.get("document_id") or ""),
+            "source_revision": str(r.get("source_revision") or ""),
+            "content_sha256": hash_text(r.get("content_sha256")),
+            "searchable": bool(r.get("searchable")),
+        }
+        for r in rows
+    ]
+
+
+async def document_at(
+    org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The live document at `uri`, whoever wrote it: its actor, the revision its
+    metadata names, its document hash and whether its chunks are live; None when no
+    live document is there."""
+    has_live_chunks = has_live_chunks_sql(
+        "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+    )
+    row = await (ch or _default_client()).query_one(
+        "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        f"content_sha256, {has_live_chunks} AS searchable "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL LIMIT 1",
+        params={"org": org, "ns": namespace, "uri": uri},
+    )
+    if row is None:
+        return None
+    return {
+        "actor": str(row.get("actor") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+    }
+
+
+async def assigned_held(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """Which of `uris` are live copies the assigned source `source_id` owns
+    (`assigned_copies`), in address order."""
+    if not uris:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri {_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": sorted(set(uris)),
+            "limit": len(set(uris)),
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def uploaded_copies(
+    org: str, addresses: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[dict[str, str]]:
+    """The live documents the sync wrote at these `(namespace, source_uri)` addresses,
+    each with its title and metadata, in one keyed read for a page of search hits. No
+    document text is read, and a document a member wrote at one of the addresses is
+    left out: only the sync's own row says where a copy came from."""
+    wanted = sorted(set(addresses))
+    if not wanted:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, title, metadata FROM loom.documents FINAL "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "addresses": wanted,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(wanted),
+        },
+    )
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "source_uri": str(r["source_uri"]),
+            "title": str(r.get("title") or ""),
+            "metadata": str(r.get("metadata") or ""),
+        }
+        for r in rows
+    ]
+
+
 async def count_assigned_copies(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
@@ -979,6 +1213,8 @@ async def count_assigned_copies(
 
 
 __all__ = [
+    "ASSIGNED_PAGE_SIZE",
+    "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "REVISIONS_PAGE",
@@ -986,10 +1222,14 @@ __all__ = [
     "active_count",
     "all_active_sources",
     "assigned_copies",
+    "assigned_held",
+    "assigned_sources_page",
+    "assigned_stored",
     "copies_at",
     "count_assigned_copies",
     "count_documents",
     "directory_row",
+    "document_at",
     "every_copy",
     "get_source",
     "holds_assigned",
@@ -1006,6 +1246,7 @@ __all__ = [
     "source_documents",
     "source_revisions",
     "sources_in",
+    "uploaded_copies",
     "worker_history_exists",
     "worker_history_owners",
     "write_state",

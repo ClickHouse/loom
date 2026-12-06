@@ -54,21 +54,79 @@ owner, with the writer role, or the namespace's administrator writes it inactive
 credentials cleared, its stored registration kept and its copies queued for retirement,
 and answers `documents_pending` 0, as for any mirrored source. An assigned source has
 its own rule for who removes it and what the answer counts.
-`knowledge.source.check`, `update`, `rotate`, `sync_now`, `push_configure`,
-`push_status` and `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`,
-which does not clear on retry, and `add` refuses the name of a removed one the same way,
+`knowledge.source.check`, `update`, `rotate`, `push_configure`, `push_status` and
+`push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, as `sync_now` refuses
+one that is not assigned to a worker subject. The refusal
+does not clear on retry, and `add` refuses the name of a removed one the same way,
 except a removed assignment's, which is free once its retirement entry is cleared.
 `knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
 marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `config`,
 `sync` and documents, with `owned_by_caller` false even for its owner. A source assigned
-to a worker subject shows its items and who syncs and manages it
-([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
+to a worker subject shows its items, its `sync` and who syncs and manages it, and
+accepts `sync_now` ([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
 
 A source's sync state is keyed by its namespace and name, as today, and a mirrored
 source's by its mirror and source id, so the namespace's erasure covers it and a later
 source of the same name resumes none of an earlier one's listing. It lives where
 [storage layout](storage-layout.md#cursors) places it (`loom.code_index_state` today,
 Postgres `cursors` from wave 3).
+
+A sync pass reads every source's state once, to order the turns, and no turn runs on
+that read. A turn takes the source's turn lease and then, under the namespace's sources
+lease, reads the registration and the namespace's state row again; it lists, waits and
+records from that read, so a file's wait, a child page or a request written since the
+pass began is kept. A source removed or replaced since the pass listed it gets no turn.
+A sources lease busy past its wait ends the turn before it starts: nothing is written,
+the pass counts the source as failed, and the next pass tries again. A mirrored source's
+own state row is read where its turn reads it, under the mirror.
+
+A sync request's `requested_at` is stamped to the microsecond, with the fraction always
+written. A turn that completes clears the request it read at its start, compared by
+equality, so a request recorded during the turn has another stamp and waits for the
+next turn. A call that records none leaves the request the turn read, and the turn
+clears it: a `sync_now` without `full` or `loom knowledge sync --full` over a waiting
+full request, and a provider notification over any waiting request. A notification
+that arrives while a turn runs on the request is the exception: the turn leaves a new
+request in place of the one it clears
+([from a delivery to a turn](source-push.md#from-a-delivery-to-a-turn)).
+
+**A request's turn starts without the poll pass.** The request is `requested_at`; what
+starts its turn early is a marker, a `knowledge_source_request:<name>` row of
+`code_index_state` in the source's namespace whose value is `pending` or empty
+(`server/knowledge/store/source_requests.py`). `sync_now`, an `update` that asks for a
+full sync and a verified change notification write it under the sources lease
+(`sources.start_soon`), only for a source
+shown to every reader of its namespace whose last turn ended `ok`, in an active
+namespace with no erasure open; `sync_now` answers the earliest start as `starts_after`.
+The `knowledge_source_requests` worker scans the pending markers of every org every 60
+seconds, in key order from its resume cursor, a keys-only statement that returns at
+most 1,000 markers. A marker costs no read while its earliest next try, kept in the
+process, is ahead, while the shared document allowance is spent, and while another
+process holds the source's turn lease. Otherwise the worker takes the turn lease and
+settles the marker under the sources lease (`source_sync._prompt_start`):
+
+| What the read finds                                                     | Marker  | Turn                             |
+| ----------------------------------------------------------------------- | ------- | -------------------------------- |
+| An erasure open on the namespace                                        | kept    | none; tried again after the gap  |
+| The last turn finished less than the gap ago, or a hold is in force     | kept    | none; tried again when it passed |
+| No source, one not shown to every reader, or an inactive namespace      | cleared | none                             |
+| No request, or a last turn that did not end `ok`                        | cleared | none                             |
+| A request on a served source whose last turn ended `ok`, the gap passed | cleared | the poll pass's turn             |
+
+The gap is `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after `last_synced_at`. The
+hold is one sync interval after a turn that served a request and found nothing to
+write; `sync_now`, `update` and `loom knowledge sync --full` end it
+([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
+source's state, counts and documents are what a poll turn writes; it mines nothing, and
+the poll pass mines what it wrote. All such turns of a process handle
+`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` documents per sync interval, so a
+deployment's turns handle at most twice that setting per interval. A poll turn clears a
+pending marker at its start, so a request the poll pass served starts no second turn. A
+source whose last turn failed gets no marker and no early turn: its provider sees no
+more requests than polling sends. The marker is latency only: with the worker stopped,
+a marker lost, or a pass cut inside a turn after the marker was cleared, the request
+stays in the sync state and the poll pass serves it. An erasure of the namespace purges
+the markers with the table's other rows.
 
 On the dashboard, the Library's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
@@ -127,11 +185,201 @@ source quota (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
 Only the subject that assigned a source changes it, an org administrator included: the
 source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
 to every reader of the namespace, since it holds no private detail: its `kind`,
-`credential_mode`, `access`, `items`, `worker_subject`, `reader` and `managed_by` (the
-subject that assigned it). `add`, `update`, `check`, `rotate`, `sync_now`, the push ops
-and the sealed registration's ops refuse it as they refuse any worker source. The
-restore checks that refuse a deployment holding worker rows refuse one holding an
-assignment too.
+`credential_mode`, `access`, `items`, `worker_subject`, `reader`, `max_documents`,
+`managed_by` (the subject that assigned it) and its `sync`. `add`, `update`, `check`,
+`rotate`, the push ops and the sealed registration's ops refuse it as they refuse any
+worker source. The restore checks that refuse a deployment holding worker rows refuse
+one holding an assignment too.
+
+### A worker subject's turn
+
+The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
+(experimental) answers the next due source assigned to the caller, and
+`knowledge.source.worker.commit` (experimental) records how far the turn got and how it
+ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document
+and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
+Loom runs no reader and holds no credential: the worker lists and fetches.
+
+**Who is answered.** A claim is answered by assignment alone, not by a namespace role; a
+commit needs the writer role on the source's namespace and then the assignment. The
+caller is a worker subject when its verified token is a service account's own token,
+carries no impersonation and no read narrowing, and belongs to the body's `org`. A claim reads
+only the caller's home namespace, with one bounded statement over the registry on the
+sorting key prefix `(org, namespace)` and one over the sync states of that namespace,
+and keeps the active rows whose `worker_subject` is the caller. A caller that is no
+worker subject, or one with no source, is answered `status: none` exactly as a worker
+with nothing due, so the answer never says whether a source exists. A commit names its
+namespace, so the transport first requires the writer role there and refuses a caller
+without it as it refuses any namespace the caller cannot write; past that gate every
+failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
+claim that is not current. A namespace writer who is not the worker subject cannot
+commit, and nobody claims a source assigned to another subject. `stored` and `put` are
+answered as a commit is: the writer role on the namespace they name, then the
+assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
+written. A token with a narrowed read scope is refused all four ops.
+
+**One turn per source.** A turn is the lease every source's sync turn takes
+(`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
+held for `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` and never renewed. The claim is
+`w1.<row version>.<32 random bytes>`, a bearer secret of that one turn: the lease's
+holder is a digest of it, and Loom stores the claim nowhere. A claim is answered only
+after the lease is taken, so two concurrent claims give one turn. Under the lease the
+claim reads the source's sync state once more and answers from that read: when another
+replica of the worker ended the source's turn meanwhile and the source is no longer due,
+the claim gives the lease back and tries the next source. Each commit reads the
+registry row fresh: any rewrite of the row since the claim (an item change, a pause, a
+removal, a rewrite by an older build) changes its version, which ends the turn and
+releases its lease. A commit also needs the lease row to name the claim's holder and not
+to have lapsed. After a turn's last commit only that commit's retry is answered:
+`stored` and `put` with the claim answer `CLAIM_LOST`, whether or not the lease row is
+still there. A source whose removal is queued is not claimed. The audit log records
+each commit with the source, the worker subject, the counts and the outcome, never the
+claim or the checkpoint; a claim writes no audit row, no trace input and no idempotency
+record.
+
+**What a turn carries.** The claim answers the source's reader, connection id,
+generation, profile digest, selection, items, whether to list everything (`full`), the
+`checkpoint` the last turn on this row version left, and `remaining_documents`: the
+source's `max_documents` less its live copies. Each
+commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
+and the turn's counts so far. A commit whose `seq` the state already holds answers
+`ok` and writes nothing, so a retried commit is safe, the last one included. The last
+commit says `done` with `listing: complete` or `partial` and, when the turn failed, one
+error code.
+
+**What a turn uploads.** `put` carries one document: its `document_id` and `revision`
+on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or
+`text/markdown`), an optional `modified_at` (when the host last changed the document,
+ISO 8601 with an offset), the text as `payload` and the text's `text_sha256`. A payload
+is the text itself or, with `payload_encoding: gzip`, the base64 of one gzip stream, at
+most 8,000,000 characters; a longer payload is refused as invalid input. Loom inflates
+at most one byte past the 4,000,000 byte bound and answers `status: too_large` for a
+text over it. A stream that is cut short or followed by more data, a text that is not
+UTF-8, a hash that is not the text's, a `modified_at` that is not such a time, and a
+link that is not an `https` address are refused with 422, and no refusal repeats the
+payload. The title loses its control characters and is cut at 512 characters.
+
+The copy is written at `source-doc:<source id>:<sha256 of the document id>` by one
+upsert on the knowledge write path, as `source_class` `imported`, with the tags
+`source:<name>` and `source-id:<source id>`, and with the host's id, revision and link
+in its metadata, and `modified_at` as `source_modified_at`. The answer's `status` says
+what happened:
+
+| `status`      | Meaning                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `stored`      | The copy is written; `source_uri` is its address.                                              |
+| `unchanged`   | A searchable copy of this revision and this text is already there; nothing is written.         |
+| `too_large`   | The text is over the bound; nothing is written.                                                |
+| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.      |
+| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written. |
+
+Loom decides `unchanged` from the stored row: the same revision, the hash the row
+builder would write, and a copy that has live chunks. A copy whose chunks never landed
+is written again. The cap is one count of the source's live copies before the write,
+with no lock between the two: puts of new documents in flight together can each count
+below `max_documents` and all be stored, so a source can pass its cap by the number of
+puts in flight. `over_budget` is any refusal of the gateway for that identity, over its
+budget or not allowed. A live document at the address that carries another actor is
+never replaced: `put` answers 409 `SOURCE_ADDRESS_TAKEN`. The write proves the turn three
+times: when the request arrives, before the embedding call, and again immediately before
+the storage writes, where it reads the lease's holder and the registry row's version. A
+turn that ended meanwhile answers `CLAIM_LOST` and writes nothing. A proof that finds
+the row gone or rewritten releases the turn's lease, so a removal or an erasure of the
+namespace does not wait for it to lapse. A `put` already past its last proof when the
+source is removed is retired by the queue, which waits out a turn's bound
+([removing an assigned source](#removing-an-assigned-source)).
+
+**What Loom holds.** `stored` answers a page of the source's own key range in address
+order: each copy's `document_id`, `revision`, `content_sha256` and whether it is
+`searchable`, never its text, title or link. A page holds at most 500 items and
+1,000,000 bytes; `next` is the cursor of the following page, empty at the end. A page
+reads its addresses first and then the chunks of that address range alone. The
+worker compares the pages with its listing to find what to upload and what to report
+removed.
+
+**What a turn reports as removed.** A commit's `observations` name documents the host
+no longer serves to the worker's account, each with a `kind`: `gone` (the host says it
+was deleted), `denied` (the account can no longer read it) or `absent` (a listing did
+not contain it). `absent` is evidence only of a whole listing, so it is accepted only
+when the turn is `full`, the source's selection is listed, and the commit says
+`listing: complete` with no error and `counts.listed` above zero. Any other commit that
+carries one is refused whole with 422 and writes nothing, so a listing that failed or
+came back empty retires no copy. A commit carries at most
+`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations and never more than 500,
+the bound of one bulk delete. A document the source holds no copy of is ignored. The
+copies are retired in one bulk delete under the turn's
+lease, with one `knowledge.delete` audit row that carries the source id, the count and
+the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
+removal that was not applied. The answer's `retired` is the number of copies retired,
+and the source's `sync.removed` is the total its turn's commits retired.
+
+**Revoked access.** Under the namespace's source lease, a last commit with
+`error: access_revoked` queues a retirement entry with `reason` `revoked` and writes
+the status `revoked`. Outside that lease, so that no other write of the namespace's
+sources waits for it, it then retires the source's copies for at most 10 seconds under
+the turn's lease and releases the lease. A retry of that commit is answered and leaves
+the lease to the request that retires. The `knowledge_source_retire` worker retires
+what is left, as for a removal. `sync.removed` counts every copy the source held when
+the entry was queued. The row stays active and keeps its name; `reconnect_required`
+retires nothing.
+
+**Who a copy names.** A copy carries the sync worker's actor,
+`worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
+the one exception to the rule that a row's `actor` is the caller's
+([invariants](memory-architecture.md#invariants)). The server sets it, never a request
+field, and only in the `put` handler after the turn is proved on an assigned source, so
+no other op writes as that actor. Ownership, counts and retirement find a source's
+copies by that actor inside the source's key range, and a document a member wrote at an
+address of that form keeps the member's actor, so one fixed actor is what keeps the two
+apart whichever worker subject the source is assigned to. The row still names who
+uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
+writer's re-save of a copy's own text keeps the sync's actor on the row, so it is held
+to the copy's `source:*` tags and to the `source_*` keys of its metadata
+(`SOURCE_TAGS_LOCKED`, `SOURCE_METADATA_LOCKED`): what a row of that actor says of its
+source is what the sync recorded, and a search hit's `synced_from` reads it from there.
+A copy is `imported`, so the mining workers, which read conversation content, never
+mine it.
+
+**When a source is due.** The schedule is pure
+(`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
+never ran, when its last listing stopped part-way, when its registration changed since
+its last turn, or when `sync_now` set a request; otherwise one interval after its last
+turn ended. A `failed` source's back-off still holds when its registration changes;
+`sync_now` does not wait for it. The interval is `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, or
+`LOOM_KNOWLEDGE_SOURCE_FULL_SYNC_INTERVAL_SECONDS` for a listed container whose reader
+cannot ask for changes since a time. A turn is `full` when a request asked for it, the
+registration changed, or no full listing completed within the full interval; a full
+listing that stops part-way stays owed. The source that waited longest is claimed
+first. `claim` answers `retry_after_s`, between 15 seconds and the sync interval, when
+nothing is due.
+
+| How the turn ended                                                        | `status`          | `reason` | Next turn                                                                                  |
+| ------------------------------------------------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `listing: complete`, no error                                             | `ok`              |          | After the interval                                                                         |
+| `listing: partial`, no error                                              | `importing`       |          | At once                                                                                    |
+| `reconnect_required`                                                      | `needs_reconnect` |          | After the row changes or `sync_now`                                                        |
+| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`         | the code | After the row changes or `sync_now`                                                        |
+| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`          | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
+| `access_revoked`                                                          | `revoked`         |          | Only after the source is assigned again                                                    |
+
+A status that waits for a person is pinned to the row version it was decided on, so
+assigning the source again offers it once more. The documents a turn leaves out because
+the source reached `max_documents` or the model gateway refused their embedding call are
+counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
+`sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
+request under the namespace's source lease; a turn clears the request it started with,
+when its listing completed or it failed, and leaves one made during the turn for the
+next. A paused source is not claimed and answers `sync_now` as a source that does not
+exist.
+
+The four ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per
+namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
+burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
+each poll one namespace is bounded by the org and never by one agent's readers. A claim
+names no namespace, so its handler draws the poll's buckets on the caller's home
+namespace before it reads anything; the other three are drawn by the transport, as for
+any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -176,6 +424,170 @@ bound plus one retirement pass: `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` pl
 retirement worker that found its queue empty sleeps its idle interval before its next
 pass, so the bound is that interval when it is the longer one:
 `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS`, 1800 s at its default.
+
+### Copies of a connection nobody verified
+
+An assigned source's copies are served for a bounded time after its connection was last
+verified: `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`, 604,800 s (seven days) at
+its default and never under 3,600 s. The time counts from `sync.verified_at`, the last
+turn its worker subject ended without an error, or from the source's creation when no
+turn ever ended so or the source has no state. Past the bound the
+`knowledge_source_retire` worker queues a retirement entry with `reason` `expired`, and
+the queue retires the copies as it does for a removal.
+
+This is the one exception to the rule that Loom deletes only what its writer asked to
+delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
+retirement. A copy is served to every reader of the namespace on the strength of the
+worker subject's last read, and `verified_at` is that subject's own statement, no
+evidence of a reader's permission. When the statement stops being renewed, Loom has
+nothing that says the documents still exist upstream or that the account may still read
+them, so it stops serving them. The exception is narrow by its selection: the entry
+retires what a removal's entry does, the live rows of the source's key range
+(`source-doc:<source id>:`) that carry the sync worker's actor. A document a person or
+an agent wrote carries its writer's actor and is not selected, whatever its address or
+tags.
+
+The bound covers three cases:
+
+- **A worker that stopped.** Its sources keep their last status, often `ok`, and no turn
+  ends.
+- **A connection that waits for a person.** `needs_reconnect` starts no turn until
+  somebody reconnects the account. An upstream that withdraws the account's access
+  reaches Loom as `needs_reconnect`, so the bound is how long those copies are served.
+- **A source blocked by a changed mapping.** `blocked` with `mapping_changed` holds every
+  source of that connection at once, so all of them expire together when the mapping is
+  not approved within the bound.
+
+A turn that ends with an error does not renew `verified_at`, so a source whose turns
+keep failing expires too. A refusal on Loom's side is a count, not an error
+(`over_cap`, `over_budget`): a source at its document limit whose turns end clean keeps
+its copies. A paused source is not claimed, so it expires once the bound passes.
+
+Each pass of the worker reads, before its queue, one page of the active assigned sources
+of every org: one statement, 1,000 rows at most, ordered by the org's SHA-256, the
+namespace and the name, then one read of the sync states per namespace in the page. For
+a source past the bound it reads whether one copy is live and whether a turn holds the
+source's lease. A source with no copy gets no entry. A source with a turn in flight is
+left for a later pass. For the rest, under the namespace's source lease and behind the
+erasure fence, the pass reads the row and its state again, writes `copies_expired_at`
+and an empty `last_full_at` to the state, and queues the entry. The row stays active
+with its name, status and registration, and the worker does not hold back an `expired`
+entry for an active row, as it does a `removed` one. A source whose entry is pending is
+not queued again, which would move the age that clears the entry.
+
+While the entry is pending no turn of the source is claimed. The entry is cleared as a
+removal's is, once no copy is live and it is older than a turn's bound plus 60 seconds.
+The next turn is then a full one: it lists everything, and each document is converted
+and embedded again. That import is what an expiry costs.
+
+The scan fails closed and never widens. A read that fails (the page, the states, the
+copy read or the lease read) ends the scan for that pass with nothing more queued and
+the pass noted `SYNC_FAILED`; the queue still runs. A source that cannot be expired this
+pass (its namespace is being erased, or its source lease is busy) is noted the same way,
+skipped, and read again on the next sweep.
+
+The scan starts no namespace after 15 seconds of the pass and resumes where it stopped.
+Its position (the org's hash, the namespace and the name) is kept in the worker's resume
+cursor after the queue's position, in the cursor's second string. A build without the
+scan reads that whole string as the queue's position, where it sorts as its start does,
+and writes the cursor back without the rest, so during a rolling upgrade the queue reads
+the same page and the scan starts over
+([rolling upgrades](rolling-upgrades.md#the-rules), rules 4 and 81). A
+deployment with more than 1,000 assigned sources is swept over several passes, one page
+each, a sync interval apart; the worker idles only when its queue is empty and the scan
+is back at its start. A sweep that expires many sources takes more passes, because each
+expiry is written under its namespace's source lease inside the scan's 15 seconds. So a
+source's entry is queued within the bound plus one sweep.
+
+The copies are served until the queue reaches the entry. A pass reads one page of 40
+entries and starts no source after three quarters of its 60 seconds, so when many
+sources expire together (a lowered setting, a fleet parked past the bound) their copies
+are retired at most 40 sources a pass, a sync interval apart. Until the queue reaches an
+entry its source's copies are still served, and until the entry is cleared no turn of
+the source is claimed.
+
+The bound has to stay above the longest time between two turns of a healthy source. A
+listed container that is not asked only for what changed (`selection: listed`,
+`changed_since: false`) has one turn per
+`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`
+([when a source is due](#a-worker-subjects-turn)), and only a turn's last commit without
+an error renews `verified_at`. At a bound equal to that interval the source is past the
+bound from the moment its next turn is due until its worker claims it, and a sweep in
+that window expires it. Under that interval it expires between every two turns, and an
+expiry does not move the time the next turn is due, so the source holds no copy until
+that turn imports everything again. So the setting stays above the full interval plus a
+turn's bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) and one sweep. Both
+settings are live and neither is checked against the other: a full interval raised to
+the bound or past it needs the bound raised first.
+
+Lowering the setting expires, on the next sweep, every source not verified within the
+new value. The worker's pass is private, so its status row carries no counts;
+the pass writes one log line with three of them and no name: `expired_silent` (sources
+expired while `ok`, `importing` or `failed`: their worker stopped), `expired_waiting`
+(expired while `needs_reconnect`, `blocked` or paused: a person must act) and
+`silent_over_day` (sources still inside the bound, `ok` or `importing`, not verified for
+more than a day).
+
+### Many sources in one org
+
+Three bounds decide how an org with thousands of assigned sources behaves:
+
+- **A first import is paced by the org's write bucket.** A turn of a source that lists D
+  documents on one page sends D `put`s and two `commit`s, so N sources send N × (D + 2)
+  requests of `source.worker.write`: 200 at once and 20 a second for the org at the
+  defaults, however many workers send them. A turn's polls, one `claim` and its `stored`
+  pages of up to 500 copies, draw `source.worker.poll`: 200 at once and 40 a second. A
+  fleet that sends under those rates is never refused by the org. Every read of a
+  `claim` names its caller's home namespace; it still reads the whole index granule
+  those rows are in, which the org's other sources share.
+- **Sources that expire together are retired a page of the queue a pass.** The scan
+  queues what it reaches in its 15 seconds, each expiry under its namespace's source
+  lease, and the queue then retires 40 entries. An entry queued behind the queue's
+  position is read by the next sweep, and an entry is cleared only by a pass that finds
+  it old enough. So N sources take at least N / 40 passes, a sync interval apart, until
+  no copy is served, more when a pass's seconds end before its 40 entries (9 for the
+  200 below). Passes that run back to back, as the test's do, take N / 40 more to clear
+  the entries (5 below). Passes a sync interval apart at the defaults clear an entry as
+  they retire its copies, as stated under the table.
+- **A deep source is retired inside its removal.** The request retires pages of 500
+  copies for up to 20 seconds, and the worker's pass takes what is left.
+
+`tests/integration/test_document_worker_load.py` measures the three. Its first test runs
+80 sources of 5 documents by default, two pages of the retirement queue. The table is
+from runs with ClickHouse held to two cores, one server process and the fake embedder:
+its first five rows from one run of the first test with 200 sources
+(`LOOM_LOAD_SOURCES=200 pytest tests/integration/test_document_worker_load.py -q -s`),
+and its last two rows with `LOOM_LOAD_LEG=deep`. The wall-clock numbers are upper
+bounds: the machine ran other work. Rows, bytes and memory are each the largest over the
+statements, from `system.query_log`.
+
+| Run                                      | Result                                                                                               |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 200 sources of 5 documents, first import | 393 s, no request refused                                                                            |
+| The same sources, all expired at once    | 9 passes until no copy is live, 5 more to clear the entries; the longest pass 42 s of its 60         |
+| The same sources, imported again         | 311 s, no request refused, every document uploaded again                                             |
+| A `claim`'s reads                        | 432 rows, 93,807 bytes, 4.8 MB of memory (34 rows with 8 sources)                                    |
+| A retirement pass's two discovery reads  | 1,112 rows, 184,662 bytes, 5.2 MB of memory                                                          |
+| `remove` of a source of 5,000 copies     | 3.3 s in the request, ten pages of 0.23 to 0.31 s each; no copy live when it answers, no pass needed |
+| Expiry of a source of 2,000 copies       | one pass of 2.2 s, four pages of 0.26 to 0.34 s each                                                 |
+
+For a larger org an operator raises the org's limits of the two rate classes, not a
+setting: `POST /v1/admin/ratelimit.set` with `{org, op_class, capacity, rate}` for
+`source.worker.write`, and for `source.worker.poll` when a `claim` or `stored` is
+refused. The limits hold for every worker of the org together, so one team's sources can
+empty the bucket the org's other sources draw from; another org draws its own. Nothing
+is raised for the expiry drain: its pace is at most 40 entries a sync interval
+(`knowledge_source_sync_interval_seconds`): at least 31 hours for 5,000 sources at the
+defaults until no copy is served. At the defaults a sync interval (900 s) is longer than
+the age that clears an entry (660 s), so the pass that retires the copies of an entry an
+earlier pass queued also clears it. An entry the queue reaches in the pass that queued
+it is read a second time, by the next sweep.
+
+The run embeds with the fake embedder, so it does not cover embedding latency or an
+embedding budget that refuses (`over_budget`). Two legs of the test run on request and
+state no number here: `LOOM_LOAD_LEG=saturation` (50 sources of 200 documents against an
+org write bucket a hundredth of the default, beside five sources that start once the
+bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first test.
 
 ## Items and links
 
@@ -348,16 +760,20 @@ kept documents, which `add` of the same name refuses to take over
 
 A source has a `credential_mode`:
 
-| Mode        | Credential                                                                                                 | Registers it                                                               | Writes to                                            |
-| ----------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `shared`    | Today's: a service-account key, an integration token, an API key                                           | an `admin` of the namespace                                                | the namespace, or its mirror when `access: mirrored` |
-| `connected` | The registering person's own connected account for the kind's store                                        | a person with `writer` on the namespace; the source is theirs              | that namespace's mirror                              |
-| `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin` | the namespace's mirror                               |
+| Mode        | Credential                                                                                                 | Registers it                                                                        | Writes to                                            |
+| ----------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `shared`    | Today's: a service-account key, an integration token, an API key                                           | an `admin` of the namespace                                                         | the namespace, or its mirror when `access: mirrored` |
+| `connected` | The registering person's own connected account for the kind's store                                        | a person named as `writer` or `admin` on the namespace itself; the source is theirs | that namespace's mirror                              |
+| `crawl`     | A service account with domain-wide delegation that reads, as each listed person, what that person can read | an `admin` of the namespace who also holds `org_admin` or `platform_admin`          | the namespace's mirror                               |
 
 The gate of `add`, `update`, `check`, `sync_now` and `remove` drops from `admin` to
 `writer`. The handler then requires `admin` for a `shared` source, and for a `crawl`
 source `admin` of the namespace with `org_admin` or `platform_admin` on every one of
-those ops. On a `connected` source only its owner adds items or changes `include`, since
+those ops. A `connected` source's owner is named as `writer` or `admin` on the namespace itself: a
+grant held through a group, or on a collection above the place, admits the person at the
+gate but is not the owner's standing, which is read from the grants of the place under
+the person's own spellings. Without it `add` answers `CONNECTION_UNAVAILABLE`, and a
+source whose owner loses it stops. On a `connected` source only its owner adds items or changes `include`, since
 the items read with the owner's account; its owner or an admin of the namespace may
 `check`, `sync_now` and `remove` it, and only its owner, who sees them, removes its
 items. `rotate` stays `admin` (for a crawl, also the org-wide role) and is refused for a
@@ -717,6 +1133,9 @@ the public fallback. No reranking provider receives the provisional pools.
     and `agent`;
   - a marked request writes no recall credit or exposure row, so the usage signals
     (`recall_count`, `last_recalled_at`, the usage totals) leave out every marked read;
+  - a marked request, and a call made inside one, records no
+    [knowledge-gap miss](knowledge-gaps.md#recording-misses), so the gaps of a namespace
+    with an active mirrored source form from the `memory.search` calls a caller invokes;
   - the assistant's support check reads a marked call as unknown, so a memory it cites
     from one gets the reason that the check could not run (`unchecked`), not
     `unsupported`;
@@ -1177,8 +1596,9 @@ write carries the list of the latest listing that read the file, so a fetch the 
 bound deferred never writes an older list; a listing row lands only once every document
 written during that listing carries a list it read.
 
-A pass runs the listings first, rotating across the mirrored sources, and gives them at
-most a third of the time the pass starts work in (a quarter of
+A pass runs the listings first, rotating across the mirrored sources (the one synced longest
+ago first, and at a tie the orgs, then an org's namespaces, in turn), and gives them at most
+a third of the time the pass starts work in (a quarter of
 `knowledge_source_sync_max_pass_seconds`) and their own document bound, while the
 namespace sources then have the rest of the pass under theirs. Mirrored files consume
 none of the namespace sources' document bound. Their earlier work can reduce the time
@@ -1337,8 +1757,15 @@ requests. That design has to answer what this page found:
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner sees fresh or stale).
 - **Dashboard.** The Library's Sources section: paste many links, a preview of what each
-  resolves to and which could not be read, Check, Add, edit items, the access mode, and
-  each source's last sync (a mirrored source's status code only). Settings → Connected
+  resolves to and which could not be read, Check, Add, edit items, who reads a source's
+  copies in the words of its `access_rule` (Add waits for a check that states one), and
+  each source's last sync (a mirrored source's status code only). Its add dialog picks
+  the destination among the place in view and the collections the person writes, says
+  who can see the pick from `grants.list` on it and on each collection above it, sends
+  every call to the pick, and reads that audience again before Add, adding nothing when
+  it changed or could not be read. It calls `collection.list`, `grants.list`,
+  `knowledge.source.list` and `knowledge.source.add` only, and each is authorized on the
+  place it names. Settings → Connected
   accounts: connect, see, disconnect. The repository card keeps its own sources.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
@@ -1441,10 +1868,11 @@ statements and census keys against these, and its tests pin each one:
   named namespace's mirrors as more names of the same erasure: a scope that holds a
   mirror is erased as a purge, in one pass over the named namespaces and their mirrors,
   since no token reads or restores an `acl-` name, and the census counts it the same
-  way. The last Loom step, `knowledge_mirrors.forget`, writes the mirrors `deleted`, so
-  the name registered again gets a new mirror; the registry keeps them, so a resume or a
-  replay after a restore still reaches them. A `user_id` erasure touches no mirror row
-  (the sync writes them as `-`), and its census and export name none.
+  way. After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget`
+  writes the mirrors `deleted`, so the name registered again gets a new mirror; the
+  registry keeps them, so a resume or a replay after a restore still reaches them. A
+  `user_id` erasure touches no mirror row (the sync writes them as `-`), and its census
+  and export name none.
 - Each namespace step resolves its mirrors once and persists `mirror_marked` in
   `loom.erasure_requests` and, under the Postgres authority, `loom.erasure_ledger`
   before counting or deleting that scope. Failure-tail verification does the same;
@@ -1643,6 +2071,11 @@ The redirect URI to register with each store is
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set.
 - N-1 never operates on a source it cannot honour: such a source is stored with `kind`
   empty.
+- Only a proved turn on an assigned source writes as the sync worker's actor, and that
+  copy names the worker subject that uploaded it
+  ([a worker subject's turn](#a-worker-subjects-turn)).
+- No copy of an assigned source is retired on the evidence of a listing that was
+  partial, failed or empty.
 
 ## Source entry points
 
@@ -1650,6 +2083,11 @@ The redirect URI to register with each store is
 - `server/knowledge/domain/source_links.py`: the link parser.
 - `server/knowledge/app/sources.py`: the ops.
 - `server/knowledge/app/source_sync.py` and its kind modules: the sync.
+- `server/knowledge/app/source_worker_turns.py`,
+  `server/knowledge/domain/source_worker_schedule.py` and
+  `server/knowledge/domain/source_worker_observations.py`: a worker subject's turn on an
+  assigned source, when one is due, and the rules for an upload's payload and a
+  commit's observations.
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
@@ -1803,6 +2241,7 @@ Each implementing pull request lists its own; these pin the model:
     - A request a mirror leg answered keeping no argument or result-side field the leg
       shaped in its `agent_events` row.
     - A marked request's trace and exposure rows unchanged by a hidden mirrored hit.
+    - A marked request, and a call made inside one, recording no knowledge-gap miss.
     - A follow-up query a mirror leg shaped leaving the embedding cache untouched.
     - A generation over a mirrored chunk capturing no text.
     - The sync's audit rows, status, pass notes and log lines naming no mirrored file id
@@ -1901,6 +2340,10 @@ Each implementing pull request lists its own; these pin the model:
   and a disconnect stop the person's sources and retire their mirrored documents;
   `namespace.delete` and `collection.delete` retire the namespace's sources and clear
   their credentials.
+- Integration: `tests/integration/test_document_worker_load.py`: 200 assigned sources of
+  one org import, expire together, are retired by the queue and import again with no
+  request refused by an org bucket; an org whose write bucket is empty does not refuse
+  another org's sources.
 
 ## Related
 

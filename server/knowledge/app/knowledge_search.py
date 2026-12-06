@@ -23,7 +23,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.app import gaps as gaps_app
-from server.knowledge.app import source_publication
+from server.knowledge.app import source_publication, synced_from
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
@@ -94,6 +94,7 @@ class _SearchRenderer:
         top = noise_last(all_hits)[: self.input.top_k]
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
+        await synced_from.fill(self.input.org, top)
         if proofs is not None:
             await proofs.check()
         if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
@@ -608,6 +609,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
                 noise=h.noise,
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
+            hit._stored_at = h.stored_at
             all_hits.append(hit)
     return all_hits
 

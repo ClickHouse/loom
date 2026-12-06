@@ -1,0 +1,90 @@
+"""The state of a regression suite's checks for many contents of memory keys at once,
+as a listing reads it for the rows it returns.
+
+`for_keys` answers, for each `(memory_key, content_sha256)` asked, the suite that covers
+the key, its current revision, and the state and counts of the set that decides: the
+state `knowledge.suites.results` answers for that key and hash, from the same function
+(`server/knowledge/domain/suite_state.py`) over the same deciding set. It reads what the
+suites cover, then, only when a key is covered, the counts of the covered keys' sets:
+no case id and no case text. Nothing here checks a role: the caller's op does."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from dataclasses import dataclass
+
+from server.core.repo_base import _CHClient
+from server.knowledge.domain import suite_state, suites
+from server.knowledge.store import suite_results
+from server.knowledge.store import suites as suites_repo
+
+_NO_SET = suite_state.Counts(0, 0, 0)
+
+
+@dataclass(frozen=True)
+class Checks:
+    """The checks of one content of a memory key: the suite that covers the key, its
+    current revision, the state of the content under it, and the deciding set's cases
+    by outcome (zeros without one)."""
+
+    suite: str
+    revision: int
+    state: suite_state.State
+    passed: int
+    failed: int
+    unavailable: int
+
+
+async def for_keys(
+    org: str,
+    namespace: str,
+    contents: Collection[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], Checks]:
+    """The checks of each `(memory_key, content_sha256)` of `contents` whose key a suite
+    of the namespace covers; a key no suite covers has no entry. A key is asked once per
+    content: two proposals of one key each read their own state. One statement when no
+    key is covered, else one more per slice of keys."""
+    if not contents:
+        return {}
+    heads = await suites_repo.selections(org, namespace, ch=ch)
+    covered = suites.coverage(
+        (h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads
+    )
+    revisions = {str(h["suite"]): int(h["revision"]) for h in heads}
+    suite_of = {
+        key: suite
+        for key in {key for key, _ in contents}
+        if (suite := covered.suite_for(key)) is not None
+    }
+    if not suite_of:
+        return {}
+    # Each covered key's groups under its suite, by content hash and revision. A set
+    # recorded under a suite that no longer covers the key says nothing about it.
+    groups: dict[str, dict[tuple[str, int], suite_state.Counts]] = {}
+    for row in await suite_results.newest_counts(org, namespace, suite_of.keys(), ch=ch):
+        key = str(row["memory_key"])
+        if str(row["suite"]) != suite_of[key]:
+            continue
+        group = (str(row["content_sha256"]), int(row["suite_revision"]))
+        groups.setdefault(key, {})[group] = suite_state.Counts(
+            int(row["passed"]), int(row["failed"]), int(row["unavailable"])
+        )
+    out: dict[tuple[str, str], Checks] = {}
+    for key, sha in contents:
+        suite = suite_of.get(key)
+        if suite is None:
+            continue
+        of_key = groups.get(key, {})
+        deciding = of_key.get((sha, revisions[suite]))
+        counts = deciding or _NO_SET
+        out[(key, sha)] = Checks(
+            suite=suite,
+            revision=revisions[suite],
+            state=suite_state.state(deciding, other_set=len(of_key) > (deciding is not None)),
+            passed=counts.passed,
+            failed=counts.failed,
+            unavailable=counts.unavailable,
+        )
+    return out

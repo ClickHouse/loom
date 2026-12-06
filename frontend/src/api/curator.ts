@@ -1,5 +1,6 @@
 // The `curator.status` client, imported from here rather than through the `api.ts` barrel:
-// only the Review queue's Curator tab calls it.
+// only the Review queue's Curator and Proposals tabs and the namespace settings dialog call
+// it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -44,22 +45,97 @@ export interface CuratorFindings {
   unavailable?: string;
 }
 
-/** Every section is optional: a server on an earlier build answers the ones it has. */
+/** The namespace's newest scheduled pass, from its row of the run ledger. */
+export interface CuratorLastPass {
+  run_id: string;
+  started_at: string;
+  /** The row's status: `active` while the pass runs, then `completed` or `failed`. */
+  status: string;
+  /** How the pass ended, as a code; "" while it runs. */
+  outcome: string;
+  duration_ms: number;
+  mode: string;
+  counts: Record<string, number>;
+  /** How the model work of the pass ended, as a code; absent from an earlier build. */
+  model?: string;
+  llm_calls?: number;
+  spend_usd?: number;
+}
+
+/** One thing the curator needs before it runs in the namespace. `title` is the server's
+ *  words for what holds when it is met. */
+export interface CuratorSetup {
+  code: string;
+  title: string;
+  /** `pass`, or `opinions` for what the model's opinions need as well. */
+  needed_for: string;
+  met: boolean;
+  /** The role that can change it: `operator`, `org_admin` or `namespace_admin`. */
+  changed_by: string;
+}
+
+/** The namespace's daily cost cap and the curator's share of it, in USD. */
+export interface CuratorBudget {
+  /** 0 for a namespace with no cap. */
+  cap_usd: number;
+  spent_24h_usd: number;
+  curator_cap_usd: number;
+  curator_spent_24h_usd: number;
+  /** Why the figures were not computed, or "". */
+  unavailable?: string;
+}
+
+/** A code of a closed set with the server's words for it. */
+export interface CuratorCode {
+  code: string;
+  title: string;
+}
+
+/** What the deployment's model answered about one pending proposal. */
+export interface CuratorOpinion {
+  memory_id: string;
+  verdict: CuratorCode;
+  reason: CuratorCode;
+  /** The guide has a later revision than the one the model read. */
+  earlier_guide?: boolean;
+}
+
+/** Every section is optional: a server on an earlier build answers the ones it has. So is
+ *  the state of the scheduled pass, which such a server does not send. */
 export interface CuratorStatus {
+  /** The curator mode the namespace's registry row holds. */
+  mode?: string;
+  /** Whether the scheduled pass runs in the namespace: `off`, `deployment_off`, `waiting`,
+   *  `overdue`, `failed` or `ok`. */
+  state?: string | null;
+  /** When the next pass is due; null where none will run. */
+  next_due_at?: string | null;
+  last_pass?: CuratorLastPass | null;
+  /** What the curator needs, each with whether it is met. */
+  setup?: CuratorSetup[];
   proposals?: CuratorProposals | null;
   flagged?: CuratorFindings | null;
   stale?: CuratorFindings | null;
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
+  opinions?: { items: CuratorOpinion[]; unavailable?: string } | null;
+  budget?: CuratorBudget | null;
 }
 
-/** POST /v1/curator.status (admin): what in the namespace needs a person, every section.
- *  `limit` is the most findings a section lists; the answer carries no total. */
+/** POST /v1/curator.status (admin): what in the namespace needs a person. Every section,
+ *  or the ones `sections` names. `limit` is the most findings a section lists; the answer
+ *  carries no total. `memoryIds` names the proposals whose opinions are asked for. */
 export async function curatorStatus(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { limit: number } & RequestOpts,
+  opts: { limit: number; sections?: string[]; memoryIds?: string[] } & RequestOpts,
 ): Promise<CuratorStatus> {
-  const body = { org: id.org, namespace: id.namespace, limit: opts.limit };
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    limit: opts.limit,
+    ...(opts.sections ? { sections: opts.sections } : {}),
+    ...(opts.memoryIds ? { memory_ids: opts.memoryIds } : {}),
+  };
   return post<CuratorStatus>("/v1/curator.status", body, opts.signal);
 }

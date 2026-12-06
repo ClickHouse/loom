@@ -187,12 +187,34 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory_schema.propose",
         "memory_schema.approve",
         "namespace.worklist",  # served rows carry no user or session to narrow the counts by
+        "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
+        "knowledge.suites.list",
+        "knowledge.suites.publish",
+        "knowledge.suites.results",  # a result set carries no user either
+        "knowledge.suites.submit_results",
+        "knowledge.suites.add_draft",  # nor does a draft: it is the namespace's
+        "knowledge.suites.dismiss_drafts",
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:
     assert name in OPERATIONS_BY_NAME
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace())
+
+
+async def test_a_narrowed_token_is_refused_the_dispute_read() -> None:
+    """Every claim is a namespace-wide row, which a token bounded to one user never
+    reads: the op is refused at admission, and its locate still binds the scope, so a
+    narrowed scope that reached it would match no row."""
+    from server.memory.store.definition_claims import definition_claims
+
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(
+            OPERATIONS_BY_NAME["memory.definitions.disputes"], PINNED, SimpleNamespace()
+        )
+    ch = _CH()
+    assert await definition_claims("o", "n", scope=U1, limit=501, names_max=16384, ch=ch) == []
+    _bound_to_u1(ch)
 
 
 def test_a_read_naming_another_user_is_refused_at_admission() -> None:
@@ -340,7 +362,14 @@ def test_the_gate_refuses_an_unpinned_own_user_token_on_an_unscoped_op() -> None
 
 def _readers() -> list[Any]:
     from server.memory.app import curation, profile_search
-    from server.memory.store import conflicts, history, reads, session_briefs, worklist
+    from server.memory.store import (
+        conflicts,
+        definition_claims,
+        history,
+        reads,
+        session_briefs,
+        worklist,
+    )
     from server.tasks.store import runs
 
     return [
@@ -358,6 +387,7 @@ def _readers() -> list[Any]:
         conflicts.list_conflicted,
         conflicts.count_review,
         conflicts.conflicted_keys,
+        definition_claims.definition_claims,
         session_briefs.current,
         session_briefs.by_revision,
         session_briefs.listing,

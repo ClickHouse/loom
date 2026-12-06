@@ -45,7 +45,12 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.domain import access_list
 from server.knowledge.domain.chunking import Chunk, chunk_context, chunk_document, embedding_text
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tags
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    json_object,
+    source_metadata,
+    source_tags,
+)
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.settings import settings
@@ -246,6 +251,22 @@ def _require_source_tags_kept(
         )
 
 
+def _require_source_metadata_kept(
+    prior: DocumentRow | None, writer: str, author_actor: str, metadata: dict[str, Any]
+) -> None:
+    """Refuse a change to the `source_*` metadata of a sync-written document by another
+    writer that keeps the worker as its author: a search hit says where a copy came
+    from out of those keys of the sync's row, and the sync reads its revision there."""
+    if prior is None or author_actor != SYNC_WORKER_ACTOR or writer == SYNC_WORKER_ACTOR:
+        return
+    if source_metadata(metadata) != source_metadata(json_object(prior.metadata)):
+        raise ValidationError(
+            f"{prior.source_uri!r} was written by a document source's sync; its source_* "
+            "metadata belongs to the sync and cannot be changed here",
+            code="SOURCE_METADATA_LOCKED",
+        )
+
+
 def next_revision(prior: DocumentRow | None) -> int:
     """The revision a new version of the source publishes: one past the
     latest, deleted or not. Sequential writes never reuse one. Ingests of a
@@ -329,6 +350,7 @@ async def handle_knowledge_upsert(
     read_version: int | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+    author: str = "",
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -352,10 +374,20 @@ async def handle_knowledge_upsert(
 
     `commit_guard`: an internal source authority check held through storage writes,
     reacquired after embedding so a retired connection cannot publish late content.
+
+    `author`: the worker subject whose proved turn of an assigned source uploads the
+    document, for `source_worker_turns` alone to pass; never a field of the op, so no other
+    request writes as the sync worker. The row's actor is then `SYNC_WORKER_ACTOR`, whatever
+    the token, and its metadata names the subject (`source_worker_subject`).
     """
     from server.knowledge.store import chunks as knowledge_repo
 
-    author = authorship(input)
+    stamp = authorship(input)
+    if author:
+        stamp["actor"] = SYNC_WORKER_ACTOR
+        input = input.model_copy(
+            update={"metadata": {**input.metadata, "source_worker_subject": author}}
+        )
 
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -394,17 +426,18 @@ async def handle_knowledge_upsert(
     )
     # The document row and every chunk row record the same revision.
     revision = next_revision(prior)
-    uploader = author["user_id"]  # the writer's, even when the document keeps its author
-    writer = author["actor"]
-    author = _author_for(prior, input.content, author, _fresh_sha(input))
-    _require_source_tags_kept(prior, writer, author["actor"], input.tags)
+    uploader = stamp["user_id"]  # the writer's, even when the document keeps its author
+    writer = stamp["actor"]
+    stamp = _author_for(prior, input.content, stamp, _fresh_sha(input))
+    _require_source_tags_kept(prior, writer, stamp["actor"], input.tags)
+    _require_source_metadata_kept(prior, writer, stamp["actor"], input.metadata)
     # Refused before anything is written, the original's bytes included.
     documents_repo.check_storable(
-        [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
+        [{**stamp, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
     )
     async with commit_guard() if commit_guard is not None else nullcontext():
         blob_path, blob_size, blob_content_type, original_filename = await _resolve_blob(
-            input, _original_of(prior, author), uploader=uploader
+            input, _original_of(prior, stamp), uploader=uploader
         )
 
     # The new version's chunks first, then its document row, and only then the older
@@ -432,10 +465,10 @@ async def handle_knowledge_upsert(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
         now=now,
-        author=author,
+        author=stamp,
     )
     doc_row = documents_repo.build_document_row(
-        **author,
+        **stamp,
         org=input.org,
         namespace=input.namespace,
         source_uri=input.source_uri,
@@ -602,6 +635,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     writer = author["actor"]
     author = _author_for(prior, input.content, author, _fresh_sha(input))
     _require_source_tags_kept(prior, writer, author["actor"], input.tags)
+    _require_source_metadata_kept(prior, writer, author["actor"], input.metadata)
     # Refused before anything is written, the original's bytes included.
     documents_repo.check_storable(
         [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
@@ -966,6 +1000,9 @@ async def handle_knowledge_bulk_add(
         prior_doc = priors.get(entry.source_uri)
         authors.append(_author_for(prior_doc, entry.content, author))
         _require_source_tags_kept(prior_doc, author["actor"], authors[-1]["actor"], entry.tags)
+        _require_source_metadata_kept(
+            prior_doc, author["actor"], authors[-1]["actor"], entry.metadata
+        )
         documents_repo.check_storable(
             [
                 {

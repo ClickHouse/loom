@@ -35,8 +35,14 @@ from server.knowledge.app.mcp_worker_read import (
     WorkerReadRefused,
 )
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_digest, resource_uri
+from server.knowledge.domain.mcp_identity import (
+    ResourceIdentity,
+    resource_address,
+    resource_digest,
+    resource_uri,
+)
 from server.knowledge.domain.mcp_worker_source import (
+    WORKER_COPIES,
     ReaderConnection,
     WorkerSourceConfig,
     encode_worker_source,
@@ -129,6 +135,8 @@ class _Worker:
         self.refusals: dict[str, str] = {}
         # Whether a `denied` carries the worker's upstream-denial reason (by default it does).
         self.upstream: dict[str, bool] = {}
+        # The link each resource's document names at the host (by default none).
+        self.links: dict[str, str] = {}
         self.calls: list[tuple[str, str]] = []
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
@@ -148,7 +156,7 @@ class _Worker:
             title=f"title {scope.resource_id}",
             text=text,
             revision="r1",
-            source_link=None,
+            source_link=self.links.get(scope.resource_id),
             mime_type="text/plain",
         )
         return WorkerReading(
@@ -175,6 +183,8 @@ class _World:
         self.src = _source()
         self.worker = _Worker()
         self.stored: set[str] = set()
+        # Stored copies whose row's metadata names no host document (written without it).
+        self.unnamed: set[str] = set()
         self.written: list[dict[str, Any]] = []
         self.retired: list[str] = []
         self.listings: list[datetime] = []
@@ -191,6 +201,7 @@ class _World:
             worker=lambda worker: self.worker if worker == _WORKER else None,
             worker_approval=self._approval,
             fence_delivery=AsyncMock(),
+            owner_standing=connected_accounts.worker_owner_standing,
         )
         w = source_sync_worker
         monkeypatch.setattr(w, "current_directory", lambda: self.directory)
@@ -219,9 +230,9 @@ class _World:
         assert (worker, org, digest, team) == (_WORKER, "org", _DIGEST, False)
         return self.permitted
 
-    async def _copies_at(self, org, namespace, tag, uris) -> set[str]:
+    async def _copies_at(self, org, namespace, tag, uris) -> dict[str, bool]:
         assert (org, namespace, tag) == ("org", _MIRROR, f"source-id:{_SOURCE}")
-        return self.stored & set(uris)
+        return {uri: uri not in self.unnamed for uri in self.stored & set(uris)}
 
     async def _grant(self, org: str, namespace: str, subject: str) -> Role | None:
         return self.role
@@ -237,6 +248,7 @@ class _World:
     async def _write(self, src, item, uri, text, **kw: Any) -> bool:
         self.written.append({"item": item, "uri": uri, "text": text, **kw})
         self.stored.add(uri)
+        self.unnamed.discard(uri)
         return True
 
     async def _retire(self, src, uri: str) -> bool:
@@ -267,7 +279,7 @@ def _detail(verified: datetime, *, copied: datetime | None = None, listed: str =
         }
         for i in _IDS
     }
-    return {source_sync_worker._COPIES: entries, source_sync_worker._LISTED: listed}
+    return {WORKER_COPIES: entries, source_sync_worker._LISTED: listed}
 
 
 @pytest.fixture
@@ -294,8 +306,262 @@ async def test_a_first_turn_copies_every_resource_for_the_owner_alone(world) -> 
     [listed] = world.listings
     assert listed >= before
     assert result.kind_state[source_sync_worker._LISTED] == listed.isoformat()
-    copies = result.kind_state[source_sync_worker._COPIES]
+    copies = result.kind_state[WORKER_COPIES]
     assert set(copies) == {resource_digest(i) for i in _IDS}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_records_the_resource_id_and_a_link_a_reader_may_be_shown(world) -> None:
+    """Fails when a copy's metadata lacks the keys a search hit's `synced_from` reads, when
+    a link `display_link` refuses is stored, or when the copy names an uploader: no
+    worker subject uploads it."""
+    world.worker.links = {
+        "doc:one": "https://pages.example.com/one",
+        "doc:two": "javascript:alert(1)",
+    }
+    result, _ = await world.turn()
+    metadata = {w["uri"]: w["extra_metadata"] for w in world.written}
+    assert metadata[_uri("doc:one")] == {
+        "content_sha256": _sha("text of doc:one"),
+        "mime_type": "text/plain",
+        "source_document_id": "doc:one",
+        "source_link": "https://pages.example.com/one",
+    }
+    assert metadata[_uri("doc:two")]["source_document_id"] == "doc:two"
+    assert metadata[_uri("doc:two")]["source_link"] == ""
+    assert all("source_worker_subject" not in m for m in metadata.values())
+    assert result.changed == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["snapshot", "selected_refresh"])
+async def test_a_copy_stored_without_its_source_keys_is_written_once_more(world, mode) -> None:
+    """Fails when an unchanged copy whose row lacks the `source_*` keys never gains them
+    (a snapshot's copy is never due again, and an unchanged digest writes nothing), or
+    when it is read again once its row has them. The stored row decides, so a copy an
+    older build rewrote without them is healed the same way."""
+    if mode == "selected_refresh":
+        world.src = _source(mode=mode, interval_seconds=600)
+    world.stored = {_uri(i) for i in _IDS}
+    world.unnamed = {_uri(i) for i in _IDS}
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    detail = _detail(recent, listed=recent.isoformat())
+    result, run = await world.turn(detail)
+    assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
+    assert [w["uri"] for w in world.written] == [_uri("doc:one"), _uri("doc:two")]
+    assert world.written[0]["extra_metadata"]["source_document_id"] == "doc:one"
+    assert (result.status, result.changed, run.left) == ("ok", 2, 38)
+
+    world.worker.calls.clear()
+    world.written.clear()
+    again = {
+        WORKER_COPIES: result.kind_state[WORKER_COPIES],
+        source_sync_worker._LISTED: result.kind_state[source_sync_worker._LISTED],
+    }
+    await world.turn(again)
+    assert not world.worker.calls and not world.written
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_copy_read_for_its_keys_takes_the_current_text(world) -> None:
+    """Fails when the one further read of a snapshot copy whose row lacks the keys keeps
+    the old text although the resource changed upstream, or leaves `copied_at` where it
+    was: the copy now holds the current text, so its copy time moves."""
+    world.stored = {_uri("doc:one")}
+    world.unnamed = {_uri("doc:one")}
+    world.src = _source(ids=("doc:one",))
+    world.worker.texts["doc:one"] = "changed upstream"
+    copied = datetime.now(UTC) - timedelta(days=30)
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": copied.isoformat(),
+        "verified_at": recent.isoformat(),
+    }
+    before = datetime.now(UTC)
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
+    assert world.worker.calls == [("copy", "doc:one")]
+    [written] = world.written
+    assert written["text"] == "changed upstream"
+    assert written["extra_metadata"]["content_sha256"] == _sha("changed upstream")
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert kept["sha"] == _sha("changed upstream")
+    assert datetime.fromisoformat(kept["copied_at"]) >= before
+
+
+@pytest.mark.parametrize("refused_after_copy", [True, False])
+def test_a_refusal_holds_back_a_copy_without_its_keys_only_until_a_later_write(
+    refused_after_copy,
+) -> None:
+    """Fails when a `refused_at` older than `copied_at` (an older build read the copy
+    since, which moves `copied_at` and keeps the entry) still holds the copy back for a full
+    interval, or when a refusal newer than the copy no longer does."""
+    now = datetime.now(UTC)
+    copied, refused = now - timedelta(seconds=120), now - timedelta(seconds=60)
+    if not refused_after_copy:
+        copied, refused = refused, copied
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": copied.isoformat(),
+        "verified_at": copied.isoformat(),
+        source_sync_worker._REFUSED_AT: refused.isoformat(),
+    }
+    copy = source_sync_worker._Copy(
+        ResourceIdentity(type="resource", id="doc:one"), _uri("doc:one"), True, entry
+    )
+    for interval in (None, 600):
+        assert copy.copy_due(interval, now) is not refused_after_copy
+
+
+def test_a_timed_out_read_for_the_keys_waits_whatever_an_older_build_did_meanwhile() -> None:
+    """Fails when a `retry_at` in the future stops holding back a copy without the keys
+    because an older build moved `copied_at` past the time it was set, or when it holds
+    the copy back after it has passed."""
+    now = datetime.now(UTC)
+    for retry, due in ((now + timedelta(seconds=300), False), (now - timedelta(seconds=1), True)):
+        entry = {
+            "sha": _sha("text of doc:one"),
+            "copied_at": (now - timedelta(seconds=10)).isoformat(),
+            "verified_at": (now - timedelta(seconds=10)).isoformat(),
+            "retry_at": retry.isoformat(),
+        }
+        copy = source_sync_worker._Copy(
+            ResourceIdentity(type="resource", id="doc:one"), _uri("doc:one"), True, entry, False
+        )
+        for interval in (None, 600):
+            assert copy.copy_due(interval, now) is due
+
+
+@pytest.mark.asyncio
+async def test_a_refused_rewrite_for_the_keys_alone_is_not_read_again(world, monkeypatch) -> None:
+    """Fails when a stored copy whose rewrite the store refuses is read again on every
+    turn only to gain its metadata, or when the refusal moves `copied_at`: the older copy
+    stays as it was, and its text is no newer than before."""
+    world.stored, world.unnamed = {_uri("doc:one")}, {_uri("doc:one")}
+    world.src = _source(ids=("doc:one",))
+    recent = datetime.now(UTC) - timedelta(seconds=60)
+    copied = datetime.now(UTC) - timedelta(days=30)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": copied.isoformat(),
+        "verified_at": recent.isoformat(),
+    }
+
+    async def refuse(*_a: Any, **_k: Any) -> bool:
+        raise ValidationError("too large", code="TOO_LARGE")
+
+    monkeypatch.setattr(source_sync_worker.sync, "write_document", refuse)
+    detail = {WORKER_COPIES: {resource_digest("doc:one"): entry}}
+    result, _ = await world.turn(detail)
+    assert world.worker.calls == [("copy", "doc:one")]
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert kept["copied_at"] == copied.isoformat()
+    assert source_sync_worker._REFUSED_AT in kept
+
+    world.worker.calls.clear()
+    await world.turn({WORKER_COPIES: result.kind_state[WORKER_COPIES]})
+    assert world.worker.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_copy_whose_text_returns_to_the_stored_one_drops_its_refusal(
+    world,
+) -> None:
+    """Fails when a copy whose rewrite was refused keeps its `refused_at` after the worker
+    returns the stored text again: the copy time moves then, and a refusal is cleared
+    whenever it does."""
+    world.src = _source(ids=("doc:one",), mode="selected_refresh", interval_seconds=600)
+    world.stored = {_uri("doc:one")}
+    long_ago = datetime.now(UTC) - timedelta(seconds=3000)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": (long_ago - timedelta(seconds=60)).isoformat(),
+        "verified_at": long_ago.isoformat(),
+        source_sync_worker._REFUSED_AT: long_ago.isoformat(),
+    }
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
+    assert world.worker.calls == [("copy", "doc:one")] and not world.written
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    assert kept["copied_at"] > long_ago.isoformat()
+    assert source_sync_worker._REFUSED_AT not in kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["timeout", "unsupported"])
+async def test_a_copy_whose_read_for_its_keys_goes_unanswered_returns_to_access_checks(
+    world, reason
+) -> None:
+    """Fails when a stored snapshot copy without the keys, whose full read the worker
+    answers with a timeout or unsupported, is read in full again on the next turn instead
+    of having its access checked, when it is retired for it, or when a timeout keeps it
+    from being read for the keys again once half the stale window has passed."""
+    world.stored, world.unnamed = {_uri("doc:one")}, {_uri("doc:one")}
+    world.src = _source(ids=("doc:one",))
+    old = datetime.now(UTC) - timedelta(seconds=2000)
+    entry = {
+        "sha": _sha("text of doc:one"),
+        "copied_at": old.isoformat(),
+        "verified_at": old.isoformat(),
+    }
+    world.worker.refusals["doc:one"] = reason
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
+    assert world.worker.calls == [("copy", "doc:one")] and not world.retired
+    kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+    held = source_sync_worker._REFUSED_AT if reason == "unsupported" else "retry_at"
+    assert held in kept
+
+    del world.worker.refusals["doc:one"]
+    world.worker.calls.clear()
+    result, _ = await world.turn({WORKER_COPIES: result.kind_state[WORKER_COPIES]})
+    assert world.worker.calls == [("check", "doc:one")] and not world.retired
+
+    # Once the wait has passed, a timed-out read for the keys is tried again; a resource
+    # that answered unsupported is not read again for them alone.
+    entries = result.kind_state[WORKER_COPIES]
+    if reason == "timeout":
+        entries[resource_digest("doc:one")]["retry_at"] = old.isoformat()
+    world.worker.calls.clear()
+    result, _ = await world.turn({WORKER_COPIES: entries})
+    expected = [("copy", "doc:one")] if reason == "timeout" else []
+    assert world.worker.calls == expected
+    if reason == "timeout":
+        kept = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
+        assert "retry_at" not in kept and source_sync_worker._REFUSED_AT not in kept
+
+
+@pytest.mark.asyncio
+async def test_an_access_check_does_not_move_the_copy_time(world) -> None:
+    """Fails when a check, which reads no text, moves `copied_at`: a search hit serves it
+    as how old the copy's text is at most."""
+    world.stored = {_uri(i) for i in _IDS}
+    copied = datetime.now(UTC) - timedelta(days=90)
+    checked = datetime.now(UTC) - timedelta(seconds=2000)
+    result, _ = await world.turn(_detail(checked, copied=copied))
+    assert world.worker.calls == [("check", "doc:one"), ("check", "doc:two")]
+    entries = result.kind_state[WORKER_COPIES]
+    assert {e["copied_at"] for e in entries.values()} == {copied.isoformat()}
+    assert all(e["verified_at"] > checked.isoformat() for e in entries.values())
+
+
+def test_a_copy_address_is_recognised_only_in_the_form_resource_uri_writes() -> None:
+    """Fails when an address `resource_uri` writes is not recognised with its source and
+    resource, or when another address passes: a native mirror copy, an assigned
+    source's copy, a truncated digest, or a source id that is not a canonical UUID."""
+    uri = _uri("doc:one")
+    digest = resource_digest("doc:one")
+    assert resource_address(uri) == (str(_SOURCE), digest)
+    for other in (
+        f"https://drive.example.com/file#{_SOURCE}",
+        f"source-doc:{_SOURCE}:{digest}",
+        f"mcp-resource:{digest}",
+        f"mcp-resource:{digest[:-1]}#{_SOURCE}",
+        f"mcp-resource:{digest.upper()}#{_SOURCE}",
+        f"mcp-resource:{digest}#00000000-0000-0000-0000-00000000000A",
+        f"mcp-resource:{digest}#not-a-uuid",
+        f"x-mcp-resource:{digest}#{_SOURCE}",
+        "",
+    ):
+        assert resource_address(other) is None, other
 
 
 @pytest.mark.asyncio
@@ -350,7 +616,7 @@ async def test_a_denied_resource_loses_its_copy_and_the_rest_are_vouched(world) 
     world.worker.refusals["doc:one"] = "denied"
     result, _ = await world.turn(_detail(old))
     assert world.retired == [_uri("doc:one")] and result.removed == 1
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert set(entries[resource_digest("doc:one")]) == {"retry_at"}
     assert "verified_at" in entries[resource_digest("doc:two")]
     [listed] = world.listings
@@ -366,7 +632,7 @@ async def test_a_turn_wide_refusal_keeps_the_copies_and_vouches_for_none(world, 
     result, _ = await world.turn(_detail(old))
     assert world.worker.calls == [("check", "doc:one")]
     assert not world.retired and not world.listings and not result.complete
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert {e["verified_at"] for e in entries.values()} == {old.isoformat()}
 
 
@@ -480,7 +746,7 @@ async def test_a_plain_denial_of_an_uncopied_resource_waits_half_the_window(worl
     world.worker.refusals["doc:one"] = "denied"
     world.worker.upstream["doc:one"] = False
     result, _ = await world.turn()
-    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
     retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
     assert timedelta(seconds=1700) < retry <= timedelta(seconds=1800)
 
@@ -790,7 +1056,7 @@ async def test_a_denial_loom_answers_keeps_every_copy(world, ending, cause) -> N
     result, _ = await world.turn(_detail(old))
     assert not world.retired and not world.listings
     assert result.status == "denied" and world.worker.calls == [("check", "doc:one")]
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert set(entries) == {resource_digest(i) for i in _IDS}
 
 
@@ -800,12 +1066,12 @@ async def test_a_resource_left_without_a_copy_waits_before_it_is_tried_again(wor
     world.worker.refusals["doc:one"] = reason
     result, _ = await world.turn()
     assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
-    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
     assert set(entry) == {"retry_at"}
     # The next turn reads only what is due: the stored copy was just confirmed.
     world.worker.calls.clear()
     detail = {
-        source_sync_worker._COPIES: result.kind_state[source_sync_worker._COPIES],
+        WORKER_COPIES: result.kind_state[WORKER_COPIES],
         source_sync_worker._LISTED: result.kind_state[source_sync_worker._LISTED],
     }
     await world.turn(detail)
@@ -845,13 +1111,16 @@ async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> Non
     recent = datetime.now(UTC) - timedelta(seconds=60)
     old = datetime.now(UTC) - timedelta(seconds=2000)
     entries = {
-        resource_digest(i): {"sha": _sha(f"text of {i}"), "verified_at": recent.isoformat()}
+        resource_digest(i): {
+            "sha": _sha(f"text of {i}"),
+            "verified_at": recent.isoformat(),
+        }
         for i in _MANY
     }
     # The oldest confirmation is the last resource's, past any page of 200.
     entries[resource_digest(_MANY[-1])]["verified_at"] = old.isoformat()
     world.worker.refusals[_MANY[-1]] = "denied"
-    result, _ = await world.turn({source_sync_worker._COPIES: entries})
+    result, _ = await world.turn({WORKER_COPIES: entries})
     assert world.worker.calls == [("check", _MANY[-1])]
     assert world.retired == [_uri(_MANY[-1])]
     [listed] = world.listings
@@ -932,10 +1201,10 @@ async def test_a_plain_denial_of_a_resource_without_a_copy_waits_its_turn(world)
     world.worker.upstream["doc:one"] = False
     result, _ = await world.turn()
     assert result.status == "denied" and world.worker.calls == [("copy", "doc:one")]
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert set(entries[resource_digest("doc:one")]) == {"retry_at"}
     world.worker.calls.clear()
-    await world.turn({source_sync_worker._COPIES: entries})
+    await world.turn({WORKER_COPIES: entries})
     assert world.worker.calls == [("copy", "doc:two")] and not world.retired
 
 
@@ -944,14 +1213,12 @@ async def test_a_copy_unconfirmed_for_the_whole_stale_window_is_retired(world) -
     world.stored = {_uri(i) for i in _IDS}
     detail = _detail(datetime.now(UTC) - timedelta(seconds=2000))
     lapsed = datetime.now(UTC) - timedelta(seconds=4000)
-    detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
-        lapsed.isoformat()
-    )
+    detail[WORKER_COPIES][resource_digest("doc:one")]["verified_at"] = lapsed.isoformat()
     world.worker.refusals["doc:one"] = "unsupported"
     result, _ = await world.turn(detail)
     # Served no more, it would hold back every other copy's listing: it goes and waits.
     assert world.retired == [_uri("doc:one")] and result.note == "copy_unconfirmable"
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert set(entries[resource_digest("doc:one")]) == {"retry_at"}
     [listed] = world.listings
     assert listed > lapsed + timedelta(seconds=3000)
@@ -960,9 +1227,7 @@ async def test_a_copy_unconfirmed_for_the_whole_stale_window_is_retired(world) -
 def _lapsed_detail(age_s: int) -> dict:
     detail = _detail(datetime.now(UTC) - timedelta(seconds=2000))
     lapsed = datetime.now(UTC) - timedelta(seconds=age_s)
-    detail[source_sync_worker._COPIES][resource_digest("doc:one")]["verified_at"] = (
-        lapsed.isoformat()
-    )
+    detail[WORKER_COPIES][resource_digest("doc:one")]["verified_at"] = lapsed.isoformat()
     return detail
 
 
@@ -1017,7 +1282,7 @@ async def test_a_deactivation_mid_turn_stops_the_next_read(world, monkeypatch) -
 async def test_a_resource_without_a_copy_that_ends_the_turn_waits(world) -> None:
     world.worker.refusals["doc:one"] = "overloaded"
     result, _ = await world.turn()
-    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
     assert result.status == "overloaded" and "retry_at" in entry
 
 
@@ -1027,7 +1292,7 @@ async def test_worker_copies_take_their_turn_past_the_document_bound(monkeypatch
     copied = dataclasses.replace(native, source_id=str(uuid4()))
     turned: list[str] = []
 
-    async def one(src, state, run, result):
+    async def one(src, run, result):
         turned.append(src.source_id)
 
     monkeypatch.setattr(source_sync, "_sync_one", one)
@@ -1080,7 +1345,7 @@ async def test_a_timeout_never_retires_a_copy(world) -> None:
     result, _ = await world.turn(_detail(old))
     # Any listing still names the old confirmation, which the read gate refuses as stale.
     assert not world.retired and all(listed <= old for listed in world.listings)
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert all("retry_at" not in entries[resource_digest(i)] for i in _IDS)
 
 
@@ -1102,9 +1367,7 @@ async def test_a_lapsing_copy_goes_when_another_was_confirmed_since_its_check_fe
     world.worker.refusals["doc:one"] = "unsupported"
     detail = _lapsed_detail(3000)
     recent = datetime.now(UTC) - timedelta(seconds=60)
-    detail[source_sync_worker._COPIES][resource_digest("doc:two")]["verified_at"] = (
-        recent.isoformat()
-    )
+    detail[WORKER_COPIES][resource_digest("doc:two")]["verified_at"] = recent.isoformat()
     await world.turn(detail)
     assert world.worker.calls == [("check", "doc:one")]
     assert world.retired == [_uri("doc:one")]
@@ -1114,10 +1377,10 @@ async def test_a_lapsing_copy_goes_when_another_was_confirmed_since_its_check_fe
 async def test_a_resource_without_a_copy_that_times_out_waits(world) -> None:
     world.worker.refusals["doc:one"] = "timeout"
     result, _ = await world.turn()
-    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:one")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:one")]
     retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
     assert timedelta(seconds=1700) < retry <= timedelta(seconds=1800)
-    result, _ = await world.turn({source_sync_worker._COPIES: {resource_digest("doc:one"): entry}})
+    result, _ = await world.turn({WORKER_COPIES: {resource_digest("doc:one"): entry}})
     assert ("copy", "doc:one") not in world.worker.calls[2:]
 
 
@@ -1233,7 +1496,7 @@ def _stored(world: _World, ages: dict[str, int]) -> dict:
         }
         for i, age in ages.items()
     }
-    return {source_sync_worker._COPIES: entries, source_sync_worker._LISTED: ""}
+    return {WORKER_COPIES: entries, source_sync_worker._LISTED: ""}
 
 
 @pytest.mark.asyncio
@@ -1293,12 +1556,12 @@ async def test_a_copy_that_brings_no_document_gives_its_place_back(world) -> Non
 async def test_a_refusal_that_ends_the_turn_starts_no_new_request(world, monkeypatch) -> None:
     worker = _paced(world, monkeypatch, 2, ids=_MANY[:4], turns={"doc:0": 1, "doc:1": 8})
     detail = _stored(world, dict.fromkeys(_MANY[:4], 2000))
-    old = detail[source_sync_worker._COPIES][resource_digest("doc:1")]["verified_at"]
+    old = detail[WORKER_COPIES][resource_digest("doc:1")]["verified_at"]
     worker.refusals["doc:0"] = "unavailable"
     result, _ = await world.turn(detail)
     # doc:1 was in flight when doc:0 ended the turn: it finishes and its answer applies.
     assert worker.started == ["doc:0", "doc:1"] and worker.finished == ["doc:1"]
-    entries = result.kind_state[source_sync_worker._COPIES]
+    entries = result.kind_state[WORKER_COPIES]
     assert entries[resource_digest("doc:1")]["verified_at"] > old
     assert entries[resource_digest("doc:2")]["verified_at"] == old
     assert result.status == "unavailable" and not world.retired and not world.listings
@@ -1397,7 +1660,7 @@ async def test_a_denial_whose_authority_holds_after_a_turn_ending_refusal_keeps_
     monkeypatch.setattr(source_sync_worker._Turn, "_authority_holds", holds_after_a_while)
     result, _ = await world.turn(detail)
     assert result.status == "reconnect" and not world.retired and not result.removed
-    assert "sha" in result.kind_state[source_sync_worker._COPIES][resource_digest("doc:0")]
+    assert "sha" in result.kind_state[WORKER_COPIES][resource_digest("doc:0")]
 
 
 @pytest.mark.asyncio
@@ -1411,7 +1674,7 @@ async def test_a_resources_own_answer_after_the_turn_ended_waits_its_interval(
     detail = _stored(world, {"doc:0": 2000})
     world.worker.refusals = {"doc:0": "reconnect", "doc:1": answer}
     result, _ = await world.turn(detail)
-    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:1")]
     retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
     assert result.status == "reconnect" and timedelta(seconds=250) < retry <= timedelta(seconds=300)
 
@@ -1428,7 +1691,7 @@ async def test_any_other_answer_after_the_turn_ended_waits_half_the_window(
     world.worker.refusals = {"doc:0": "reconnect", "doc:1": answer}
     world.worker.upstream["doc:1"] = upstream
     result, _ = await world.turn(detail)
-    entry = result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+    entry = result.kind_state[WORKER_COPIES][resource_digest("doc:1")]
     retry = datetime.fromisoformat(entry["retry_at"]) - datetime.now(UTC)
     assert result.status == "reconnect" and timedelta(seconds=1700) < retry <= timedelta(
         seconds=1800
@@ -1445,7 +1708,7 @@ async def test_an_upstream_denial_beside_a_turn_ending_refusal_retires_nothing(
     result, _ = await world.turn(detail)
     assert worker.started == ["doc:0", "doc:1"]
     assert result.status == "reconnect" and not world.retired and not result.removed
-    assert "sha" in result.kind_state[source_sync_worker._COPIES][resource_digest("doc:1")]
+    assert "sha" in result.kind_state[WORKER_COPIES][resource_digest("doc:1")]
 
 
 @pytest.mark.asyncio

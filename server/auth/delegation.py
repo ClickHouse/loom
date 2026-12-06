@@ -361,8 +361,10 @@ def _primary(token: AuthInfo) -> bool:
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
     the subject's grant alone (`authz.check_authorized`), so a scoped child
-    takes that grant there. A restricted namespace needs the role from the
-    token too (`_check_restricted`), so the token role stays a cap there."""
+    takes that grant there; a platform admin's own authority over every
+    standard namespace (`authz._platform_covers`) is never delegated either. A
+    restricted namespace needs the role from the token too (`_check_restricted`),
+    so the token role stays a cap there."""
     return not token.has_ns_roles() and not token.creator
 
 

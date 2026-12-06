@@ -105,6 +105,178 @@ def test_action_block_reason_and_wildcard_agent() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("body", "loc"),
+    [
+        (
+            {
+                "target": {"filter": {"key_prefix": "notes/", "pinned": False}},
+                "action": "expire",
+                "expire": {"ttl_seconds": 60},
+                "limit": 10,
+            },
+            ("target", "filter", "pinned"),
+        ),
+        (
+            {"target": {"filter": {"pinned": False}}, "action": "delete", "limit": 10},
+            ("target", "filter", "pinned"),
+        ),
+        (
+            {
+                "target": {"filter": {"key_prefix": "notes/", "tag_any": ["stale"]}},
+                "action": "delete",
+                "limit": 10,
+            },
+            ("target", "filter", "tag_any"),
+        ),
+        (
+            {
+                "target": {"search": {"query": "notes", "min_similarity": 0.9}},
+                "action": "delete",
+                "limit": 10,
+            },
+            ("target", "search", "min_similarity"),
+        ),
+        ({"target": {"keys": ["a"], "extra": True}, "action": "delete"}, ("target", "extra")),
+        (
+            {
+                "target": {"keys": ["a"]},
+                "action": "expire",
+                "expire": {"ttl_seconds": 60, "extra": True},
+            },
+            ("expire", "extra"),
+        ),
+        (
+            {
+                "target": {"keys": ["a"]},
+                "action": "lock",
+                "lock": {"mode": "read_only", "extra": True},
+            },
+            ("lock", "extra"),
+        ),
+        (
+            {
+                "target": {"keys": ["a"]},
+                "action": "label",
+                "label": {"tags": ["keep"], "op": "remove"},
+            },
+            ("label", "op"),
+        ),
+        (
+            {
+                "target": {"keys": ["a"]},
+                "action": "demote",
+                "demote": {"confidence_factor": 0.5, "extra": True},
+            },
+            ("demote", "extra"),
+        ),
+    ],
+)
+def test_nested_objects_refuse_unknown_keys(body: dict[str, Any], loc: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError) as ei:
+        MemoryApplyInput(**_ID, reason="r", **body)
+    assert any(e["type"] == "extra_forbidden" and e["loc"] == loc for e in ei.value.errors())
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_unknown_nested_key_is_refused_over_http_and_mcp_before_handler(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    import asyncio
+    import dataclasses
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.transport.mcp_call as mcp_call
+    from server.memory.api.models_apply import MemoryApplyOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+
+    http_calls: list[Any] = []
+    mcp_calls: list[Any] = []
+
+    async def _stub_out(calls: list[Any], inp: Any) -> MemoryApplyOutput:
+        calls.append(inp)
+        return MemoryApplyOutput(action=inp.action, dry_run=inp.dry_run, target=inp.target.kind)
+
+    op = dataclasses.replace(
+        OPERATIONS_BY_NAME["memory.apply"],
+        handler=lambda inp: _stub_out(http_calls, inp),
+    )
+    app = FastAPI()
+    app.add_api_route("/v1/memory.apply", http_mod._make_endpoint(op), methods=["POST"])
+    client = TestClient(app)
+
+    tool = "loom_memory_apply"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(
+            mcp_call.TOOLS_BY_NAME[tool],
+            handler=lambda inp: _stub_out(mcp_calls, inp),
+        ),
+    )
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return dict(_ID)
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+
+    body = {
+        **_ID,
+        "action": "expire",
+        "reason": "expire stale notes",
+        "limit": 100,
+        "dry_run": dry_run,
+        "expire": {"ttl_seconds": 86400},
+        "target": {"filter": {"key_prefix": "notes/", "pinned": False}},
+    }
+
+    resp = client.post("/v1/memory.apply", json=body)
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED" and http_calls == []
+    assert any(
+        e["type"] == "extra_forbidden" and e["loc"] == ["target", "filter", "pinned"]
+        for e in detail["errors"]
+    )
+
+    result = asyncio.run(
+        mcp_call._call_tool(1, {"name": tool, "arguments": dict(body)}, auth=None)
+    )["result"]
+    assert result["isError"] is True and mcp_calls == []
+    assert result["structuredContent"]["code"] == "VALIDATION_FAILED"
+    assert "target.filter.pinned" in result["content"][0]["text"]
+    assert "example" not in result["structuredContent"]
+    assert any(
+        e["type"] == "extra_forbidden" and e["loc"] == ["target", "filter", "pinned"]
+        for e in result["structuredContent"]["errors"]
+    )
+
+    top_unknown = {
+        **_ID,
+        "action": "expire",
+        "reason": "expire stale notes",
+        "dry_run": dry_run,
+        "expire": {"ttl_seconds": 86400},
+        "target": {"keys": ["notes/a"]},
+        "pinned": False,
+    }
+    served = client.post("/v1/memory.apply", json=top_unknown)
+    assert served.status_code == 200 and served.json()["ignored_args"] == ["pinned"]
+    assert len(http_calls) == 1
+
+    top_typo = {k: v for k, v in top_unknown.items() if k != "pinned"} | {"dryrun": True}
+    refused = client.post("/v1/memory.apply", json=top_typo)
+    assert refused.status_code == 422 and refused.json()["detail"]["code"] == "UNKNOWN_ARGUMENT"
+    assert len(http_calls) == 1
+
+
 # ---------------------------------------------------------------- execution
 
 

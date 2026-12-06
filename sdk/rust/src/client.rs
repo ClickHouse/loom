@@ -97,6 +97,17 @@ pub struct ClientBuilder {
 }
 
 impl Client {
+    pub(crate) fn file_scope(&self) -> Result<(String, String), Error> {
+        let scope = |key: &str| {
+            self.identity
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| Error::Input(format!("file operations require an explicit {key}")))
+        };
+        Ok((scope("org")?, scope("namespace")?))
+    }
     typed_call!(
         health,
         health_with_options,

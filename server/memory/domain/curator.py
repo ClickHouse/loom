@@ -2,17 +2,29 @@
 caller may ask for, the code of each finding with its `title`, the code a section
 answers when it cannot be computed, the thresholds of the pin findings and the startup
 budgets the primer is measured against. A surface prints the title it is sent, so every
-surface says the same words."""
+surface says the same words. The modes, the bounds and outcomes of the scheduled pass,
+the codes and bounds of its model step, and the state that says whether the curator runs
+in a namespace follow, then what the curator needs before it runs."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal, get_args
 
 from server.memory.domain.context_layout import _DEFAULT_SECTION_TOKENS
 
 Section = Literal["proposals", "flagged", "stale", "primer", "pin", "unpin"]
 SECTIONS: tuple[Section, ...] = get_args(Section)
+# What `curator.status` computes: the sections a pass counts, the model's opinions on the
+# pending proposals, which a pass stores and never counts, and the namespace's daily cost
+# cap with the curator's share of it.
+OPINIONS = "opinions"
+BUDGET = "budget"
+StatusSection = Literal[
+    "proposals", "flagged", "stale", "primer", "pin", "unpin", "opinions", "budget"
+]
+STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
 # flagged: an accepted fact reported harmful, or relied on by runs graded fail
 HARM_REPORTED = "harm_reported"
@@ -54,6 +66,9 @@ FINDING_TITLES: dict[str, str] = {
 
 # A section whose read reached its scan cap: its list would be cut, so it lists nothing.
 TOO_LARGE = "too_large"
+# The budget of a namespace whose cap or spend could not be read: no figure is shown,
+# since a spend of 0 would read as nothing spent.
+UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
 NO_USAGE_LABELS = "no_usage_labels"
@@ -97,10 +112,24 @@ def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
 
 # A namespace's curator mode (`loom.namespaces.curator_mode`): whether a scheduled pass
 # reads the namespace. `findings` reports what `curator.status` reports and calls no model.
+# `assist` does the same, then asks the deployment's model whether each pending proposal
+# fits the namespace's guide.
 # The modes this build accepts on a write; a read serves the stored word as it is, so a
 # mode a newer build stored is neither refused nor rewritten.
-Mode = Literal["off", "findings"]
+Mode = Literal["off", "findings", "assist"]
 MODE_OFF = "off"
+
+# What a namespace's admin is told wherever the mode is set: the field's description, the
+# command's help and the namespace page. A later mode's list of what is sent follows the
+# sentence and never changes it.
+MODEL_SCOPE = (
+    "In this mode the curator sends content of this namespace to the deployment's model provider"
+)
+# What `assist` sends.
+ASSIST_SENDS = (
+    "the namespace's guide and the text of each pending proposal of its shared scope "
+    "that is not marked `high`, cut to 2,000 characters"
+)
 
 # The number of the migration that adds the column, which a fleet gate compares with
 # every replica's schema version. tests/unit/test_namespace_curator_mode.py ties it to
@@ -115,8 +144,9 @@ def stored_mode(raw: object) -> str:
 
 # ---- the scheduled pass (`server/memory/workers/curator.py`) --------------------------
 
-# The mode a pass runs in. A stored mode this build does not know runs as this one.
+# The modes a pass runs in. A stored mode this build does not know runs as `findings`.
 MODE_FINDINGS = "findings"
+MODE_ASSIST = "assist"
 
 # The reads of a `findings` pass, one after the other: each step is the sections it
 # counts together. `primer` and `unpin` share one read of the pinned facts.
@@ -134,7 +164,9 @@ OUTCOME_OK = "ok"
 OUTCOME_TIME_BOUND = "time_bound"
 # An erasure reaching the namespace was open during the pass: the row holds no count.
 OUTCOME_ERASURE = "erasure"
-# The namespace's mode was set to `off` during the pass.
+# The namespace's mode was set to `off` during the pass, or left `assist` before a model
+# call. The row of the first holds the sections counted until then, that of the second
+# every count.
 OUTCOME_MODE_CHANGED = "mode_changed"
 # The pass never closed its row; a later tick closed it.
 OUTCOME_ABANDONED = "abandoned"
@@ -156,3 +188,167 @@ PASS_SECTION_LIMIT = 20
 # the row, so it stays small and holds counts and codes only.
 # not a setting: bounds what a row stores, checked by a test at the largest pass
 PASS_METADATA_MAX = 6000
+
+
+# ---- the model step of an `assist` pass (`server/memory/app/curator_opinions.py`) ------
+
+# How the model work of a pass ended (`model` in its row's metadata), the first that holds:
+# the deployment has no model provider; the org's model calls are switched off, or the
+# switch cannot be read; the curator's share of the namespace's daily cost cap is spent,
+# or the spend cannot be read; three calls in a row raised or ran out of time. Else `ok`,
+# or `not_called` for a pass that made no call.
+MODEL_NO_PROVIDER = "no_provider"
+MODEL_OFF = "off"
+MODEL_OVER_CAP = "over_cap"
+MODEL_UNAVAILABLE = "unavailable"
+MODEL_OK = "ok"
+MODEL_NOT_CALLED = "not_called"
+
+# The bounds of the model step, the same for every namespace.
+# not a setting: the rest of PASS_SECONDS belongs to the pass's later steps
+OPINION_START_SECONDS = 60
+# not a setting: with PASS_METADATA_MAX it bounds the row; a test checks the largest
+OPINIONS_A_PASS = 20
+# The pass rows a namespace's opinions are read back from: a proposal with an opinion in
+# them, on its content and the guide's revision, is not asked about again, and one a pass
+# of them took up without an opinion is taken up after the others.
+# not a setting: bounds one read of the ledger, about 600 KB at PASS_METADATA_MAX a row
+OPINION_LOOKBACK_ROWS = 100
+# not a setting: the prompt's share of the proposal; the scope sentence states it
+OPINION_TEXT_MAX = 2000
+# not a setting: with OPINION_START_SECONDS it keeps the step inside PASS_SECONDS
+OPINION_CALL_SECONDS = 15
+# Calls in a row that raised or ran out of time and so end the model work of a pass: the
+# provider is down, and the proposals wait for the next pass. An answer outside the
+# closed sets comes from a provider that is up, and starts the count again.
+OPINION_FAILURES_STOP = 3  # not a setting: the rule of the `unavailable` code
+
+
+# ---- whether the curator runs in a namespace (`curator.status`) -----------------------
+
+# What `curator.status` answers in `state`, the first that holds:
+# `off`: the namespace's mode is `off`.
+# `deployment_off`: the mode is on, and the deployment's switch is off or a replica is
+# below the mode's migration.
+# `waiting`: on, and the namespace has no pass yet.
+# `overdue`: the next pass is more than OVERDUE_SECONDS late.
+# `failed`: the newest pass failed.
+# `ok`: none of the above.
+State = Literal["off", "deployment_off", "waiting", "ok", "failed", "overdue"]
+
+# How late a pass is before the state says so: two ticks of the worker, so one slow tick
+# is no alarm.
+# not a setting: twice the worker's tick, which tests/unit/test_curator_status.py checks
+OVERDUE_SECONDS = 600
+
+
+def run_state(
+    *, mode: str, deployment_on: bool, newest: tuple[int, str] | None, now_s: int, cadence_s: int
+) -> tuple[State, int | None]:
+    """Whether the curator runs in a namespace, and the epoch second its next pass is
+    due: the newest pass's start plus the cadence, `now_s` for a namespace with no pass,
+    None where no pass will run. `mode` is the word the registry row holds, and any word
+    but `off` is on, as the pass reads it. `newest` is the start, in epoch seconds, and
+    the status of the newest pass; None for no pass."""
+    if mode == MODE_OFF:
+        return "off", None
+    if not deployment_on:
+        return "deployment_off", None
+    if newest is None:
+        return "waiting", now_s
+    started_s, status = newest
+    due_s = started_s + cadence_s
+    if now_s - due_s > OVERDUE_SECONDS:
+        return "overdue", due_s
+    return ("failed" if status == "failed" else "ok"), due_s
+
+
+def model_facts(metadata: Mapping[str, object]) -> tuple[str, int, float]:
+    """How the model work of a pass ended, the calls it made and what they cost in USD,
+    as its row's metadata holds them. A row without them, a `findings` pass's, made no
+    call."""
+    code, calls, spend = (metadata.get(k) for k in ("model", "llm_calls", "spend_usd"))
+    return (
+        code if isinstance(code, str) and code else MODEL_NOT_CALLED,
+        calls if type(calls) is int else 0,
+        float(spend) if isinstance(spend, (int, float)) and not isinstance(spend, bool) else 0.0,
+    )
+
+
+def pass_facts(metadata: Mapping[str, object]) -> tuple[str, str, dict[str, int]]:
+    """The mode, the outcome and the counts by section a pass row's metadata holds. A
+    value of another type reads as not there: '' for a word, no entry for a count."""
+    mode, outcome, counts = (metadata.get(k) for k in ("mode", "outcome", "counts"))
+    return (
+        mode if isinstance(mode, str) else "",
+        outcome if isinstance(outcome, str) else "",
+        {
+            str(section): count
+            for section, count in (counts.items() if isinstance(counts, Mapping) else ())
+            # A bool is an int to isinstance, and no count.
+            if type(count) is int
+        },
+    )
+
+
+# ---- what the curator needs before it runs (`setup` of `curator.status`) ---------------
+
+# What a prerequisite is needed for: a scheduled pass, or the model's opinions of a pass
+# in `assist` mode, which needs those of a pass as well.
+NEEDED_PASS = "pass"
+NEEDED_OPINIONS = "opinions"
+# Who can change a prerequisite: a role, never a person.
+BY_OPERATOR = "operator"
+BY_ORG_ADMIN = "org_admin"
+BY_NAMESPACE_ADMIN = "namespace_admin"
+
+
+@dataclass(frozen=True, slots=True)
+class Prerequisite:
+    """One thing the curator needs, and who can change it."""
+
+    code: str
+    # What holds when the prerequisite is met, the same words on every surface.
+    title: str
+    needed_for: str
+    changed_by: str
+
+
+# Every prerequisite, in the order the worker reads them. `curator_gates` holds the read
+# of each, which the worker and the model step call, and tests/unit/test_curator_status.py
+# fails when one of the two has an entry the other lacks.
+SETUP: tuple[Prerequisite, ...] = (
+    Prerequisite(
+        "deployment_on", "The curator is turned on for this deployment", NEEDED_PASS, BY_OPERATOR
+    ),
+    Prerequisite(
+        "fleet_ready",
+        "Every replica of the deployment runs a build that has the curator",
+        NEEDED_PASS,
+        BY_OPERATOR,
+    ),
+    Prerequisite("mode", "The namespace's curator mode is on", NEEDED_PASS, BY_NAMESPACE_ADMIN),
+    Prerequisite(
+        "restricted_serve",
+        "The deployment's workers may read a namespace of this classification",
+        NEEDED_PASS,
+        BY_OPERATOR,
+    ),
+    Prerequisite("provider", "The deployment has a model provider", NEEDED_OPINIONS, BY_OPERATOR),
+    Prerequisite(
+        "model_on", "The org's model calls are switched on", NEEDED_OPINIONS, BY_ORG_ADMIN
+    ),
+    Prerequisite(
+        "under_cap",
+        "The curator's share of the namespace's daily cost cap is unspent",
+        NEEDED_OPINIONS,
+        BY_NAMESPACE_ADMIN,
+    ),
+    Prerequisite("guide", "The namespace has a guide", NEEDED_OPINIONS, BY_NAMESPACE_ADMIN),
+)
+
+
+def curator_cap(cap_usd: float, share: float) -> float:
+    """The most the curator's model calls may spend in 24 hours: its share of the
+    namespace's daily cost cap. 0 for a namespace with no cap, whose spend is not capped."""
+    return round(share * cap_usd, 6)

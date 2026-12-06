@@ -182,6 +182,11 @@ def test_the_journal_files() -> None:
         "124_knowledge_source_worker_subject.sql",
         "125_captured_conflict_provenance.sql",
         "128_skills.sql",
+        "130_knowledge_suites.sql",
+        "132_stewardship_events.sql",
+        "133_knowledge_suite_results.sql",
+        "134_memory_copy_rules.sql",
+        "135_knowledge_suite_drafts.sql",
     ]
 
 

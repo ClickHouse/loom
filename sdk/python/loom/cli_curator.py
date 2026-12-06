@@ -3,10 +3,16 @@
   loom curator status --namespace support
   loom curator status --namespace support --json
 
-Prints one line per section and one per finding: why the fact is listed, its key and
-the operation that fixes it. The primer line gives the tokens the guide and the pinned
-facts spend of their startup budgets. No fact's value is printed. `--json` prints the
-operation's answer, which holds each write's arguments. The caller is a namespace admin.
+Prints whether the curator's scheduled pass runs in the namespace, what it still needs
+there with who can change each, and how its newest pass ended, then one line per section
+and one per finding: why the fact is listed, its key and the operation that fixes it.
+The primer line gives the tokens the guide and the pinned facts spend of their startup
+budgets. For a namespace in `assist` mode it also prints what the model work of the
+newest pass did, what the curator spent of its share of the namespace's daily cost cap,
+and one line per opinion: whether the model read the pending proposal as fitting the
+namespace's guide, why, and the proposal's key. No fact's value is printed. `--json`
+prints the operation's answer, which holds each write's arguments. The caller is a
+namespace admin.
 
 `loom curator mode`: whether the curator's scheduled pass reads a namespace.
 
@@ -24,11 +30,11 @@ from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 
-# The sections in the order they are printed; `proposals` and `primer` are counts, the
-# others list findings.
-_SECTIONS = ("proposals", "flagged", "stale", "primer", "pin", "unpin")
+# The sections in the order they are printed; `proposals` and `primer` are counts,
+# `opinions` lists the model's answers, the others list findings.
+_SECTIONS = ("proposals", "opinions", "flagged", "stale", "primer", "pin", "unpin")
 # The modes `namespace.register` takes in `curator_mode`.
-MODES = ("off", "findings")
+MODES = ("off", "findings", "assist")
 
 _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
 
@@ -36,7 +42,16 @@ _MODE_DOC = """Set whether the curator's scheduled pass reads a namespace.
   loom curator mode --namespace support findings --apply
 
 `findings` lets the pass report what `loom curator status` reports; it calls no model.
-`off` stops it. The mode records the namespace's choice: a pass also needs the
+`assist` does the same, then asks a model whether each pending proposal fits the
+namespace's guide. In this mode the curator sends content of this namespace to the
+deployment's model provider:
+
+  - the namespace's guide;
+  - the text of each pending proposal of its shared scope that is not marked `high`,
+    cut to 2,000 characters.
+
+The model's answer is an opinion for the reviewer: it accepts and rejects nothing.
+`off` stops the pass. The mode records the namespace's choice: a pass also needs the
 deployment's own switch. A person's own namespace takes only `off`.
 
 Reads the namespace with `namespace.get` and prints the row it would send. With
@@ -137,6 +152,149 @@ def _line(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
+# What the state line says after each `state` of the answer. `{due}` is the answer's
+# `next_due_at`; a state this build has no words for is printed as its code alone.
+_STATES = {
+    "off": "no scheduled pass reads this namespace, and the findings are computed on every call",
+    "deployment_off": "an operator has not turned the curator on for this deployment",
+    "waiting": "the first pass is due {due}",
+    "overdue": "a pass was due {due} (the worker is behind or stopped)",
+    "failed": "the last pass failed, and the next is due {due}",
+    "ok": "the next pass is due {due}",
+}
+
+
+# What a prerequisite is needed for and who can change it, by the answer's codes; a code
+# this build has no words for is printed as it is.
+_NEEDED_FOR = {"pass": "a pass", "opinions": "model opinions"}
+_CHANGED_BY = {
+    "operator": "an operator",
+    "org_admin": "an org admin",
+    "namespace_admin": "a namespace admin",
+}
+
+
+def _unmet(answer: Mapping[str, Any]) -> list[str]:
+    """One line for each thing the namespace's mode needs that is not met, with who can
+    change it: what a pass needs in a mode that is on, what the model's opinions need
+    as well while the mode is `assist`. No line for a namespace whose mode is `off`,
+    which asks for no pass, none when each is met, and none from a server that lists
+    none."""
+    setup, mode = answer.get("setup"), answer.get("mode")
+    out: list[str] = []
+    if not mode or mode == "off":
+        return out
+    for entry in setup if isinstance(setup, list) else ():
+        if not isinstance(entry, Mapping) or entry.get("met") is not False:
+            continue
+        needed_for = str(entry.get("needed_for") or "")
+        if needed_for != "pass" and mode != "assist":
+            continue
+        who = str(entry.get("changed_by") or "")
+        out.append(
+            f"not met: {_line(entry.get('title') or entry.get('code'))} "
+            f"(needed for {_line(_NEEDED_FOR.get(needed_for, needed_for))}; "
+            f"{_line(_CHANGED_BY.get(who, who))} can change it)"
+        )
+    return out
+
+
+def _budget(answer: Mapping[str, Any]) -> list[str]:
+    """The budget line of a namespace in `assist` mode: what the curator spent in 24
+    hours of its share of the namespace's daily cost cap, and what the namespace spent
+    of the cap. No line in another mode, which spends nothing on a model."""
+    budget = answer.get("budget")
+    if answer.get("mode") != "assist" or not isinstance(budget, Mapping):
+        return []
+    if budget.get("unavailable"):
+        return [f"budget: not computed ({_line(budget['unavailable'])})"]
+    cap = float(budget.get("cap_usd") or 0.0)
+    spent = float(budget.get("spent_24h_usd") or 0.0)
+    own = float(budget.get("curator_spent_24h_usd") or 0.0)
+    if cap <= 0:
+        return [
+            f"budget: the curator spent ${own:.4f} of the namespace's ${spent:.4f} in 24 "
+            "hours; the namespace has no daily cost cap"
+        ]
+    share = float(budget.get("curator_cap_usd") or 0.0)
+    return [
+        f"budget: the curator spent ${own:.4f} of its ${share:.4f} share in 24 hours; "
+        f"the namespace ${spent:.4f} of its ${cap:.4f} daily cost cap"
+    ]
+
+
+def _state(answer: Mapping[str, Any]) -> list[str]:
+    """The state line and what the curator still needs, then the newest pass's line when
+    the namespace has one, then the budget's. A server on a build without the state
+    sends none, and no line is printed."""
+    state = answer.get("state")
+    if not state:
+        return []
+    mode = "" if state == "off" else f", mode {_line(answer.get('mode') or 'unknown')}"
+    words = _STATES.get(str(state), "").format(due=_line(answer.get("next_due_at")))
+    out = [f"curator: {_line(state)}{mode}" + (f"; {words}" if words else "")]
+    out += _unmet(answer)
+    last = answer.get("last_pass")
+    if isinstance(last, Mapping):
+        outcome = f" ({_line(last['outcome'])})" if last.get("outcome") else ""
+        took = f", {_line(last['duration_ms'])} ms" if last.get("duration_ms") else ""
+        counts = last.get("counts")
+        counted = (
+            "; counted " + ", ".join(f"{_line(k)} {_line(v)}" for k, v in counts.items())
+            if isinstance(counts, Mapping) and counts
+            else ""
+        )
+        out.append(
+            f"last pass: {_line(last.get('run_id'))}, started {_line(last.get('started_at'))}, "
+            f"{_line(last.get('status'))}{outcome}{took}{counted}"
+        )
+        out += _model(last)
+    return out + _budget(answer)
+
+
+# What the model line says after each `model` code of the newest pass; a code this build
+# has no words for is printed alone.
+_MODEL = {
+    "ok": "the model answered",
+    "not_called": "no call was made",
+    "no_provider": "the deployment has no model provider",
+    "off": "the org's model calls are switched off, or the switch could not be read",
+    "over_cap": "the curator's share of the namespace's daily cost cap is spent",
+    "unavailable": "three calls in a row failed",
+}
+
+
+def _model(last: Mapping[str, Any]) -> list[str]:
+    """The model line of a pass that ran in `assist` mode: how its model work ended,
+    the calls it made and what they cost. No line for a pass in another mode, which
+    calls no model."""
+    code = last.get("model")
+    if last.get("mode") != "assist" or not code:
+        return []
+    words = _MODEL.get(str(code), "")
+    calls = int(last.get("llm_calls") or 0)
+    spend = float(last.get("spend_usd") or 0.0)
+    return [
+        f"model: {_line(code)}" + (f"; {words}" if words else "") + f"; {calls} calls, ${spend:.4f}"
+    ]
+
+
+def _titled(code: object) -> str:
+    """A code the answer sends with its title: the title, else the code."""
+    if isinstance(code, Mapping):
+        return _line(code.get("title") or code.get("code") or "")
+    return _line(code or "")
+
+
+def _opinion(item: Mapping[str, Any]) -> str:
+    """One opinion: the verdict, the reason and the proposal's key."""
+    earlier = "  (on an earlier revision of the guide)" if item.get("earlier_guide") else ""
+    return (
+        f"  {_titled(item.get('verdict'))} ({_titled(item.get('reason'))}): "
+        f"{_line(item.get('memory_key'))}{earlier}"
+    )
+
+
 def _proposals(section: Mapping[str, Any]) -> list[str]:
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
@@ -175,8 +333,9 @@ def _primer(section: Mapping[str, Any]) -> list[str]:
 
 
 def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
-    """The report as lines: each section the answer holds, then its findings."""
-    out: list[str] = []
+    """The report as lines: the state and the newest pass, then each section the
+    answer holds with its findings."""
+    out = _state(answer)
     listed = 0
     for name in _SECTIONS:
         section = answer.get(name)
@@ -192,6 +351,11 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
             out += _proposals(section)
             continue
         items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
+        if name == "opinions":
+            # A model's reading of the pending proposals: no write applies one, and a
+            # namespace with none prints no line.
+            out += [f"opinions: {len(items)}", *map(_opinion, items)] if items else []
+            continue
         out.append(f"{name}: {len(items)}")
         out += [_finding(i) for i in items]
         listed += len(items)
