@@ -25,8 +25,9 @@ from server.cli.instance_bundle import (
 )
 from server.cli.instance_export import select_namespaces
 from server.cli.instance_import import merge_patterns
-from server.cli.instance_plan import MapError, NsDecision, TargetOrg, parse_map, plan
+from server.cli.instance_plan import NsDecision, TargetOrg, plan
 from server.core.naming import new_mirror_name
+from server.identity.domain.instance_map import MapError, parse_map
 from server.memory.app.blacklist_guard import match_value
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 

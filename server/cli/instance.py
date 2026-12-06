@@ -88,8 +88,8 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
-    from server.cli.instance_plan import MapError, parse_map
     from server.core.ch import sequential_reads
+    from server.identity.domain.instance_map import MapError, parse_map
     from server.memory.app.blacklist_guard import whole_checks
 
     try:

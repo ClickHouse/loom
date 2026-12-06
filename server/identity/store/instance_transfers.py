@@ -235,8 +235,8 @@ async def index_orgs(
 
 
 async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
-    """Delete a transfer's stored bundle. The rows naming its orgs stay as long as its
-    ledger row, which an erasure of one of them deletes."""
+    """Delete a transfer's stored bundle. The rows naming its orgs stay, a day past its
+    ledger row, unless an erasure of one of them deletes them."""
     ch = ch or _default_client()
     await ch.execute(
         f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}

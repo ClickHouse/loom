@@ -25,6 +25,7 @@ from server.identity.app.instance_transfers import (
     refuse_erased,
     status_of,
 )
+from server.identity.domain.instance_map import MapError, named_orgs, parse_map
 from server.identity.store import instance_transfers as store
 from server.memory.domain.provenance import pipeline_actor
 from server.settings import settings
@@ -245,26 +246,26 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
 
     from server.auth import tenancy
     from server.cli.instance_import import apply, plan_import
-    from server.cli.instance_plan import MapError, parse_map
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.blacklist_guard import whole_checks
 
-    # Named again, as the write at queue time may have failed: an erasure of the source
-    # orgs from now on finds the import, and one requested since it was queued, whose
-    # step may not have, ends it with no map.
-    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
-    if erased := await store.erased_since(row["orgs"], row["created_at"]):
-        return _erased(row["orgs"], erased)
+    try:
+        rules = parse_map(yaml.safe_load(row["map_yaml"]) if row["map_yaml"] else None)
+    except (MapError, yaml.YAMLError) as e:
+        raise TransferRefused(f"the map: {e}") from None
+    # Named again, as the write at queue time may have failed: an erasure of an org the
+    # map names finds the import from now on, and one requested since it was queued,
+    # whose step may not have, ends it with no map.
+    named = named_orgs(row["orgs"], rules)
+    await store.index_orgs(row["id"], named, row["expires_at"])
+    if erased := await store.erased_since(named, row["created_at"]):
+        return _erased(named, erased)
     source = await store.get(row["bundle_id"])
     if source is None or status_of(source) != "ready":
         state = "gone" if source is None else status_of(source)
         raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")
     await refuse_erased(source)
     bundle, _ = await _fetch(source, tmp)
-    try:
-        rules = parse_map(yaml.safe_load(row["map_yaml"]) if row["map_yaml"] else None)
-    except (MapError, yaml.YAMLError) as e:
-        raise TransferRefused(f"the map: {e}") from None
     ch = get_client()
     # As the CLI runs it: every read sees the target's latest writes, and the blacklist
     # checks each value whole (no request waits on the run).

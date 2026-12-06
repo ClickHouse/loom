@@ -85,7 +85,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     ),
     "instance_transfer_orgs": (
         "insert_once",
-        "its one writer inserts every column, and a transfer names an org with one expiry",
+        "index_orgs alone inserts every column; a later insert's expiry replaces an earlier",
     ),
     "categories": ("gap", "platform"),
     "chunk_supersessions": ("gap", "platform"),

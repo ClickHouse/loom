@@ -20,7 +20,7 @@ BASELINE = MIGRATIONS / "016_baseline.sql"
 # other census table carries no TTL: Loom deletes memory only when its writer
 # asks.
 TRANSIENT_TABLES = {
-    "instance_transfer_orgs": "the orgs a stored bundle carries, expiring with the bundle",
+    "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",

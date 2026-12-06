@@ -41,7 +41,6 @@ from server.cli.instance_export import (
     stream_rows,
 )
 from server.cli.instance_plan import (
-    MapFile,
     NsDecision,
     Plan,
     TargetOrg,
@@ -65,6 +64,7 @@ from server.core.datetimes import (
 from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
+from server.identity.domain.instance_map import MapFile
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
 from server.memory.domain.trust import subject_of

@@ -539,8 +539,8 @@ async def _imported(
     erase: bool = False,
     **inp: Any,
 ) -> dict[str, Any]:
-    """The import transfer of an uploaded bundle once the worker ran it; with `erase`,
-    an erasure is requested between the queue and the run."""
+    """The import transfer of an uploaded bundle once the worker ran it; with `erase`, an
+    erasure of the target org is requested while the run plans."""
     from server.auth import tenancy
     from server.cli import instance_import
 
@@ -548,6 +548,8 @@ async def _imported(
 
     async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
         assert bundle.manifest["orgs"] == ["a"] and rules.orgs == {"a": "t"}
+        if erase:
+            ledger.erase("e1", orgs=["t"])
         return planned
 
     async def apply(ch: Any, bundle: Any, p: Any, targets: Any) -> dict[str, Any]:
@@ -564,12 +566,9 @@ async def _imported(
     await _pass()
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}", **inp))
     assert t.orgs == ["a"] and t.bundle_id == bundle
-    assert ("a", t.id) in ledger.orgs  # the map names the source's subjects
-    if erase:
-        ledger.erase("e1", orgs=["t"])  # of the target org, which only the plan names
-    await _pass()
-    # The plan names the target's too: an erasure of either org drops the transfer.
+    # The map names the source's subjects and the target's, from when it is queued.
     assert {("a", t.id), ("t", t.id)} <= ledger.orgs
+    await _pass()
     return ledger.rows[t.id]
 
 
@@ -593,14 +592,8 @@ async def test_an_import_plans_first_and_writes_only_the_plan_reviewed(
 async def test_an_import_is_not_applied_after_an_erasure_in_its_orgs(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An erasure in an org the bundle or the plan names, requested since the import was
-    queued, ends it unapplied, with no map or plan: the bundle may carry what it deletes,
-    and the erasure may have run before the worker named the plan's orgs."""
-
-    async def unerased(row: dict[str, Any]) -> None:
-        return None  # the bundle's own check passes: the import's is the one under test
-
-    monkeypatch.setattr(instance_jobs, "refuse_erased", unerased)
+    """An erasure in an org the import names, requested while it plans, ends it unapplied,
+    with no map or plan: the bundle may carry what it deletes."""
     row = await _imported(
         ledger, monkeypatch, tmp_path, _planned([]), erase=True, apply=True, expect_plan="d1"
     )
@@ -615,21 +608,11 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
 ) -> None:
     """The run that ends an import an erasure reached cannot delete the older versions that
     hold its map (a timeout, a crash between the two): the next pass does."""
-    from server.cli import instance_import
-
-    async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
-        return _planned([])
-
-    async def unerased(row: dict[str, Any]) -> None:
-        return None  # the bundle's own check passes: the import's is the one under test
-
     pruned = ledger.drop_older_versions
 
     async def timeout(transfer_id: str, below: int = store._DELETED_VERSION) -> None:
         raise ConnectionError("the delete timed out waiting for its replicas")
 
-    monkeypatch.setattr(instance_import, "plan_import", plan_import)
-    monkeypatch.setattr(instance_jobs, "refuse_erased", unerased)
     bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
     await _pass()
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}"))
@@ -642,6 +625,38 @@ async def test_an_erased_imports_older_map_goes_at_the_next_pass_if_its_run_coul
     monkeypatch.setattr(store, "drop_older_versions", pruned)
     assert await _pass() == 0
     assert t.id not in ledger.mapped and ledger.pruned[t.id] == ledger.rows[t.id]["version"]
+
+
+async def test_an_import_with_a_map_that_does_not_parse_is_refused_at_once(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    bad = "namespaces: {a/n: {rename: x, merge: y}}"
+    with pytest.raises(ValidationError, match="namespaces.a/n: give one of rename or merge"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=bad))
+    with pytest.raises(ValidationError, match="map_yaml is not YAML"):
+        await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: [a"))
+    assert [r["kind"] for r in ledger.rows.values()] == ["upload"]
+
+
+async def test_an_import_refused_before_its_plan_is_ended_by_an_erasure_of_its_target_org(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    """The map names the target org's subjects: an erasure there finds the import from when
+    it is queued, and a worker run after one ends it with no map, whatever else refuses
+    it (here its bundle, deleted meanwhile)."""
+    bundle = await _upload(_tar(tmp_path, ["a"]), 4096)
+    await _pass()
+    mapping = "orgs: {a: t}\nsubjects: {a/alice: u-alice-1a2b3c4d}"
+    t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml=mapping))
+    assert {("a", t.id), ("t", t.id)} <= ledger.orgs
+    await h.handle_delete(TransferDeleteInput(transfer_id=bundle))
+    ledger.erase("e1", orgs=["t"])
+    assert await _pass() == 1
+    row = ledger.rows[t.id]
+    assert (row["status"], row["map_yaml"], row["result"]) == ("failed", "", "")
+    assert "(e1)" in row["error"]
 
 
 async def test_an_import_whose_index_write_failed_is_named_and_ended_by_the_worker(
@@ -945,7 +960,7 @@ async def test_an_import_a_rollback_reaches_after_its_plan_goes_back_to_the_queu
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An N-1 replica has no erasure step for an import's map and plan: an import whose plan
-    a rollback reaches names no org and stores no plan."""
+    a rollback reaches stores no plan."""
     from server.cli import instance_import
 
     async def plan_import(ch: Any, bundle: Any, rules: Any) -> Any:
@@ -959,7 +974,6 @@ async def test_an_import_a_rollback_reaches_after_its_plan_goes_back_to_the_queu
     assert await _pass() == 0
     row = ledger.rows[t.id]
     assert (row["status"], row["attempts"], row["result"]) == ("queued", 0, "")
-    assert ("t", t.id) not in ledger.orgs
 
 
 async def test_a_run_cut_off_before_a_rollback_goes_back_to_the_queue(ledger: _Store) -> None:

@@ -229,9 +229,11 @@ async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any)
     assert planned.result["plan"]  # refused or not, it names the source's account
     assert {r["org"] for r in await _named(ch, planned.id)} == {src, dst}
 
-    # An import an erasure in its target org reached before the worker named that org
-    # ends unapplied, and no version of its row keeps the map.
+    # An import is named by the target org its map lands in from when it is queued, and
+    # one an erasure there reached before the worker ran it ends unapplied, with no
+    # version of its row keeping the map.
     late = (await h.handle_import(InstanceImportInput(bundle_id=uploaded.id, map_yaml=mapping))).id
+    assert {r["org"] for r in await _named(ch, late)} == {src, dst}
     await _erase(ch, dst)
     ended = await _settled(late)
     assert (ended.status, ended.map_yaml, ended.result) == ("failed", "", {}), ended.error

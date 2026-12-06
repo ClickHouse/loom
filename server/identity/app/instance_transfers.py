@@ -35,6 +35,7 @@ from server.identity.api.models_instance import (
     TransferListInput,
     TransferListOutput,
 )
+from server.identity.domain.instance_map import named_orgs, parse_map
 from server.identity.store import instance_transfers as store
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -146,7 +147,13 @@ async def handle_export(inp: InstanceExportInput) -> Transfer:
 
 async def handle_import(inp: InstanceImportInput) -> Transfer:
     """Queue an import of a stored bundle: a plan, or with `apply` the plan `expect_plan` names."""
+    import yaml
+
     actor = _admin()
+    try:  # a map that does not parse is refused here (a MapError is a 422 already)
+        rules = parse_map(yaml.safe_load(inp.map_yaml) if inp.map_yaml else None)
+    except yaml.YAMLError:
+        raise ValidationError("map_yaml is not YAML") from None
     await require_rollout()  # a replica on N-1 has no erasure step for its map and plan
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
@@ -160,12 +167,11 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
         apply=inp.apply,
         expect_plan=inp.expect_plan,
     )
-    # The row, then its orgs: the map and the plan name their subjects, and an erasure of
-    # one ends every transfer the org index names, or fails its census on one named after
-    # its read. The worker adds the orgs the plan lands in, and ends an import an erasure
-    # in one reached before it did with no map or plan.
+    # The row, then the orgs the map names (the source orgs and the target orgs they land
+    # in), whose subjects the map and the plan name: an erasure of one ends every transfer
+    # the org index names, or fails its census on one named after its read.
     await store.write(row)
-    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
+    await store.index_orgs(row["id"], named_orgs(row["orgs"], rules), row["expires_at"])
     return transfer(row)
 
 
