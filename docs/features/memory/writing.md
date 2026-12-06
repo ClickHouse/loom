@@ -461,10 +461,10 @@ the hashes of those reads. Every surface reaches the same three operations.
 
 | Step                       | HTTP                              | CLI                                  | Python                                  | TypeScript                     | MCP                           | Dashboard                                        |
 | -------------------------- | --------------------------------- | ------------------------------------ | --------------------------------------- | ------------------------------ | ----------------------------- | ------------------------------------------------ |
-| Select the proposals       | `POST /v1/memory.proposals`       | `loom call memory.proposals`         | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
-| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom call memory.get_by_id`         | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
-| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom call memory.proposal_decide`   | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
-| Read each key's outcome    | `results[].code`                  | `results[].code` in the printed JSON | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
+| Select the proposals       | `POST /v1/memory.proposals`       | `loom proposals list`                | `agent.client.memory.proposals()`       | `loom.memory.proposals()`      | `loom_memory_proposals`       | The row checkboxes of the **Proposals** tab      |
+| Plan: read each text whole | `POST /v1/memory.get_by_id`       | `loom proposals show <key>`          | `agent.memory.get_by_id()`              | `loom.memory.getById()`        | `loom_memory_get_by_id`       | **Accept…** reads and shows each text            |
+| Apply the decision         | `POST /v1/memory.proposal_decide` | `loom proposals accept`, `reject`    | `agent.client.memory.proposal_decide()` | `loom.memory.proposalDecide()` | `loom_memory_proposal_decide` | The plan's **Accept** or **Reject** button       |
+| Read each key's outcome    | `results[].code`                  | Each key's line, and the exit status | `out["results"]`                        | `out.results`                  | `results` in the tool result  | The result's line for each proposal left pending |
 
 An acceptance sends the hash of the full read (`memory.get_by_id`), because the reviewer
 read the whole text. A rejection sends that hash or the one `memory.proposals` listed
@@ -520,6 +520,44 @@ $ loom call memory.proposal_decide memory_keys:='["deploy_window"]' decision=acc
 
 The answers are cut to the fields the route reads. `loom call` exits 0 for every answered
 call, so a script reads `results[].code` for each key.
+
+`loom proposals` is the same route as one command, for a person at a terminal or a
+scheduled job:
+
+```console
+$ loom proposals list --namespace platform-team
+deploy_window  process:release-bot  3d  2 pass, 0 fail  <listed hash>
+1 pending
+$ loom proposals show deploy_window --namespace platform-team
+deploy_window
+  proposer        process:release-bot
+  proposed        2027-01-12 09:00:00.000 (3d ago)
+  graded runs     2 pass, 0 fail
+  content_sha256  <hash of the read>
+
+Deploys run on Tuesday mornings before ten
+$ loom proposals accept deploy_window --namespace platform-team \
+    --sha256 <hash of the read> --apply
+accept: 1 of 1 decided
+  active: deploy_window
+```
+
+`list` prints each pending proposal's key, proposer, age, graded runs and listed hash,
+and takes `--key` (repeatable), `--order`, `--limit` and `--json`. `show` prints each
+pending proposal under the key whole, with the `content_sha256` that `memory.get_by_id`
+answered for that read: the command computes no hash. `accept` and `reject` send the key
+with the hash given in `--sha256` and fill none from a read, so a key with no hash is
+not sent. Without `--apply` a decision prints the keys and hashes it would send and
+sends nothing. `--from <file>` (`-` for standard input) decides a batch: JSON lines,
+each an object with `key` and `sha256`, sent in file order in calls of at most 500 keys.
+The file is read whole first, and a line that is not such an object, or a key named
+twice, sends nothing. `reject` takes `--reason`.
+
+A decision prints one line per key, the status of a decided key or the `code` and
+`reason` of one left pending, and `--json` prints `decided` and `results`. The command
+exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
+proposal holds the key `show` names or when the server refuses the call, and 2 when a
+key has no hash or the batch file cannot be read.
 
 ```python
 from loom import Agent
