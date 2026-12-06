@@ -716,6 +716,7 @@ async def _replay(tmp_path, frozen, *, limit=0, repeats=1) -> Path:
         cheap="c",
         top_k=1,
         repeats=repeats,
+        concurrency=4,
         out=str(out),
     )
     assert await route_replay.cmd_replay(args) == 0
@@ -727,7 +728,7 @@ def _saved(out: Path) -> dict:
 
 
 async def _rejudge(out: Path) -> dict:
-    args = SimpleNamespace(results=str(out), frozen="", judge="fixture", out="")
+    args = SimpleNamespace(results=str(out), frozen="", judge="fixture", concurrency=4, out="")
     assert await route_replay.cmd_rejudge(args) == 0
     return _saved(out)
 
@@ -833,6 +834,87 @@ async def test_rejudge_keeps_an_ask_that_raised_on_its_first_run_an_errored_ask(
     assert (row["verdict"], row["detail"]) == ("error", "TimeoutError: ask")
     assert row["repeat_verdicts"] == ""
     assert data["summary"]["excluded_qids"] == ["q00"]
+
+
+@pytest.mark.asyncio
+async def test_rejudge_regrades_an_answer_whose_first_judge_call_failed(tmp_path, monkeypatch):
+    # The harness's own judge over a model stub: it writes the detail a rejudge reads.
+    monkeypatch.setattr(route_replay, "_install_replay_patches", lambda: None)
+
+    async def run(arm, frozen, args):
+        return [
+            route_replay.ArmResult(arm=arm, qid=fz.q.qid, answer=f"{arm} {fz.q.qid}")
+            for fz in frozen
+        ]
+
+    judged: list[str] = []
+    fails_once = ["cheap q00"]
+
+    class Judge:
+        async def complete(self, system, user, max_tokens):
+            answer = user.rsplit("\n", 1)[-1]
+            judged.append(answer)
+            if answer in fails_once:
+                fails_once.remove(answer)
+                raise TimeoutError("slow")
+            return SimpleNamespace(text="CORRECT")
+
+    monkeypatch.setattr(route_replay, "_run_arm", run)
+    monkeypatch.setattr("server.llm.client.get_llm_client_for_model", lambda model: Judge())
+    out = await _replay(tmp_path, _replay_frozen(_QIDS), repeats=3)
+    row = _saved(out)["rows"]["cheap"][0]
+    # The first of the three judge calls on the cheap answer to q00 raised. The
+    # answer is on file, and the detail says the judge call is what failed.
+    assert (row["qid"], row["answer"], row["verdict"]) == ("q00", "cheap q00", "correct")
+    assert row["repeat_verdicts"] == "error|correct|correct"
+    assert row["detail"] == "judge TimeoutError: slow"
+    judged.clear()
+    data = await _rejudge(out)
+    gate = data["summary"]["cheap_gate"]
+    # Every answer is regraded: no row is an errored ask.
+    assert (gate["verdict"], gate["n"], gate["excluded"]) == ("unresolved", 20, 0)
+    assert gate["health_b"]["reasons"] == {} and "excluded_qids" not in data["summary"]
+    assert len(judged) == 40 and judged.count("cheap q00") == 1
+    row = data["rows"]["cheap"][0]
+    assert (row["verdict"], row["detail"], row["repeat_verdicts"]) == ("correct", "CORRECT", "")
+    # A judge call that fails in the rejudge too leaves the row an errored judge call.
+    fails_once.append("cheap q00")
+    row = (await _rejudge(out))["rows"]["cheap"][0]
+    assert (row["verdict"], row["detail"]) == ("error", "judge TimeoutError: slow")
+    # The next rejudge grades it: the answer is still on file.
+    data = await _rejudge(out)
+    assert data["rows"]["cheap"][0]["verdict"] == "correct"
+    assert data["summary"]["cheap_gate"]["excluded"] == 0
+
+
+@pytest.mark.asyncio
+async def test_rejudge_keeps_a_first_run_abstention_an_abstention(tmp_path, monkeypatch):
+    _stub_synthesis(monkeypatch, lambda arm, qid: "correct")
+    answer_all = route_replay._run_arm
+    asked: list[str] = []
+
+    async def run(arm, frozen, args):
+        rows = await answer_all(arm, frozen, args)
+        if arm == "cheap" and arm not in asked:
+            # The first of the three cheap asks of q00 abstained: its answer is empty.
+            rows[0].answer, rows[0].verdict = "", "abstained"
+        asked.append(arm)
+        return rows
+
+    monkeypatch.setattr(route_replay, "_run_arm", run)
+    out = await _replay(tmp_path, _replay_frozen(_QIDS), repeats=3)
+    row = _saved(out)["rows"]["cheap"][0]
+    # The two later asks outvote the abstention, and the saved answer is the first run's.
+    assert (row["qid"], row["answer"], row["verdict"]) == ("q00", "", "correct")
+    assert row["repeat_verdicts"] == "abstained|correct|correct"
+    data = await _rejudge(out)
+    row = data["rows"]["cheap"][0]
+    # The judge is sent no empty answer: the row is the abstention its answer is.
+    assert (row["verdict"], row["repeat_verdicts"]) == ("abstained", "")
+    gate = data["summary"]["cheap_gate"]
+    assert (gate["n"], gate["excluded"]) == (20, 0)
+    assert (gate["accuracy_a"], gate["accuracy_b"], gate["losses"]) == (1.0, 0.95, 1)
+    assert data["summary"]["arms"]["cheap"]["abstained"] == 1
 
 
 @pytest.mark.asyncio

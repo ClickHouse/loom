@@ -52,7 +52,10 @@ Four sub-commands, run in order:
            validated as the replay's is, with the same --gate* flags, over
            the questions the replay ran (`config.qids`) and on the regraded
            verdict of each row. A repeated replay saved the answer of its
-           first run: a row whose first run errored stays an errored ask.
+           first run, so a row is read by that run's outcome: a judged
+           answer is regraded, and so is an answer whose judge call
+           failed; an ask that raised stays an errored ask, and an
+           abstention stays an abstention.
            A file that records no questions is read by the union of its
            arms' rows, and the output says so.
 
@@ -437,6 +440,9 @@ _JUDGE_SYSTEM = (
     "fails to state it at all, or buries it so a reader could not tell it is "
     "the answer. First line: exactly CORRECT or WRONG. Then one sentence."
 )
+# The detail of a row whose judge call raised starts with this. A rejudge reads
+# it to tell that row, whose answer is on file, from an ask that raised.
+_JUDGE_ERROR_PREFIX = "judge "
 
 
 def _install_replay_patches() -> None:
@@ -607,7 +613,7 @@ async def _judge(
             r.verdict = "correct" if first.startswith("CORRECT") else "wrong"
             r.detail = str(res.text).strip()[:300]
         except Exception as e:  # noqa: BLE001
-            r.verdict, r.detail = "error", f"judge {type(e).__name__}: {e}"
+            r.verdict, r.detail = "error", f"{_JUDGE_ERROR_PREFIX}{type(e).__name__}: {e}"
 
     await asyncio.gather(*(asyncio.create_task(one(r)) for r in results))
     return acc.cost_usd
@@ -1155,15 +1161,19 @@ async def cmd_rejudge(a: argparse.Namespace) -> int:
         for r in rs:
             # One label per question. A repeated replay saved every run's
             # verdict of its own judge; the regraded verdict of the one saved
-            # answer replaces them. That answer is the first run's, so a row
-            # whose first run errored keeps `error`, as the row of a single
-            # run does: the later runs' answers were not saved.
-            first_run = (r.repeat_verdicts or "").split("|")[0]
+            # answer replaces them. That answer is the first run's, so the row
+            # is read by the first run's outcome, as the row of a single run
+            # is: the later runs' answers were not saved. An answer that was
+            # judged is regraded, and so is one whose judge call failed, since
+            # the answer is on file. An ask that raised stays `error`, and an
+            # abstention stays `abstained`: the judge is sent neither.
+            first_run = (r.repeat_verdicts or "").split("|")[0] or r.verdict
             r.repeat_verdicts, r.repeat_agreement = "", 1.0
-            if first_run == "error":
-                r.verdict = "error"
-            elif r.verdict in ("correct", "wrong"):
+            judge_failed = first_run == "error" and r.detail.startswith(_JUDGE_ERROR_PREFIX)
+            if first_run in ("correct", "wrong") or judge_failed:
                 r.verdict, r.detail = "", ""
+            else:
+                r.verdict = first_run
         judge_cost += await _judge(rs, by_qid, a)
     summary = validated_summary(results, frozen, a)
     summary["config"] = {
