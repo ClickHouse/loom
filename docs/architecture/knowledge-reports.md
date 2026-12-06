@@ -35,8 +35,12 @@ stores on every write, over its title and text in the form `knowledge.add` dedup
 marks the target changed. `knowledge.get` serves it as `content_sha256`; a report that
 sends none takes the row's at submit. A row with no stored hash gives the
 report none, and its revision alone says whether it changed. That includes a legacy
-document at revision 0, which reads as changed once it has revision 1. A memory version
-is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
+document at revision 0, which reads as changed once it has revision 1. A reader of such a
+document cannot name the revision they read: a `target_version` of `0` states none, as an
+empty `target_sha256` does. Their `target_doc_id` still binds the report to what they
+read: a first filing made after the document's first numbered revision answers 409
+(below), since every write that numbers a revision gives the document a new `doc_id`. A
+memory version is a nanosecond timestamp above 2^53, which a JavaScript number rounds, so
 `target_version` also takes a decimal string and a report carries `target_version_text`,
 the same version as a string, as `memory.get` carries `version_text`.
 Evidence is references only, `gap:<id>`, `reflection:<id>` or `run:<id>`, at most 20
