@@ -121,6 +121,12 @@ class _Converter(HTMLParser):
             self._break()
             self._prefix = "#" * _HEADINGS[tag] + " "
         elif self._row and tag in _IN_ROW:
+            # A row leaves out a list's line ending and its marker, not its count: a
+            # table inside an item ends the row, and the items after it are numbered on.
+            if tag in ("ul", "ol"):
+                self._lists.append(0 if tag == "ol" else -1)
+            elif tag == "li" and self._lists and self._lists[-1] >= 0:
+                self._lists[-1] += 1
             self._inline.append(" ")
         elif tag in ("ul", "ol"):
             self._flush()
@@ -180,6 +186,8 @@ class _Converter(HTMLParser):
             if not self._open[tag]:
                 self._ranges[tag].append((self._began[tag], len(self._lines)))
         elif self._row and tag in _IN_ROW:
+            if tag in ("ul", "ol") and self._lists:
+                self._lists.pop()
             self._inline.append(" ")
         elif tag in ("ul", "ol"):
             self._flush()

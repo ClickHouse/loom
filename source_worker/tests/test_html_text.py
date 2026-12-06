@@ -146,6 +146,31 @@ def test_a_table_row_is_one_line_whatever_its_cells_hold() -> None:
     ]
 
 
+def test_a_list_in_a_table_row_keeps_its_count_past_a_table_in_an_item() -> None:
+    """Fails when a list that opens inside a table row is not counted there: a table
+    inside one of its items ends the row, and then the items after it lose their
+    number, or the list's end closes a list around the outer table."""
+    in_a_cell = (
+        "<table><tr><td><ol><li>one<table><tr><td>q</td></tr></table></li>"
+        "<li>two</li></ol></td></tr></table>"
+    )
+    assert to_markdown(in_a_cell).text.split("\n") == ["one", "", "q", "", "2. two"]
+
+    around_the_table = (
+        "<ol><li>A<table><tr><td><ul><li>x<table><tr><td>q</td></tr></table></li></ul>"
+        "</td></tr></table></li><li>B</li></ol>"
+    )
+    assert to_markdown(around_the_table).text.split("\n") == [
+        "1. A",
+        "",
+        "x",
+        "",
+        "q",
+        "",
+        "2. B",
+    ]
+
+
 def test_lists_inside_lists_keep_the_text_near_the_pages_size() -> None:
     """Fails when the indent of a list item deepens with every list around it, so the
     text of a page of lists inside lists grows with the square of the page's size."""
