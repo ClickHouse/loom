@@ -103,11 +103,12 @@
      inverse scale to `--canvas-scale` and `.graph-svg text` multiplies. */
   --canvas-label-min: 12px;
 
-  /* Surfaces — the ClickHouse Cloud layout: panes on the page's own
-     background, set off by a 1 px stroke (not a fill), the muted background
-     for hover, selected and header rows, the stroke colour for the deepest
-     fill (skeletons, tracks). */
-  --color-bg: var(--global-color-background-default);
+  /* Surfaces — the ClickHouse site's layout, as Loom's docs site draws it
+     (`docs/theme.css`): the page is Click UI's background darkened with black,
+     so panes, cards and dialogs on Click UI's own background stand off it; the
+     muted background for hover, selected and header rows, the stroke colour for
+     the deepest fill (skeletons, tracks). */
+  --color-bg: color-mix(in srgb, var(--global-color-background-default) 68%, black);
   --color-surface: var(--global-color-background-default);
   --color-surface-2: var(--global-color-background-muted);
   --color-surface-3: var(--global-color-stroke-default);
@@ -236,14 +237,15 @@ body {
     height: 100dvh;
   }
 
+  /* The rail sits on the page, set off by its stroke; the header takes the docs site's header colour. */
   .workspace-rail {
-    background: var(--global-color-background-sidebar);
+    background: var(--color-bg);
   }
 
   .workspace-rail-brand,
   .workspace-header,
   .workspace-mobile-nav {
-    background: color-mix(in srgb, var(--color-bg) 55%, var(--color-surface-2));
+    background: color-mix(in srgb, var(--global-color-background-default) 79%, black);
   }
 
   .workspace-rail-brand {
@@ -1700,7 +1702,7 @@ textarea[aria-invalid="true"]:focus-visible {
     padding: var(--click-toast-space-y) var(--click-toast-space-x);
     border: 1px solid var(--click-toast-color-stroke-default);
     border-radius: var(--click-toast-radii-all);
-    background: var(--color-bg);
+    background: var(--color-surface);
     box-shadow: var(--click-toast-shadow);
   }
   .toast-title {
