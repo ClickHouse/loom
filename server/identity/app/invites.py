@@ -11,7 +11,7 @@ without single sign-on. Where sign-in is single sign-on only (`oauth_login_provi
 granted as typed and reaches that person at their first sign-in, with no link to pass
 on. A handle no account or live grant holds is refused, so a typo is never kept as a
 grant for whoever signs up under it later. A request with no token, which only auth off
-serves, grants either as typed.
+serves, grants such a handle or email as typed.
 
 An invitation stands on its maker as a delegated token stands on its creator
 (`_maker_stands`): grants that make them admin there, read as the gate reads them, an

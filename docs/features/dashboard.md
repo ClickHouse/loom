@@ -163,10 +163,10 @@ Access tab list it under **Invited**, with who made it and **Cancel**, until it 
 accepted, cancelled or expired. One whose maker's admin, account or tokens no longer
 stand behind it admits nobody now, is marked stopped, and holds the name until it is
 cancelled or expires. Where sign-in is single sign-on only, the email is granted instead
-and reaches that person at their first sign-in. With auth off, a handle or an email is
-granted as typed instead. Whoever opens the link signed in accepts
-it on Namespaces in your org, which then switches to the namespace; a collection opens
-in the Library. With sign-in on, **Settings** › **Tokens** links to Namespaces in your
+and reaches that person at their first sign-in. With auth off, a handle no account or
+live grant holds, or an email no account has verified, is granted as typed instead.
+Whoever opens the link signed in accepts it on Namespaces in your org, which then
+switches to the namespace; a collection opens in the Library. With sign-in on, **Settings** › **Tokens** links to Namespaces in your
 org for giving a person access: a token is for a tool, agent or script.
 
 A collection's **Share**, and the members of a namespace or a repository, tell whoever can

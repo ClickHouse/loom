@@ -6,7 +6,7 @@ export function SubjectHelp({ id, collection = false }: { id: string; collection
   return (
     <p id={id} className="text-xs text-text-muted">
       {isAuthDisabled()
-        ? "Sign-in is off on this server, so a login handle or an email is granted as typed."
+        ? "Sign-in is off on this server, so a login handle or an email is granted at once: under the handle an account or a grant holds for it, else as typed."
         : "A login handle is the name a person signs in with, shown in their account menu under Signed in as. An email is granted at once only when it is verified for an account; any other email gets an invitation link, emailed too when this server sends mail, and whoever opens it signed in joins. Where sign-in is single sign-on only, the email is granted instead."}{" "}
       A service account is <code className="code-inline text-xs">sa:&lt;name&gt;</code>
       {collection ? (

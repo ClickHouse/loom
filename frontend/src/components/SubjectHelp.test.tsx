@@ -19,7 +19,7 @@ describe("SubjectHelp", () => {
   it("says a person is granted as typed where sign-in is off", () => {
     auth.off = true;
     render(<SubjectHelp id="h" />);
-    expect(screen.getByText(/a login handle or an email is granted as typed/)).toBeInTheDocument();
+    expect(screen.getByText(/a login handle or an email is granted at once: .*, else as typed/)).toBeInTheDocument();
     expect(screen.queryByText(/invitation link/)).toBeNull();
   });
 });
