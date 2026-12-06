@@ -15,7 +15,7 @@ from server.code.app.index.review_brief import (
     DRIFTED,
     EMPTY,
     FAILED,
-    IMPACT_SEED_FILES,
+    GATE_ROWS,
     INDEX_ERROR,
     MAX_COVERAGE_SETTINGS,
     MAX_COVERAGE_SYMBOLS,
@@ -29,6 +29,7 @@ from server.code.app.index.review_brief import (
     PATHS_ROWS,
     PAYLOAD_VERSION,
     SECTION_ORDER,
+    SEED_FILES,
     SERVED,
     UNDECIDED,
     UNGRAPHED,
@@ -44,6 +45,7 @@ from server.code.app.index.review_brief import (
     canonical,
     class_member,
     decisions_of,
+    deleted_paths,
     deleted_ranges,
     failed_reads,
     failed_section,
@@ -63,8 +65,12 @@ from server.code.app.index.review_brief import (
 )
 from server.code.app.symbol.diff import _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
-from server.code.domain.index.epistemic import CAUSE_NEW_SIDE_FAILED, CAUSE_UNMAPPED
-from server.code.domain.index.test_gate import is_test_path
+from server.code.domain.index.epistemic import (
+    CAUSE_NEW_SIDE_FAILED,
+    CAUSE_TRUNCATED,
+    CAUSE_UNMAPPED,
+)
+from server.code.domain.index.test_gate import is_test_path, run_first
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -98,7 +104,7 @@ async def build_brief(
             {
                 "org": inp.org,
                 "namespace": inp.ns,
-                "files": paths[:IMPACT_SEED_FILES],
+                "files": paths[:SEED_FILES],
                 "diff": diff[:MAX_DIFF_CHARS],
                 "depth": 1,
                 "per_hop_limit": 200,
@@ -149,7 +155,19 @@ async def build_brief(
 
     ranges = deleted_ranges(facts, src_only=is_graphed_path)
 
-    tests_t = _tests_section(call, inp, names[:MAX_COVERAGE_SYMBOLS], setting_names, stems)
+    # a changed source file the index holds at another revision, or a drift read that
+    # failed: the gate may have mapped the diff's lines onto other definitions
+    moved = bool(inp.drift_failed) or any(kinds.get(p) for p in inp.drifted)
+    tests_t = _tests_section(
+        call,
+        inp,
+        names[:MAX_COVERAGE_SYMBOLS],
+        setting_names,
+        stems,
+        paths=paths,
+        diff=diff,
+        moved=moved,
+    )
     settings_t = _settings_section(call, inp, facts.settings[:MAX_SETTINGS])
     defs = list(dict.fromkeys((str(r["qualified_name"]), str(r["path"])) for r in ranked))
     history_t = _history_section(call, inp, defs[:MAX_HISTORY_SYMBOLS])
@@ -730,6 +748,10 @@ async def _tests_section(
     names: list[str],
     setting_names: list[str],
     stems: list[str],
+    *,
+    paths: list[str],
+    diff: str,
+    moved: bool,
 ) -> dict[str, Any]:
     base = {"org": inp.org, "namespace": inp.ns}
     subjects = [("symbol", n) for n in names] + [
@@ -754,8 +776,13 @@ async def _tests_section(
                 },
             )
         )
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    rows: list[dict[str, Any]] = []
+    (results, (first, advice_failed)) = await asyncio.gather(
+        asyncio.gather(*tasks, return_exceptions=True),
+        _run_first_row(call, inp, paths, diff, moved=moved),
+    )
+    # The tests to run first are advice no verdict rests on, first so a token budget trims
+    # them last
+    rows: list[dict[str, Any]] = [first] if first else []
     causes: list[str] = []
     left = 0  # claims an op refused to read: a cap
     epistemic = "lower_bound"
@@ -785,13 +812,12 @@ async def _tests_section(
         )
     # The home is advice no verdict rests on: a read of it that raised only keeps the
     # brief unstored, and a refused one leaves the row out
-    home_failed: list[str] = []
     if home_wanted:
         res = results[-1]
         if isinstance(res, BaseException):
             if not refused(res):
                 degradations.partial("code.review_brief", "test_home_failed", res)
-                home_failed.append(failure_cause("test_home", res))
+                advice_failed.append(failure_cause("test_home", res))
         else:
             rows.append(
                 {
@@ -805,7 +831,12 @@ async def _tests_section(
                     "next_free_stateless_number": int(res.get("next_free_stateless_number") or 0),
                 }
             )
-    if rows and all(r.get("epistemic") == "exact" for r in rows if r.get("kind") != "home"):
+    # the tests to run first say nothing of what the claims read: a section of the home
+    # alone is exact, one of the tests to run first alone is not
+    claims = [r for r in rows if r.get("kind") in ("symbol", "setting")]
+    if any(r.get("kind") != "run_first" for r in rows) and all(
+        r.get("epistemic") == "exact" for r in claims
+    ):
         epistemic = "exact"
     out = section(
         SERVED,
@@ -813,10 +844,70 @@ async def _tests_section(
         epistemic=epistemic,
         causes=causes,
         rows=rows,
-        failed=[*causes, *home_failed],  # every cause here is a read that raised
+        failed=[*causes, *advice_failed],  # every cause here is a read that raised
     )
     _cut(out, NOT_CLAIMED, left)
     return out
+
+
+async def _run_first_row(
+    call: CallOp, inp: BriefInputs, paths: list[str], diff: str, *, moved: bool
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """(the `run_first` row of the tests section, the read of it that raised): the first
+    tests code.test_gate lists for the PR's diff (`run_first`), None when it lists and
+    counts none. The gate reads a diff's old side as the revision the index holds, so `diff`
+    is the one code.impact reads: a merged PR's reversed, an open PR's as written; `moved`
+    says it may have mapped a source file's lines onto rows of another revision. A test file
+    the PR deletes or renames away is no test to run, and its row is neither listed nor
+    counted. A read that raised only keeps the brief unstored, and a refused one leaves the
+    row out."""
+    if not (paths or diff):
+        return None, []
+    try:
+        gate = await call(
+            "code.test_gate",
+            {
+                "org": inp.org,
+                "namespace": inp.ns,
+                "files": paths[:SEED_FILES],
+                "diff": diff[:MAX_DIFF_CHARS],
+                "limit": GATE_ROWS,
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — the tests to run first are advice
+        if refused(e):
+            return None, []
+        degradations.partial("code.review_brief", "test_gate_failed", e)
+        return None, [failure_cause("test_gate", e)]
+    deleted = deleted_paths(inp.diff)
+    every = list(gate.get("tests") or [])
+    tests = [t for t in every if t.get("test_path") not in deleted]
+    gone = [t for t in every if t.get("test_path") in deleted]
+    total = int(gate.get("tests_total") or 0) - len(gone)
+    # a gate can list none (or only deleted files) and still count tests past its rows or
+    # the leads it cut: the row then names no test and counts them
+    unnamed = int(gate.get("tests_unnamed") or 0)
+    if not (tests or unnamed or total):
+        return None, []
+    picked = run_first(
+        tests,
+        tests_total=total,
+        must_run_total=int(gate.get("must_run_total") or 0)
+        - sum(1 for t in gone if t.get("must_run")),
+        tests_unnamed=unnamed,
+    )
+    # the gate read a cut change (a changed file it did not read), cut its own walk or
+    # coverage read, or may have mapped a source file's lines onto rows of another revision
+    # (`moved`), or the brief has no diff to tell the files the PR deletes: the list and
+    # counts are of what it read
+    cut = (
+        bool(set(paths) - set(gate.get("changed_files") or []))
+        or len(diff) > MAX_DIFF_CHARS
+        or CAUSE_TRUNCATED in (gate.get("causes") or [])
+        or moved
+        or not inp.diff
+    )
+    return {"kind": "run_first", **picked, **({"cut": True} if cut else {})}, []
 
 
 async def _settings_section(

@@ -251,6 +251,89 @@ def _links_to(roots: set[str], names: dict[str, str]) -> list[str]:
     return sorted(names[r] for r in roots if r in names)[:_LINKS_SHOWN]
 
 
+# Tests a brief names to run first (`run_first`).
+# not a setting: a list short enough to run before the rest
+RUN_FIRST = 5
+
+
+def _stem_key(path: str) -> str:
+    """A test file's directory and its name up to the first dot (`a.sql`, `a.expected`), a
+    dotfile's whole name (`.env`)."""
+    p = PurePosixPath(path)
+    return f"{p.parent}/{p.name.split('.', 1)[0] or p.name}"
+
+
+def _test_groups(tests: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The gate's rows as tests, each in the gate's order and the tests in the order of
+    their first rows: rows that share a run command are one test, and a row with none joins
+    the first test that holds a file of its directory and name (`_stem_key`, a case's
+    expected output beside its script), else the test of the command-less rows of that name.
+    Rows with different commands are never one test."""
+    by_run: dict[str, list[int]] = {}
+    for i, r in enumerate(tests):
+        if r.get("run"):
+            by_run.setdefault(str(r["run"]), []).append(i)
+    groups = list(by_run.values())
+    stems = [{_stem_key(str(tests[i]["test_path"])) for i in g} for g in groups]
+    for i, r in enumerate(tests):
+        if r.get("run"):
+            continue
+        stem = _stem_key(str(r["test_path"]))
+        at = next((k for k, held in enumerate(stems) if stem in held), None)
+        if at is None:
+            groups.append([i])
+            stems.append({stem})
+        else:
+            groups[at].append(i)
+    return [[tests[i] for i in sorted(g)] for g in sorted(groups, key=min)]
+
+
+# Paths a listed test names in `test_paths`: one run command can hold a whole directory.
+_PATHS_SHOWN = 5
+
+
+def run_first(
+    tests: list[dict[str, Any]],
+    *,
+    tests_total: int,
+    must_run_total: int,
+    tests_unnamed: int,
+) -> dict[str, Any]:
+    """The first `RUN_FIRST` tests of a gate's `tests` rows (`_test_groups`), in the gate's
+    order: every `must_run` row first, the strongest evidence first. A test carries its
+    first row's path, `why`, `evidence` and `must_run`, and its run command; a test of
+    several files names the first `_PATHS_SHOWN` and counts them all. `left_out` counts the
+    gate's test files under no listed test, and `must_run_left_out` those of them that say
+    `must_run`; `tests_total`, `must_run_total` and `tests_unnamed` are the gate's counts of
+    the rows `tests` was cut from. A row past `tests` and a lead the gate cut are counted
+    whatever their run command, and the cut leads are a lower bound."""
+    listed = _test_groups(tests)[:RUN_FIRST]
+    shown = [r for rows in listed for r in rows]
+    return {
+        "tests": [
+            {
+                "test_path": rows[0]["test_path"],
+                "run": next((str(r["run"]) for r in rows if r.get("run")), ""),
+                "run_unknown": not any(r.get("run") for r in rows),
+                "why": rows[0]["why"],
+                "evidence": rows[0].get("evidence") or "",
+                "must_run": bool(rows[0].get("must_run")),
+                **(
+                    {
+                        "test_paths": [r["test_path"] for r in rows[:_PATHS_SHOWN]],
+                        "test_paths_total": len(rows),
+                    }
+                    if len(rows) > 1
+                    else {}
+                ),
+            }
+            for rows in listed
+        ],
+        "left_out": tests_total + tests_unnamed - len(shown),
+        "must_run_left_out": must_run_total - sum(1 for r in shown if r.get("must_run")),
+    }
+
+
 def link_state(run: dict[str, Any] | None, linked: bool) -> str:
     """What the index knows of one definition's tests: what a verified coverage run
     measured of it when there is one (`executed`, `unexecuted`), else whether a call

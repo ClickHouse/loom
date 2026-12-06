@@ -303,17 +303,17 @@ stores its first 200 changed paths as rows; its `rows_total`, verdict and causes
 every changed path. The `rationale` section is never stored, so a read that does not
 serve it (the trivial tier, or `sections` without it) answers `gaps`, `unsettled` with
 `rationale:not_requested`, or `no_source_change`: `covered_no_gaps` needs `rationale` in
-`sections` (or `sections` empty) on the standard or full tier. A brief one of whose
-reads raised is served and not stored, and the next read builds it again (the test home
-is advice: a read of it that raised or was refused decides no verdict, though one that
-raised still keeps the brief unstored); so is an open PR's brief built without its diff,
-or from an overlay that was off (`overlay:error` when git could not read its diff), left
-a changed file unreached when its parse time was spent or its parse could not run here,
-or parsed another head. A parse of a file that raised or ran past its limits does the
-same on every build of that file, at an open PR's head and at a merged PR's parent
-alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for
-the file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an
-older version is tried once (below).
+`sections` (or `sections` empty) on the standard or full tier. A brief one of whose reads
+raised is served and not stored, and the next read builds it again (the test home and the
+tests to run first are advice: a read of one that raised or was refused decides no verdict,
+though one that raised still keeps the brief unstored); so is an open PR's brief built
+without its diff, or from an overlay that was off (`overlay:error` when git could not read
+its diff), left a changed file unreached when its parse time was spent or its parse could
+not run here, or parsed another head. A parse of a file that raised or ran past its limits
+does the same on every build of that file, at an open PR's head and at a merged PR's parent
+alike, so that brief is stored, `unsettled`: `code.impact` names `new_side_unread` for the
+file, and an open PR's `overlay_note` counts it. A build that replaces a brief of an older
+version is tried once (below).
 
 A change to what a brief stores or how its verdict reads it raises the payload version
 (`v` in the payload). A stored brief of the current version is served as it was built.
@@ -458,6 +458,36 @@ at most eight sites, outside the methods of its own class (the
 `std::make_shared<FunctionX>` in `FunctionX::create`). An open PR's diff is
 its head's, which the index rows are not at, so its brief collapses nothing. The
 section's `note` gives both counts.
+
+The first `tests` row, `kind: "run_first"`, names the tests to run first: the first five
+tests `code.test_gate` lists for the PR's diff, in its order, so every test that says
+`must_run` comes before a lead and the strongest evidence comes first. Files that share a
+run command are one test, and a file with no run command joins the first test that holds a
+file of its directory and name up to the first dot (a case's expected output beside its
+script; a dotfile's whole name); files with different run commands are never one test. A
+test of several files names its first five in `test_paths` and counts them in
+`test_paths_total`. Each test carries its run command (`run`, with `run_unknown: true` when
+the gate knows none) and the gate's `why`, `evidence` and `must_run` for its first file. The
+brief reads the gate's first 200 rows. `left_out` counts the test files the gate holds under
+none of the five, and `must_run_left_out` how many of them say `must_run`. A file past those
+200 rows and a lead the gate cut are counted whatever their run command, and the gate's
+count of cut leads is a lower bound. The row says `cut: true` when the gate did not read the
+whole change, or read a changed source file on another revision: a changed file is missing
+from the gate's `changed_files` (the files it read), the diff is longer than 200,000
+characters, the gate's causes say `truncated` (its call-graph walk or coverage read was
+cut), or a changed source file is drifted (the index holds it at another revision than the
+diff's old side, so its lines may map onto other definitions) or the drift read failed, or
+the brief was built with no diff (from its changed paths alone), when its list may name a
+file the PR deletes. Its list and counts are then of what it read. The gate reads test links
+at the revision the index holds, as the claim rows do, so the brief of a merged PR built
+after the index moved past it can name a test added since. A test file the PR deletes or
+renames away is no test to run: with the diff, its row among those the brief reads is
+neither listed nor counted. The row is advice no verdict rests on: a read of the gate that
+raised keeps the brief unstored, and a refused read, or a gate that lists and counts no
+test, leaves the row out. A gate that names no test, or only deleted ones, but counts other
+tests or the leads it cut gives a row with no tests and their count in `left_out`. A brief
+stored with no `run_first` row says nothing of the tests to run first: `code.test_gate`
+lists them.
 
 Each `tests` row of a symbol or setting carries the coverage claim's `verdict`, its
 `strongest_tier` (`code.coverage_claim`'s evidence tiers), up to two `tests` of that tier
