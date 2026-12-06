@@ -270,7 +270,7 @@ test("a run that follows commands which name no test runner is a file run", () =
   assert.equal(fileRun(`${edit}\npython -m pytest -q ${FILE} 2>&1 | tail -3`, WHOLE_OUTPUT).seconds, 140.21);
   const shown = fileRun(`tail -5 /tmp/out.txt; pytest ${FILE} -q`, `8145 passed in 152.44s (0:02:32)\n${WHOLE_OUTPUT}`);
   assert.deepEqual([shown.seconds, shown.cases], [140.21, 8000]);
-  // A comment before the run is no command.
+  // A comment between a command and the run joins the two in no way: the shell reads past it.
   assert.deepEqual(fileRun(`git diff --stat\n# check the edit\npytest ${FILE}`), whole);
   assert.deepEqual(fileRun(`git diff --stat; # check the edit\npytest ${FILE}`), whole);
   // A comment line alone above the run is read as a command that is no set-up.
