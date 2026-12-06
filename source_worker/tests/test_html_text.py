@@ -98,7 +98,7 @@ def test_headings_lists_code_and_tables_survive() -> None:
     assert fenced == "````\n```\nnested\n```\n````"
 
 
-def test_a_table_row_is_one_line_whatever_its_cells_hold() -> None:
+def test_a_table_row_is_one_line_over_paragraphs_line_breaks_and_lists() -> None:
     """Fails when a paragraph, a `<div>`, a line break or a list inside a table cell
     ends the row's line, when a table without them reads otherwise, or when a block
     after a row or after the table no longer starts its own."""
