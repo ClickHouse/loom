@@ -211,17 +211,33 @@ export interface KnowledgeDocument {
   doc_id?: string | null;
   /** The document's revision: 0 for one that has no revision number. */
   revision?: number | null;
+  /** For a file Loom extracted: how much of it the text holds. */
+  coverage?: KnowledgeCoverage | null;
+  /** The hash the server stores for the title and the text; a review sends it back. Absent
+   *  from a server that serves none, and null for a document stored without one. */
+  content_sha256?: string | null;
+}
+
+/** What an extraction read of a file: `extracted` of `total` units, the units that failed
+ *  and what the text cannot serve. */
+export interface KnowledgeCoverage {
+  unit?: string;
+  total?: number;
+  extracted?: number;
+  failed?: unknown[];
+  lost?: string[];
 }
 
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
+  opts: RequestOpts = {},
 ): Promise<KnowledgeDocument> {
-  return post<KnowledgeDocument>("/v1/knowledge.get", {
-    org: id.org,
-    namespace: id.namespace,
-    source_uri: sourceUri,
-  });
+  return post<KnowledgeDocument>(
+    "/v1/knowledge.get",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri },
+    opts.signal,
+  );
 }
 
 // The characters of a quote one knowledge.citations.check citation takes (its `quote`
@@ -478,7 +494,7 @@ export interface KnowledgeIngestStatus {
   error_message: string;
   format: string;
   /** How much of the file made it into the document (`lost`: capabilities it could not serve). */
-  coverage: { unit?: string; total?: number; extracted?: number; failed?: unknown[]; lost?: string[] } | null;
+  coverage: KnowledgeCoverage | null;
   warnings: string[];
   chunks: number;
   revision: number;

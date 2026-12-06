@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 418
+      OP_COUNT = 421
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -196,6 +196,8 @@ module ClickHouse
         "knowledge.source.worker_profiles" => OpSpec.new("knowledge.source.worker_profiles", "knowledge", "source_worker_profiles", true, false, "admin", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_register" => OpSpec.new("knowledge.source.worker_register", "knowledge", "source_worker_register", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection fingerprint evidence].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection fingerprint evidence].freeze),
         "knowledge.source.worker_unlink" => OpSpec.new("knowledge.source.worker_unlink", "knowledge", "source_worker_unlink", true, false, "viewer", "experimental", %w[org namespace name reader].freeze, %w[org namespace name].freeze),
+        "knowledge.suites.add_draft" => OpSpec.new("knowledge.suites.add_draft", "knowledge", "suites_add_draft", true, false, "writer", "experimental", %w[org namespace memory_key case].freeze, %w[org namespace memory_key case].freeze),
+        "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[org namespace suite revision].freeze, %w[org namespace suite].freeze),
         "knowledge.suites.list" => OpSpec.new("knowledge.suites.list", "knowledge", "suites_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
@@ -222,7 +224,7 @@ module ClickHouse
         "memory.consolidate" => OpSpec.new("memory.consolidate", "memory", "consolidate", false, false, "writer", "stable", %w[org namespace agent user_id session_id run_id limit similarity_threshold min_age_seconds dry_run].freeze, %w[org namespace agent].freeze),
         "memory.copy_rule.delete" => OpSpec.new("memory.copy_rule.delete", "memory", "copy_rule_delete", true, false, "writer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace rule_id].freeze),
         "memory.copy_rule.list" => OpSpec.new("memory.copy_rule.list", "memory", "copy_rule_list", true, true, "viewer", "experimental", %w[org namespace rule_id].freeze, %w[org namespace].freeze),
-        "memory.copy_rule.run" => OpSpec.new("memory.copy_rule.run", "memory", "copy_rule_run", false, false, "writer", "experimental", %w[org namespace rule_id limit].freeze, %w[org namespace rule_id].freeze),
+        "memory.copy_rule.run" => OpSpec.new("memory.copy_rule.run", "memory", "copy_rule_run", false, false, "writer", "experimental", %w[org namespace rule_id limit dry_run revision].freeze, %w[org namespace rule_id].freeze),
         "memory.copy_rule.set" => OpSpec.new("memory.copy_rule.set", "memory", "copy_rule_set", true, false, "writer", "experimental", %w[org namespace rule_id from_namespace conditions enabled].freeze, %w[org namespace rule_id from_namespace conditions].freeze),
         "memory.copy_to" => OpSpec.new("memory.copy_to", "memory", "copy_to", false, false, "writer", "experimental", %w[from_org from_namespace memory_key from_agent from_user_id from_session_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace memory_key to_namespace].freeze),
         "memory.cross_promote" => OpSpec.new("memory.cross_promote", "memory", "cross_promote", false, false, "viewer", "experimental", %w[from_org from_namespace from_memory_id to_namespace target_key target_agent rationale].freeze, %w[from_org from_namespace from_memory_id to_namespace].freeze),
@@ -379,6 +381,7 @@ module ClickHouse
         "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[org namespace target_kind target_key agent steward review_every_days].freeze, %w[org namespace target_kind].freeze),
         "stewardship.get" => OpSpec.new("stewardship.get", "stewardship", "get", true, true, "viewer", "experimental", %w[org namespace target_kind target_key agent].freeze, %w[org namespace target_kind].freeze),
         "stewardship.list" => OpSpec.new("stewardship.list", "stewardship", "list", true, true, "viewer", "experimental", %w[org namespace state problems_only mine limit fields].freeze, %w[org namespace].freeze),
+        "stewardship.review" => OpSpec.new("stewardship.review", "stewardship", "review", true, false, "writer", "experimental", %w[org namespace target_kind target_key agent result if_match_sha256].freeze, %w[org namespace target_kind result if_match_sha256].freeze),
         "task.accept" => OpSpec.new("task.accept", "task", "accept", false, false, "writer", "experimental", %w[org namespace agent task_id priority constraints note].freeze, %w[org namespace task_id].freeze),
         "task.block" => OpSpec.new("task.block", "task", "block", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason blocked_on].freeze, %w[org namespace task_id fence reason].freeze),
         "task.cancel" => OpSpec.new("task.cancel", "task", "cancel", false, false, "writer", "experimental", %w[org namespace agent task_id reason fence].freeze, %w[org namespace task_id reason].freeze),
@@ -1693,6 +1696,20 @@ module ClickHouse
           call_op("knowledge.source.worker_unlink", body, fields, request_options)
         end
 
+        # `knowledge.suites.add_draft` (writer, writes, Idempotency-Key, experimental).
+        # File a draft case for the regression suite that covers a memory key. A maintainer
+        # Required: org, namespace, memory_key, case.
+        def suites_add_draft(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.add_draft", body, fields, request_options)
+        end
+
+        # `knowledge.suites.dismiss_drafts` (admin, writes, Idempotency-Key, experimental).
+        # Dismiss pending drafts of one suite. A dismissed draft cannot be restored, and
+        # Required: org, namespace, suite, case_ids.
+        def suites_dismiss_drafts(body = nil, request_options: nil, **fields)
+          call_op("knowledge.suites.dismiss_drafts", body, fields, request_options)
+        end
+
         # `knowledge.suites.get` (admin, writes, Idempotency-Key, experimental).
         # Required: org, namespace, suite.
         def suites_get(body = nil, request_options: nil, **fields)
@@ -1876,7 +1893,7 @@ module ClickHouse
         end
 
         # `memory.copy_rule.run` (writer, writes, experimental).
-        # Preview what a copy rule would propose, memory by memory; nothing is written.
+        # Preview a copy rule memory by memory, or with `dry_run: false` propose each new match.
         # Required: org, namespace, rule_id.
         def copy_rule_run(body = nil, request_options: nil, **fields)
           call_op("memory.copy_rule.run", body, fields, request_options)
@@ -2925,7 +2942,7 @@ module ClickHouse
       # The `stewardship.*` operations.
       class StewardshipOps < OpGroup
         # `stewardship.assign` (admin, writes, Idempotency-Key, experimental).
-        # Name who answers for a shared memory and how often it is reviewed, or the
+        # Name who answers for a shared memory or a document and how often it is reviewed,
         # Required: org, namespace, target_kind.
         def assign(body = nil, request_options: nil, **fields)
           call_op("stewardship.assign", body, fields, request_options)
@@ -2943,6 +2960,13 @@ module ClickHouse
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("stewardship.list", body, fields, request_options)
+        end
+
+        # `stewardship.review` (writer, writes, Idempotency-Key, experimental).
+        # Record a person's review of the content they read: that it is still right, that
+        # Required: org, namespace, target_kind, result, if_match_sha256.
+        def review(body = nil, request_options: nil, **fields)
+          call_op("stewardship.review", body, fields, request_options)
         end
       end
 

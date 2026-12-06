@@ -3,9 +3,9 @@ import { violations } from "./axe";
 import { installApi } from "./fixtures";
 
 // The Review queue's Stewardship tab: who answers for each shared memory, in a Click UI
-// Table (a list of cards under 769 px), with the namespace's counts, the fallback steward
-// and the item dialog a row's key opens. At desktop and phone width it has rows, stays clean
-// under axe and never scrolls the page sideways.
+// Table (a list of cards under 769 px), with the namespace's counts, the fallback steward,
+// the item dialog a row's key opens and the review a row's menu opens. At desktop and phone
+// width it has rows, stays clean under axe and never scrolls the page sideways.
 
 const LIST = {
   items: [
@@ -70,6 +70,24 @@ const READ = {
   reviews: [],
 };
 
+const SHA = "c".repeat(64);
+const MEMORY = {
+  found: true,
+  org: "dev",
+  namespace: "bench",
+  agent: "-",
+  user_id: "-",
+  session_id: "-",
+  memory_key: "refund-window",
+  value: "Refunds are accepted for 30 days after delivery.",
+  content_sha256: SHA,
+  version: 4,
+  verification: "none",
+  status: "active",
+  created_at: new Date(Date.now() - 9 * 24 * 60 * 60_000).toISOString(),
+  updated_at: new Date(Date.now() - 9 * 24 * 60 * 60_000).toISOString(),
+};
+
 /** Neither the document nor the scrolling main is wider than the window. */
 async function sideways(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -123,3 +141,120 @@ for (const width of [1400, 375]) {
     expect(await violations(page)).toEqual([]);
   });
 }
+
+for (const width of [1400, 375]) {
+  test(`a review shows the content and records the hash of the text shown at ${width}px, axe clean`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/stewardship.list", (route) => route.fulfill({ json: LIST }));
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: READ }));
+    await page.route("**/v1/memory.get", (route) => route.fulfill({ json: MEMORY }));
+    const sent: unknown[] = [];
+    await page.route("**/v1/stewardship.review", (route) => {
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: { item: { ...LIST.items[3], state: "current" } } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    const table = page.getByRole("table", { name: "Stewardship", exact: true });
+    await expect(table.locator("tbody tr")).toHaveCount(4);
+
+    // An unavailable item has no content to read, so its menu offers no review.
+    await page.getByRole("button", { name: "Actions for old-runbook", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Change steward…", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Review…", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "Actions for refund-window", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Review…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Review · refund-window", exact: true });
+    await expect(dialog.getByRole("region", { name: "Content under review", exact: true })).toHaveText(MEMORY.value);
+    await expect(dialog.getByText("Not verified.", { exact: true })).toBeVisible();
+    const record = dialog.getByRole("button", { name: "Record review", exact: true });
+    await expect(record).toBeDisabled();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    await dialog.getByRole("radio", { name: "Still right", exact: true }).click();
+    await record.click();
+    await expect(dialog).toHaveCount(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      target_kind: "memory",
+      target_key: "refund-window",
+      agent: "-",
+      result: "confirmed",
+      if_match_sha256: SHA,
+    });
+  });
+}
+
+const DOCUMENT_ITEM = {
+  target_kind: "document",
+  target_key: "handbook/refunds.md",
+  agent: "-",
+  steward: "ana@example.com",
+  responsible: "ana@example.com",
+  review_every_days: 90,
+  state: "never_reviewed",
+  problem: null,
+};
+const DOCUMENT = {
+  found: true,
+  source_uri: "handbook/refunds.md",
+  title: "Refunds",
+  content: "A refund is paid within 30 days of delivery.",
+  content_sha256: "d".repeat(64),
+  coverage: { unit: "lines", total: 40, extracted: 38, failed: [], lost: ["tables"] },
+};
+
+test("a document's review shows what it covers and the coverage line, and records its hash, axe clean", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page);
+  const list = { ...LIST, items: [DOCUMENT_ITEM, ...LIST.items], counts: { ...LIST.counts, total: 5 } };
+  await page.route("**/v1/stewardship.list", (route) => route.fulfill({ json: list }));
+  await page.route("**/v1/stewardship.get", (route) =>
+    route.fulfill({ json: { found: true, item: DOCUMENT_ITEM, reviews: [] } }),
+  );
+  await page.route("**/v1/knowledge.get", (route) => route.fulfill({ json: DOCUMENT }));
+  const sent: unknown[] = [];
+  await page.route("**/v1/stewardship.review", (route) => {
+    sent.push(route.request().postDataJSON());
+    return route.fulfill({ json: { item: { ...DOCUMENT_ITEM, state: "current" } } });
+  });
+  await page.goto("/admin/review_queue?tab=stewardship");
+  const table = page.getByRole("table", { name: "Stewardship", exact: true });
+  // The Item cell of a document shows its address and says what it is.
+  const row = table.locator("tbody tr").filter({ hasText: DOCUMENT.source_uri });
+  await expect(row.getByText("Document", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: `Actions for ${DOCUMENT.source_uri}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "Review…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: `Review · ${DOCUMENT.source_uri}`, exact: true });
+  const region = dialog.getByRole("region", { name: "Content under review", exact: true });
+  await expect(region).toContainText(DOCUMENT.title);
+  await expect(region).toContainText(DOCUMENT.content);
+  await expect(dialog.getByText(/An edit to spacing or line breaks alone keeps the review\./)).toBeVisible();
+  await expect(
+    dialog.getByText("The extraction read 38 of 40 lines; not kept: tables. The text shown is what was read.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(await sideways(page)).toBeLessThanOrEqual(0);
+  expect(await violations(page)).toEqual([]);
+
+  await dialog.getByRole("radio", { name: "Still right", exact: true }).click();
+  await dialog.getByRole("button", { name: "Record review", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({
+    target_kind: "document",
+    target_key: DOCUMENT.source_uri,
+    result: "confirmed",
+    if_match_sha256: DOCUMENT.content_sha256,
+  });
+  expect(sent[0]).not.toHaveProperty("agent");
+});

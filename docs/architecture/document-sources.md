@@ -1119,6 +1119,9 @@ the public fallback. No reranking provider receives the provisional pools.
     and `agent`;
   - a marked request writes no recall credit or exposure row, so the usage signals
     (`recall_count`, `last_recalled_at`, the usage totals) leave out every marked read;
+  - a marked request, and a call made inside one, records no
+    [knowledge-gap miss](knowledge-gaps.md#recording-misses), so the gaps of a namespace
+    with an active mirrored source form from the `memory.search` calls a caller invokes;
   - the assistant's support check reads a marked call as unknown, so a memory it cites
     from one gets the reason that the check could not run (`unchecked`), not
     `unsupported`;
@@ -2224,6 +2227,7 @@ Each implementing pull request lists its own; these pin the model:
     - A request a mirror leg answered keeping no argument or result-side field the leg
       shaped in its `agent_events` row.
     - A marked request's trace and exposure rows unchanged by a hidden mirrored hit.
+    - A marked request, and a call made inside one, recording no knowledge-gap miss.
     - A follow-up query a mirror leg shaped leaving the embedding cache untouched.
     - A generation over a mirrored chunk capturing no text.
     - The sync's audit rows, status, pass notes and log lines naming no mirrored file id

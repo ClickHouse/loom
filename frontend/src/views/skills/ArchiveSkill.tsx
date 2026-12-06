@@ -73,6 +73,8 @@ export function ArchiveSkillDialog({
           Readers of <span className="font-mono">{namespace}</span> stop getting{" "}
           <span className="font-mono">{name}</span>: no revision of it is served. Its revisions stay.
         </p>
+        {/* A folder the command wrote is not Loom's to remove. */}
+        <p className="m-0">Pulled copies stay where they are.</p>
         <p className="m-0">
           Publishing it again needs a human administrator other than the contributors of its latest revision.
         </p>

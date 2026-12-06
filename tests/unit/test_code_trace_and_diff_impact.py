@@ -123,10 +123,11 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
         "before",
         ((12, 13),),
         (Insertion(14),),
-        # each run of changed lines with its text: old lines from `after + 1`, new from `new`
+        # each run of changed lines with its text: old lines from `after + 1`, new from
+        # `new`, and the context line above it
         (
-            Block(11, 12, ("    a = 1", "    b = 2"), ("    a = 2",)),
-            Block(14, 14, (), ("", "NEW = 1")),
+            Block(11, 12, ("    a = 1", "    b = 2"), ("    a = 2",), "def edited(y):"),
+            Block(14, 14, (), ("", "NEW = 1"), "    return a"),
         ),
         (8, 10),
     )
@@ -135,7 +136,11 @@ def test_diff_parse_old_side_changes_skip_context_lines() -> None:
         "++ and its replacement",
     )
     assert second == Hunk(
-        "other", ((41, 41),), (), (Block(40, 42, (header,), (replacement,)),), (41, 3)
+        "other",
+        ((41, 41),),
+        (),
+        (Block(40, 42, (header,), (replacement,), "def decorated():"),),
+        (41, 3),
     )
 
 

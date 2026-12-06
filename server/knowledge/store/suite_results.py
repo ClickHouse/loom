@@ -2,23 +2,39 @@
 recorded for one content of a memory key under one suite revision
 (schemas/migrations/133_knowledge_suite_results.sql).
 
-A row is only inserted, and a read names one memory key and one suite, the head of the
-sort key. The sets of a key are read as one aggregate per content hash and revision:
-the newest set's columns are taken together, as a tuple, so no read mixes two sets."""
+A row is only inserted, and a read names memory keys, the head of the sort key. The
+sets of a key are read as one aggregate per content hash and revision: the newest set's
+columns are taken together, as a tuple, so no read mixes two sets."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
+from server.core import ch_params
 from server.core.repo_base import _CHClient, _default_client
 
 _SET_COLUMNS = ("case_ids", "candidate", "baseline", "config", "runner", "recorded_at")
 # The set that decides among one content's sets: the newest, and of two recorded at one
 # instant the worse, a failed case before a case that could not run. A passing set never
 # hides a failing one stored in the same millisecond.
-_NEWEST = (
-    f"argMax(({', '.join(_SET_COLUMNS)}), "
-    "(recorded_at, has(candidate, 'fail'), has(candidate, 'unavailable')))"
+_DECIDES = "(recorded_at, has(candidate, 'fail'), has(candidate, 'unavailable'))"
+_NEWEST = f"argMax(({', '.join(_SET_COLUMNS)}), {_DECIDES})"
+# The groups `newest_counts` reads for one slice of keys. A group is one content of a
+# key at one revision: a page of 500 keys reaches the bound past 40 groups a key.
+_MAX_GROUPS = 20_000  # not a setting: a read past it is refused, never cut
+# The deciding set's outcomes alone: no case id, no baseline, no `config`.
+_COUNTS = (
+    "SELECT memory_key, suite, content_sha256, suite_revision, sets, "
+    "countEqual(newest, 'pass') AS passed, countEqual(newest, 'fail') AS failed, "
+    "countEqual(newest, 'unavailable') AS unavailable FROM ("
+    "SELECT memory_key, suite, content_sha256, suite_revision, count() AS sets, "
+    f"argMax(candidate, {_DECIDES}) AS newest "
+    "FROM loom.knowledge_suite_results "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND memory_key IN {keys:Array(String)} "
+    "GROUP BY memory_key, suite, content_sha256, suite_revision "
+    "LIMIT {lim:UInt32})"
 )
 _SETS = (
     "SELECT content_sha256, suite_revision, sets, failed_sets, "
@@ -79,3 +95,23 @@ async def sets_for(
         (r for r in rows if (r["content_sha256"], int(r["suite_revision"])) == asked), None
     )
     return deciding, len(rows) > (deciding is not None)
+
+
+async def newest_counts(
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The sets that name any of `keys`, grouped by memory key, suite, content hash and
+    revision: how many sets the group holds (`sets`) and its newest set's cases by
+    outcome (`passed`, `failed`, `unavailable`), the set `sets_for` takes. The keys are
+    bound a slice at a time, each under the field limit. A slice with more groups than
+    one statement reads raises: a cut read could drop the group that decides a state."""
+    ch = ch or _default_client()
+    out: list[dict[str, Any]] = []
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows: list[dict[str, Any]] = await ch.query_all(
+            _COUNTS, params={"org": org, "ns": namespace, "keys": part, "lim": _MAX_GROUPS + 1}
+        )
+        if len(rows) > _MAX_GROUPS:
+            raise RuntimeError(f"more than {_MAX_GROUPS} groups of result sets for one slice")
+        out += rows
+    return out

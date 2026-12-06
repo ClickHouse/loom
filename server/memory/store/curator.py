@@ -411,7 +411,9 @@ async def pass_mode(org: str, namespace: str, *, ch: _CHClient | None = None) ->
 
 # What a model may be asked about: a pending proposal of the namespace's shared scope
 # that is not marked high. The status is not in the sort key, so the statement names no
-# value column: under FINAL it would be read for every row scanned.
+# value column: under FINAL it would be read for every row scanned. `created_at` holds
+# whole seconds, so the version, the nanosecond of the row's last write, orders the
+# proposals of one second, and the id those of one version.
 _OPINION_ROWS_SQL = """
     SELECT toString(memory_id) AS id, memory_key, version, content_sha256
     FROM loom.memory FINAL
@@ -419,7 +421,7 @@ _OPINION_ROWS_SQL = """
       AND tombstoned_at IS NULL AND status = 'proposed'
       AND user_id = '-' AND session_id = '-'
       AND sensitivity != 'high'
-    ORDER BY created_at DESC, memory_id
+    ORDER BY created_at DESC, version DESC, memory_id
     LIMIT {lim:UInt32}
 """
 
@@ -448,8 +450,9 @@ async def opinion_rows(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's pending proposals a model may be asked about,
-    the newest first: each with its `id`, `memory_key`, live `version` and the stored
-    `content_sha256` as text. No value is read."""
+    the newest first and, of those created in one second, the last written first: each
+    with its `id`, `memory_key`, live `version` and the stored `content_sha256` as text.
+    No value is read."""
     rows = await (ch or _default_client()).query_all(
         _OPINION_ROWS_SQL, params={"org": org, "ns": namespace, "lim": int(limit)}
     )

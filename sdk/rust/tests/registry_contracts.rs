@@ -3628,6 +3628,11 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:coverage"
     );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:content_sha256"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -5574,6 +5579,26 @@ fn memory_copy_rule_run() {
         encoded["rows"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.copy_rule.run:rows"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "memory.copy_rule.run:dry_run"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.copy_rule.run:applied"
+    );
+    assert_eq!(
+        encoded["failed"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.copy_rule.run:failed"
+    );
+    assert_eq!(
+        encoded["pending"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.copy_rule.run:pending"
     );
 }
 #[test]
@@ -13715,6 +13740,11 @@ fn skill_check() {
         "skill.check:description"
     );
     assert_eq!(
+        encoded["listing_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.check:listing_line"
+    );
+    assert_eq!(
         encoded["content_sha256"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.check:content_sha256"
@@ -13764,6 +13794,11 @@ fn skill_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "skill.list:namespaces_skipped"
     );
+    assert_eq!(
+        encoded["namespaces_not_listed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.list:namespaces_not_listed"
+    );
 }
 #[test]
 fn skill_get() {
@@ -13799,6 +13834,11 @@ fn skill_get() {
         encoded["description"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "skill.get:description"
+    );
+    assert_eq!(
+        encoded["listing_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:listing_line"
     );
     assert_eq!(
         encoded["frontmatter"],
@@ -14027,6 +14067,17 @@ fn stewardship_assign() {
     );
 }
 #[test]
+fn stewardship_review() {
+    let value: clickhouse_loom::StewardshipReviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"target_kind\":\"memory\",\"result\":\"confirmed\",\"if_match_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::StewardshipReviewOutput =
+        serde_json::from_str("{\"item\":{\"target_kind\":\"memory\",\"target_key\":\"sample\"}}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn stewardship_list() {
     let value: clickhouse_loom::StewardshipListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -14143,6 +14194,11 @@ fn knowledge_suites_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.suites.get:written_at"
     );
+    assert_eq!(
+        encoded["drafts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:drafts"
+    );
 }
 #[test]
 fn knowledge_suites_list() {
@@ -14158,6 +14214,29 @@ fn knowledge_suites_list() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.suites.list:suites"
     );
+}
+#[test]
+fn knowledge_suites_add_draft() {
+    let value: clickhouse_loom::KnowledgeSuitesAddDraftInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_key\":\"sample\",\"case\":{\"kind\":\"expect\",\"prompt\":\"sample\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesAddDraftOutput =
+        serde_json::from_str("{\"case_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn knowledge_suites_dismiss_drafts() {
+    let value: clickhouse_loom::KnowledgeSuitesDismissDraftsInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"suite\":\"sample\",\"case_ids\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSuitesDismissDraftsOutput =
+        serde_json::from_str("{\"dismissed\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn knowledge_suites_submit_results() {

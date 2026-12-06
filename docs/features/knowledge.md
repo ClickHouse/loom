@@ -1323,7 +1323,12 @@ Search finds a passage; three other reads cover the rest of the work with a long
   the outline, pick the section, read that. A document with no headings reports
   `structured=false`.
 - **`knowledge.get`** returns the full stored text. `include_superseded=true` reads a
-  deleted or replaced version.
+  deleted or replaced version. `content_sha256` is the hash the document's row stores
+  for its title and text, the value `knowledge.dedup_list` groups by. An edit to
+  spacing or line breaks alone leaves it unchanged, and so does writing the same title
+  and text again. Treat it as opaque: send it back as `if_match_sha256` of a
+  [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
+  it with no other hash. It is null on a row stored without one.
 - **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
@@ -2331,6 +2336,10 @@ groups the last 7. Once a day the `knowledge_gaps` worker groups a namespace's m
 their normalised text, drops every query fewer than `LOOM_KNOWLEDGE_GAPS_MIN_ASKERS`
 askers asked in that form, and merges the alike ones.
 
+With auth on, a `knowledge.search` or `loom_search` over a namespace with an active source
+whose access follows the store's permissions records no miss, so gaps there form from
+`memory.search`.
+
 ```bash
 curl -s localhost:7777/v1/knowledge.gaps.list -H "Authorization: Bearer $LOOM_API_KEY" \
   -H 'content-type: application/json' -d '{"org":"dev","namespace":"local"}'
@@ -2390,6 +2399,8 @@ How misses are recorded and grouped, their erasure and their rolling-upgrade not
   section.
 - [Search and ask](./memory/search-and-ask.md) — how `memory.ask` cites documents.
 - [Retention and erasure](./memory/retention-and-erasure.md) — what erasure removes.
+- [Stewardship](./memory/history-and-provenance.md#stewardship) — who answers for a
+  document, and a person's review of the text `knowledge.get` returned.
 - [The dashboard](./dashboard.md) — the Library page lists the documents of one place or
   of every place the person reads (`knowledge.list` with `namespaces`), uploads and
   downloads them, and finds a passage inside them, cited by revision and place.

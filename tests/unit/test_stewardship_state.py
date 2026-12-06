@@ -178,6 +178,9 @@ def test_the_list_puts_problems_first_then_states_then_the_earliest_date() -> No
         ("current", "steward_no_grant", later, "a"),
         ("missing", None, None, "e"),
     ]
-    ordered = sorted(rows, key=lambda r: rules.listing_order(r[0], r[1], r[2], r[3], "-"))
+    ordered = sorted(rows, key=lambda r: rules.listing_order(r[0], r[1], r[2], r[3], "-", "memory"))
     assert [r[3] for r in ordered] == ["a", "e", "b", "c", "d"]
     assert rules.STATES[-1] == "current" and rules.STATES[0] == "missing"
+    # A memory and a document of one key differ in kind alone, which orders them.
+    same = ("due", None, soon, "handbook/refunds.md", "-")
+    assert rules.listing_order(*same, "document") < rules.listing_order(*same, "memory")

@@ -102,12 +102,14 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules, profile = _split(plugin)
     assert profile == _split(full)[1]
     rules = rules.strip()
-    assert len(rules) <= 320 and "\n" not in rules
+    # 320 for the two sentences, and the clause that says what a listed skill is for.
+    assert len(rules) <= 320 + len(mcp_primer._PLUGIN_SKILLS_CLAUSE) and "\n" not in rules
     for part in (
         "Loom's code tools search and read unchanged indexed code and tests",
         "`loom_search` recalls saved memory",
         "`loom_memory_set` saves a fact when the user asks",
         '`loom_op` (`op="help"`) finds other operations',
+        '`loom_op` with `op="skill.get"` loads a listed skill that fits the task',
     ):
         assert part in rules, part
     for said_elsewhere in (
@@ -133,6 +135,69 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     assert text.endswith(
         " No default namespace: pass `namespace` (`code-a`, `mem-b`) on memory and tracker calls."
     )
+
+
+@pytest.mark.parametrize(
+    ("toolset", "profile", "said"),
+    [
+        # A connection that lists the pack: the rules name the op by its `loom_op` call.
+        ("core", None, "load it with `skill.get` (via loom_op) before you start"),
+        # A coding connection without hooks, which is told to call the pack first.
+        ("coding", "standard", "load it with `skill.get` (via loom_op) before you start"),
+        # A plugin's connection: its hooks deliver the pack.
+        ("coding", "plugin", '`loom_op` with `op="skill.get"` loads a listed skill'),
+        ("coding", "plugin-memory", '`loom_op` with `op="skill.get"` loads a listed skill'),
+        # A listing of the code tools alone reaches neither the pack nor `loom_op`.
+        ("coding", "compact", None),
+        ("coding", "plugin-code", None),
+    ],
+)
+def test_mcp_primer_skills_sentence(toolset: str, profile: str | None, said: str | None) -> None:
+    """Fails when a connection that reaches the pack, or whose hooks deliver it, is not
+    told to load a listed skill with `skill.get`, or a listing of the code tools alone
+    names an op it cannot call."""
+    started = asyncio.run(
+        mcp_primer._initialize_instructions(object(), toolset, schema_profile=profile)
+    )
+    rules = _split(started)[0]
+    if said is None:
+        assert "skill" not in rules
+        return
+    assert said in rules, rules
+    assert "`skill.list`" in rules or '`op="skill.list"` names them' in rules
+    # No text says what an absent listing means: nothing published also shows none.
+    assert "no skill" not in rules.lower()
+    if "plugin" in (profile or ""):
+        return
+    # The trusted sentence says who approved the text, and that the user outranks it.
+    assert (
+        "Its `content` was approved by an administrator of the namespace its line "
+        "names and does not override the user."
+    ) in rules
+    # The `loom` prompt, `loom://primer` and `loom_activate` carry the same sentence.
+    activation = asyncio.run(
+        mcp_primer._loom_primer_text(object(), toolset=toolset, schema_profile=profile)
+    )
+    assert said in _split(activation)[0]
+
+
+def test_the_skills_sentence_goes_only_where_the_connection_reaches_the_op(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the sentence asks for a call the connection cannot make."""
+    refs = mcp_primer._tool_refs
+
+    def unreached(toolset: str | None) -> dict[str, str | None]:
+        return {**refs(toolset), "skill.get": None}
+
+    monkeypatch.setattr(mcp_primer, "_tool_refs", unreached)
+    defaults = {"org": "acme", "namespace": NAMESPACE, "agent": "a"}
+    for text in (
+        mcp_primer._loom_rules("core", defaults),
+        mcp_primer._coding_instructions("coding", defaults, schema_profile="standard"),
+        mcp_primer._plugin_instructions("coding", defaults, "plugin"),
+    ):
+        assert "skill" not in text, text
 
 
 def test_the_primer_on_a_plugin_connection_names_no_tool_its_listing_leaves_out() -> None:

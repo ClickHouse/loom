@@ -6720,6 +6720,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one memory key.
     "knowledge.suites.submit_results": 800,
     "knowledge.suites.results": 400,
+    # A draft reads what the namespace's suites cover and one suite's pending count and
+    # inserts one row; a dismissal reads which of the named ids are pending and inserts
+    # one row for each.
+    "knowledge.suites.add_draft": 400,
+    "knowledge.suites.dismiss_drafts": 400,
     "knowledge.get": 30,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
@@ -6819,13 +6824,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # rows on the full sort-key prefix.
     "memory.copy_rule.delete": 400,
     "memory.copy_rule.list": 300,
-    # Three reads: the rule, the source rows its conditions select and the destination's
-    # rows at their keys. Each memory read covers its namespace's whole (org, namespace)
-    # range, less what a sort-key column or a skip index leaves out: the sort and filter
-    # columns of every row there, whole rows for the 1001 returned while ClickHouse's
-    # lazy materialization applies (whole rows for the range without it), and two rows
-    # a key from the destination.
-    "memory.copy_rule.run": 2000,
+    # Four reads: the rule, the source rows its conditions select, the destination's
+    # rows at their keys and the copies the rule's runs proposed. Each memory read covers
+    # its namespace's whole (org, namespace) range, less what a sort-key column or a skip
+    # index leaves out: the sort and filter columns of every row there, whole rows for
+    # the 1001 returned while ClickHouse's lazy materialization applies (whole rows for
+    # the range without it), and two rows a key from the destination. A run that writes
+    # adds a claim on the rule and four statements a proposal (the source, the head, the
+    # fenced insert and the audit row), for at most 25 proposals.
+    "memory.copy_rule.run": 8000,
     "memory.copy_rule.set": 400,
     "memory.copy_to": 400,
     "memory.cross_promote": 400,
@@ -7090,6 +7097,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and one grant read. At 500 items (`MAX_ITEMS`) of 1 KiB the four statements took
     # about 100 ms in ClickHouse; a value may be 16 KiB.
     "stewardship.list": 1500,
+    # The fleet read, the target's rows, one head (two FINAL reads), one strong read of
+    # the memory, the verify handler's read and insert for a confirm or a revoke, one
+    # insert and the read back: about a dozen statements, as an assign.
+    "stewardship.review": 1000,
     "task.accept": 1500,
     "task.block": 1500,
     "task.cancel": 1500,

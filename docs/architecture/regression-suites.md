@@ -16,6 +16,8 @@ flowchart LR
     T -->|"knowledge.suites.list<br/>(admin)"| L["names, coverage, counts"]
     J -->|"knowledge.suites.submit_results<br/>(admin)"| R["loom.knowledge_suite_results<br/>one row per result set"]
     R -->|"knowledge.suites.results<br/>(admin)"| V["state and comparison"]
+    A["agent"] -->|"knowledge.suites.add_draft<br/>(writer)"| D["loom.knowledge_suite_drafts<br/>one row per draft"]
+    D -->|"knowledge.suites.get<br/>(admin)"| F
 ```
 
 A suite is a record about memory, not a memory: it changes no served fact and takes no
@@ -99,11 +101,57 @@ A case may name the runs it was written from (`origin`: a namespace and a run id
 server sets a case's origin, and the body only proposes it:
 
 - A case id the current revision does not hold takes the body's entries. An id that
-  starts with `draft-` is refused there: the prefix is kept for ids the server issues.
+  starts with `draft-` is accepted there only when it is the id of a pending draft of
+  the suite, and the case then takes the entries stored with the draft
+  ([draft cases](#draft-cases)).
 - A case id the current revision holds keeps its stored entries. The body may leave
   entries out, and may not add one.
 
 So an origin is never dropped by an edit, and never added to a case after the fact.
+
+## Draft cases
+
+A writer files a draft case with `knowledge.suites.add_draft`: a memory key and one case
+without an id. In order:
+
+1. The case is checked as a publish checks one, without a read.
+2. The fleet gate: 503 unless every live replica can erase a draft
+   ([rolling upgrades](#rolling-upgrades)).
+3. The current revision of every suite of the namespace (coverage only). A key no suite
+   covers answers 404.
+4. The number of pending drafts of the covering suite. At 200 the call answers 409.
+5. One insert under an id the server issues: `draft-` and twelve hexadecimal digits.
+
+The answer is the id alone. The writer is an agent the suite grades, so neither the
+answer nor a refusal carries the suite's name, a case or a count. The call takes no
+claim: the limit is read before the insert, so drafts in flight together may pass it by
+their number, which bounds the tray without making writers wait on each other.
+
+`loom.knowledge_suite_drafts` is a plain `MergeTree` ordered by
+`(org, namespace, suite, case_id, drafted_at)`, insert only, with no partition and no
+TTL, at `index_granularity = 256`.
+
+| Column                      | Holds                                                               |
+| --------------------------- | ------------------------------------------------------------------- |
+| `org`, `namespace`, `suite` | The suite that covered the key when the draft was filed.            |
+| `case_id`                   | The id the server issued.                                           |
+| `content`                   | The case as canonical JSON, origin included. Empty for a dismissal. |
+| `drafted_by`, `drafted_at`  | The actor of the token and the time, of the draft or the dismissal. |
+
+A draft's state is not stored. A draft is pending when no row of its id is a dismissal
+and no revision of the suite holds the id, and each read derives that in one statement:
+the ids whose `max(empty(content))` is 0, less the ids in `arrayJoin(case_ids)` of the
+suite's revisions. A publish that takes a draft therefore writes nothing to this table,
+and a dismissal is one more row. The rule reads no `drafted_at`: a draft and its
+dismissal may be written through replicas whose clocks differ, and a dismissal stamped
+earlier than its draft still dismisses it. The statements that count pending drafts, or
+test ids, read `empty(content)`, which reads the column's sizes and not its text; only
+`knowledge.suites.get` and a publish that names a new `draft-` id select `content`.
+
+`knowledge.suites.dismiss_drafts` writes a dismissal for each named id that is pending
+and skips the others, so a repeat dismisses nothing. `knowledge.suites.get` serves the
+pending drafts with a read of the current revision, their origins filtered with the
+cases' in one pass, and `knowledge.suites.list` adds each suite's count.
 
 ## Reading
 
@@ -201,17 +249,48 @@ candidate `pass`), `regressed` (the reverse), `same`, `unavailable` (either side
 outage is never a fix or a regression) and `no_baseline`. Loom computes no rate,
 threshold or statistic; the runner states its trial rule in `config`.
 
+### The state on a proposal listing
+
+`memory.proposals` serves the same state on each row it returns, as `checks`: the
+covering suite, its current revision, the state and the counts of C for the row's stored
+content hash. A `high` row lists it too: the server reads with the stored hash, which the
+row does not serve. The listing and `knowledge.suites.results` call the one state
+function over the same deciding set (`server/knowledge/app/suite_checks.py`), so they
+agree for one key and hash.
+
+The checks are read after `only` and `limit`, for the page alone, in two statements:
+what each suite's current revision covers (no case kind, id or text), then, only when a
+listed key is covered, one aggregate over the sets of the covered keys, grouped by key,
+suite, content hash and revision, that selects each group's deciding outcomes and no
+case id, baseline or `config`. The keys are bound a slice at a time, so a page of long
+keys takes one statement a slice. A slice that holds more than 20,000 groups is not cut:
+the read fails, since a cut read could drop the group that decides. `count_only` reads
+neither table. The reads are plain: a set recorded on another replica shows on the next
+listing.
+
+The listing never fails on the checks. When either read fails it answers with `checks`
+null on every row and `checks_unread` in `degraded`: an unread state is never served as
+`satisfied`, and the listing decides nothing.
+
 ## Who reads a suite
 
 A case states the answer an agent is expected to give, so the agents under test must not
-read it, and must not record or read how they did on it:
+read it, and must not record how they did on it:
 
-- The five ops need `admin` on the namespace.
+- Six of the seven ops need `admin` on the namespace. `knowledge.suites.add_draft` needs
+  `writer` and answers the draft's id alone.
+- `memory.proposals`, at its `viewer` floor, serves for a pending proposal the name of
+  the suite that covers its key, the suite's revision, the state and the number of cases
+  by outcome. A proposer learns why its proposal waits, and no case id or text. A token
+  narrowed below the namespace gets no `checks`: a set carries no user or session, so
+  the state of the caller's row would show that a set exists for another user's content
+  of the key.
 - A token narrowed below the namespace (to a user or a session) is refused at the gate:
   a suite row carries no user to filter by.
-- The ops are hidden from MCP, under every toolset.
-- Case text is stored in `loom.knowledge_suites` and reaches no memory row, record,
-  embedding or text index. Search, recall, context packs and exports cannot return it.
+- The six ops are hidden from MCP, under every toolset. `knowledge.suites.add_draft` is
+  on no toolset's listing and is called by name.
+- Case text is stored in `loom.knowledge_suites` and `loom.knowledge_suite_drafts` and
+  reaches no memory row, record, embedding or text index. Search, recall, context packs and exports cannot return it.
 - An answer of `knowledge.suites.get` sent with an `Idempotency-Key` is kept for 24
   hours in the replay cache (`loom.idempotency`). It is served to the same caller only
   and removed by the namespace's erasure.
@@ -224,14 +303,20 @@ read it, and must not record or read how they did on it:
 - The audit row of a submit holds the suite's name, the revision, the memory key, the
   content hash, the number of cases by outcome and the names of the `config` pairs. It
   holds no case id and no `config` value.
+- The audit row of a draft holds the memory key, the id the server issued, the case's
+  kind, the length and a keyed hash prefix of the stored case and the number of origin
+  entries. The audit row of a dismissal holds the suite's name, the ids named and how
+  many were dismissed; a named id has the shape the server issues, so it is no text a
+  person wrote. Neither holds case text.
 
 ## Erasure
 
-Both tables are in the erasure census at namespace scope. A namespace erasure deletes
-the namespace's rows of both in the `knowledge_suites.delete` step, one mutation a
-table. A user's erasure has no step for either table: a case and a result set belong to
-the namespace and name no user. Nothing short of erasing the namespace removes a
-revision or a result set.
+The three tables are in the erasure census at namespace scope. A namespace erasure
+deletes the namespace's rows of each in the `knowledge_suites.delete` step, one mutation
+a table. A user's erasure has no step for any of them: a case, a result set and a draft
+belong to the namespace and name no user, so a draft, or a case written from a user's
+run, outlives that user's erasure. Nothing short of erasing the namespace removes a
+revision, a result set or a draft, a dismissed draft's text included.
 
 ## Rolling upgrades
 
@@ -250,6 +335,13 @@ and leaves the result sets. `knowledge.suites.submit_results` therefore answers 
 `OVERLOADED` until every live replica runs the migration that adds the results table;
 `knowledge.suites.results` is not held ([rule 91](rolling-upgrades.md#the-rules)).
 
+The drafts table follows it too. A build without it leaves the drafts in a namespace
+erasure, so `knowledge.suites.add_draft` and `knowledge.suites.dismiss_drafts` answer 503
+`OVERLOADED` until every live replica runs the migration that adds the drafts table.
+That build refuses to publish a draft's id that the current revision does not hold, and
+publishes a suite that already holds one, so a draft is taken through a replica of the
+newer build ([rule 86](rolling-upgrades.md#the-rules)).
+
 ## Limits
 
 | Limit                                 | Value |
@@ -262,6 +354,8 @@ and leaves the result sets. `knowledge.suites.submit_results` therefore answers 
 | Origin namespaces named in a revision | 16    |
 | Outcomes in a result set              | 200   |
 | Pairs in a result set's `config`      | 16    |
+| Pending drafts of a suite             | 200   |
+| Draft ids in one dismissal            | 200   |
 
 The limits are fixed, not settings: they bound the size of one row and of the coverage
 read a publish makes under its claim.

@@ -223,9 +223,9 @@ values are tried in this order:
     `functions_for_paths`, `caller_counts`, `git_diff`, `git_ls_tree`,
     `git_head:unread`, and `detect_lang` for a file read by its text whose language
     rule's parse could not run);
-  - `symbols:unmapped_changes` for a changed source line in no function that is not
-    blank, and `symbols:new_side_unread` for a changed source file whose new side impact
-    did not read to place the lines the diff adds (below), with
+  - `symbols:unmapped_changes` for a changed source line in no function that the brief
+    does not exempt (below), and `symbols:new_side_unread` for a changed source file
+    whose new side impact did not read to place the lines the diff adds (below), with
     `symbols:code.impact:new_side_failed` when that read failed and a later read may
     succeed;
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old
@@ -259,7 +259,8 @@ values are tried in this order:
   `tests:cooccurrence_only:<n>` for claims whose strongest evidence is a test file that
   changed in a PR with the source (`pr_cooccurrence`): the claim says `covered_by`, but a
   co-change does not show that the test runs the changed code.
-- `nothing_to_check`: the PR's source changes are blank lines in no function
+- `nothing_to_check`: each source line the PR changes is in no function and one the
+  brief exempts (below): a blank line or a C++ `//`, prose or doxygen comment line
   (`symbols:no_seeds_in_hunks`); a PR with no claim for any other reason (a change only
   in a language the call graph is not built for: `symbols:no_indexed_paths`) is
   `unsettled`.
@@ -348,15 +349,40 @@ failed read, so the brief is served and not stored. Every line the diff adds the
 no function, and so is each line of a hunk sent with its header alone that replaces
 lines. In a language the call graph is not built for (TypeScript, Go, CMake), every
 changed line is a line in no function, and so is every line of a source file an open PR
-deletes.
+deletes, which is `unmapped_changes` unless it is blank, a comment included.
 
 A changed source line in no function, outside every function or in a class body, is
-`unmapped_changes` unless it is blank (spaces, tabs, form feeds and carriage returns). A
-comment is not: the compiler reads some (a Go build constraint, a cgo preamble, a
-TypeScript reference), and a prototype or a call in a class body can change what the
-class holds. A registration above a changed signature, or a member below a function's
-closing line, is in no function at the side that holds it. The rule reads one line at a
-time, so a blank line inside a multi-line string or a heredoc reads as one.
+`unmapped_changes` unless it is blank (spaces, tabs, vertical tabs, form feeds and
+carriage returns) or one of these C++ comment lines, none ending with `\` or `??/`
+(which continues it onto the next line) or holding a carriage return (where a compiler
+starts a new line): a line comment, or a line inside a block comment that reads `* `
+(one space) and a doxygen command, or `* ` and two words or more of prose. In a prose
+line, punctuation after the first word, or a word (as the lexer splits it at `-` or `'`)
+spelled as a macro (two characters or more, all capitals, or holding `_`) or as an
+operator, a qualifier or a declarator keyword, makes it a continued expression or
+declarator. In either kind, an end with `;` or `,` does too, and so does a `\u`, `\U`,
+`\u{` or `\N{` escape where a doxygen command would be. A line holding `/*` or `*/` is a
+change, a whole `/* */` comment included: inside a block comment the diff leaves as it
+was, a `*/` ends that comment and turns the code below it on or off, and the hunk need
+not show where the comment opened. A Python `#` line is a change, since it may sit
+inside a module's string, and so is a blank Python line on the first two lines or a
+blank shell line on the first, where it moves the lines an interpreter line and an
+encoding cookie are read on. In C++, Python and shell, a blank line or a comment below a
+line that ends with `\` (or `??/`, which the rule reads as one in each of them) ends
+that line's macro or statement, so it is a change, and so is a comment that starts a run
+the hunk shows no line above (a diff with no context), or follows only blank lines of
+such a run, except at the top of the file, since it may sit below such a line. A blank
+line there is exempt, so the comment below it is what keeps such a change visible. A
+brace, a namespace line, an access specifier and an `#include` are code: each can move
+unchanged code into another scope or change which overload it calls. A comment in
+another language is a change, since the compiler reads some (a Go build constraint, a
+cgo preamble, a TypeScript reference). A prototype or a call in a class body can change
+what the class holds. A registration above a changed signature, or a member below a
+function's closing line, is in no function at the side that holds it. The rule reads the
+changed lines and the line above each run alone, so a blank line inside a multi-line
+string or a heredoc, a comment-like line inside a C++ raw string or a macro argument, or
+a declarator line whose macro is not spelled in capitals or with `_` (`* buf unused`,
+`* NonNull ptr`), reads as blank or as a comment.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records
