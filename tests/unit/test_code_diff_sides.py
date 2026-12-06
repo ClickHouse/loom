@@ -985,8 +985,8 @@ def test_a_file_scope_prototype_is_not_placed_on_a_method(tmp_path: Path) -> Non
     path = "src/ui/widget.h"
     before = WIDGET_H.replace("int area(", "void draw(int scale = 1);\nint area(")
     after = before.replace("scale = 1", "scale = 2")
-    # a method of a class, of a struct, and of a struct nested in a class, which the
-    # parser holds no row of
+    # a method of a class, of a struct, and of a struct nested in a class whose row sits in
+    # no file of the diff
     source = "namespace ui\n{\nstruct Calc\n{\n    void draw(int s);\n};\nvoid Calc::draw(int s)\n{\n}\n}\n"
     for sub, (cpp, structs) in enumerate(
         (
@@ -1081,6 +1081,27 @@ def test_a_line_of_a_struct_body_stays_unmapped(tmp_path: Path) -> None:
     after = header.replace("int n = 0;", "int n = 1;")
     got = _place_header(tmp_path / "stmt", path, header, after, [*rows, *structs])
     assert got == (None, []), "a line the method ui::Pool::Inner::go holds"
+
+
+def test_a_member_of_a_nested_class_is_placed_on_the_nested_class(tmp_path: Path) -> None:
+    """A member line of a class nested in a class body is the nested class's: a claim on
+    the outer class does not decide it."""
+    path = "src/ui/pool.h"
+    header = (
+        "namespace ui\n{\nclass Pool\n{\npublic:\n    class Inner\n    {\n"
+        "        int n = 0;\n    };\n    int size = 0;\n};\n}\n"
+    )
+    for sub, (old, new, placed) in enumerate(
+        (
+            ("int n = 0;", "int n = 1;", ["ui::Pool::Inner"]),
+            ("int size = 0;", "int size = 1;", ["ui::Pool"]),
+        )
+    ):
+        (tmp_path / str(sub)).mkdir()
+        got = _place_header(
+            tmp_path / str(sub), path, header, header.replace(old, new), _rows(path, header)
+        )
+        assert got == (None, placed), old
 
 
 def test_a_member_below_a_line_it_continues_stays_unmapped(tmp_path: Path) -> None:

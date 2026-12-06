@@ -298,7 +298,9 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
 
     pf.includes = _INCLUDE_RE.findall(source.decode("utf-8", "replace"))
 
-    def walk_class(child: Any, scope: tuple[str, ...]) -> None:
+    def walk_class(child: Any, scope: tuple[str, ...], outer: Any = None) -> None:
+        # `outer`: the declaration a class defined in it is the type of, whose doc comment
+        # is the class's
         t = child.type
         name_node = child.child_by_field_name("name")
         body = child.child_by_field_name("body")
@@ -320,7 +322,7 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                     path=path,
                     start_line=child.start_point[0] + 1,
                     end_line=child.end_point[0] + 1,
-                    doc_comment=_doc_comment(child, source),
+                    doc_comment=_doc_comment(outer or child, source),
                 )
             )
             bases = next(
@@ -336,8 +338,7 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                         base = re.sub(r"<.*", "", base).strip()
                         if base:
                             pf.inherits.append((qname, base))
-            if body is not None:
-                walk(body, scope + (cls_name,))
+            walk(body, scope + (cls_name,))
 
     def walk(node: Any, scope: tuple[str, ...]) -> None:
         for child in node.named_children:
@@ -349,15 +350,17 @@ def parse_cpp(path: str, source: bytes) -> ParsedFile:
                 if body is not None:
                     walk(body, scope + tuple(ns.split("::")) if ns else scope)
                 continue
-            if t in {"field_declaration", "declaration"}:
-                # A class or struct defined in a member or a variable declaration
-                # (`struct Options { ... };` in a class body, `struct S { ... } s;`) is
-                # the declaration's type: its body holds members and methods of its own.
+            if t in {"field_declaration", "declaration", "type_definition"}:
+                # A class or struct defined in a member, a variable declaration or a
+                # typedef (`struct Options { ... };` in a class body, `struct S { ... } s;`)
+                # is the declaration's type: its body holds members and methods of its own.
                 type_node = child.child_by_field_name("type")
-                if type_node is not None and type_node.type in {
-                    "class_specifier", "struct_specifier",
-                }:
-                    walk_class(type_node, scope)
+                if (
+                    type_node is not None
+                    and type_node.type in {"class_specifier", "struct_specifier"}
+                    and type_node.child_by_field_name("body") is not None
+                ):
+                    walk_class(type_node, scope, child)
                     continue
             if t in {"class_specifier", "struct_specifier"}:
                 walk_class(child, scope)

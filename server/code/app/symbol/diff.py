@@ -942,12 +942,11 @@ def _place_member(
     same file or one of the same stem (`widget.h` and `widget.cpp`), or that is a
     registration function (`is_registration_caller`, often declared beside the call that
     runs it), when they share one qualified name: a prototype outside a class declares
-    no method. A test file's definitions are
-    never one: a test does not define what the code under test declares. In Python a
-    class body is one scope its indentation keeps, and an attribute or docstring line of
-    it outside every method is placed on the class (`_python_member_line`); a module line
-    is placed on nothing, as a shell line is: a shell script has no class and no
-    prototype."""
+    no method. A test file's definitions are never one: a test does not define what the
+    code under test declares. In Python a class body is one scope its indentation keeps,
+    and an attribute or docstring line of it outside every method is placed on the class
+    (`_python_member_line`); a module line is placed on nothing, as a shell line is: a
+    shell script has no class and no prototype."""
     lang = lang_for_path(path)
     lines, above = side
     t = lines.get(n)
@@ -1085,9 +1084,10 @@ class _Functions:
         return not q or "::".join(q) in self.namespaces
 
     def nested(self, owner: list[str], name: str) -> bool:
-        """Whether a function `name` sits in a scope inside class `owner` (a struct or a
-        class the index serves no row of): a prototype of that name in the class's
-        body may declare it rather than the class's own."""
+        """Whether a function `name` sits in a scope inside class `owner` (a nested class
+        or struct, whose row may sit outside the diff's files or be a struct row, which
+        this index does not hold): a prototype of that name in the class's body may
+        declare it rather than the class's own."""
         return any(
             len(q) > len(owner) + 1 and q[: len(owner)] == owner
             for q in (_parts(str(r["qualified_name"])) for r in self.by_name.get(name, []))

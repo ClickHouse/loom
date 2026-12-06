@@ -9,6 +9,7 @@ HEADER = b"""namespace ui
 class Pool
 {
 public:
+    /// The options of a pool.
     struct Options
     {
         int size = 0;
@@ -19,6 +20,11 @@ public:
         void go() {}
     };
     void add() {}
+    virtual struct Result * make() = 0;
+    typedef struct Slot
+    {
+        int id;
+    } Slot;
 #if defined(A)
     void a() {}
 #elif defined(B)
@@ -37,22 +43,26 @@ class Forward;
 
 
 def test_a_nested_type_and_an_elif_branch_get_rows() -> None:
-    """A class or struct defined in a class body or a variable declaration is a row with
-    its methods, and a method under `#elif` is one too: otherwise their lines read as the
-    outer class's. A forward declaration stays no row."""
-    rows = {
-        (s.kind, s.qualified_name, s.start_line, s.end_line)
-        for s in parse_cpp("pool.h", HEADER).symbols
-    }
+    """A class or struct defined in a class body, a variable declaration or a typedef is a
+    row with its methods, and a method under `#elif` is one too: otherwise their lines
+    read as the outer class's. A nested type's doc comment is the one above its
+    declaration, a pure-virtual method returning an elaborated type keeps its row, and a
+    forward declaration stays no row."""
+    symbols = parse_cpp("pool.h", HEADER).symbols
+    rows = {(s.kind, s.qualified_name, s.start_line, s.end_line) for s in symbols}
     assert rows == {
-        ("class", "ui::Pool", 3, 21),
-        ("struct", "ui::Pool::Options", 6, 10),
-        ("function", "ui::Pool::Options::reset", 9, 9),
-        ("class", "ui::Pool::Inner", 11, 14),
-        ("function", "ui::Pool::Inner::go", 13, 13),
-        ("function", "ui::Pool::add", 15, 15),
-        ("function", "ui::Pool::a", 17, 17),
-        ("function", "ui::Pool::b", 19, 19),
-        ("struct", "ui::Stats", 23, 26),
-        ("function", "ui::Stats::clear", 25, 25),
+        ("class", "ui::Pool", 3, 27),
+        ("struct", "ui::Pool::Options", 7, 11),
+        ("function", "ui::Pool::Options::reset", 10, 10),
+        ("class", "ui::Pool::Inner", 12, 15),
+        ("function", "ui::Pool::Inner::go", 14, 14),
+        ("function", "ui::Pool::add", 16, 16),
+        ("function", "ui::Pool::make", 17, 17),
+        ("struct", "ui::Pool::Slot", 18, 21),
+        ("function", "ui::Pool::a", 23, 23),
+        ("function", "ui::Pool::b", 25, 25),
+        ("struct", "ui::Stats", 29, 32),
+        ("function", "ui::Stats::clear", 31, 31),
     }
+    docs = {s.qualified_name: s.doc_comment for s in symbols}
+    assert docs["ui::Pool::Options"] == "/// The options of a pool."

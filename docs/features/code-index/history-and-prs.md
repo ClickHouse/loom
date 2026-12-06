@@ -444,11 +444,11 @@ uncovered one answers `gaps`.
   declaration in its body (`size_t n = rows.size();`) reads as a member line and is
   placed on the class that holds the method: a claim on the class then decides it. The
   parser holds a row of each named class or struct, a nested one and one defined in a
-  variable declaration included, and of each method under `#if`, `#elif` and `#else`; an
-  unnamed one (`struct { int a; } pair;`) has none, so its body reads as the scope
-  around it, a statement in an inline method of it too. A C++ `struct` is no definition
-  the brief claims, and `code.impact` reads its rows for placement alone: a line of the
-  body of a struct the index holds a row of stays a change.
+  variable declaration or a `typedef` included, and of each method under `#if`, `#elif`
+  and `#else`; an unnamed one (`struct { int a; } pair;`) has none, so its body reads as
+  the scope around it, a statement in an inline method of it too. A C++ `struct` is no
+  definition the brief claims, and `code.impact` reads its rows for placement alone: a
+  line of the body of a struct the index holds a row of stays a change.
 - No line is placed that a macro or a statement continues (the line above it ends with
   `\` or `??/`), that starts a run the hunk shows no line above (a diff with no context),
   or that sits in a function the new side pairs with no row, or on a side nobody read.
