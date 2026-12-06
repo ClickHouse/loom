@@ -239,22 +239,22 @@ def _writer_gate(org: str) -> Callable[[str], Awaitable[bool]]:
     gate = authz.CachedGate(auth, org) if auth is not None else None
     verdicts: dict[str, bool] = {}
 
-    async def writes(namespace: str) -> bool:
+    async def may_write(namespace: str) -> bool:
         if namespace not in verdicts:
             verdicts[namespace] = gate is not None and await gate.admits(namespace, Role.WRITER)
         return verdicts[namespace]
 
-    return writes
+    return may_write
 
 
 async def _row_of(
-    org: str, subject: str, offer: _Offer, writes: Callable[[str], Awaitable[bool]]
+    org: str, subject: str, offer: _Offer, may_write: Callable[[str], Awaitable[bool]]
 ) -> _Due | None:
     """The whole row of a due `offer`, read fresh; None where the caller could not
-    commit the turn (`writes`), so no claim starts one it cannot end, and when the row
-    is no longer the assignment the poll read: rewritten, removed, or handed to another
-    subject."""
-    if not await writes(offer.namespace):
+    commit the turn (`may_write`), so no claim starts one it cannot end, and when the
+    row is no longer the assignment the poll read: rewritten, removed, or handed to
+    another subject."""
+    if not await may_write(offer.namespace):
         return None
     with sequential_reads():
         src = await store.get_source(org, offer.namespace, offer.name)
@@ -329,11 +329,11 @@ async def handle_knowledge_source_worker_claim(
         and offer.config.profile_digest in input.profile_digests
         and claimable(offer)
     ]
-    writes = _writer_gate(input.org)
+    may_write = _writer_gate(input.org)
     # The turn that ended longest ago first, so a busy source hides no other.
     for offer in sorted(due, key=lambda o: o.state.turn_ended_at):
         key = (offer.namespace, offer.name)
-        found = rows.get(key) or await _row_of(input.org, subject, offer, writes)
+        found = rows.get(key) or await _row_of(input.org, subject, offer, may_write)
         if found is None:
             continue
         src = found.src
