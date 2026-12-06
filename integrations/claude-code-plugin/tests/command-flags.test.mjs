@@ -256,6 +256,8 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "{ mytool b; }",
     "check() {\n  mytool --pretty b\n}",
     "mytool ${FILE}",
+    // The old arithmetic form: its `||` joins no commands.
+    "echo $[ $A || mytool ]",
     // A pipeline that goes on in the next line: its later stage is no run.
     "cat log.txt |\n  mytool --pretty x",
     "cat log.txt | sort |  \n\nmytool --pretty x",
@@ -268,11 +270,16 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
+    // A keyword refuses the call wherever it stands in a simple command.
+    "true | for f in b c; mytool --pretty $f",
+    "! for f in b c; mytool --pretty $f",
+    "mytool b; echo done",
     // A test's `||` and `&&` join no commands, wherever the test stands in its command.
     "[[ $T == ruff || mytool == $T ]]",
     "! [[ $T == ruff || mytool == $T ]]",
     "time [[ -n $T && mytool == $T ]]",
     "true | [[ $T == ruff || mytool == $T ]]",
+    "sleep 9 & [[ $T == ruff || mytool == $T ]]",
     // A redirect's file stands on its line: the comment ends there, and the cd after it is one.
     "mytool b # see >\n/dev/null; cd pkg",
     // A line that ends in a backslash, wherever it stands: the shell joins the next line to it in a
@@ -932,7 +939,7 @@ test("the feature page lists the keywords, the programs and the flag words the r
     assert.notEqual(at, -1, lead);
     return [...section.slice(at, section.indexOf("\n- ", at + 1)).matchAll(/`([^`]+)`/g)].map((found) => found[1]);
   };
-  assert.deepEqual(listed("a simple command that starts with"), [...KEYWORDS]);
+  assert.deepEqual(listed("the word `if`,"), [...KEYWORDS]);
   assert.deepEqual(
     [...listed("a word that starts another command"), ...listed("an interpreter that is given a script")],
     [...OTHER_COMMAND],

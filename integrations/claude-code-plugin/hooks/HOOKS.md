@@ -1756,26 +1756,26 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     backquote, `$(` or `$'` outside single quotes, a backslash outside
     quotes or before a double quote inside double quotes, a quote left open
     (`unquotedText` in lib/shell-command.mjs), a backslash at a line's end
-    anywhere, a parenthesis or a brace outside quotes, or a `|` at a line's
-    end, whose pipeline goes on in the next line (`OPEN_PIPE`). Nor is one
-    with a simple command that starts with a shell keyword (`KEYWORDS`), a
-    keyword that starts a command behind a lone `&` too. Nor is one with the
-    word `cd`, `pushd`, `popd` or `chdir` in a simple command (`MOVES`), but
-    for one `cd` that starts the call: `cd` and one plain path, ended by
-    `&&`, `;` or a line end (`LEAD`). A later one may not have run
-    (`make && cd pkg`), and the word changes the folder wherever it stands:
-    after another word (`builtin cd pkg`), in quotes, behind a `&`
-    (`sleep 9 & cd pkg`), before a redirect (`cd>log pkg`) or in a pipeline,
-    where it may change no folder. Nor is one with the word `[[` in a simple
-    command, since the `||` and `&&` inside a test join no commands. Nor is
-    one with a lone `&` after a `cd` that starts it: a list in the
-    background runs in a shell of its own, and its `cd` with it. Nor is one
-    with a here-document whose word is not a plain word, alone or in one
-    pair of quotes, whose body has no end line, or whose `<<` stands inside
-    quotes or after a `#` that starts a word on its line, or on a line that
-    ends inside quotes. But for the backslash at a line's end, these shapes
-    are looked for outside the call's comments and the bodies of its
-    here-documents.
+    anywhere, a parenthesis, a brace or `$[` outside quotes, or a `|` at a
+    line's end, whose pipeline goes on in the next line (`OPEN_PIPE`). Nor
+    is one with a shell keyword as a word of a simple command (`KEYWORDS`),
+    wherever it stands (`echo done` too): the commands of a loop or a
+    condition are not the call's own. Nor is one with the word `cd`,
+    `pushd`, `popd` or `chdir` in a simple command (`MOVES`), but for one
+    `cd` that starts the call: `cd` and one plain path, ended by `&&`, `;`
+    or a line end (`LEAD`). A later one may not have run (`make && cd pkg`),
+    and the word changes the folder wherever it stands: after another word
+    (`builtin cd pkg`), in quotes, behind a `&` (`sleep 9 & cd pkg`), before
+    a redirect (`cd>log pkg`) or in a pipeline, where it may change no
+    folder. Nor is one with the word `[[` in a simple command, since the
+    `||` and `&&` inside a test join no commands. Nor is one with a lone `&`
+    after a `cd` that starts it: a list in the background runs in a shell of
+    its own, and its `cd` with it. Nor is one with a here-document whose
+    word is not a plain word, alone or in one pair of quotes, whose body has
+    no end line, or whose `<<` stands inside quotes or after a `#` that
+    starts a word on its line, or on a line that ends inside quotes. But for
+    the backslash at a line's end, these shapes are looked for outside the
+    call's comments and the bodies of its here-documents.
   - **A run.** The lines of a here-document's body and comments are left
     out. A run is a simple command of the call, which is cut at `;`, `&&`,
     `||`, `|` and line ends (`splitOutsideQuotes`). A later stage of a

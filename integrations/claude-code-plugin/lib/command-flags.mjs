@@ -23,14 +23,13 @@
 //
 // A call is not read (`runs`) where it holds a backquote, `$(` or `$'`
 // outside single quotes, a backslash outside quotes, before a double quote
-// inside them or at a line's end, a quote left open, a parenthesis or a brace
-// outside quotes, a `|` at a line's end, a simple command that starts with a
-// shell keyword (behind a lone `&` too), or a here-document whose word is not
-// a plain one, whose body has no end line, whose opener stands after a `#`
-// that starts a word on its line or inside quotes, or whose opener's line
-// ends inside quotes. A here-document's body and a comment are left out
-// before the other shapes are looked for, but for the backslash at a line's
-// end.
+// inside them or at a line's end, a quote left open, a parenthesis, a brace
+// or `$[` outside quotes, a `|` at a line's end, a shell keyword as a word of
+// a simple command, or a here-document whose word is not a plain one, whose
+// body has no end line, whose opener stands after a `#` that starts a word on
+// its line or inside quotes, or whose opener's line ends inside quotes. A
+// here-document's body and a comment are left out before the other shapes
+// are looked for, but for the backslash at a line's end.
 //
 // Only the `cd` that starts a call is followed: `cd` and one plain path,
 // ended by `&&`, `;` or a line end. Its runs are that folder's (`dir`). A
@@ -106,8 +105,8 @@ import { readPrivateFile, readSessionState, removeFile, sessionStatePath, writeP
 /** The words of `lines`, each a list of words with a space between them. */
 const wordList = (...lines) => lines.join(" ").split(" ");
 
-// A call that holds a command starting with one of these is not read: the
-// commands of a loop, a condition or a function are not the call's own runs.
+// A call that holds one of these as a word of a simple command is not read:
+// the commands of a loop, a condition or a function are not the call's own.
 export const KEYWORDS = new Set(wordList("if then else elif fi for while until do done case esac select function"));
 // A word that starts another command, an interpreter given a script, and a
 // module that runs one: the flags after it are not its own.
@@ -313,19 +312,17 @@ function commandWords(part) {
  *  changed to (`cwd`); null for a call that is not read. */
 function simpleCommands(text) {
   const open = unquotedText(text);
-  if (open === null || /[(){}]/.test(open) || OPEN_PIPE.test(open)) return null;
-  const firsts = splitOutsideQuotes(text, [...LIST_SEPARATORS, "&"]).map((seg) => commandWords(seg)[0]);
-  if (firsts.some((word) => KEYWORDS.has(word))) return null;
+  if (open === null || /[(){}]|\$\[/.test(open) || OPEN_PIPE.test(open)) return null;
   // Only the `cd` that starts the call is one that ran before every run.
   const lead = LEAD.exec(text);
   const cwd = lead ? lead[1] : "";
   const parts = splitOutsideQuotes(lead ? text.slice(lead[0].length) : text, LIST_SEPARATORS);
-  // A word that changes the folder, or opens a test: the `||` and `&&` inside
-  // one join no commands, after `!` or `time` too.
+  // A keyword, a word that changes the folder, or one that opens a test,
+  // whose `||` and `&&` join no commands: wherever it stands, after `!` too.
   const refused = (part) =>
     splitOutsideQuotes(part, ["&", "|", "<", ">"])
       .flatMap(shellWords)
-      .some((word) => MOVES.has(word) || word === "[[");
+      .some((word) => KEYWORDS.has(word) || MOVES.has(word) || word === "[[");
   if (parts.some(refused) || (cwd && open.replaceAll("&&", "").includes("&"))) return null;
   return parts.map((part) => {
     const stage = splitOutsideQuotes(part, ["|"])[0];

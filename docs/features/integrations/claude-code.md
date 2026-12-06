@@ -2066,11 +2066,12 @@ here-documents:
 - a backslash outside quotes, before a double quote inside double quotes, or at a
   line's end anywhere;
 - a quote left open;
-- a parenthesis or a brace outside quotes;
+- a parenthesis, a brace or `$[` outside quotes;
 - a `|` at a line's end. The pipeline goes on in the next line;
-- a simple command that starts with `if`, `then`, `else`, `elif`, `fi`, `for`, `while`,
-  `until`, `do`, `done`, `case`, `esac`, `select` or `function`. A keyword that
-  starts a command behind a lone ampersand refuses the call too;
+- the word `if`, `then`, `else`, `elif`, `fi`, `for`, `while`, `until`, `do`, `done`,
+  `case`, `esac`, `select` or `function` in a simple command, wherever it stands. The
+  commands of a loop or a condition are not the call's own, and a call that only
+  prints such a word is not read either;
 - the word `cd`, `pushd`, `popd` or `chdir` in a simple command, but for one `cd` that
   starts the call: `cd` and one plain path, ended by `&&`, `;` or a line end. A later
   one may not have run (`make && cd pkg`), and the word changes the folder wherever it
