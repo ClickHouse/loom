@@ -123,6 +123,9 @@ test("a run after a cd names the folder it changed to, and no other change of fo
     'cd p"k"g',
     "pushd pkg",
     "popd",
+    // Behind a lone `&` a cd is no first word, and it changes the folder.
+    "sleep 9 & cd pkg",
+    "cat log.txt | sort &cd pkg",
   ]) {
     assert.deepEqual(runs(`mytool a; ${change}; mytool b`), [run("mytool", ["a"])], change);
   }
@@ -138,8 +141,15 @@ test("the body of a here-document is not read", () => {
   assert.deepEqual(runs(`cat <<EOF\nmytool a\n  EOF\nmytool b\nEOF\nmytool c`), [run("mytool", ["c"])]);
   // A body with no end: the call is not read.
   assert.deepEqual(runs("mytool x\ncat <<EOF\nmytool y"), []);
-  // Nor is one whose opener may be a comment's text.
-  assert.deepEqual(runs("mytool x # see <<EOF\nmytool --pretty y\nEOF"), []);
+  // Nor is one whose opener may be a comment's text, on the opener's own line.
+  for (const call of [
+    "mytool x # see <<EOF\nmytool --pretty y\nEOF",
+    "mytool x;# see <<EOF\nmytool --pretty y\nEOF",
+    "mytool x &# see <<EOF\nmytool --pretty y\nEOF",
+    "cat <<A; mytool x # see <<B\nbody\nA\nmytool --pretty y\nB",
+  ]) {
+    assert.deepEqual(runs(call), [], call);
+  }
   // Nor is one whose word is not a plain word, alone or in one pair of quotes.
   for (const word of ["123", "$X", "!", "\\EOF", "'a b'", "E'O'F", '"EOF']) {
     assert.deepEqual(runs(`mytool x\ncat <<${word}\nmytool --pretty a\n${word}\nmytool y`), [], word);
@@ -205,6 +215,8 @@ test("a call that holds a shape the reader does not know is not read at all", ()
     "if true; then\n  mytool --pretty b\nfi",
     "while read f; do mytool $f; done",
     "A=1 if mytool b",
+    // After a cd that ends the read, too.
+    "cd $D; for f in b c; do mytool --pretty $f; done",
   ]) {
     assert.deepEqual(runs(`mytool a; ${rest}\nmytool z`), [], rest);
   }
@@ -1453,13 +1465,9 @@ test("a write the server refuses is not sent again", { skip: WINDOWS }, async (t
   assert.equal(fs.existsSync(box.runs), false);
 });
 
-test("a session that reads the row of a second checkout stores nothing", { skip: WINDOWS }, async (t) => {
-  const server = await loom(t);
-  const box = sandbox(t, server);
-  await begin(box);
-  await ask(box);
-  for (const command of ADDS) await afterCommand(box, command);
-  // A bug report in a checkout of another repository, which this Loom indexes too.
+/** A bug report in a checkout of another repository, which this Loom indexes
+ *  too: the checkout's folder. */
+async function askElsewhere(box, server) {
   const other = path.join(box.dir, "other");
   fs.mkdirSync(other);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other, stdio: "ignore" });
@@ -1473,6 +1481,16 @@ test("a session that reads the row of a second checkout stores nothing", { skip:
   );
   await start("loom-prompt-pack.mjs", "UserPromptSubmit", box.env(), { cwd: other, prompt: BUG });
   assert.equal(readJsonFile(box.row, null).root, fs.realpathSync(other));
+  return other;
+}
+
+test("a session that reads the row of a second checkout stores nothing", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await begin(box);
+  await ask(box);
+  for (const command of ADDS) await afterCommand(box, command);
+  const other = await askElsewhere(box, server);
   // The runs it noted are the first checkout's, and its first run in the second is unknown.
   assert.equal(fs.existsSync(box.runs), false);
   for (const command of ADDS) await afterCommand(box, command, { cwd: other });
@@ -1480,6 +1498,19 @@ test("a session that reads the row of a second checkout stores nothing", { skip:
   await endSession(box);
   await settled(box);
   assert.deepEqual(server.sent("memory.set"), []);
+});
+
+test("a session that noted nothing is counted in a second checkout", { skip: WINDOWS }, async (t) => {
+  const server = await loom(t);
+  const box = sandbox(t, server);
+  await begin(box);
+  await ask(box);
+  const other = await askElsewhere(box, server);
+  for (const command of ADDS) await afterCommand(box, command, { cwd: other });
+  assert.equal(kept(box).programs.mypy.length, 3);
+  await endSession(box);
+  await settled(box);
+  assert.equal(server.sent("memory.set").length, 1);
 });
 
 test("a run in a folder outside the checkout of the row is not noted", { skip: WINDOWS }, async (t) => {

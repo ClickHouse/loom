@@ -1774,9 +1774,10 @@ about <s> s.` The write revises the row the session read (`if_match_sha256`),
     the row the session read. Its folder is the payload's `cwd`, or the one
     a `cd` of the call to one plain path changed to. After any other `cd`,
     a `pushd` or a `popd`, the rest of the call is not read. A `cd` in a
-    pipeline is such a one: it changes no folder. The list is walked by
-    `listParts` (lib/shell-command.mjs), with this reader's plain path as
-    the folder it follows. A run in
+    pipeline is such a one: it changes no folder. So is one of the three
+    words in a simple command that holds a lone `&` (`sleep 9 & cd pkg`).
+    The list is walked by `listParts` (lib/shell-command.mjs), with this
+    reader's plain path as the folder it follows. A run in
     another checkout under that one is not noted: a folder that holds a
     `.git`, and every folder below it, is a submodule's, a worktree's or
     another clone's (`own`). The payload's `cwd` is the session's folder

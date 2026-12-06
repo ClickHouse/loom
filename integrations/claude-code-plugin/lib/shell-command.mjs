@@ -380,7 +380,7 @@ export function parseBashBulk(command) {
 }
 
 /** A command's list separators: `;`, `&&`, `||` and newlines. */
-const LIST_SEPARATORS = [";", "&&", "||", "\n"];
+export const LIST_SEPARATORS = [";", "&&", "||", "\n"];
 
 /** True when a command has more than one part: a `;` / `&&` / `||` / newline
  *  list or a pipeline, outside quotes. The shunt never refuses one: a refusal
