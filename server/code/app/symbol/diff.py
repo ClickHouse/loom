@@ -719,6 +719,7 @@ def touched_by_diff(
     *,
     new_side: NewSide | None = None,
     added: list[dict[str, Any]] | None = None,
+    placing: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """(the definitions a diff touches, which seed code.impact's walk and are the subjects
     of its claims; the ones code.test_gate reads, every class a changed line of a body
@@ -727,10 +728,13 @@ def touched_by_diff(
     (`_touched_rows_for_diff`), a class or a function by a member line or a C++
     prototype placed on it (`place_lines`); a class that holds only lines that stay
     changes in no definition is the test gate's alone. A `struct` row is read by
-    `place_lines` alone, and so are the functions an open PR adds (`added`)."""
+    `place_lines` alone, and so are the functions an open PR adds (`added`). With
+    `placing` off (the rows of the diff's files were not all read) no line is placed."""
     rows = [r for r in definitions if str(r.get("kind")) != "struct"]
     gate, _, _ = _touched_rows_for_diff(rows, changes, new_side=new_side)
-    placement = place_lines(definitions, changes, new_side=new_side, added_functions=added)
+    placement = place_lines(
+        definitions, changes, new_side=new_side, added_functions=added, placing=placing
+    )
     placed = {(str(r["path"]), str(r["symbol_id"])) for r in placement.rows}
     seeds = [
         r
@@ -756,6 +760,23 @@ class Placement(NamedTuple):
     rows: list[dict[str, Any]]
 
 
+class _SideText(NamedTuple):
+    """One side of a file's diff as `_place_member` reads it."""
+
+    # the side's changed lines by number
+    lines: dict[int, str]
+    # the lines a macro or a statement above continues, and those that start a run the
+    # hunk shows no line above
+    continued: frozenset[int]
+    unseen: frozenset[int]
+    # by the first line of each run, the context line above the run
+    above: dict[int, str]
+
+
+# a side no line of which was read (`inserted`: lines a hunk sent without their text)
+_NO_TEXT = _SideText({}, frozenset(), frozenset(), {})
+
+
 class _Loose(NamedTuple):
     """A changed line range outside every function, the class that holds it (None at file
     scope) and whether `_place_member` may place it."""
@@ -771,6 +792,7 @@ def place_lines(
     *,
     new_side: NewSide | None = None,
     added_functions: list[dict[str, Any]] | None = None,
+    placing: bool = True,
 ) -> Placement:
     """Per source file, the changed lines that are not inert (`inert_lines`) and sit in no
     function, each placed on its own side: a line the diff removes or replaces against
@@ -869,15 +891,14 @@ def place_lines(
         if p in structs:
             loose = _outside_structs(loose, structs[p], hunks, by_lines, run_of)
         context = {
-            "removed": (text, cont_old, unseen_old, above_old),
-            "added": (added, cont_new, unseen_new, above_new),
+            "removed": _SideText(text, cont_old, unseen_old, above_old),
+            "added": _SideText(added, cont_new, unseen_new, above_new),
         }
         for item in loose:
             first, last, side = item.lines
-            lines_of, cont, unseen, above = context.get(side, ({}, frozenset(), frozenset(), {}))
             rows = (
-                _place_member(first, item.holder, p, functions, (lines_of, above), cont, unseen)
-                if item.placeable and first == last
+                _place_member(first, item.holder, p, functions, context.get(side, _NO_TEXT))
+                if placing and item.placeable and first == last
                 else []
             )
             if rows:
@@ -922,12 +943,10 @@ def _place_member(
     holder: dict[str, Any] | None,
     path: str,
     functions: _Functions,
-    side: tuple[dict[int, str], dict[int, str]],
-    continued: frozenset[int],
-    unseen: frozenset[int],
+    side: _SideText,
 ) -> list[dict[str, Any]]:
     """The definition rows changed line `n` of one side outside every function is placed
-    on, none when it stays a change in no definition. `side` is the side's changed lines
+    on, none when it stays a change in no definition. `side` holds the side's changed lines
     and, by the first line of each run, the context line above the run. A line a macro or a
     statement continues (`_CONTINUES`: the line above it on its side, or the context line
     above its run, `continued`), or that starts a run the hunk shows no line above
@@ -948,7 +967,7 @@ def _place_member(
     (`_python_member_line`); a module line is placed on nothing, as a shell line is: a
     shell script has no class and no prototype."""
     lang = lang_for_path(path)
-    lines, above = side
+    lines, continued, unseen, above = side
     t = lines.get(n)
     if t is None or n in continued or n in unseen or lang not in ("cpp", "python"):
         return []
@@ -966,8 +985,8 @@ def _place_member(
             return []
         name = declared_name(t, in_class=True)
         if not name:
-            # a line naming a function it is not read as the prototype of (`f(Size s =
-            # {});`) may declare one: the class's claim alone does not decide it
+            # a line naming a function it is not read as the prototype of (`void f(Size s
+            # = {});`) may declare one: the class's claim alone does not decide it
             return [] if names_call(t) else [holder]
         # a prototype changes what calls of its function do (a default, a parameter):
         # the class's claim decides it only with the function's
@@ -999,7 +1018,7 @@ _PY_STRING = re.compile(r"\s*[rRbBuUfF]{0,2}[\"']")
 def _python_member_line(text: str, prev: str) -> bool:
     """Whether a changed line of a Python class body, outside every method, is an
     attribute or a docstring line of the class: shaped as one (`_PY_ATTRIBUTE`, or
-    `_PY_STRING` right below a line ending with `:`, the class's head), with an even
+    `_PY_STRING` right below a line ending with `:`, as the class's head does), with an even
     count of each triple quote (an odd one opens or closes a string around unchanged
     lines), that leaves no bracket open or closes one it did not open and does not end
     with `,`, below a line (`prev`) of code that does neither: a line inside a
@@ -1011,8 +1030,8 @@ def _python_member_line(text: str, prev: str) -> bool:
         return False
     p = prev.split("#", 1)[0].rstrip()
     if _PY_STRING.match(text) is not None:
-        # a docstring sits right below its class's head; a string line below another
-        # line is a value's or an argument's
+        # a docstring sits right below a line ending with `:` (the class's head, or an
+        # `if` of the class body); a string line below another is a value's or an argument's
         return p.endswith(":") and _closed(text)
     if _PY_ATTRIBUTE.match(text) is None:
         return False

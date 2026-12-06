@@ -23,9 +23,9 @@ import re
 # type holding `*` inside its brackets (`std::vector<int*>`) is not read.
 _DECLARATION = re.compile(r"\s*(?:[A-Za-z_][\w:<>,\[\]]*[\s*&]+)+~?[A-Za-z_]\w*\s*[;=({\[,:]")
 # A special member's head, which names no type: `explicit Widget(int w);`, `~Widget();`.
-_SPECIAL = r"\s*(?:(?:explicit|constexpr|inline|virtual)\s+)*~?{name}\s*\("
-# What ends a prototype without a body: `= default;`, `= delete;`, `= 0;`.
-_NO_BODY = re.compile(r"=\s*(?:default|delete|0)\s*;\s*$")
+_SPECIAL = r"\s*(?:(?:explicit|constexpr|inline)\s+)*~?{name}\s*\("
+# What ends a prototype without a body: `= default;`, `= delete;`.
+_NO_BODY = re.compile(r"=\s*(?:default|delete)\s*;\s*$")
 # Words that shape a scope or open a statement wherever they sit on a C++ line.
 _CPP_SCOPE_WORDS = re.compile(
     r"\b(?:using|friend|namespace|public|protected|private|class|struct|union|enum"
@@ -51,7 +51,7 @@ _STATEMENT_WORDS = frozenset(
 _STRING = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'")
 _RAW_STRING = re.compile(r'R"')
 # What a constant's direct initializer may start with, which a parameter cannot.
-_LITERAL_START = (*"\"'0123456789-+.{", 'R"', 'u8"', 'L"')
+_LITERAL_START = (*"\"'0123456789-+.{", 'u8"', 'L"')
 
 
 def member_line(text: str, *, owner: str = "") -> bool:

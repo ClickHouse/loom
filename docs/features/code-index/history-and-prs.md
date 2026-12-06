@@ -403,17 +403,17 @@ uncovered one answers `gaps`.
   override no claim on the class covers), a line that holds one of those words after a
   member, `/*`, `*/`, a raw string's opener or a quote no literal closes, and a line
   below one that does not end a declaration or a scope's head (a `virtual` or a
-  `template <...>` alone on the line above). The words are read as the line spells
-  them: an override declared without `override` reads as a member, and a claim on the
-  class then decides it. In Python an attribute (`retries = 3`, `name: str`) of a class
-  body outside its methods is placed when it leaves no bracket open and the line above
-  it is code that leaves none open either, and a docstring line when it sits right
-  below the class's head. Any other line stays a change: a `class` or `def` head,
-  a decorator, a compound statement's head, a `return` line, a line with an odd count
-  of `"""` or `'''` (it opens or closes a string around lines the diff leaves), a
-  decorator's argument, which belongs to the method below it, a string line below any
-  other line (an argument's or a value's), and a line below a blank or comment line,
-  where the brackets open above are not known.
+  `template <...>` alone on the line above). The words are read as the line spells them:
+  an override declared without `override` reads as a member, and a claim on the class
+  then decides it. In Python an attribute (`retries = 3`, `name: str`) of a class body
+  outside its methods is placed when it leaves no bracket open and the line above it is
+  code that leaves none open either, and a string line (a docstring) when it sits right
+  below a line ending with `:`, such as the class's head. Any other line stays a change:
+  a `class` or `def` head, a decorator, a compound statement's head, a `return` line, a
+  line with an odd count of `"""` or `'''` (it opens or closes a string around lines the
+  diff leaves), a decorator's argument, which belongs to the method below it, a string
+  line below any other line (an argument's or a value's), and a line below a blank or
+  comment line, where the brackets open above are not known.
 - A C++ prototype is placed also on the function it declares, when it is a member line
   by the rules above and the diff's files outside tests hold definitions of one
   qualified name for it: in a class body the function whose qualified name is the
@@ -459,7 +459,10 @@ typed receiver's field) but not a bare name read in its module or after `from co
 import LIMIT`, so the readers it holds are not all of them and no claim on them could
 decide the line. So do an `#include`, a `using` line, a namespace line and a brace.
 Shell scripts have no class and no prototype, and the other languages' lines in no
-function stay changes as before.
+function stay changes as before. A data member or a static constant of a class is placed
+on the class like its other members: the brief claims the definition a change sits in,
+as for a function whose body changes, not the code that reads it, and a constant at file
+scope sits in no definition.
 
 The symbols section lists the wiring the PR adds as counts in `collapsed`, not as rows.
 The fold is how the section shows them: their coverage claims and regression records

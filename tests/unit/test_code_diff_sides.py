@@ -788,6 +788,7 @@ def _place_header(
     after: str,
     rows: list[dict[str, Any]] | None = None,
     added: list[dict[str, Any]] | None = None,
+    placing: bool = True,
 ) -> tuple[list[tuple[int, int, str]] | None, list[str]]:
     """(the lines git's diff of `path` from `before` to `after` leaves unmapped, the
     qualified names of the rows its other lines are placed on), the index holding the
@@ -805,7 +806,7 @@ def _place_header(
     ]
     here = [r for r in rows if r["path"] == path]
     side = {path: paired_extents(functions, [r for r in here if r["kind"] != "class"], here)}
-    placement = place_lines(rows, changes, new_side=side, added_functions=added)
+    placement = place_lines(rows, changes, new_side=side, added_functions=added, placing=placing)
     return placement.unmapped.get(path), sorted(r["qualified_name"] for r in placement.rows)
 
 
@@ -815,6 +816,13 @@ def _place_header(
         # a member and a changed default
         ("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n", ["ui::Widget"]),
         ("    int w = 0;\n", "    int w = 1;\n", ["ui::Widget"]),
+        # a static constant is the class's member like any other: the brief claims the
+        # definition a change sits in, not the code that reads it
+        (
+            "    int w = 0;\n",
+            "    int w = 0;\n    static constexpr int limit = 4;\n",
+            ["ui::Widget"],
+        ),
         # a prototype of a function the index holds, with a trailing comment too
         (
             "    void resize(int w);\n",
@@ -1081,6 +1089,14 @@ def test_a_line_of_a_struct_body_stays_unmapped(tmp_path: Path) -> None:
     after = header.replace("int n = 0;", "int n = 1;")
     got = _place_header(tmp_path / "stmt", path, header, after, [*rows, *structs])
     assert got == (None, []), "a line the method ui::Pool::Inner::go holds"
+
+
+def test_no_line_is_placed_when_the_rows_were_not_all_read(tmp_path: Path) -> None:
+    """With `placing` off (code.impact read the diff's rows up to its limit) a member line
+    stays a change: a row the read cut off may hold it."""
+    changed = WIDGET_H.replace("int w = 0;", "int w = 1;")
+    got = _place_header(tmp_path, "src/ui/widget.h", WIDGET_H, changed, placing=False)
+    assert got == ([(13, 13, "removed"), (13, 13, "added")], [])
 
 
 def test_a_member_of_a_nested_class_is_placed_on_the_nested_class(tmp_path: Path) -> None:

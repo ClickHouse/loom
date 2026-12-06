@@ -150,6 +150,10 @@ async def _impact_inputs(
     return overlay, in_files, in_diff
 
 
+# The most definition rows, and the most struct rows, impact reads for the diff's files.
+_ROWS_LIMIT = 2000
+
+
 async def _diff_seeds(
     repo: CodeRepo,
     org: str,
@@ -181,7 +185,9 @@ async def _diff_seeds(
     seed_paths = list(dict.fromkeys([*in_files, *hunks.keys()]))[:200]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
         definitions = (
-            await repo.functions_for_paths(org, ns, seed_paths, limit=2000, kinds=DEFINITION_KINDS)
+            await repo.functions_for_paths(
+                org, ns, seed_paths, limit=_ROWS_LIMIT, kinds=DEFINITION_KINDS
+            )
             if seed_paths
             else []
         )
@@ -194,8 +200,11 @@ async def _diff_seeds(
         _struct_rows(repo, org, ns, changes),
     )
     added_rows = _overlay_added_rows(overlay)
+    # a line is placed by the rows around it: with either read cut at its limit a missing
+    # row (a method, a struct) would leave its lines in the class around it
+    complete = len(definitions) < _ROWS_LIMIT and len(structs) < _ROWS_LIMIT
     touched_rows, gate_touched, unmapped = touched_by_diff(
-        [*definitions, *structs], changes, new_side=new_side, added=added_rows
+        [*definitions, *structs], changes, new_side=new_side, added=added_rows, placing=complete
     )
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
@@ -234,7 +243,7 @@ async def _struct_rows(
     if not cpp:
         return []
     with code_span("impact.struct_rows", seeds=len(cpp)) as sp:
-        rows = await repo.functions_for_paths(org, ns, cpp, limit=2000, kinds=("struct",))
+        rows = await repo.functions_for_paths(org, ns, cpp, limit=_ROWS_LIMIT, kinds=("struct",))
         span_attrs(sp, results=len(rows))
     return list(rows)
 
