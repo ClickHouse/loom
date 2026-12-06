@@ -599,6 +599,6 @@ def test_a_template_that_does_not_format_counts_as_no_recipe() -> None:
         touches_symbol="true",
         files=["spec/a.case"],
     )
-    for run in ("./run {path", "./run {path.x}"):
+    for run in ("./run {path", "./run {path.x}", "./run {path[x]}"):
         recipes = json.dumps([{"pattern": "^spec/", "run": run}])
         assert _evidence([row], run_templates=recipes)[0]["test_gate"]["files"] == ["spec/a.case"]
