@@ -37989,6 +37989,17 @@ pub struct DefinitionClaim {
     pub aliases: Vec<String>,
     #[serde(default = "default_definition_claim_body")]
     pub body: Option<String>,
+    #[serde(default = "default_definition_claim_applies_to")]
+    pub applies_to: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DefinitionDisputeState {
+    #[serde(rename = "suspected")]
+    Suspected,
+    #[serde(rename = "alternatives")]
+    Alternatives,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37996,6 +38007,8 @@ pub struct DefinitionClaim {
 pub struct DefinitionDispute {
     pub names: Vec<String>,
     pub claims: Vec<DefinitionClaim>,
+    #[serde(default = "default_definition_dispute_state")]
+    pub state: DefinitionDisputeState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72943,6 +72956,12 @@ fn default_definition_claim_aliases() -> Vec<String> {
 }
 fn default_definition_claim_body() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_definition_claim_applies_to() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_definition_dispute_state() -> DefinitionDisputeState {
+    serde_json::from_str("\"suspected\"").expect("schema default")
 }
 fn default_memory_definitions_disputes_output_unread_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

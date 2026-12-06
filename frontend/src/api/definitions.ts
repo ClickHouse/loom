@@ -2,6 +2,7 @@
 // barrel: only the Review queue's Definitions tab calls it.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { getMemory, setMemory } from "./memory";
 
 /** A name a governed definition loses to another governed definition that holds it. */
 export interface LostName {
@@ -42,6 +43,12 @@ export async function listDefinitions(
   return post<DefinitionList>("/v1/memory.definitions.list", { org: id.org, namespace: id.namespace }, opts.signal);
 }
 
+/** The team and the product a definition says it applies to; a key it does not declare is absent. */
+export interface AppliesTo {
+  team?: string;
+  product?: string;
+}
+
 /** One live namespace-wide definition that holds a disputed name. */
 export interface DefinitionClaim {
   memory_key: string;
@@ -53,6 +60,8 @@ export interface DefinitionClaim {
   aliases: string[];
   /** The definition's `body`; null when it has none, and it is then compared by its whole value. */
   body: string | null;
+  /** What the definition declares it applies to. Absent from a server that reads none. */
+  applies_to?: AppliesTo;
 }
 
 export interface DefinitionDispute {
@@ -60,6 +69,10 @@ export interface DefinitionDispute {
   names: string[];
   /** Two or more, by key. */
   claims: DefinitionClaim[];
+  /** `alternatives` when the definitions that differ each declare another team or product;
+   *  `suspected` otherwise. Absent from a server that tells none apart, and a state this
+   *  build does not hold reads as `suspected`. */
+  state?: string;
 }
 
 export interface DefinitionDisputes {
@@ -85,4 +98,35 @@ export async function listDefinitionDisputes(
     { org: id.org, namespace: id.namespace },
     opts.signal,
   );
+}
+
+/** The definition's stored value is no longer an object to declare a scope in: nothing is written. */
+export class NotADefinition extends Error {}
+
+/**
+ * Declares what a definition applies to: reads its stored value, replaces `applies_to` in it
+ * (removes it when both names are empty) and writes the value back under the claim's hash,
+ * so a definition edited since the claim was read is refused with 409 PRECONDITION_FAILED.
+ * The row's type, tags and character limit go back with it, as a write of a new version needs.
+ */
+export async function declareAppliesTo(
+  id: Pick<Identity, "org" | "namespace">,
+  claim: Pick<DefinitionClaim, "memory_key" | "content_sha256">,
+  scope: AppliesTo,
+): Promise<void> {
+  // A compared definition is saved for the whole namespace: agent, user and session `-`.
+  const row = { org: id.org, namespace: id.namespace, agent: "-" };
+  const stored = await getMemory(row, claim.memory_key);
+  const value = stored.value;
+  if (!stored.found || typeof value !== "object" || value === null || Array.isArray(value)) throw new NotADefinition();
+  const next: Record<string, unknown> = { ...value };
+  const declared = Object.fromEntries(Object.entries(scope).filter(([, name]) => name));
+  if (Object.keys(declared).length > 0) next.applies_to = declared;
+  else delete next.applies_to;
+  await setMemory(row, claim.memory_key, next, {
+    memoryType: stored.memory_type ?? "definition",
+    tags: stored.tags,
+    charLimit: stored.char_limit,
+    ifMatchSha256: claim.content_sha256,
+  });
 }

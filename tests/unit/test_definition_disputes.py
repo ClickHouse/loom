@@ -20,6 +20,7 @@ from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.sensitivity_level import ON_LOOP_CHARS
+from server.memory.domain import definition_disputes as domain
 from server.memory.domain.definition_disputes import Claim, dispute_candidates, name_groups
 from server.memory.store import MemoryRow, definition_claims
 from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
@@ -444,6 +445,172 @@ async def test_a_key_in_two_disputes_is_charged_twice(
     out = await _read()
     assert [d.names for d in out.disputes] == [["alpha"], ["beta"]]
     assert out.unread_names == []
+
+
+# ---- the scope a definition declares
+
+FINANCE = {**THIRTY, "applies_to": {"team": "Finance"}}
+GROWTH = {**NINETY, "applies_to": {"team": "Growth"}}
+WEEK = {"term": "Active user", "body": "Signed in this week."}
+
+
+def _state(*values: Any, checks: int = 99) -> tuple[str, int]:
+    """The state of a dispute among `values`, saved under `definition/0`, `definition/1`…"""
+    claims = _claims(*((f"definition/{i}", v) for i, v in enumerate(values)))
+    return domain.dispute_state(claims, checks=checks)
+
+
+async def test_a_key_both_declare_with_different_values_reads_as_alternatives(
+    namespace: dict[str, Any],
+) -> None:
+    assert _state(FINANCE, GROWTH) == ("alternatives", 1)
+    # Either key separates, whatever the other says.
+    cloud = {**THIRTY, "applies_to": {"team": "Finance", "product": "Cloud"}}
+    local = {**NINETY, "applies_to": {"team": "finance", "product": "Self-managed"}}
+    assert _state(cloud, local) == ("alternatives", 1)
+    # A value is compared as a name is: one team written in another case or spacing
+    # separates nothing.
+    spaced = {**NINETY, "applies_to": {"team": "  FINANCE "}}
+    assert _state(FINANCE, spaced) == ("suspected", 1)
+
+    _put(namespace, ("definition/a", FINANCE), ("definition/b", {**GROWTH, "aliases": ["AU"]}))
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "alternatives"
+    # Each claim serves the scope its definition wrote, trimmed.
+    assert [c.applies_to for c in dispute.claims] == [{"team": "Finance"}, {"team": "Growth"}]
+    padded = {**NINETY, "applies_to": {"product": " Cloud ", "team": "Growth"}}
+    assert _claims(("definition/b", padded))[0].applies_to == (
+        ("team", "Growth"),
+        ("product", "Cloud"),
+    )
+
+
+async def test_a_scope_on_one_side_only_is_suspected(namespace: dict[str, Any]) -> None:
+    assert _state(FINANCE, NINETY) == ("suspected", 1)
+    assert _state(THIRTY, GROWTH) == ("suspected", 1)
+    assert _state(THIRTY, NINETY) == ("suspected", 1), "no scope at all: what every dispute was"
+
+    _put(namespace, ("definition/a", FINANCE), ("definition/b", NINETY))
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "suspected"
+    assert [c.applies_to for c in dispute.claims] == [{"team": "Finance"}, {}]
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ({"team": "Finance"}, {"product": "Cloud"}),
+        ({"region": "EU"}, {"region": "US"}),
+        # A scope with a key that is neither `team` nor `product` declares nothing.
+        ({"team": "Finance", "region": "EU"}, {"team": "Growth"}),
+        ({"team": 7}, {"team": "Growth"}),
+        ({"team": "F" * 65}, {"team": "Growth"}),
+        ({"team": " ​ "}, {"team": "Growth"}),
+        ("Finance", {"team": "Growth"}),
+        (["Finance"], {"team": "Growth"}),
+    ],
+    ids=[
+        "disjoint",
+        "unknown",
+        "unknown-beside-known",
+        "number",
+        "too-long",
+        "blank",
+        "text",
+        "list",
+    ],
+)
+def test_disjoint_or_unknown_scope_keys_are_suspected(one: Any, other: Any) -> None:
+    a, b = {**THIRTY, "applies_to": one}, {**NINETY, "applies_to": other}
+    assert _state(a, b) == ("suspected", 1)
+    assert _state(b, a) == ("suspected", 1)
+    # The longest value that is read does separate.
+    edge = {**THIRTY, "applies_to": {"team": "F" * 64}}
+    assert _state(edge, GROWTH) == ("alternatives", 1)
+
+
+def test_alternatives_needs_every_differing_pair_separated() -> None:
+    support = {**WEEK, "applies_to": {"team": "Support"}}
+    assert _state(FINANCE, GROWTH, support) == ("alternatives", 3)
+    # The first and the third differ and both say finance: one pair is not separated.
+    also_finance = {**WEEK, "applies_to": {"team": "finance"}}
+    assert _state(FINANCE, GROWTH, also_finance) == ("suspected", 2)
+    undeclared = _state(FINANCE, GROWTH, WEEK)
+    assert undeclared == ("suspected", 2)
+    # Two claims that say the same need no separation from each other, only from the rest.
+    copy = {**THIRTY, "term": "ACTIVE USER", "applies_to": {"team": "Finance"}}
+    assert _state(FINANCE, copy, GROWTH) == ("alternatives", 3)
+    assert _state(FINANCE, {**THIRTY, "term": "ACTIVE USER"}, GROWTH) == ("suspected", 3)
+
+
+async def test_a_pair_past_the_work_bound_stays_suspected(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    support = {**WEEK, "applies_to": {"team": "Support"}}
+    assert _state(FINANCE, GROWTH, support, checks=2) == ("suspected", 2)
+    assert _state(FINANCE, GROWTH, support, checks=3) == ("alternatives", 3)
+
+    _put(
+        namespace,
+        ("definition/a", FINANCE),
+        ("definition/b", GROWTH),
+        ("definition/c", support),
+        ("definition/y", {"term": "Churn", "body": "Left.", "applies_to": {"product": "Cloud"}}),
+        ("definition/z", {"term": "churn", "body": "Gone.", "applies_to": {"product": "Local"}}),
+    )
+    located = [_located(h) for h in namespace["heads"].values()]
+    read = sum(32 + len(r["term"]) + len(r["aliases_raw"]) + r["value_len"] for r in located)
+    pair = disputes._PAIR_CHARS
+    # The names and the text are paid for, and three of the four pair checks: the second
+    # dispute's one pair is past the bound.
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", read + 4 * pair - 1)
+    out = await _read()
+    assert [(d.names, d.state) for d in out.disputes] == [
+        (["active user"], "alternatives"),
+        (["churn"], "suspected"),
+    ]
+    assert (out.capped, out.unread_names) == (False, []), "both disputes are served whole"
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", read + 4 * pair)
+    assert [d.state for d in (await _read()).disputes] == ["alternatives", "alternatives"]
+    # Past the bound inside a dispute: its third pair is not checked.
+    monkeypatch.setattr(disputes, "DEFINITION_WORK_CHARS", read + 3 * pair - 1)
+    assert [d.state for d in (await _read()).disputes] == ["suspected", "suspected"]
+
+
+async def test_another_task_runs_before_each_disputes_pairs_are_checked(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dispute's pair checks walk its claims on the loop."""
+    _put(
+        namespace,
+        ("definition/a", FINANCE),
+        ("definition/b", GROWTH),
+        ("definition/y", {"term": "Churn", "body": "Left."}),
+        ("definition/z", {"term": "churn", "body": "Gone."}),
+    )
+    turns = [0]
+    done = asyncio.Event()
+
+    async def other() -> None:
+        while not done.is_set():
+            turns[0] += 1
+            await asyncio.sleep(0)
+
+    seen: list[int] = []
+    state = disputes.dispute_state
+    monkeypatch.setattr(
+        disputes,
+        "dispute_state",
+        lambda claims, *, checks: seen.append(turns[0]) or state(claims, checks=checks),
+    )
+    task = asyncio.create_task(other())
+    try:
+        out = await _read()
+    finally:
+        done.set()
+        await task
+    assert [d.state for d in out.disputes] == ["alternatives", "suspected"]
+    assert len(seen) == 2 and seen == sorted(set(seen)), "a turn before each dispute"
 
 
 # ---- the filter and the order

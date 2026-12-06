@@ -131,7 +131,8 @@ class MemoryDefinitionsDisputesInput(BaseModel):
 
     Each name comes with the definitions that disagree. Only live definitions saved for
     the whole namespace (agent, user and session `-`) under a `definition/` key are
-    compared. The read writes nothing."""
+    compared. A dispute whose `state` is `alternatives` holds definitions that declare
+    different teams or products in `applies_to`. The read writes nothing."""
 
     org: str
     namespace: str
@@ -153,6 +154,11 @@ class DefinitionClaim(BaseModel):
     # The definition's `body`; None when it is not a string, and the definition is then
     # compared by its whole value.
     body: str | None = None
+    # The team or product the definition says it applies to: the `team` and `product` of
+    # its value's `applies_to`, as written. Empty when it declares none, and when
+    # `applies_to` is not an object of those two keys with string values of at most 64
+    # characters.
+    applies_to: dict[str, str] = Field(default_factory=dict)
 
 
 class DefinitionDispute(BaseModel):
@@ -161,6 +167,11 @@ class DefinitionDispute(BaseModel):
     names: list[str]
     # Two or more, by key; the order prefers none.
     claims: list[DefinitionClaim]
+    # `alternatives` when every two claims whose texts differ both declare one `applies_to`
+    # key with different values (case and spacing folded): definitions for different teams
+    # or products, so ask which applies. `suspected` otherwise, and when the request's
+    # bound ended before every pair was checked: the definitions may contradict each other.
+    state: Literal["suspected", "alternatives"] = "suspected"
 
 
 class MemoryDefinitionsDisputesOutput(BaseModel):

@@ -46,12 +46,17 @@ search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 A definition's value is a JSON object, which `memory.set` stores whole in `value` and in
 `value_json` (the embedding reads its excerpt, as for any row):
 
-| Field      | Meaning                                                                     |
-| ---------- | --------------------------------------------------------------------------- |
-| `term`     | The name as people write it.                                                |
-| `aliases`  | Other names for the same thing (an abbreviation, an older name).            |
-| `body`     | The definition's text.                                                      |
-| `rests_on` | What it is based on: for query history, the SQL and its tables and columns. |
+| Field        | Meaning                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------ |
+| `term`       | The name as people write it.                                                                                 |
+| `aliases`    | Other names for the same thing (an abbreviation, an older name).                                             |
+| `body`       | The definition's text.                                                                                       |
+| `rests_on`   | What it is based on: for query history, the SQL and its tables and columns.                                  |
+| `applies_to` | The team or product it is for: an object of `team`, `product` or both, each a name of at most 64 characters. |
+
+Two definitions of one name that both declare a `team`, or both a `product`, with
+different values are alternatives, not a contradiction ([definitions that
+differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
 
 The tables and columns of a query-history `rests_on` are the ones the source's query
 log recorded for the SQL, marked `lists_from: "query_log"` and flagged when a list is
