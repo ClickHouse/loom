@@ -1,6 +1,6 @@
-"""`loom skill list | show | diff | check | save | publish | reject | archive | delete`:
-read the skills a server holds, check a folder, save one as a draft, decide a revision,
-and delete a revision or a whole skill.
+"""`loom skill list | show | diff | check | save | publish | reject | archive | delete |
+pull | status`: read the skills a server holds, check a folder, save one as a draft,
+decide a revision, delete a revision or a whole skill, and write a skill to a folder.
 
 `list` prints the catalog `skill.list` answers. `show` prints one skill as `skill.get`
 answers it: the server's notice, `SKILL.md`, then the files beside it. Exit 0 when the
@@ -41,6 +41,11 @@ prints whether the deleted text has left the table. Exit 0 when the plan was pri
 the op answered, 1 when there is no such skill or revision to plan for, 2 when
 `--revision` is below 1.
 
+`pull` writes a revision to a folder beside a lock file and `status` compares such
+folders with what the server serves (`loom.cli_skill_pull`). `check`, `save` and `diff`
+refuse a pulled folder whose namespace token was replaced, before any request: its text
+is not the stored text.
+
 Every action exits 2 when the server does not serve its op.
 """
 
@@ -70,8 +75,8 @@ DECIDE_OP = "skill.decide"
 INSPECT_CONSUMER = "loom-cli-inspect"
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
-its package rules, save one as a draft, publish, reject or archive it, and delete a
-revision or a whole skill.
+its package rules, save one as a draft, publish, reject or archive it, delete a
+revision or a whole skill, and write a published skill to a folder.
 
   loom skill list
   loom skill show loom --builtin
@@ -80,6 +85,8 @@ revision or a whole skill.
   loom skill diff team/deploy-notes
   loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
   loom skill delete team/deploy-notes --revision 2
+  loom skill pull team/deploy-notes --to skills
+  loom skill status skills
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -263,7 +270,7 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a folder, save, decide and delete",
+        help="list and read the server's skills, check a folder, save, decide, delete and pull",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -323,6 +330,10 @@ def add_parser(sub: Any) -> None:
     delete.add_argument("--apply", action="store_true", help="delete (default: only read)")
     _caller_flags(delete)
     _add_review_parsers(actions)
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_skill_pull
+
+    cli_skill_pull.add_parsers(actions)
 
 
 def _add_review_parsers(actions: Any) -> None:
@@ -905,16 +916,6 @@ def render_diff(skill: str, lines: list[str], review: dict[str, Any]) -> str:
     return "\n".join(shown)
 
 
-def _base_files(args: argparse.Namespace, first: dict[str, Any]) -> tuple[dict[str, str], str]:
-    """The side the revision under review is compared with, and its label: the folder
-    when one is given, else the revision `first` read (nothing, when none is
-    published and none was named)."""
-    if args.dir:
-        files = read_folder(Path(args.dir))
-        return {str(f["path"]): str(f["text"]) for f in files}, args.dir
-    return _texts(first), f"{args.skill}@{first.get('revision') or 0}"
-
-
 def _diff(args: argparse.Namespace, server: str | None) -> int:
     named = _named(args)
     if named is None:
@@ -923,6 +924,14 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
     if args.dir and args.base is not None:
         print("loom skill diff: give --from or a folder, not both", file=sys.stderr)
         return 2
+    # The folder is read before any request: one that is not compared sends nothing.
+    folder: dict[str, str] | None = None
+    if args.dir:
+        try:
+            folder = {str(f["path"]): str(f["text"]) for f in read_folder(Path(args.dir))}
+        except (FolderError, OSError) as e:
+            print(f"loom skill diff: {_shown(e)}", file=sys.stderr)
+            return 2
     # The first read answers the published revision, or the one --from names, with the
     # open draft's number; the second the revision under review.
     asked = {"name": name, "include_files": True, "revision": args.base or 0}
@@ -941,11 +950,12 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
         missing = f"there is no revision {target} of {_shown(args.skill)}"
         print(f"loom skill diff: {missing}", file=sys.stderr)
         return 1
-    try:
-        base, label = _base_files(args, first)
-    except (FolderError, OSError) as e:
-        print(f"loom skill diff: {_shown(e)}", file=sys.stderr)
-        return 2
+    # The side the revision under review is compared with: the folder when one is
+    # given, else the revision `first` read (nothing, when none is published and none
+    # was named).
+    base, label = _texts(first), f"{args.skill}@{first.get('revision') or 0}"
+    if folder is not None:
+        base, label = folder, args.dir
     lines = diff_lines(base, _texts(review), (label, f"{args.skill}@{target}"))
     if args.json:
         report = {
@@ -1095,6 +1105,8 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
 
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
+    from loom import cli_skill_pull
+
     actions = {
         "list": _list,
         "show": _show,
@@ -1105,5 +1117,7 @@ def run(args: argparse.Namespace, server: str | None) -> int:
         "reject": _decide,
         "archive": _decide,
         "delete": _delete,
+        "pull": cli_skill_pull.pull,
+        "status": cli_skill_pull.status,
     }
     return actions[args.action](args, server)

@@ -242,8 +242,9 @@ reload, from a copied link and with Back. The page shows the server's notice, th
 description, and `SKILL.md` as stored. **Rendered** draws the text's emphasis, lists, tables
 and code; a link or an image in it shows as written, and nothing is fetched. The **Files**
 tab lists every other file with its size, and a file's text is read when the file is
-picked. An address that names no skill the server holds, or one you may not read, shows
-one not-found state. A built-in skill is the server's, so its page stays open when the
+picked. **Download**, beside `SKILL.md` and beside each file, saves the file as the
+server stores it, under the file's own name and with no lock file. An address that names
+no skill the server holds, or one you may not read, shows one not-found state. A built-in skill is the server's, so its page stays open when the
 header's namespace changes, and is read again under the new one.
 
 A namespace's skill opens at the revision its address names, and at its latest revision
@@ -263,6 +264,14 @@ published before the skill was archived. A skill that is **Not published** says 
 waits for: an administrator other than its author, signed in as a person. A revision that
 declares a source shows the repository, the path and the commit, marked as declared by the
 author: Loom did not fetch it.
+
+A namespace's skill that is **Published** has a **Get it** tab, for every reader. It
+names the two routes to the skill. A client connected to Loom runs nothing: a session
+that reads the namespace on this server is offered the skill. A client that reads a
+skills folder and does not load Loom's context gets the files from
+[`loom skill pull`](skills.md#pull-a-skill-to-a-folder); the tab shows the commands with
+the address of the server that served the page and the skill's name. The tab says that
+Loom does not see which skills a client loads, and to use one route per client.
 
 To a writer of the namespace the page is also the review of the revision it shows. It adds
 the last decision on that revision (who decided, when, and the note they left) and three
@@ -314,8 +323,10 @@ Under the tabs, **Decision** holds the review of a draft:
 **Archive…**, in a row's menu and on a skill's page, stops a published skill being served;
 its revisions stay. The confirmation lists who can read the namespace and says what
 publishing the skill again takes: a human administrator other than the contributors of
-its latest revision. An archived skill's page offers no restore. **Review revision N to
-publish** opens its latest revision with the same decision, so the text is read before it
+its latest revision. It also says that pulled copies stay where they are: an archive
+does not reach a folder a pull wrote. An archived skill's page says the same, and offers
+no restore. **Review revision N to publish** opens its latest revision with the same
+decision, so the text is read before it
 is served again, and the page says when that revision was never published. A contributor
 of that revision is shown the reason in place of the button.
 

@@ -5,8 +5,10 @@ Over HTTP with minted tokens: check, save, decide, get. These tests fail when th
 of a draft, a service account, a writer or a caller with no token publishes it; when a
 reader below WRITER is served a draft or anything but the published revision; when an
 administrator publishes a draft that a token they minted or a child of that token
-saved, before or after that token is revoked; or when a draft no person saved is not
-published by one administrator.
+saved, before or after that token is revoked; when a draft no person saved is not
+published by one administrator; or when the folder `loom skill pull` writes for a
+reader is not the published revision, or `loom skill status` calls it current after a
+second publish.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -206,3 +209,74 @@ def test_one_administrator_publishes_a_draft_no_person_saved(space: Space) -> No
     published = space.publish(space.person("carol@example.test"), name, saved)
     assert published.status_code == 200, published.text
     assert (published.json()["state"], published.json()["published_revision"]) == ("published", 1)
+
+
+def test_a_reader_pulls_the_published_revision_and_status_follows_the_server(
+    space: Space,
+    ch_client: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from loom import cli
+    from loom.skills import LOCK_FILE, NAMESPACE_TOKEN
+
+    name = space.name()
+    author, reviewer = space.token("sa:skill-author"), space.person("reviewer@example.test")
+    files = folder(name, f"Save the tag to {NAMESPACE_TOKEN}.")
+    first = space.save(author, files)
+    assert space.publish(reviewer, name, first).status_code == 200
+
+    monkeypatch.setenv("LOOM_API_KEY", space.token("sa:skill-reader", "viewer"))
+    monkeypatch.delenv("LOOM_PROFILE", raising=False)
+    monkeypatch.setattr("loom.credentials.CREDENTIALS_FILE", tmp_path / "credentials")
+    to = tmp_path / "skills"
+    to.mkdir()
+    skill, scope = f"{space.ns}/{name}", ["--org", space.org, "--server", space.base]
+    capsys.readouterr()
+
+    # The reader pulls the published revision: the files as reviewed, the token named.
+    assert cli.main(["skill", "pull", skill, "--to", str(to), *scope]) == 0
+    written = files[0]["text"].replace(NAMESPACE_TOKEN, space.ns)
+    assert (to / name / "SKILL.md").read_text("utf-8") == written
+    lock = json.loads((to / name / LOCK_FILE).read_text("utf-8"))
+    assert lock == {
+        "format": 1,
+        "server": space.base.rstrip("/"),
+        "namespace": space.ns,
+        "name": name,
+        "revision": 1,
+        "content_sha256": first["content_sha256"],
+        "written_sha256": manifest_sha([{"path": "SKILL.md", "text": written}]),
+        "token_replaced": True,
+        "revision_state": "published",
+    }
+    # A folder's reader gets no notice, so the command prints the server's.
+    assert "may not write to it" in capsys.readouterr().out
+    # The pull is a fetch of the skill; a status reads no text and leaves no receipt.
+    served = [(1, first["content_sha256"], "skill.get")]
+    assert space.receipts(ch_client, name, 1) == served
+
+    assert cli.main(["skill", "status", str(to), *scope]) == 0
+    assert f"{skill} revision 1  unchanged, current" in capsys.readouterr().out
+
+    second = space.save(
+        author, folder(name, "Roll back with the tag before last."), expected_revision=1
+    )
+    assert space.publish(reviewer, name, second).status_code == 200
+    assert cli.main(["skill", "status", str(to), *scope]) == 1
+    out = capsys.readouterr().out
+    assert f"{skill} revision 1  unchanged, behind: revision 2 is published" in out
+    assert f"loom skill pull {skill} --to {to}" in out
+    assert space.receipts(ch_client, name, 1) == served
+
+    # The command status printed writes the published revision over the copy.
+    assert cli.main(["skill", "pull", skill, "--to", str(to), *scope]) == 0
+    assert json.loads((to / name / LOCK_FILE).read_text("utf-8"))["revision"] == 2
+    assert cli.main(["skill", "status", str(to), *scope]) == 0
+    # An archived skill is not listed to a reader: the copy stays, and status says so.
+    space.ok("skill.decide", reviewer, name=name, decision="archive")
+    capsys.readouterr()
+    assert cli.main(["skill", "status", str(to), *scope]) == 1
+    assert f"{skill} revision 2  unchanged, no longer served" in capsys.readouterr().out
+    assert (to / name / "SKILL.md").is_file()

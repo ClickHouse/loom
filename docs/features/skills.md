@@ -74,8 +74,8 @@ The token is the only one. Other values of a team, such as a channel or a tracke
 
 | Operation                                                      | What it does                               | HTTP                    | MCP                                | SDKs                  | CLI                                       | Dashboard              |
 | -------------------------------------------------------------- | ------------------------------------------ | ----------------------- | ---------------------------------- | --------------------- | ----------------------------------------- | ---------------------- |
-| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`                         | The Skills page's list |
-| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`                         | A skill's own page     |
+| [`skill.list`](../reference/operations/skill.md#skilllist)     | Lists the skills the server holds          | `POST /v1/skill.list`   | `loom_op` with `op: "skill.list"`  | `skill.list` method   | `loom skill list`, `loom skill status`    | The Skills page's list |
+| [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files    | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`      | A skill's own page     |
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules  | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
 | [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir>`                   | The editor, the import |
 | [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill        | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
@@ -310,9 +310,89 @@ The rule compares accounts. Two accounts of one person that the directory does n
 
 The audit log gets a row for each decision, written before it, with the revision, its hash, author and contributors, and the note as a hash and a length. When that row cannot be written, the decision answers 503 and nothing changes: retry it.
 
-A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out.
+A fetch of a published skill leaves a [read receipt](../architecture/read-receipts.md) that names the revision and hash it served. `loom skill show`, `loom skill diff` and the plans of the other commands are inspections: they leave no receipt, and reports that count a namespace's use leave them out. [`loom skill pull`](#pull-a-skill-to-a-folder) is a fetch.
 
 The three commands exit 0 when they printed a plan or the decision was answered, 1 when there is no such skill or revision or the plan shows the server would refuse, and 2 when the name lacks its namespace or the server does not serve `skill.decide`.
+
+## Pull a skill to a folder
+
+```bash
+loom skill pull team/deploy-notes --to skills
+loom skill pull team/deploy-notes --to skills --revision 2
+loom skill pull team/deploy-notes --to skills --raw
+loom skill status skills
+```
+
+`loom skill pull <namespace>/<name> --to <dir>` writes the published revision of a namespace's skill to `<dir>/<name>/`, beside a lock file that records which revision the files are. It serves a client that reads a skills folder and does not load Loom's context: `<dir>` is the folder that client reads skills from, and it must exist. The command writes text files and marks none executable. It installs nothing and changes no setting of the client.
+
+Use one route per client. A client that loads Loom's context is offered the skill there, by `skill.list` and `skill.get`. Pulling the same skill into its folder offers it twice, the second time from a copy that can be behind the published revision.
+
+The pull is one `skill.get` with every file. It is a fetch, not an inspection, so a pull of the published revision leaves a [read receipt](../architecture/read-receipts.md) that names the revision and the hash served.
+
+| Flag           | What it does                                                                                                                                                          |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--revision N` | Writes revision `N` in place of the published one. A revision that was published before is written as it is; a draft or a rejected revision also needs `--unreviewed` |
+| `--unreviewed` | Writes a revision that was never published, and says the copy is not reviewed: read it to review it, not to follow it                                                 |
+| `--raw`        | Writes the stored bytes, with the namespace token kept: the copy to edit and save                                                                                     |
+| `--force`      | Replaces a folder the command would refuse to replace                                                                                                                 |
+
+A skill that serves no revision is refused, and the refusal prints the command with `--revision N`.
+
+The command checks the answer before it writes a byte, and a check that fails writes nothing:
+
+- The files hash to the revision's `content_sha256`, by the rule of [the content hash](../architecture/skills.md#the-content-hash).
+- Every path names a file inside the folder. An absolute path, a `..` part, a backslash, a drive, a part that starts with a dot, and two paths that differ only by case or by Unicode form are refused.
+- No link stands where the folder or one of its files goes.
+
+The files are created in a temporary folder beside their place that only the user who runs the command can enter, each without following a link. That folder then moves into place whole, so a pull that fails midway leaves the folder that was there.
+
+Without `--force` the command replaces a folder only when its lock names this server and this skill and its files are the ones pulled. It refuses a folder with no lock file, a folder whose lock names another server or another skill, and a folder whose files were edited. `--force` replaces those. A link in the way and a lock file the command cannot read are refused with `--force` too.
+
+A client that reads a folder is told nothing about [the namespace token](#name-the-namespace-in-a-skill), so the command replaces `{{loom.skill_namespace}}` with `binding.namespace`, the namespace that holds the skill. That copy is not the stored text: `loom skill save`, `loom skill check` and `loom skill diff <dir>` refuse it before any request and name `loom skill pull --raw`, which writes the copy to edit. When the text holds the token and the caller may not write to the namespace, the command prints the server's notice, which says that a step writing there is refused.
+
+`loom skill pull` exits 0 when the folder was written, 1 when there is no such skill or revision or the pull was refused, and 2 when the skill is not named `<namespace>/<name>`, `<dir>` is not a folder, the folder cannot be written or the server does not serve `skill.get`.
+
+### The lock file
+
+`<dir>/<name>/.loom-skill.json` records what the pull wrote:
+
+| Field                        | Meaning                                                                     |
+| ---------------------------- | --------------------------------------------------------------------------- |
+| `format`                     | The lock's format, 1. A lock of another format is refused, never guessed at |
+| `server`                     | The server's address: scheme, host, port and path                           |
+| `namespace`, `name`          | The skill                                                                   |
+| `revision`, `revision_state` | The revision written, and its state when it was pulled                      |
+| `content_sha256`             | The hash of the revision's files as the server stores them                  |
+| `written_sha256`             | The hash of the files as written: the same, unless the token was replaced   |
+| `token_replaced`             | Whether the namespace token was replaced in a file                          |
+
+The lock holds no credential. `loom skill save` and `loom skill check` leave it out, as they leave out every path with a part that starts with a dot.
+
+### Compare pulled folders with the server
+
+`loom skill status <dir>...` prints one line for each `<dir>/<name>/.loom-skill.json`:
+
+```text
+skills/deploy-notes  team/deploy-notes revision 2  unchanged, behind: revision 3 is published
+  loom skill pull team/deploy-notes --to skills
+skills/oncall  team/oncall revision 1  edited locally, current
+2 pulled skills, 0 current and unchanged
+```
+
+| Words                         | Meaning                                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `unchanged`, `edited locally` | Whether the files hash to what the lock says was written                                                                      |
+| `current`                     | The lock's revision and hash are the published ones                                                                           |
+| `behind`                      | Another revision is published; the next line is the command that writes it                                                    |
+| `no longer served`            | The namespace's published skills do not hold this one: it was archived or deleted, or the token no longer reads the namespace |
+| `pulled from another server`  | The lock names another server than the one the command asks, and nothing is asked about the copy                              |
+| `not reviewed`                | The copy was pulled with `--unreviewed` and is not the published revision                                                     |
+
+The command sends one `skill.list` for each namespace the locks name, for that namespace's published skills alone. It reads no skill's text, so it leaves no read receipt. It asks one server: the one `--server` or `LOOM_BASE_URL` names, or else the one `loom login` signed in to, and never the address a lock holds. `--json` prints the same as a list.
+
+`loom skill status` exits 0 when every copy is current and unchanged, 1 when one is not, and 2 on an error: a folder or a lock that cannot be read, a request that failed, or a server that does not serve `skill.list`.
+
+An archive or a delete on the server does not reach a pulled folder. Pulled copies stay where they are, and `status` reports them as no longer served.
 
 ## Delete a revision or a skill
 
@@ -340,7 +420,7 @@ The audit log gets a row for each delete, written before it. When that row canno
 
 ## Check a folder
 
-`loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
+`loom skill check <dir>` sends a skill folder to `skill.check` and prints every package rule it breaks, what a reviewer may want to read, the operations its text names and its content hash. The check stores nothing. A [pulled copy](#pull-a-skill-to-a-folder) whose namespace token was replaced is refused before the request. [Skill packages](../architecture/skills.md#the-command) describes the command and its exit codes.
 
 ## Related
 
