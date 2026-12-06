@@ -79,14 +79,6 @@ def command(args: argparse.Namespace) -> int:
             "read the directory before retrying",
             file=sys.stderr,
         )
-        import traceback
-
-        status = getattr(getattr(error, "response", None), "status_code", None)
-        body = getattr(getattr(error, "response", None), "text", "")
-        print(
-            "DIAG", type(error).__name__, repr(error)[:600], status, body[:600], file=sys.stderr
-        )
-        traceback.print_exc(limit=12, file=sys.stderr)
         return 1
     print(json.dumps(answer, indent=2, sort_keys=True))
     return 0
