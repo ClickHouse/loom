@@ -352,6 +352,11 @@ test("a command with two pytest runs, two paths, another selection or no run of 
     `cd; pytest ${FILE}`,
     `sed -i 's/a/b/' src/parser.py; cd; pytest ${FILE}`,
     `cd\npython -m pytest ${FILE}`,
+    // So does one after a shell keyword or a word the shell runs `cd` under.
+    `if [ -d pkg ]; then cd\nfi\npytest ${FILE}`,
+    `[ -d pkg ] || { cd\n}\npytest ${FILE}`,
+    `builtin cd; pytest ${FILE}`,
+    `command cd\npytest ${FILE}`,
     // A folder that is not written plainly: its name is cut at a space, or is an option.
     `cd "/work/My Projects/app" && pytest ${FILE}`,
     `cd /work/My\\ Projects/app && pytest ${FILE}`,

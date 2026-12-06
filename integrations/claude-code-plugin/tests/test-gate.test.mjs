@@ -1285,6 +1285,11 @@ test("a run's paths are read from the directory its command moved to", () => {
     "cd|| pytest tests -q",
     "(make build; cd); pytest tests -q",
     "cd\npython -m pytest tests -q",
+    // So does one after a shell keyword or a word the shell runs `cd` under.
+    "if [ -d sub ]; then cd\nfi\npytest tests -q",
+    "[ -d sub ] || { cd\n}\npytest tests -q",
+    "builtin cd; pytest tests -q",
+    "command cd\npytest tests -q",
     "docker exec app pytest tests -q",
     "kubectl exec pod -- pytest tests -q",
     "ssh host 'cd repo; pytest tests -q'",
