@@ -567,6 +567,19 @@ def test_a_row_no_export_writes_refuses_the_plan() -> None:
     assert [s.subject for s in p.subjects] == ["x"] and p.proposals == {}
     team = {"acme": {"team": named["team"]}}
     assert _plan(rows[:1], rules=rules, by_namespace=team).problems == []
+    # A manifest that names a namespace its section lacks.
+    ghost = plan(
+        bundle="b1",
+        source=SOURCE,
+        rules=parse_map(rules),
+        namespace_rows=rows[:1],
+        selected={"acme": ["ghost", "team"]},
+        subjects_by_namespace=team,
+        revoked=set(),
+        targets={"acme": EMPTY},
+        signs_in={},
+    )
+    assert [x.split("'")[1] for x in ghost.problems] == ["ghost"]
 
 
 def test_end_users_map_to_end_users_and_never_land_as_one() -> None:
@@ -1485,6 +1498,44 @@ def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -
     assert p.problems == []
     users = [(s.subject, s.action) for s in p.subjects if s.subject.startswith("user:")]
     assert users == [("user:u1", "keep"), ("user:u2", "keep")]
+
+
+def test_who_verified_locked_or_wrote_settings_is_decided(tmp_path: Path) -> None:
+    """A created namespace's rows name their verifier and locker, and its policies and
+    guide revisions their writer, under the subject the plan maps (`_actor`): each is
+    decided as an owner is, so the map, not the run, drops one. A pipeline's actor names
+    no one to decide, and a skipped namespace's are not asked about."""
+    from server.cli import instance_import as imp
+
+    def row(ns: str, **cols: str) -> dict[str, Any]:
+        return {"org": "acme", "namespace": ns, "user_id": "-", **cols}
+
+    w = BundleWriter(tmp_path / "b")
+    with w.section("namespaces") as sink:
+        sink.write(_ns("acme", "team", "x"))
+        sink.write(_ns("acme", "old", "x"))
+    with w.section("memories") as sink:
+        sink.write(row("team", verified_by="human:vera", locked_by="process:sa:ci"))
+        sink.write(row("team", verified_by="process:consolidation", locked_by=""))
+        sink.write(row("old", verified_by="human:nobody", locked_by=""))
+    with w.section("namespace_policies") as sink:
+        sink.write(row("team", created_by="human:pol@x.test"))
+    with w.section("namespace_guides") as sink:
+        sink.write(row("team", updated_by="human:gus"))
+    _finish(w, {"source": {"deployment_id": SOURCE}, "namespaces": {"acme": ["old", "team"]}})
+    rules: dict[str, Any] = {"subjects": {"acme/x": "drop"}, "namespaces": {"acme/old": "skip"}}
+    p = imp.build_plan(Bundle.open(tmp_path / "b"), parse_map(rules), {"acme": EMPTY}, {})
+    assert p.proposals == {"subjects": {"acme/gus": "drop", "acme/vera": "drop"}}, p.problems
+    rules["subjects"] |= p.proposals["subjects"]
+    p = imp.build_plan(Bundle.open(tmp_path / "b"), parse_map(rules), {"acme": EMPTY}, {})
+    assert p.problems == []
+    assert sorted((s.subject, s.action) for s in p.subjects) == [
+        ("gus", "drop"),
+        ("pol@x.test", "keep"),
+        ("sa:ci", "drop"),
+        ("vera", "drop"),
+        ("x", "drop"),
+    ]
 
 
 async def test_each_deletion_refusal_is_written_once_and_counted_once(
@@ -2844,7 +2895,8 @@ def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> N
     d = NsDecision("acme", "notes", "acme", "notes-legacy", "create")
     for verified, locked, want in (
         ("human:alice", "process:sa:ci", ("human:alice-legacy", "")),
-        ("human:bob", "", ("", "")),  # never planned
+        ("human:bob", "", ("", "")),  # no decision: no one
+        ("process:consolidation", "", ("process:consolidation", "")),  # a pipeline's own
         ("a note", "human:alice", ("a note", "human:alice-legacy")),  # no subject named
     ):
         row = imp._row(run, d, _head("notes", "k", verified_by=verified, locked_by=locked))

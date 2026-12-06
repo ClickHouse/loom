@@ -620,7 +620,7 @@ def _plan_namespace(o: _Org, name: str) -> None:
 
 
 def _plan_subject(o: _Org, subject: str) -> None:
-    """A grant subject, owner or memory user that is no account of the bundle. With no
+    """A grant subject, owner, memory user or actor that is no account of the bundle. With no
     rule, or `keep`, it lands under its own name only where that names no one else; `keep`
     decides that for an end user of a shared target org."""
     key = f"{o.org}/{subject}"
@@ -727,9 +727,9 @@ def _plan_subject(o: _Org, subject: str) -> None:
         o.subject(SubjectDecision(o.org, subject, "keep", subject, note="email"))
         return
     o.problem(
-        f"subject {subject!r} holds grants or owns a namespace but is no account of the "
-        "bundle, and may name someone else on the target: map it to its owner's target "
-        "subject, or drop it",
+        f"subject {subject!r} holds grants, owns a namespace, or verified, locked or wrote "
+        "settings there, but is no account of the bundle, and may name someone else on the "
+        "target: map it to its owner's target subject, or drop it",
         key,
         "subjects",
         "drop",
@@ -785,7 +785,8 @@ def _check_users(o: _Org) -> None:
 def _needs(d: NsDecision | None, kind: str) -> bool:
     """Whether a namespace's subjects of `kind` need deciding: all of a created one's;
     of a merged one its end users, and its grant subjects when it carries its grants (the
-    target keeps its own owner); none of a skipped one's. With no decision, a problem
+    target keeps its own owner, and a merge carries no attestation or settings); none of a
+    skipped one's. With no decision, a problem
     above, all, so its proposals stay whole."""
     if d is None or d.action == "create":
         return True
@@ -807,7 +808,8 @@ def plan(
     """The decisions for every source org in `selected` (org → exported namespaces) of
     deployment `source`. `subjects_by_namespace` is, per source org and namespace, the
     subjects it names by kind: `grant` subjects, its `owner`, its memories' end users
-    (`user:<id>`), each decided where the namespace needs it (`_needs`); `targets` the
+    (`user:<id>`), and each `actor` that verified or locked a memory or wrote a policy or
+    guide revision, each decided where the namespace needs it (`_needs`); `targets` the
     target state of each target org; `signs_in` whom each email signs in as on the
     target; `revoked` the bundle's revocations, lower-cased: the source subjects revoked
     outright and the emails its single sign-on refuses, revoked or deactivated by SCIM."""
@@ -867,7 +869,7 @@ def plan(
         # The rows an export writes, and no other: a checksum does not make a bundle's
         # content trusted. Another row is no landing, so neither it nor its subjects are
         # planned.
-        foreign = {n for n in o.selected if not exported_namespace(rows[n])}
+        foreign = {n for n in o.selected if n not in rows or not exported_namespace(rows[n])}
         for name in sorted(foreign):
             o.problem(
                 f"namespace {name!r}: no export writes this row (a deleted one, a code "
@@ -914,7 +916,10 @@ def plan(
     # A map entry that names nothing is a typo: the plan it would have changed is not shown.
     names = {f"{org}/{n}" for org, ns in selected.items() for n in ns}
     handles = {
-        f"{org}/{n}" for org, ns in selected.items() for n in ns if is_account(by_org[org][n])
+        f"{org}/{n}"
+        for org, ns in selected.items()
+        for n in ns
+        if n in by_org.get(org, {}) and is_account(by_org[org][n])
     }
     known = {
         "orgs": set(selected),

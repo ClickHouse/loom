@@ -65,6 +65,7 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.naming import is_anonymous_user
 from server.core.principals import USER
 from server.memory.domain.memory_types import is_namespace_definition
+from server.memory.domain.trust import subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
 
 LANDED = "instance.import"
@@ -211,6 +212,13 @@ def build_plan(
     for m in bundle.records("memories"):  # an end user's rows follow their decision
         if not is_anonymous_user(str(m.get("user_id") or "")):
             add(m, "user", f"{USER}{m['user_id']}")
+        for col in ("verified_by", "locked_by"):  # they land under the mapped subject (`_row`)
+            if who := subject_of(str(m.get(col) or "")):
+                add(m, "actor", who)
+    for table, (_, by, _) in _CARRIED.items():  # so do the settings' writers (`_carry`)
+        for r in bundle.records(table):
+            if by and (who := subject_of(str(r.get(by) or ""))):
+                add(r, "actor", who)
     # So do their deletion refusals, which an erased user may have nothing else left of: a
     # user erasure's reach the whole org, so they are named under no namespace ('').
     for r in bundle.records("memory_refusals"):
@@ -945,8 +953,9 @@ async def _memories(run: _Run) -> None:
 
 def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
     """Source head `m` under its target user, parsed; None when the plan dropped its user.
-    Its verifier and locker name a subject as the plan maps it: one it drops or never
-    planned names no one, so no source subject's act lands as a target subject's."""
+    Its verifier and locker name a subject as the plan maps it, which decides each
+    (`build_plan`): one it drops names no one, so no source subject's act lands as a
+    target subject's."""
     from server.identity.api.models import _SnapshotMemoryRow
 
     user = run.user_id(d.source_org, str(m.get("user_id") or "-"))
@@ -962,11 +971,12 @@ def _row(run: _Run, d: NsDecision, m: dict[str, Any]) -> Any:
 
 def _actor(run: _Run, org: str, value: Any) -> str:
     """A source actor (`human:<subject>`, `process:<subject>`) under the subject the plan
-    maps, else no one (""): no source subject's act lands as a target subject's."""
+    maps, else no one (""): no source subject's act lands as a target subject's. A
+    pipeline's own actor names no subject, and stays as it is."""
     from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 
     kind, sep, who = (actor := str(value or "")).partition(":")
-    if not (sep and f"{kind}:" in (HUMAN_PREFIX, PROCESS_PREFIX)):
+    if not (sep and f"{kind}:" in (HUMAN_PREFIX, PROCESS_PREFIX)) or not subject_of(actor):
         return actor
     to = run.subject(org, who)
     return f"{kind}:{to}" if to else ""

@@ -114,11 +114,11 @@ subjects: # "<org>/<subject>": rule
   serves others, a namespace anyone in the source org could join at once lands with
   `join_policy: approval`, so a namespace admin approves each member of the target org
   who asks. Its rows name their verifier and locker, and its policies and guide
-  revisions their writer, under the mapped subject, and no one where the map drops or
-  never planned it. Per-type settings, policies and the guide land with a created
-  namespace only, from the bundle that brings its content. Its grants land before its
-  memories, so each write of memories reads the namespace's keys again just before it:
-  a key someone writes there while the run goes on stays theirs.
+  revisions their writer, under the mapped subject, and no one where the map drops it.
+  Per-type settings, policies and the guide land with a created namespace only, from the
+  bundle that brings its content. Its grants land before its memories, so each write of
+  memories reads the namespace's keys again just before it: a key someone writes there
+  while the run goes on stays theirs.
 - **Merged namespaces.** `merge` writes into an existing namespace through
   `memory.bulk_set`, so the blacklist, conflict surfacing, pinned peers and the skip of
   an unchanged restatement hold there, with every entry checked, oldest first, and none
@@ -238,7 +238,8 @@ subjects: # "<org>/<subject>": rule
     token it already holds keeps its grants until it expires. For a landing an earlier
     run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
-  grants, owner and end users; a merged one's end users, and its grant subjects when it
+  grants, owner and end users, and whoever verified or locked a memory or wrote a policy
+  or guide revision there; a merged one's end users, and its grant subjects when it
   carries its grants; none of a skipped one's. It also decides each end user a deletion
   refusal names: a point deletion's where its namespace needs its users, and a user
   erasure's in any case, since the erasure applies across the org, so a `--namespace`
