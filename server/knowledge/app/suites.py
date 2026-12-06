@@ -68,9 +68,9 @@ from server.tasks.app.run import existing_run_ids
 # 130_knowledge_suites.sql made the table: a build below it serves no suite op and its
 # namespace erasure leaves the rows.
 SUITES_MIGRATION = 130  # tests/unit/test_knowledge_suites.py ties it to the file
-# 136_knowledge_suite_required.sql added the requirement: a build below it accepts a
+# 138_knowledge_suite_required.sql added the requirement: a build below it accepts a
 # proposal without reading a suite, so no suite is required while one serves.
-REQUIRED_MIGRATION = 136  # tests/unit/test_proposal_requirement.py ties it to the file
+REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to the file
 REQUIREMENT_EVENT = "knowledge.suites.requirement"
 
 

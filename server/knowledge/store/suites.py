@@ -10,7 +10,7 @@ case id, `selections` reads what each suite covers and nothing else, and
 
 Every read answers `required`, the requirement in force at the revision it reads: the
 newest value a revision at or below it states
-(schemas/migrations/136_knowledge_suite_required.sql). A revision written by a build
+(schemas/migrations/138_knowledge_suite_required.sql). A revision written by a build
 without the column states none (-1) and leaves the requirement as it was; a suite no
 revision states one for is not required."""
 

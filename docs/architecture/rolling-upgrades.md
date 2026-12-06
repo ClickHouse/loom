@@ -1669,11 +1669,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      does not.
 
 102. **A required regression suite** (`knowledge.suites.publish`, `memory.proposal_decide`,
-     migration 136): N stores whether a revision requires the suite's checks in
+     migration 138): N stores whether a revision requires the suite's checks in
      `loom.knowledge_suites.required` and refuses an acceptance of a covered key whose
      checks are not satisfied. N-1 has no such check and accepts the key. So
      `knowledge.suites.publish` with `required: true` answers 503 `OVERLOADED` until every
-     live replica of every deployment on the store runs migration 136, and while the
+     live replica of every deployment on the store runs migration 138, and while the
      fleet cannot be read: a requirement is never stated while a replica would skip it. A
      publish without the field or with `false` is not held by this gate. The column is
      `Int8 DEFAULT -1`, and N-1 names its columns when it inserts a revision, so a

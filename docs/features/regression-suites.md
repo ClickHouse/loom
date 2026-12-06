@@ -130,7 +130,7 @@ A publish that is refused writes nothing:
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key has no case; a new case id starts with `draft-` and is not a pending draft's; an `origin` entry is added to a case already stored or drafted; the namespace is a personal collection. |
 | 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                                                                   |
-| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86 and 101](../architecture/rolling-upgrades.md#the-rules)), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                                                     |
+| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86 and 102](../architecture/rolling-upgrades.md#the-rules)), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                                                     |
 
 `knowledge.suites.get` with `revision` set reads a past revision, and
 `knowledge.suites.list` lists every suite of the namespace with what it covers and its
@@ -522,7 +522,7 @@ What a required suite does not hold:
   frees the key, and the audit row names what was removed.
 
 `required: true` answers 503 until every server runs a release that checks it
-([rule 101](../architecture/rolling-upgrades.md#the-rules)). There is nothing to turn off
+([rule 102](../architecture/rolling-upgrades.md#the-rules)). There is nothing to turn off
 before a rollback: a build a release behind accepts without the check, keeps the stored
 requirement through the revisions it publishes, and the check applies again once the
 newer build serves.
