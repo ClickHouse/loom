@@ -371,9 +371,9 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
 
 def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Path) -> None:
     """`pack` writes a bundle as one tar, which `unpack` reads back into the same bundle, its
-    files 0600; so does a tar `tar -C <bundle> -cf` made. A member that is no file of a bundle
-    (another name, a link, a path out of the directory) or one that appears twice refuses
-    the tar."""
+    files 0600; so does a tar `tar -C <bundle> -cf` made, on macOS with its AppleDouble
+    members. A member that is no file of a bundle (another name, a link, a path out of the
+    directory) or one that appears twice refuses the tar."""
     import io
     import tarfile
 
@@ -388,7 +388,15 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
     by_tar = io.BytesIO()
     with tarfile.open(fileobj=by_tar, mode="w") as tar:
         tar.add(tmp_path / "b", arcname=".")  # ./, ./manifest.json, ./originals/, ...
-    for n, stream in enumerate((packed, by_tar)):
+    # macOS tar adds an AppleDouble member of each file's extended attributes, unwritten.
+    by_mac_tar = io.BytesIO()
+    with tarfile.open(fileobj=by_mac_tar, mode="w") as tar:
+        for name in ("._.", "./._manifest.json", f"./{ORIGINALS}/._{sha}"):
+            apple = tarfile.TarInfo(name)
+            apple.size = 4
+            tar.addfile(apple, io.BytesIO(b"\x00\x05\x16\x07"))
+        tar.add(tmp_path / "b", arcname=".")
+    for n, stream in enumerate((packed, by_tar, by_mac_tar)):
         stream.seek(0)
         unpack(stream, tmp_path / f"u{n}")
         got = Bundle.open(tmp_path / f"u{n}")

@@ -42,7 +42,8 @@ class InstanceClient:
     async def upload(self, src: str | os.PathLike[str] | IO[bytes]) -> dict[str, Any]:
         """Send a bundle's tar in parts: the upload's transfer, queued for the server to
         check it against the tar's SHA-256. `loom instance export` writes a bundle
-        directory; `tar -cf bundle.tar -C <bundle> .` makes its tar."""
+        directory; `tar -cf bundle.tar -C <bundle> .` makes its tar. A part that meets a
+        server error or a cut connection is sent again, as for any idempotent op."""
         digest = hashlib.sha256()
         transfer: dict[str, Any] = {"id": ""}
         with _opened(src, "rb") as fh:
@@ -67,8 +68,10 @@ class InstanceClient:
         self, transfer_id: str, dest: str | os.PathLike[str] | IO[bytes]
     ) -> dict[str, Any]:
         """Write a stored bundle's tar to `dest`, checked against its SHA-256; the
-        transfer."""
+        transfer. Refused (ValueError) unless the transfer is `ready`."""
         transfer = await self._agent.call("instance.transfer.get", {"transfer_id": transfer_id})
+        if transfer["status"] != "ready":
+            raise ValueError(f"transfer {transfer_id} is {transfer['status']}, not a stored bundle")
         digest = hashlib.sha256()
         with _opened(dest, "wb") as fh:
             for seq in range(int(transfer["parts"])):
@@ -87,8 +90,9 @@ class InstanceClient:
     async def wait(
         self, transfer_id: str, *, poll_s: float = 2.0, timeout_s: float | None = None
     ) -> dict[str, Any]:
-        """The transfer once it ends (`ready`, `done`, `failed` or `deleted`); raises
-        TimeoutError past `timeout_s`, after which waiting again is safe."""
+        """The transfer once it ends (`ready`, `expired`, `done` or `failed`); raises
+        TimeoutError past `timeout_s`, after which waiting again is safe, and NotFound
+        for a deleted transfer."""
 
         async def ended() -> dict[str, Any]:
             while True:

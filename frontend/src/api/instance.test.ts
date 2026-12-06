@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), post }));
 
-import { downloadBundle, uploadBundle, type Transfer } from "./instance";
+import { ApiError } from "../lib/errors";
+import { downloadBundle, partClock, uploadBundle, type Transfer } from "./instance";
 
 afterEach(() => vi.clearAllMocks());
 
@@ -37,8 +38,33 @@ describe("bundle parts", () => {
     post.mockImplementation(async (_path: string, body: { seq: number }) => ({
       data_b64: btoa(["ab", "cd", "e"][body.seq]),
     }));
-    const blob = await downloadBundle({ id: "t1", parts: 3 } as Transfer);
+    const blob = await downloadBundle({ id: "t1", parts: 3, size: 5 } as Transfer);
     expect(await blob.text()).toBe("abcde");
     expect(post.mock.calls.map(([, b]) => b)).toEqual([0, 1, 2].map((seq) => ({ transfer_id: "t1", seq })));
+  });
+
+  it("refuses a download that is not the size stored", async () => {
+    post.mockResolvedValue({ data_b64: btoa("ab") });
+    await expect(downloadBundle({ id: "t1", parts: 2, size: 5 } as Transfer)).rejects.toThrow("incomplete");
+  });
+
+  it("sends a part again after a cut connection or a retryable error, waiting as the server asks", async () => {
+    const slept: number[] = [];
+    vi.spyOn(partClock, "sleep").mockImplementation(async (ms) => void slept.push(ms));
+    const busy = new ApiError({ status: 503, code: "OVERLOADED", detail: { retryable: true, retry_after_s: 30 } });
+    post
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValue({ id: "u1", parts: 1 });
+    const t = await uploadBundle(new Blob([new Uint8Array([1, 2, 3])]));
+    expect(t.id).toBe("u1");
+    expect(post).toHaveBeenCalledTimes(3);
+    expect(slept).toEqual([1000, 30000]);
+  });
+
+  it("does not send a part again after a refusal", async () => {
+    post.mockRejectedValue(new ApiError({ status: 412, code: "PRECONDITION_FAILED", detail: { retryable: false } }));
+    await expect(uploadBundle(new Blob([new Uint8Array([1])]))).rejects.toBeInstanceOf(ApiError);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

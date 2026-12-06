@@ -3314,9 +3314,10 @@
         },
         "instance_bundle_retention_hours": {
           "default": 72,
+          "maximum": 8760,
           "minimum": 1,
           "type": "integer",
-          "description": "Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires; its ledger row stays 30 days longer."
+          "description": "Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer."
         },
         "instance_heartbeat_seconds": {
           "default": 10.0,

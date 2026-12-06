@@ -429,13 +429,13 @@ Fields for every `instance` op: [operations/instance.md](operations/instance.md)
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`instance.bundle.get_part`](operations/instance.md#instancebundleget_part) |  | platform_admin | write | hidden |  |
-| [`instance.bundle.put_part`](operations/instance.md#instancebundleput_part) |  | platform_admin | write | hidden |  |
-| [`instance.export`](operations/instance.md#instanceexport) |  | platform_admin | write | hidden | yes |
-| [`instance.import`](operations/instance.md#instanceimport) |  | platform_admin | write | hidden | yes |
-| [`instance.transfer.delete`](operations/instance.md#instancetransferdelete) |  | platform_admin | idempotent | hidden | yes |
-| [`instance.transfer.get`](operations/instance.md#instancetransferget) |  | platform_admin | idempotent | hidden |  |
-| [`instance.transfer.list`](operations/instance.md#instancetransferlist) |  | platform_admin | idempotent | hidden |  |
+| [`instance.bundle.get_part`](operations/instance.md#instancebundleget_part) | One part of a stored bundle's tar, base64 (platform admin). | platform_admin | idempotent | hidden |  |
+| [`instance.bundle.put_part`](operations/instance.md#instancebundleput_part) | Store one part of an uploaded bundle's tar; the last queues its check (platform admin). | platform_admin | idempotent | hidden |  |
+| [`instance.export`](operations/instance.md#instanceexport) | Queue an export of whole orgs into a bundle the server stores (platform admin). | platform_admin | write | hidden | yes |
+| [`instance.import`](operations/instance.md#instanceimport) | Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin). | platform_admin | write | hidden | yes |
+| [`instance.transfer.delete`](operations/instance.md#instancetransferdelete) | Drop an instance transfer's stored bundle, map and result (platform admin). | platform_admin | idempotent | hidden | yes |
+| [`instance.transfer.get`](operations/instance.md#instancetransferget) | One instance transfer, with its map and result (platform admin). | platform_admin | idempotent | hidden |  |
+| [`instance.transfer.list`](operations/instance.md#instancetransferlist) | The newest instance transfers first, without maps or results (platform admin). | platform_admin | idempotent | hidden |  |
 
 ### knowledge
 

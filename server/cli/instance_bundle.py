@@ -213,6 +213,10 @@ def unpack(stream: BinaryIO, dest: Path) -> None:
                 name = m.name.removeprefix("./")
                 if m.isdir() and name in ("", ".", ORIGINALS):
                     continue
+                # macOS tar stores a file's extended attributes as an AppleDouble member
+                # `._<name>` beside it; no file of a bundle is named so, and none is written.
+                if m.isfile() and name.rpartition("/")[2].startswith("._"):
+                    continue
                 if not m.isfile() or not (name in files or _ORIGINAL.fullmatch(name)):
                     raise BundleError(f"{m.name!r} is not a file of a bundle")
                 src = tar.extractfile(m)

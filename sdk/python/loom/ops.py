@@ -2490,7 +2490,7 @@ OPS: dict[str, OpSpec] = {
         "InstanceBundleGetPartInput",
         "InstanceBundleGetPartBody",
         "InstanceBundleGetPartOutput",
-        False,
+        True,
         "platform_admin",
         "experimental",
         2000,
@@ -2502,7 +2502,7 @@ OPS: dict[str, OpSpec] = {
         "InstanceBundlePutPartInput",
         "InstanceBundlePutPartBody",
         "Transfer",
-        False,
+        True,
         "platform_admin",
         "experimental",
         2000,
@@ -11696,11 +11696,15 @@ class AnalysisColumn(TypedDict, total=False):
 
 
 class InstanceBundleGetPartInput(TypedDict, total=False):
+    "One part of a stored bundle's tar, base64 (platform admin)."
+
     transfer_id: Required[str]
     seq: Required[int]
 
 
 class InstanceBundleGetPartBody(TypedDict, total=False):
+    "One part of a stored bundle's tar, base64 (platform admin)."
+
     transfer_id: Required[str]
     seq: Required[int]
 
@@ -11713,6 +11717,8 @@ class InstanceBundleGetPartOutput(TypedDict, total=False):
 
 
 class InstanceBundlePutPartInput(TypedDict, total=False):
+    "Store one part of an uploaded bundle's tar; the last queues its check (platform admin)."
+
     transfer_id: NotRequired[str]
     seq: Required[int]
     data_b64: Required[str]
@@ -11721,6 +11727,8 @@ class InstanceBundlePutPartInput(TypedDict, total=False):
 
 
 class InstanceBundlePutPartBody(TypedDict, total=False):
+    "Store one part of an uploaded bundle's tar; the last queues its check (platform admin)."
+
     transfer_id: NotRequired[str]
     seq: Required[int]
     data_b64: Required[str]
@@ -11732,7 +11740,7 @@ class Transfer(TypedDict, total=False):
     id: Required[str]
     kind: Required[Literal["export", "upload", "import"]]
     status: Required[
-        Literal["receiving", "queued", "running", "ready", "done", "failed", "deleted"]
+        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
     ]
     requested_by: Required[str]
     orgs: Required[list[str]]
@@ -11753,16 +11761,22 @@ class Transfer(TypedDict, total=False):
 
 
 class InstanceExportInput(TypedDict, total=False):
+    "Queue an export of whole orgs into a bundle the server stores (platform admin)."
+
     orgs: Required[list[str]]
     namespaces: NotRequired[Optional[list[str]]]
 
 
 class InstanceExportBody(TypedDict, total=False):
+    "Queue an export of whole orgs into a bundle the server stores (platform admin)."
+
     orgs: Required[list[str]]
     namespaces: NotRequired[Optional[list[str]]]
 
 
 class InstanceImportInput(TypedDict, total=False):
+    "Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin)."
+
     bundle_id: Required[str]
     map_yaml: NotRequired[str]
     apply: NotRequired[bool]
@@ -11770,6 +11784,8 @@ class InstanceImportInput(TypedDict, total=False):
 
 
 class InstanceImportBody(TypedDict, total=False):
+    "Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin)."
+
     bundle_id: Required[str]
     map_yaml: NotRequired[str]
     apply: NotRequired[bool]
@@ -11777,26 +11793,38 @@ class InstanceImportBody(TypedDict, total=False):
 
 
 class InstanceTransferDeleteInput(TypedDict, total=False):
+    "Drop an instance transfer's stored bundle, map and result (platform admin)."
+
     transfer_id: Required[str]
 
 
 class InstanceTransferDeleteBody(TypedDict, total=False):
+    "Drop an instance transfer's stored bundle, map and result (platform admin)."
+
     transfer_id: Required[str]
 
 
 class InstanceTransferGetInput(TypedDict, total=False):
+    "One instance transfer, with its map and result (platform admin)."
+
     transfer_id: Required[str]
 
 
 class InstanceTransferGetBody(TypedDict, total=False):
+    "One instance transfer, with its map and result (platform admin)."
+
     transfer_id: Required[str]
 
 
 class InstanceTransferListInput(TypedDict, total=False):
+    "The newest instance transfers first, without maps or results (platform admin)."
+
     limit: NotRequired[int]
 
 
 class InstanceTransferListBody(TypedDict, total=False):
+    "The newest instance transfers first, without maps or results (platform admin)."
+
     limit: NotRequired[int]
 
 

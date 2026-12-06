@@ -2113,7 +2113,7 @@ CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, transfer_id)
-TTL toDateTime(expires_at)
+TTL toDateTime(expires_at) + toIntervalDay(30)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.instance_transfer_parts

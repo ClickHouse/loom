@@ -343,6 +343,8 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
         # need be assigned.
         "readers": ["pages"],
         "profile_digests": ["a" * 64],
+        # instance.export: the gate refuses it before the platform-admin check.
+        "orgs": [seed.org],
     }
     out: dict[str, Any] = {}
     fields = model.model_fields

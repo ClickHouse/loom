@@ -191,31 +191,45 @@ async def delete_idempotency_by_namespace(
 async def drop_instance_transfers(
     org: str, scope: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every stored bundle that carries the org, whatever the scope: a bundle is one tar of
-    many namespaces' and users' rows, none of which can be taken out of it, so any erasure
-    in the org drops it whole, with its transfer's ledger row (whose result names what it
-    held). The parts first, the ledger rows next and the rows naming the bundle's orgs,
-    which the census counts, last: a step cut off part way finds the bundle again. Returns
-    the org rows deleted."""
+    """Every instance transfer that names the org, whatever the scope: a bundle is one tar
+    of many namespaces' and users' rows, none of which can be taken out of it, and an
+    import's map and plan name its subjects, so any erasure in the org drops the transfer
+    whole. The parts first, the ledger rows next and the rows naming the transfers' orgs,
+    which the census counts, last: a step cut off part way finds the transfers again. The
+    DELETEs name the transfers read here as parameters (a mutation with a subquery is
+    refused on a replicated table), so a transfer named after the read keeps its org row
+    and fails the census. Returns the org rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
-    carried = "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}"
-    for table, column in (
-        ("loom.instance_transfer_parts", "transfer_id"),
-        ("loom.instance_transfers", "id"),
-    ):
-        await count_then_mutate(
-            table,
-            count_where=f"{column} IN ({carried})",
-            mutation="DELETE",
-            mutation_where=f"{column} IN ({carried})",
-            params={"org": org},
-            final=False,
+    found = await ch.query_all(
+        "SELECT DISTINCT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String} "
+        "SETTINGS select_sequential_consistency = 1",
+        params={"org": org},
+    )
+    total = 0
+    for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
+        for table, column in (
+            ("loom.instance_transfer_parts", "transfer_id"),
+            ("loom.instance_transfers", "id"),
+        ):
+            named = f"{column} IN {{ids:Array(String)}}"
+            await count_then_mutate(
+                table,
+                count_where=named,
+                mutation="DELETE",
+                mutation_where=named,
+                params={"ids": ids},
+                final=False,
+                ch=ch,
+            )
+        total += await delete_scoped(
+            "loom.instance_transfer_orgs",
+            org=org,
+            scope_where="transfer_id IN {ids:Array(String)}",
+            params={"ids": ids},
             ch=ch,
         )
-    return await delete_scoped(
-        "loom.instance_transfer_orgs", org=org, scope_where="1", params={}, ch=ch
-    )
+    return total
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:

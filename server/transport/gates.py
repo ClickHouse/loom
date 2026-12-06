@@ -641,7 +641,7 @@ async def idempotency_check(
     from server.core import idempotency, pg
 
     idempotency.unbind()
-    if not op.idempotent or op.read_only or not client_key:
+    if not op.idempotent or op.read_only or not op.replays or not client_key:
         return Replay()
 
     scope = idempotency.scope(

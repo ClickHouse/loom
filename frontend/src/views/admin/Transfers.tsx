@@ -9,6 +9,7 @@ import {
   deleteTransfer,
   downloadBundle,
   exportOrgs,
+  getTransfer,
   importBundle,
   listTransfers,
   uploadBundle,
@@ -22,6 +23,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { saveBlob } from "../../lib/download";
 import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
+import { RowMenu, type RowMenuItem } from "../../components/ui/RowMenu";
 import { ListTime } from "../../components/ui/ListTime";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
@@ -33,6 +35,7 @@ import { PageContainer } from "../../layout/PageContainer";
 const STATUS_STATE: Partial<Record<Transfer["status"], BadgeState>> = {
   ready: "success",
   done: "success",
+  expired: "warning",
   failed: "danger",
 };
 
@@ -57,7 +60,7 @@ export function Transfers() {
   const [error, setError] = useState<unknown>(null);
   const [reads, setReads] = useState(0);
   const [dialog, setDialog] = useState<"export" | Transfer | null>(null);
-  const [shown, setShown] = useState<Transfer | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const reload = () => setReads((n) => n + 1);
@@ -126,7 +129,10 @@ export function Transfers() {
   const remove = async (t: Transfer) => {
     const ok = await confirmAction({
       title: "Delete this transfer?",
-      message: t.kind === "import" ? "Its record is removed." : "Its stored bundle is deleted and cannot be imported.",
+      message:
+        t.kind === "import"
+          ? "Its map and plan are deleted; the list keeps a line that it was deleted."
+          : "Its stored bundle is deleted and cannot be imported.",
       confirmLabel: "Delete",
       danger: true,
     });
@@ -164,10 +170,20 @@ export function Transfers() {
           { label: "Status", width: "110px" },
           { label: "Size", width: "90px" },
           { label: "Created", width: "120px" },
-          { label: <span className="sr-only">Actions</span>, width: "260px" },
+          { label: <span className="sr-only">Actions</span>, width: "56px" },
         ]}
         rows={(rows ?? []).map((t) => {
           const stored = t.status === "ready" && t.kind !== "import";
+          const actions: RowMenuItem[] = [{ label: "Details", icon: "information", onSelect: () => setShown(t.id) }];
+          if (stored) {
+            actions.push(
+              { label: "Download", icon: "download", disabled: busy, onSelect: () => void download(t) },
+              { label: "Import", icon: "upload", onSelect: () => setDialog(t) },
+            );
+          }
+          if (t.status !== "running") {
+            actions.push({ label: "Delete", icon: "trash", danger: true, onSelect: () => void remove(t) });
+          }
           return {
             id: t.id,
             items: [
@@ -176,35 +192,7 @@ export function Transfers() {
               { label: <Badge text={t.status} state={STATUS_STATE[t.status] ?? "neutral"} size="sm" /> },
               { label: t.size ? <span className="tabular">{formatBytesShort(t.size)}</span> : "—" },
               { label: <ListTime time={t.created_at} quiet /> },
-              {
-                label: (
-                  <span className="inline-flex gap-1">
-                    {stored && (
-                      <Button type="empty" htmlType="button" disabled={busy} onClick={() => void download(t)}>
-                        Download
-                      </Button>
-                    )}
-                    {stored && (
-                      <Button type="empty" htmlType="button" onClick={() => setDialog(t)}>
-                        Import
-                      </Button>
-                    )}
-                    <Button type="empty" htmlType="button" onClick={() => setShown(t)}>
-                      Details
-                    </Button>
-                    {t.status !== "running" && (
-                      <Button
-                        type="empty"
-                        htmlType="button"
-                        aria-label={`Delete the ${t.kind} ${t.id}`}
-                        onClick={() => void remove(t)}
-                      >
-                        Delete
-                      </Button>
-                    )}
-                  </span>
-                ),
-              },
+              { label: <RowMenu name={`${t.kind} ${t.id}`} items={actions} /> },
             ],
           };
         })}
@@ -248,13 +236,7 @@ export function Transfers() {
       {dialog !== null && dialog !== "export" && (
         <ImportDialog bundle={dialog} onClose={() => (setDialog(null), reload())} />
       )}
-      {shown && (
-        <TransferDetails
-          transfer={(rows ?? []).find((r) => r.id === shown.id) ?? shown}
-          onClose={() => setShown(null)}
-          onApplied={reload}
-        />
-      )}
+      {shown && <TransferDetails id={shown} reads={reads} onClose={() => setShown(null)} onApplied={reload} />}
     </PageContainer>
   );
 }
@@ -363,17 +345,43 @@ function ImportDialog({ bundle, onClose }: { bundle: Transfer; onClose: () => vo
   );
 }
 
-/** A transfer's details: what it holds or planned, and for a reviewed plan the apply. */
+/** A transfer's details, read whole (a list leaves out maps and results) and again each
+ *  time the list is: what it holds or planned, and for a reviewed plan the apply. */
 function TransferDetails({
-  transfer: t,
+  id,
+  reads,
   onClose,
   onApplied,
 }: {
-  transfer: Transfer;
+  id: string;
+  reads: number;
   onClose: () => void;
   onApplied: () => void;
 }) {
+  const [t, setT] = useState<Transfer | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  useAbortableEffect(
+    (signal, live) => {
+      getTransfer(id, signal)
+        .then((got) => live() && (setT(got), setError(null)))
+        .catch((e) => live() && setError(e));
+    },
+    [id, reads],
+  );
+  if (t === null) {
+    return (
+      <Modal open onOpenChange={(v) => !v && onClose()} title="Transfer" className="w-full max-w-[720px]">
+        {error ? (
+          <Alert role="alert" state="danger" text={humanizeError(error)} />
+        ) : (
+          <p className="text-sm text-text-muted" role="status">
+            Loading the transfer…
+          </p>
+        )}
+      </Modal>
+    );
+  }
   const plan = t.result.plan;
   const digest = t.result.digest;
   const appliable = t.kind === "import" && t.status === "done" && !t.apply && !!digest;

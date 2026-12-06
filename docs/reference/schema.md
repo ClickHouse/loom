@@ -240,7 +240,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `grant_claims` | `KeeperMap('/loom/grant_claims')` |  |  |  |  |
 | `graph_projections` | `KeeperMap('/loom/graph_projections')` |  |  |  |  |
 | `idempotency` | `ReplacingMergeTree(created_at)` | `idempotency_key` |  | `expires_at` |  |
-| `instance_transfer_orgs` | `ReplacingMergeTree` | `(org, transfer_id)` |  | `toDateTime(expires_at)` |  |
+| `instance_transfer_orgs` | `ReplacingMergeTree` | `(org, transfer_id)` |  | `toDateTime(expires_at) + toIntervalDay(30)` |  |
 | `instance_transfer_parts` | `ReplacingMergeTree` | `(transfer_id, seq)` |  | `toDateTime(expires_at)` |  |
 | `instance_transfers` | `ReplacingMergeTree(version)` | `id` |  | `toDateTime(expires_at) + toIntervalDay(30)` |  |
 | `instances` | `KeeperMap('/loom/instances')` |  |  |  |  |

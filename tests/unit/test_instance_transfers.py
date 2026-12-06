@@ -11,6 +11,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +20,7 @@ import pytest
 
 from server.cli import instance_jobs
 from server.cli.instance_bundle import SECTIONS, BundleWriter, TransferRefused, pack
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -33,6 +35,7 @@ from server.identity.api.models_instance import (
     InstanceImportInput,
     TransferDeleteInput,
     TransferGetInput,
+    TransferListInput,
 )
 from server.identity.app import instance_transfers as h
 from server.identity.store import instance_transfers as store
@@ -52,7 +55,7 @@ class _Store:
         self.rows: dict[str, dict[str, Any]] = {}
         self.parts: dict[tuple[str, int], bytes] = {}
         self.orgs: set[tuple[str, str]] = set()
-        self.erased: list[str] = []
+        self.erased: dict[str, Any] = {}  # erasure id: when it was requested
         self.fleet = h.TRANSFERS_MIGRATION  # the lowest schema a live replica runs
 
     async def write(self, row: dict[str, Any]) -> None:
@@ -68,8 +71,13 @@ class _Store:
     async def recent(self, limit: int) -> list[dict[str, Any]]:
         return [r for r in self.rows.values() if r["status"] != "deleted"][:limit]
 
-    async def open_transfers(self, limit: int) -> list[dict[str, Any]]:
-        rows = [r for r in self.rows.values() if r["status"] in ("queued", "running")]
+    async def open_transfers(self, limit: int, idle_before: Any) -> list[dict[str, Any]]:
+        rows = [
+            r
+            for r in self.rows.values()
+            if r["status"] in ("queued", "running")
+            or (r["status"] == "receiving" and r["updated_at"] < idle_before)
+        ]
         return sorted(rows, key=lambda r: r["created_at"])[:limit]
 
     async def put_part(self, transfer_id: str, seq: int, data: bytes, expires_at: Any) -> None:
@@ -92,12 +100,14 @@ class _Store:
     async def index_orgs(self, transfer_id: str, orgs: list[str], expires_at: Any) -> None:
         self.orgs |= {(o, transfer_id) for o in orgs}
 
-    async def drop_bundle(self, transfer_id: str) -> None:
+    async def drop_parts(self, transfer_id: str) -> None:
         self.parts = {k: v for k, v in self.parts.items() if k[0] != transfer_id}
-        self.orgs = {k for k in self.orgs if k[1] != transfer_id}
 
     async def erased_since(self, orgs: list[str], since: Any) -> list[str]:
-        return list(self.erased)
+        return sorted(e for e, at in self.erased.items() if at >= since - timedelta(minutes=5))
+
+    def erase(self, erasure_id: str, ago: timedelta = timedelta()) -> None:
+        self.erased[erasure_id] = naive_utc_now() - ago
 
 
 @pytest.fixture
@@ -113,7 +123,7 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
         "held_parts",
         "bundle_bytes",
         "index_orgs",
-        "drop_bundle",
+        "drop_parts",
         "erased_since",
     ):
         monkeypatch.setattr(store, name, getattr(fake, name))
@@ -234,9 +244,11 @@ async def test_an_export_runs_as_its_admin_and_downloads_as_the_tar_it_stored(
     ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The worker runs the engine as the admin who asked, names the bundle's orgs before
-    it stores a part, and stores the tar in parts a download joins back, byte for byte."""
+    it stores a part, and stores the tar in parts a download joins back, byte for byte,
+    kept for LOOM_INSTANCE_BUNDLE_RETENTION_HOURS from when they are stored."""
     from server.cli import instance_export
     from server.memory.app.provenance import writer_actor
+    from server.settings import settings
 
     seen: dict[str, Any] = {}
 
@@ -247,15 +259,21 @@ async def test_an_export_runs_as_its_admin_and_downloads_as_the_tar_it_stored(
     async def put_part(tid: str, seq: int, data: bytes, expires_at: Any) -> None:
         assert ("acme", tid) in ledger.orgs  # named first
         ledger.parts[(tid, seq)] = data
+        seen.setdefault("expiries", set()).add(expires_at)
 
     monkeypatch.setattr(instance_export, "export", export)
     monkeypatch.setattr(store, "put_part", put_part)
     monkeypatch.setattr(instance_jobs, "BUNDLE_PART_BYTES", 1024)
+    monkeypatch.setattr(settings, "instance_bundle_retention_hours", 5)
     t = await h.handle_export(InstanceExportInput(orgs=["acme", "acme"]))
     assert (t.kind, t.status, t.orgs) == ("export", "queued", ["acme"])
     assert t.requested_by == "human:root@example.com"
+    stored_at = naive_utc_now()
     assert await _pass() == 1
+    (expires,) = seen.pop("expiries")
     assert seen == {"orgs": ["acme"], "namespaces": None, "actor": t.requested_by}
+    assert timedelta(0) <= expires - stored_at - timedelta(hours=5) < timedelta(minutes=1)
+    assert ledger.rows[t.id]["expires_at"] == expires
     done = await h.handle_get(TransferGetInput(transfer_id=t.id))
     assert done.status == "ready" and done.parts > 1 and done.attempts == 1
     assert done.result["namespaces"] == {"acme": ["n"]} and done.result["originals"] == 1
@@ -270,7 +288,7 @@ async def test_an_erasure_since_the_export_drops_its_bundle(
     from server.cli import instance_export
 
     async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
-        ledger.erased.append("e1")  # requested while the export ran
+        ledger.erase("e1")  # requested while the export ran
         return _bundle(out, orgs)
 
     monkeypatch.setattr(instance_export, "export", export)
@@ -278,7 +296,18 @@ async def test_an_erasure_since_the_export_drops_its_bundle(
     await _pass()
     failed = ledger.rows[t.id]
     assert failed["status"] == "failed" and "erasures of its orgs" in failed["error"]
-    assert "e1" in failed["error"] and ledger.parts == {} and ledger.orgs == set()
+    # The bundle is gone; the row naming its org stays for the erasure's step to find.
+    assert "e1" in failed["error"] and ledger.parts == {} and ledger.orgs == {("acme", t.id)}
+
+
+async def test_an_export_waits_out_an_erasure_requested_moments_ago(ledger: _Store) -> None:
+    """An export queued within the clock margin of an erasure would fail at its end."""
+    ledger.erase("e0", ago=timedelta(minutes=2))
+    with pytest.raises(OverloadedError, match="e0") as refused:
+        await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    assert refused.value.extra["retry_after_s"] == 300 and ledger.rows == {}
+    ledger.erased = {"e0": naive_utc_now() - timedelta(minutes=11)}
+    assert (await h.handle_export(InstanceExportInput(orgs=["acme"]))).status == "queued"
 
 
 async def test_a_stored_bundle_an_erasure_reached_since_is_never_served(
@@ -289,7 +318,7 @@ async def test_a_stored_bundle_an_erasure_reached_since_is_never_served(
     tid = await _upload(_tar(tmp_path, ["acme"]), 700)
     await _pass()
     assert ledger.rows[tid]["status"] == "ready"
-    ledger.erased.append("e2")
+    ledger.erase("e2")
     with pytest.raises(PreconditionFailedError, match="e2"):
         await h.handle_get_part(BundleGetPartInput(transfer_id=tid, seq=0))
     assert ledger.rows[tid]["status"] == "failed" and ledger.parts == {}
@@ -338,9 +367,41 @@ async def test_parts_come_in_order_and_the_last_names_the_tars_sha256(ledger: _S
     assert again.parts == 1  # a retried part
     sha = hashlib.sha256(b"xx").hexdigest()
     end = BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one, last=True, sha256=sha)
-    assert (await h.handle_put_part(end)).status == "queued"
+    queued = await h.handle_put_part(end)
+    assert queued.status == "queued"
+    # The last part again, its answer lost: the upload as it stands, nothing written.
+    assert await h.handle_put_part(end) == queued
     with pytest.raises(PreconditionFailedError, match="not an upload taking parts"):
-        await h.handle_put_part(end)
+        await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=0, data_b64=one))
+
+
+async def test_a_part_stored_as_its_upload_is_deleted_is_dropped(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete that lands between a part's read of its upload and its write wins: the
+    deleted version is the last, and the part is dropped."""
+    one = base64.b64encode(b"x").decode()
+    t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    stored = ledger.put_part
+
+    async def put_part(tid: str, seq: int, data: bytes, expires_at: Any) -> None:
+        await stored(tid, seq, data, expires_at)
+        await h.handle_delete(TransferDeleteInput(transfer_id=tid))
+
+    monkeypatch.setattr(store, "put_part", put_part)
+    with pytest.raises(NotFoundError):
+        await h.handle_put_part(BundlePutPartInput(transfer_id=t.id, seq=1, data_b64=one))
+    assert ledger.rows[t.id]["status"] == "deleted" and ledger.parts == {}
+
+
+async def test_an_upload_that_stops_taking_parts_is_failed_and_dropped(ledger: _Store) -> None:
+    one = base64.b64encode(b"x").decode()
+    t = await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
+    assert await _pass() == 0  # still taking parts
+    ledger.rows[t.id]["updated_at"] -= timedelta(hours=2)
+    assert await _pass() == 1
+    assert ledger.rows[t.id]["status"] == "failed" and ledger.parts == {}
+    assert "took no part" in ledger.rows[t.id]["error"]
 
 
 def _planned(problems: list[str], digest: str = "d1") -> Any:
@@ -377,7 +438,10 @@ async def _imported(
     await _pass()
     t = await h.handle_import(InstanceImportInput(bundle_id=bundle, map_yaml="orgs: {a: t}", **inp))
     assert t.orgs == ["a"] and t.bundle_id == bundle
+    assert ("a", t.id) in ledger.orgs  # the map names the source's subjects
     await _pass()
+    # The plan names the target's too: an erasure of either org drops the transfer.
+    assert {("a", t.id), ("t", t.id)} <= ledger.orgs
     return ledger.rows[t.id]
 
 
@@ -434,11 +498,71 @@ async def test_a_delete_drops_the_bundle_but_waits_out_a_run(
     with pytest.raises(PreconditionFailedError, match="is running"):
         await h.handle_delete(TransferDeleteInput(transfer_id=tid))
     ledger.rows[tid]["status"] = "ready"
+    before = dict(ledger.rows[tid])  # a read made before the delete
     gone = await h.handle_delete(TransferDeleteInput(transfer_id=tid))
-    assert gone.status == "deleted" and ledger.parts == {} and ledger.orgs == set()
+    assert gone.status == "deleted" and ledger.parts == {} and gone.result == {}
+    assert ledger.orgs == {("a", tid)}  # for an erasure of the org to find the row
     assert (await h.handle_delete(TransferDeleteInput(transfer_id=tid))).status == "deleted"
     with pytest.raises(NotFoundError):
         await h.handle_get(TransferGetInput(transfer_id=tid))
+    # A write made from a read before the delete never brings it back.
+    await store.write(store.next_row(before, status="failed"))
+    assert ledger.rows[tid]["status"] == "deleted"
+
+
+async def test_an_import_deleted_keeps_no_map_or_plan(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    row = await _imported(ledger, monkeypatch, tmp_path, _planned([]))
+    gone = await h.handle_delete(TransferDeleteInput(transfer_id=row["id"]))
+    assert (gone.map_yaml, gone.result, ledger.rows[row["id"]]["result"]) == ("", {}, "")
+
+
+async def test_a_bundle_past_its_retention_is_expired_and_never_served(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    tid = await _upload(_tar(tmp_path, ["a"]), 700)
+    await _pass()
+    ledger.rows[tid]["expires_at"] = naive_utc_now() - timedelta(seconds=1)
+    assert (await h.handle_get(TransferGetInput(transfer_id=tid))).status == "expired"
+    with pytest.raises(PreconditionFailedError, match="expired upload.*upload it again"):
+        await h.handle_get_part(BundleGetPartInput(transfer_id=tid, seq=0))
+    with pytest.raises(PreconditionFailedError, match="expired"):
+        await h.handle_import(InstanceImportInput(bundle_id=tid))
+
+
+async def test_a_part_the_ttl_took_is_not_found_rather_than_empty(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    tid = await _upload(_tar(tmp_path, ["a"]), 700)
+    await _pass()
+    del ledger.parts[(tid, 1)]
+    with pytest.raises(NotFoundError, match="part 1 .* is gone"):
+        await h.handle_get_part(BundleGetPartInput(transfer_id=tid, seq=1))
+
+
+async def test_a_list_leaves_out_maps_and_results(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    row = await _imported(ledger, monkeypatch, tmp_path, _planned([]))
+    listed = {t.id: t for t in (await h.handle_list(TransferListInput())).transfers}
+    assert (listed[row["id"]].map_yaml, listed[row["id"]].result) == ("", {})
+    whole = await h.handle_get(TransferGetInput(transfer_id=row["id"]))
+    assert whole.map_yaml == "orgs: {a: t}" and whole.result["digest"] == "d1"
+
+
+def test_no_transfer_answer_is_kept_in_the_replay_cache() -> None:
+    """`loom.idempotency` is filed under the admin's org, which an erasure of the orgs a
+    transfer names never reaches: only the ops that queue a transfer are idempotent=False,
+    and every other keeps no replay."""
+    from server.identity.api.ops_instance import OPERATIONS
+
+    by_name = {o.name: o for o in OPERATIONS}
+    assert {n for n, o in by_name.items() if not o.idempotent} == {
+        "instance.export",
+        "instance.import",
+    }
+    assert all(not o.replays for o in OPERATIONS if o.idempotent)
 
 
 class _Agent:
@@ -473,6 +597,9 @@ async def test_the_sdk_uploads_waits_for_and_downloads_a_bundle_whole(
         await client.download(up["id"], io.BytesIO())
     with pytest.raises(ValueError, match="empty"):
         await client.upload(io.BytesIO())
+    queued = await client.upload(io.BytesIO(data))
+    with pytest.raises(ValueError, match="is queued, not a stored bundle"):
+        await client.download(queued["id"], io.BytesIO())
 
 
 def test_the_rollout_gate_waits_for_the_migration_that_adds_the_tables() -> None:
@@ -491,3 +618,18 @@ async def test_no_bundle_is_stored_while_a_replica_predates_the_erasure_step(
     with pytest.raises(OverloadedError, match="rollout"):
         await h.handle_put_part(BundlePutPartInput(seq=0, data_b64=one))
     assert ledger.rows == {} and ledger.parts == {}
+
+
+async def test_the_worker_holds_a_bundle_while_a_replica_predates_the_erasure_step(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    """A rollback after the transfer was queued: it waits, no attempt counted, and runs
+    once every replica serves the tables."""
+    tid = await _upload(_tar(tmp_path, ["a"]), 4096)
+    ledger.fleet = h.TRANSFERS_MIGRATION - 1
+    await _pass()
+    assert (ledger.rows[tid]["status"], ledger.rows[tid]["attempts"]) == ("queued", 0)
+    assert ledger.orgs == set()
+    ledger.fleet = h.TRANSFERS_MIGRATION
+    await _pass()
+    assert (ledger.rows[tid]["status"], ledger.rows[tid]["attempts"]) == ("ready", 1)

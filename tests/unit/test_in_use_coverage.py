@@ -27,6 +27,7 @@ EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry row, which every path reads before the check",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
+    "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_term_freq": _DERIVED,

@@ -1700,7 +1700,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` | `int` | `72` |  | Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires; its ledger row stays 30 days longer. |
+| `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` | `int` | `72` |  | Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer. |
 | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between instance-transfer passes. A pass runs one queued transfer. |
 | `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export or import may run before its pass is cancelled; a cancelled transfer is run again, at most three times. |
 

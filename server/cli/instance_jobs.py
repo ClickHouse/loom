@@ -10,15 +10,24 @@ import hashlib
 import json
 import logging
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from server.cli.instance_bundle import Bundle, BundleError, TransferRefused, pack, unpack
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import LoomServerError
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
-from server.identity.app.instance_transfers import refuse_erased
+from server.identity.app.instance_transfers import (
+    BUNDLES,
+    fleet_ready,
+    refuse_erased,
+    require_rollout,
+    status_of,
+)
 from server.identity.store import instance_transfers as store
 from server.memory.domain.provenance import pipeline_actor
+from server.settings import settings
 
 log = logging.getLogger("server.cli.instance_jobs")
 
@@ -27,13 +36,19 @@ _LEASE_S = 120.0  # not a setting: renewed while the transfer runs
 # time) is failed rather than run again.
 _ATTEMPTS = 3  # not a setting: a bound on retries of one admin's request
 _SCAN = 20  # not a setting: open transfers are a platform admin's few
+# An upload that took no part for this long was left: it is failed and its parts dropped.
+_IDLE = timedelta(hours=1)  # not a setting: far longer than any client waits between parts
+
+
+def _idle_before() -> datetime:
+    return naive_utc_now() - _IDLE
 
 
 async def run_pass() -> int:
     """Run the oldest open transfer no other process runs; how many ran (0 or 1)."""
     from server.core import leases
 
-    for row in await store.open_transfers(_SCAN):
+    for row in await store.open_transfers(_SCAN, _idle_before()):
         lease = await leases.take(f"instance-transfer:{row['id']}", ttl_s=_LEASE_S)
         if lease is None:
             continue
@@ -45,8 +60,19 @@ async def run_pass() -> int:
 
 async def _run(transfer_id: str) -> None:
     row = await store.get(transfer_id)
-    if row is None or row["status"] not in ("queued", "running"):
+    if row is None:
+        return
+    if row["status"] == "receiving":
+        if to_naive_utc(row["updated_at"]) < _idle_before():  # no part came since the scan
+            await _end(row, {"status": "failed", "error": "the upload took no part for an hour"})
+        return
+    if row["status"] not in ("queued", "running"):
         return  # deleted, or run by another process since the scan read it
+    if row["kind"] in BUNDLES and not await fleet_ready():
+        log.info(
+            "instance transfer %s waits for every replica to run the transfer tables", transfer_id
+        )
+        return  # no attempt counted: the rollout, not the transfer, holds it
     if row["attempts"] >= _ATTEMPTS:
         await _end(row, {"status": "failed", "error": f"stopped {_ATTEMPTS} times before it ended"})
         return
@@ -72,8 +98,8 @@ async def _end(row: dict[str, Any], changes: dict[str, Any]) -> None:
     """Write the transfer's outcome; a failed one, or one deleted meanwhile, keeps no bundle."""
     current = await store.get(row["id"]) or row
     failed = changes.get("status") == "failed" or current["status"] == "deleted"
-    if failed and row["kind"] in ("export", "upload"):
-        await store.drop_bundle(row["id"])
+    if failed and row["kind"] in BUNDLES:
+        await store.drop_parts(row["id"])
     if current["status"] != "deleted":
         await store.write(store.next_row(current, **changes))
 
@@ -113,18 +139,21 @@ async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     from server.cli.instance_export import export
     from server.core.ch import get_client
 
-    await store.drop_bundle(row["id"])  # an earlier attempt's parts
+    await store.drop_parts(row["id"])  # an earlier attempt's parts
     manifest = await export(
         get_client(), orgs=row["orgs"], namespaces=row["namespaces"] or None, out=tmp / "bundle"
     )
-    # The orgs first: an erasure of one, from now on, drops whatever parts are stored.
-    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
+    await require_rollout()  # a rollback since the run began: it runs again after the rollout
+    # The bundle is kept for its retention from when it is stored, and the orgs are named
+    # first: an erasure of one, from now on, drops whatever parts are stored.
+    expires = naive_utc_now() + timedelta(hours=settings.instance_bundle_retention_hours)
+    await store.index_orgs(row["id"], row["orgs"], expires)
     with (tmp / "bundle.tar").open("wb") as fh:
         pack(tmp / "bundle", fh)
     digest, size, seq = hashlib.sha256(), 0, 0
     with (tmp / "bundle.tar").open("rb") as fh:
         while chunk := fh.read(BUNDLE_PART_BYTES):
-            await store.put_part(row["id"], seq, chunk, row["expires_at"])
+            await store.put_part(row["id"], seq, chunk, expires)
             digest.update(chunk)
             size, seq = size + len(chunk), seq + 1
     # An erasure requested before the orgs were named may have run past the parts.
@@ -135,6 +164,7 @@ async def _export(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         "size": size,
         "sha256": digest.hexdigest(),
         "result": _summary(manifest),
+        "expires_at": expires,
     }
 
 
@@ -145,6 +175,7 @@ async def _upload(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         )
     bundle, sha256 = await _fetch(row, tmp)
     orgs = sorted(bundle.manifest["orgs"])
+    await require_rollout()
     await store.index_orgs(row["id"], orgs, row["expires_at"])
     await refuse_erased({**row, "orgs": orgs})
     size = (tmp / "bundle.tar").stat().st_size
@@ -167,8 +198,8 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     from server.memory.app.blacklist_guard import whole_checks
 
     source = await store.get(row["bundle_id"])
-    if source is None or source["status"] != "ready":
-        state = "gone" if source is None else source["status"]
+    if source is None or status_of(source) != "ready":
+        state = "gone" if source is None else status_of(source)
         raise TransferRefused(f"bundle {row['bundle_id']} is {state}, not a stored bundle")
     await refuse_erased(source)
     bundle, _ = await _fetch(source, tmp)
@@ -181,6 +212,8 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # checks each value whole (no request waits on the run).
     with sequential_reads(), whole_checks():
         planned = await plan_import(ch, bundle, rules)
+        # The plan names the target orgs' subjects too: an erasure of one drops it.
+        await store.index_orgs(row["id"], planned.orgs, row["expires_at"])
         p = planned.plan
         result: dict[str, Any] = {"plan": planned.lines, "digest": p.digest}
         if p.problems:

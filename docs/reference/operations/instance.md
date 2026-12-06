@@ -10,188 +10,202 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `instance.bundle.get_part`
 
-`POST /v1/instance.bundle.get_part` · not served over MCP · role `platform_admin` · write
+One part of a stored bundle's tar, base64 (platform admin).
+
+`POST /v1/instance.bundle.get_part` · not served over MCP · role `platform_admin` · idempotent
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `transfer_id` | `str` | required |  |
-| `seq` | `int` | required |  |
+| `transfer_id` | `str` | required | The transfer's id. |
+| `seq` | `int` | required | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `transfer_id` | `str` |  |
-| `seq` | `int` |  |
-| `parts` | `int` | The bundle's part count: parts 0 to parts - 1 make its tar. |
+| `transfer_id` | `str` | The transfer's id. |
+| `seq` | `int` | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
+| `parts` | `int` | The bundle's part count. |
 | `data_b64` | `str` | The part's bytes, base64. |
 
 ## `instance.bundle.put_part`
 
-`POST /v1/instance.bundle.put_part` · not served over MCP · role `platform_admin` · write
+Store one part of an uploaded bundle's tar; the last queues its check (platform admin).
+
+`POST /v1/instance.bundle.put_part` · not served over MCP · role `platform_admin` · idempotent
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `transfer_id` | `str` | `''` | The upload to add the part to; empty with `seq` 0 starts a new upload. |
-| `seq` | `int` | required | The part's number, from 0, one after another; a retried part sends the same bytes. |
-| `data_b64` | `str` | required | The part's bytes, base64; at most 4 MiB before encoding. |
-| `last` | `bool` | `False` | This is the last part: the server checks the bundle and stores it. |
-| `sha256` | `str` | `''` | With `last`, optional: the SHA-256 (hex) of the whole tar, which the server checks. |
+| `seq` | `int` | required | The part's number: parts 0 to `parts` - 1 make the bundle's tar. |
+| `data_b64` | `str` | required | The part's bytes, base64; 1 byte to 4 MiB before encoding. |
+| `last` | `bool` | `False` | The last part: the server then checks and stores the bundle. |
+| `sha256` | `str` | `''` | With `last`, optional: the SHA-256 (hex) of the whole tar, checked. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `id` | `str` |  |
+| `id` | `str` | The transfer's id. |
 | `kind` | `Literal['export', 'upload', 'import']` | `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, here. |
-| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download it or import it), `done` (an import ran), `failed`, `deleted`. |
-| `requested_by` | `str` | The platform admin who asked for it; an import writes as them. |
-| `orgs` | `list[str]` | The orgs the bundle carries (an import: its bundle's). |
-| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every namespace of `orgs`. |
-| `bundle_id` | `str` | An import's bundle: the id of the export or upload that stored it. |
+| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'expired', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an import ran), `failed`, `deleted`. |
+| `requested_by` | `str` | The platform admin who asked; an import writes as them. |
+| `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
+| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
+| `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
 | `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
-| `apply` | `bool` | An import that writes once its plan is `expect_plan`; false only plans. |
-| `expect_plan` | `str` |  |
-| `parts` | `int` | The stored bundle's parts, bytes and SHA-256 of its tar, once `ready`. |
-| `size` | `int` |  |
-| `sha256` | `str` |  |
-| `result` | `dict[str, Any]` | What it did: an export's or upload's manifest summary, an import's plan lines, digest and, once written, its receipt. |
-| `error` | `str` | Why it failed. |
-| `attempts` | `int` |  |
-| `created_at` | `datetime` |  |
-| `updated_at` | `datetime` |  |
-| `expires_at` | `datetime` | When the stored bundle expires. |
+| `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
+| `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
+| `parts` | `int` | The stored bundle's part count, once stored or received. |
+| `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
+| `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `error` | `str` | Why it failed, or why its last run stopped. |
+| `attempts` | `int` | How many runs it took; the third that stops fails it. |
+| `created_at` | `datetime` | When it was asked for (UTC). |
+| `updated_at` | `datetime` | When it last changed (UTC). |
+| `expires_at` | `datetime` | When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. |
 
 ## `instance.export`
+
+Queue an export of whole orgs into a bundle the server stores (platform admin).
 
 `POST /v1/instance.export` · not served over MCP · role `platform_admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `orgs` | `list[str]` | required | The orgs to export, whole. |
+| `orgs` | `list[str]` | required | The orgs to export. |
 | `namespaces` | `list[str] \| None` | `None` | Only these namespaces of `orgs` carry content; unset carries every one. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `id` | `str` |  |
+| `id` | `str` | The transfer's id. |
 | `kind` | `Literal['export', 'upload', 'import']` | `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, here. |
-| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download it or import it), `done` (an import ran), `failed`, `deleted`. |
-| `requested_by` | `str` | The platform admin who asked for it; an import writes as them. |
-| `orgs` | `list[str]` | The orgs the bundle carries (an import: its bundle's). |
-| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every namespace of `orgs`. |
-| `bundle_id` | `str` | An import's bundle: the id of the export or upload that stored it. |
+| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'expired', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an import ran), `failed`, `deleted`. |
+| `requested_by` | `str` | The platform admin who asked; an import writes as them. |
+| `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
+| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
+| `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
 | `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
-| `apply` | `bool` | An import that writes once its plan is `expect_plan`; false only plans. |
-| `expect_plan` | `str` |  |
-| `parts` | `int` | The stored bundle's parts, bytes and SHA-256 of its tar, once `ready`. |
-| `size` | `int` |  |
-| `sha256` | `str` |  |
-| `result` | `dict[str, Any]` | What it did: an export's or upload's manifest summary, an import's plan lines, digest and, once written, its receipt. |
-| `error` | `str` | Why it failed. |
-| `attempts` | `int` |  |
-| `created_at` | `datetime` |  |
-| `updated_at` | `datetime` |  |
-| `expires_at` | `datetime` | When the stored bundle expires. |
+| `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
+| `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
+| `parts` | `int` | The stored bundle's part count, once stored or received. |
+| `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
+| `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `error` | `str` | Why it failed, or why its last run stopped. |
+| `attempts` | `int` | How many runs it took; the third that stops fails it. |
+| `created_at` | `datetime` | When it was asked for (UTC). |
+| `updated_at` | `datetime` | When it last changed (UTC). |
+| `expires_at` | `datetime` | When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. |
 
 ## `instance.import`
+
+Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin).
 
 `POST /v1/instance.import` · not served over MCP · role `platform_admin` · write · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `bundle_id` | `str` | required | The export or upload whose stored bundle to import. |
-| `map_yaml` | `str` | `''` | The map file (YAML) the plan follows; empty lands every source name as it is. |
+| `bundle_id` | `str` | required | The export or upload whose bundle to import. |
+| `map_yaml` | `str` | `''` | The map file (YAML) the plan follows; empty lands every name as it is. |
 | `apply` | `bool` | `False` | Write the plan; false (the default) only plans, and the result names its digest. |
-| `expect_plan` | `str` | `''` | The digest of the plan reviewed; an apply is refused when the plan is another. |
+| `expect_plan` | `str` | `''` | The digest of the plan reviewed; an apply of another plan is refused. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `id` | `str` |  |
+| `id` | `str` | The transfer's id. |
 | `kind` | `Literal['export', 'upload', 'import']` | `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, here. |
-| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download it or import it), `done` (an import ran), `failed`, `deleted`. |
-| `requested_by` | `str` | The platform admin who asked for it; an import writes as them. |
-| `orgs` | `list[str]` | The orgs the bundle carries (an import: its bundle's). |
-| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every namespace of `orgs`. |
-| `bundle_id` | `str` | An import's bundle: the id of the export or upload that stored it. |
+| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'expired', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an import ran), `failed`, `deleted`. |
+| `requested_by` | `str` | The platform admin who asked; an import writes as them. |
+| `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
+| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
+| `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
 | `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
-| `apply` | `bool` | An import that writes once its plan is `expect_plan`; false only plans. |
-| `expect_plan` | `str` |  |
-| `parts` | `int` | The stored bundle's parts, bytes and SHA-256 of its tar, once `ready`. |
-| `size` | `int` |  |
-| `sha256` | `str` |  |
-| `result` | `dict[str, Any]` | What it did: an export's or upload's manifest summary, an import's plan lines, digest and, once written, its receipt. |
-| `error` | `str` | Why it failed. |
-| `attempts` | `int` |  |
-| `created_at` | `datetime` |  |
-| `updated_at` | `datetime` |  |
-| `expires_at` | `datetime` | When the stored bundle expires. |
+| `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
+| `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
+| `parts` | `int` | The stored bundle's part count, once stored or received. |
+| `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
+| `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `error` | `str` | Why it failed, or why its last run stopped. |
+| `attempts` | `int` | How many runs it took; the third that stops fails it. |
+| `created_at` | `datetime` | When it was asked for (UTC). |
+| `updated_at` | `datetime` | When it last changed (UTC). |
+| `expires_at` | `datetime` | When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. |
 
 ## `instance.transfer.delete`
+
+Drop an instance transfer's stored bundle, map and result (platform admin).
 
 `POST /v1/instance.transfer.delete` · not served over MCP · role `platform_admin` · idempotent · audited
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `transfer_id` | `str` | required |  |
+| `transfer_id` | `str` | required | The transfer's id. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `id` | `str` |  |
+| `id` | `str` | The transfer's id. |
 | `kind` | `Literal['export', 'upload', 'import']` | `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, here. |
-| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download it or import it), `done` (an import ran), `failed`, `deleted`. |
-| `requested_by` | `str` | The platform admin who asked for it; an import writes as them. |
-| `orgs` | `list[str]` | The orgs the bundle carries (an import: its bundle's). |
-| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every namespace of `orgs`. |
-| `bundle_id` | `str` | An import's bundle: the id of the export or upload that stored it. |
+| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'expired', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an import ran), `failed`, `deleted`. |
+| `requested_by` | `str` | The platform admin who asked; an import writes as them. |
+| `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
+| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
+| `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
 | `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
-| `apply` | `bool` | An import that writes once its plan is `expect_plan`; false only plans. |
-| `expect_plan` | `str` |  |
-| `parts` | `int` | The stored bundle's parts, bytes and SHA-256 of its tar, once `ready`. |
-| `size` | `int` |  |
-| `sha256` | `str` |  |
-| `result` | `dict[str, Any]` | What it did: an export's or upload's manifest summary, an import's plan lines, digest and, once written, its receipt. |
-| `error` | `str` | Why it failed. |
-| `attempts` | `int` |  |
-| `created_at` | `datetime` |  |
-| `updated_at` | `datetime` |  |
-| `expires_at` | `datetime` | When the stored bundle expires. |
+| `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
+| `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
+| `parts` | `int` | The stored bundle's part count, once stored or received. |
+| `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
+| `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `error` | `str` | Why it failed, or why its last run stopped. |
+| `attempts` | `int` | How many runs it took; the third that stops fails it. |
+| `created_at` | `datetime` | When it was asked for (UTC). |
+| `updated_at` | `datetime` | When it last changed (UTC). |
+| `expires_at` | `datetime` | When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. |
 
 ## `instance.transfer.get`
+
+One instance transfer, with its map and result (platform admin).
 
 `POST /v1/instance.transfer.get` · not served over MCP · role `platform_admin` · idempotent
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `transfer_id` | `str` | required |  |
+| `transfer_id` | `str` | required | The transfer's id. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `id` | `str` |  |
+| `id` | `str` | The transfer's id. |
 | `kind` | `Literal['export', 'upload', 'import']` | `export`: the server writes a bundle of `orgs`; `upload`: a bundle sent in parts; `import`: a stored bundle (`bundle_id`) planned, and written with `apply`, here. |
-| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download it or import it), `done` (an import ran), `failed`, `deleted`. |
-| `requested_by` | `str` | The platform admin who asked for it; an import writes as them. |
-| `orgs` | `list[str]` | The orgs the bundle carries (an import: its bundle's). |
-| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every namespace of `orgs`. |
-| `bundle_id` | `str` | An import's bundle: the id of the export or upload that stored it. |
+| `status` | `Literal['receiving', 'queued', 'running', 'ready', 'expired', 'done', 'failed', 'deleted']` | `receiving` (an upload taking parts), `queued`, `running`, `ready` (a bundle is stored: download or import it), `expired` (its retention ran out), `done` (an import ran), `failed`, `deleted`. |
+| `requested_by` | `str` | The platform admin who asked; an import writes as them. |
+| `orgs` | `list[str]` | The orgs the bundle carries; an import's are its bundle's. |
+| `namespaces` | `list[str]` | The namespaces an export selected; empty selects every one of `orgs`. |
+| `bundle_id` | `str` | An import's bundle: the export or upload that stored it. |
 | `map_yaml` | `str` | An import's map file (YAML): how source orgs, namespaces and subjects land. |
-| `apply` | `bool` | An import that writes once its plan is `expect_plan`; false only plans. |
-| `expect_plan` | `str` |  |
-| `parts` | `int` | The stored bundle's parts, bytes and SHA-256 of its tar, once `ready`. |
-| `size` | `int` |  |
-| `sha256` | `str` |  |
-| `result` | `dict[str, Any]` | What it did: an export's or upload's manifest summary, an import's plan lines, digest and, once written, its receipt. |
-| `error` | `str` | Why it failed. |
-| `attempts` | `int` |  |
-| `created_at` | `datetime` |  |
-| `updated_at` | `datetime` |  |
-| `expires_at` | `datetime` | When the stored bundle expires. |
+| `apply` | `bool` | An import that writes once its plan is `expect_plan`. |
+| `expect_plan` | `str` | The plan digest an applying import was reviewed as. |
+| `parts` | `int` | The stored bundle's part count, once stored or received. |
+| `size` | `int` | The stored bundle's tar size in bytes, once `ready`. |
+| `sha256` | `str` | The SHA-256 (hex) of the stored bundle's tar, once `ready`. |
+| `result` | `dict[str, Any]` | An export's or upload's manifest summary; an import's plan lines, digest and, once written, receipt. |
+| `error` | `str` | Why it failed, or why its last run stopped. |
+| `attempts` | `int` | How many runs it took; the third that stops fails it. |
+| `created_at` | `datetime` | When it was asked for (UTC). |
+| `updated_at` | `datetime` | When it last changed (UTC). |
+| `expires_at` | `datetime` | When a stored bundle's parts expire (UTC): the retention from when an export stored them, or from an upload's first part. |
 
 ## `instance.transfer.list`
+
+The newest instance transfers first, without maps or results (platform admin).
 
 `POST /v1/instance.transfer.list` · not served over MCP · role `platform_admin` · idempotent
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `limit` | `int` | `50` | At most this many transfers, newest first; 1 to 200. |
+| `limit` | `int` | `50` | At most this many; 1 to 200. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `transfers` | `list[Transfer]` |  |
+| `transfers` | `list[Transfer]` | Newest first, without maps or results. |
 
 <!-- prettier-ignore-end -->

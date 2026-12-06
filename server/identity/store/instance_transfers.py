@@ -1,7 +1,7 @@
 """Repository for instance transfers (migration 140): the ledger `loom.instance_transfers`,
 one row per transfer version read with FINAL; the bytes of a stored bundle,
-`loom.instance_transfer_parts`; and `loom.instance_transfer_orgs`, the orgs each stored
-bundle carries, which an erasure of an org reads to drop it."""
+`loom.instance_transfer_parts`; and `loom.instance_transfer_orgs`, the orgs each
+transfer's bundle or plan names, which an erasure of an org reads to drop it."""
 
 from __future__ import annotations
 
@@ -47,6 +47,9 @@ _SYNC = {"async_insert": 0, "wait_for_async_insert": 1}
 # How much earlier than a transfer's creation an erasure's stamp may read and still count
 # as requested after it: the two stamps come from different hosts' clocks.
 _CLOCK_MARGIN = timedelta(minutes=5)  # not a setting: a bound on clock skew, not a policy
+# A deleted transfer's version: no later write, made from a read before the delete,
+# replaces it.
+_DELETED_VERSION = 2**64 - 1
 
 
 def new_row(
@@ -83,11 +86,12 @@ def new_row(
 
 def next_row(row: dict[str, Any], **changes: Any) -> dict[str, Any]:
     """The transfer's next version: a version above the row's even when this clock runs
-    behind the one that wrote it."""
+    behind the one that wrote it, and the last one once it is deleted."""
+    later = min(max(time.time_ns(), int(row["version"]) + 1), _DELETED_VERSION - 1)
     return {
         **row,
         **changes,
-        "version": max(time.time_ns(), int(row["version"]) + 1),
+        "version": _DELETED_VERSION if changes.get("status") == "deleted" else later,
         "updated_at": naive_utc_now(),
     }
 
@@ -118,14 +122,17 @@ async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, A
     return rows
 
 
-async def open_transfers(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """Transfers the worker has to run, oldest first: queued ones, and running ones whose
-    run may have stopped (its lease tells)."""
+async def open_transfers(
+    limit: int, idle_before: datetime, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Transfers the worker has to settle, oldest first: queued ones, running ones whose run
+    may have stopped (its lease tells), and uploads that took no part since `idle_before`."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {', '.join(COLUMNS)} FROM {LEDGER} FINAL WHERE status IN ('queued', 'running') "
+        "OR (status = 'receiving' AND updated_at < {idle:DateTime64(3)}) "
         "ORDER BY created_at LIMIT {limit:UInt32}",
-        params={"limit": limit},
+        params={"limit": limit, "idle": idle_before},
     )
     return rows
 
@@ -147,12 +154,12 @@ async def put_part(
 
 
 async def part(transfer_id: str, seq: int, *, ch: Any = None) -> bytes:
-    """One part's bytes; empty when the transfer holds no such part (a stored part never
-    is). Any copy: a retried part is the same bytes."""
+    """One part's bytes, the copy the bundle's SHA-256 was taken over; empty when the
+    transfer holds no such part (a stored part never is)."""
     ch = ch or _default_client()
     data: bytes = await ch.raw_bytes(
-        f"SELECT data FROM {PARTS} WHERE transfer_id = {{id:String}} AND seq = {{seq:UInt32}} "
-        "LIMIT 1 FORMAT RawBLOB",
+        f"SELECT data FROM {PARTS} FINAL WHERE transfer_id = {{id:String}} "
+        "AND seq = {seq:UInt32} LIMIT 1 FORMAT RawBLOB",
         {"id": transfer_id, "seq": seq},
     )
     return data
@@ -183,7 +190,8 @@ async def bundle_bytes(transfer_id: str, *, ch: Any = None) -> AsyncIterator[Asy
 async def index_orgs(
     transfer_id: str, orgs: Sequence[str], expires_at: datetime, *, ch: _CHClient | None = None
 ) -> None:
-    """Name each org the transfer's stored bundle carries, for an erasure of it."""
+    """Name each org the transfer's bundle or plan carries, for an erasure of it: kept
+    as long as a ledger row expiring at `expires_at`."""
     ch = ch or _default_client()
     await ch.insert(
         ORGS,
@@ -192,14 +200,13 @@ async def index_orgs(
     )
 
 
-async def drop_bundle(transfer_id: str, *, ch: _CHClient | None = None) -> None:
-    """Delete a transfer's stored bundle, then the rows that name its orgs."""
+async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
+    """Delete a transfer's stored bundle. The rows naming its orgs stay as long as its
+    ledger row, which an erasure of one of them deletes."""
     ch = ch or _default_client()
-    for table in (PARTS, ORGS):
-        await ch.execute(
-            f"DELETE FROM {table} WHERE transfer_id = {{id:String}}",
-            params={"id": transfer_id},
-        )
+    await ch.execute(
+        f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
+    )
 
 
 async def erased_since(

@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Transfer } from "../../api/instance";
 import { useStore } from "../../lib/state";
 
 const api = vi.hoisted(() => ({
   listTransfers: vi.fn(),
+  getTransfer: vi.fn(),
   exportOrgs: vi.fn(),
   importBundle: vi.fn(),
   deleteTransfer: vi.fn(),
@@ -50,7 +52,9 @@ const PLANNED = transfer({
 });
 
 beforeEach(() => {
-  api.listTransfers.mockResolvedValue([PLANNED, transfer({})]);
+  // A list leaves out maps and results; the details read the transfer whole.
+  api.listTransfers.mockResolvedValue([{ ...PLANNED, map_yaml: "", result: {} }, transfer({})]);
+  api.getTransfer.mockImplementation(async (id: string) => (id === PLANNED.id ? PLANNED : transfer({})));
   api.exportOrgs.mockResolvedValue(transfer({ status: "queued" }));
   api.importBundle.mockResolvedValue(transfer({ kind: "import", status: "queued" }));
   useStore.setState({ whoami: { authenticated: true, roles: ["platform_admin"] } as never });
@@ -79,16 +83,26 @@ describe("Transfers", () => {
 
   it("plans an import of a stored bundle with its map", async () => {
     render(<Transfers />);
-    fireEvent.click((await screen.findAllByRole("button", { name: "Import" }))[0]);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for export t1" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Import" }));
     fireEvent.change(screen.getByLabelText(/Map file/), { target: { value: "orgs: {acme: b}" } });
     fireEvent.click(screen.getByRole("button", { name: "Plan import" }));
     await waitFor(() => expect(api.importBundle).toHaveBeenCalledWith("t1", "orgs: {acme: b}"));
   });
 
+  it("offers a stored bundle's download and import, and neither for an import", async () => {
+    render(<Transfers />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for import t2" }));
+    const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
+    expect(items).toEqual(["Details", "Delete"]);
+  });
+
   it("shows an import's plan and applies the plan reviewed", async () => {
     render(<Transfers />);
-    fireEvent.click((await screen.findAllByRole("button", { name: "Details" }))[0]);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for import t2" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Details" }));
     expect(await screen.findByText(/create acme-eu\/n/)).toBeInTheDocument();
+    expect(api.getTransfer).toHaveBeenCalledWith("t2", expect.anything());
     fireEvent.click(screen.getByRole("button", { name: "Apply this plan" }));
     await waitFor(() => expect(api.importBundle).toHaveBeenCalledWith("t1", "orgs: {acme: acme-eu}", "d1"));
   });

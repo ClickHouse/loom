@@ -14,6 +14,7 @@ from server.auth import machines, tenancy
 from server.auth.authz import is_own_platform_admin
 from server.auth.context import current_auth
 from server.core import ch
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -39,7 +40,7 @@ from server.memory.app.provenance import writer_actor
 from server.settings import settings
 
 # The kinds of transfer that store a bundle.
-_BUNDLES = ("export", "upload")
+BUNDLES = ("export", "upload")
 # The migration that adds the transfer tables; an older replica's erasure saga has no step
 # for them, so no bundle is stored while one serves in any deployment kind.
 TRANSFERS_MIGRATION = 140  # tests/unit/test_instance_transfers.py ties it to the file
@@ -55,8 +56,19 @@ def _admin() -> str:
     return writer_actor()
 
 
-def transfer(row: dict[str, Any]) -> Transfer:
-    return Transfer.model_validate({**row, "result": json.loads(row["result"] or "{}")})
+def status_of(row: dict[str, Any]) -> str:
+    """The row's status, `expired` for a stored bundle past its `expires_at`: its parts are
+    gone, or going, by TTL."""
+    if row["status"] == "ready" and to_naive_utc(row["expires_at"]) <= naive_utc_now():
+        return "expired"
+    return str(row["status"])
+
+
+def transfer(row: dict[str, Any], *, full: bool = True) -> Transfer:
+    """The wire form; without `full`, as a list shows it: no map and no result."""
+    result = json.loads(row["result"] or "{}") if full else {}
+    fields = {**row, "status": status_of(row), "result": result}
+    return Transfer.model_validate(fields if full else {**fields, "map_yaml": ""})
 
 
 async def _get(transfer_id: str) -> dict[str, Any]:
@@ -67,19 +79,15 @@ async def _get(transfer_id: str) -> dict[str, Any]:
 
 
 async def _stored(transfer_id: str) -> dict[str, Any]:
-    """A transfer whose bundle is stored: a ready export or upload."""
+    """A transfer whose bundle is stored: a ready export or upload, not expired."""
     row = await _get(transfer_id)
-    if row["kind"] not in _BUNDLES or row["status"] != "ready":
+    status = status_of(row)
+    if row["kind"] not in BUNDLES or status != "ready":
+        again = "; export or upload it again" if status == "expired" else ""
         raise PreconditionFailedError(
-            f"transfer {transfer_id} is a {row['status']} {row['kind']}, not a stored bundle"
+            f"transfer {transfer_id} is a {status} {row['kind']}, not a stored bundle{again}"
         )
     return row
-
-
-async def _new(kind: str, status: str, actor: str, **fields: Any) -> Transfer:
-    row = store.new_row(kind, status, actor, settings.instance_bundle_retention_hours, **fields)
-    await store.write(row)
-    return transfer(row)
 
 
 async def refuse_erased(row: dict[str, Any]) -> None:
@@ -88,39 +96,57 @@ async def refuse_erased(row: dict[str, Any]) -> None:
     that drops bundles, or an upload whose orgs were not read yet, leaves one behind."""
     if not row["orgs"] or not (erased := await store.erased_since(row["orgs"], row["created_at"])):
         return
-    await store.drop_bundle(row["id"])
+    await store.drop_parts(row["id"])
     error = f"erasures of its orgs were requested since it was stored ({', '.join(erased)})"
     await store.write(store.next_row(row, status="failed", error=error))
     raise PreconditionFailedError(f"transfer {row['id']}: {error}; export it again")
 
 
-async def _require_rollout() -> None:
-    if not await machines.fleet_at(ch.get_client(), TRANSFERS_MIGRATION):
+async def fleet_ready() -> bool:
+    """Whether every live replica runs the migration whose erasure step drops bundles."""
+    return await machines.fleet_at(ch.get_client(), TRANSFERS_MIGRATION)
+
+
+async def require_rollout() -> None:
+    if not await fleet_ready():
         raise OverloadedError(
             "not every replica serves instance transfers yet; retry once the rollout is done",
             retry_after_s=30,
         )
 
 
+def _new_row(kind: str, status: str, actor: str, **fields: Any) -> dict[str, Any]:
+    return store.new_row(kind, status, actor, settings.instance_bundle_retention_hours, **fields)
+
+
 async def handle_export(inp: InstanceExportInput) -> Transfer:
+    """Queue an export of whole orgs, or of some of their namespaces, into a stored bundle."""
     actor = _admin()
-    await _require_rollout()
-    if missing := [o for o in inp.orgs if not await tenancy.is_held(o)]:
+    await require_rollout()
+    orgs = sorted(set(inp.orgs))
+    if missing := [o for o in orgs if not await tenancy.is_held(o)]:
         raise ValidationError(f"this cell does not hold {', '.join(missing)}")
-    return await _new(
-        "export",
-        "queued",
-        actor,
-        orgs=sorted(set(inp.orgs)),
-        namespaces=sorted(set(inp.namespaces or ())),
+    # A bundle stored now must hold none of what a recent erasure deleted, and the export
+    # fails at its end for one requested within the clock margin before it: wait it out.
+    if erased := await store.erased_since(orgs, naive_utc_now()):
+        raise OverloadedError(
+            f"erasures of {', '.join(orgs)} were just requested ({', '.join(erased)}); "
+            "export once they are a few minutes old",
+            retry_after_s=300,
+        )
+    row = _new_row(
+        "export", "queued", actor, orgs=orgs, namespaces=sorted(set(inp.namespaces or ()))
     )
+    await store.write(row)
+    return transfer(row)
 
 
 async def handle_import(inp: InstanceImportInput) -> Transfer:
+    """Queue an import of a stored bundle: a plan, or with `apply` the plan `expect_plan` names."""
     actor = _admin()
     bundle = await _stored(inp.bundle_id)
     await refuse_erased(bundle)
-    return await _new(
+    row = _new_row(
         "import",
         "queued",
         actor,
@@ -130,19 +156,29 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
         apply=inp.apply,
         expect_plan=inp.expect_plan,
     )
+    # The orgs first: the map and the plan name their subjects, so an erasure of one drops
+    # the transfer from now on. The worker adds the orgs the plan lands in.
+    await store.index_orgs(row["id"], row["orgs"], row["expires_at"])
+    await store.write(row)
+    return transfer(row)
 
 
 async def handle_get(inp: TransferGetInput) -> Transfer:
+    """One transfer, with its map and its result."""
     _admin()
     return transfer(await _get(inp.transfer_id))
 
 
 async def handle_list(inp: TransferListInput) -> TransferListOutput:
+    """The newest transfers first, without their maps and results (`instance.transfer.get`)."""
     _admin()
-    return TransferListOutput(transfers=[transfer(r) for r in await store.recent(inp.limit)])
+    rows = await store.recent(inp.limit)
+    return TransferListOutput(transfers=[transfer(r, full=False) for r in rows])
 
 
 async def handle_delete(inp: TransferDeleteInput) -> Transfer:
+    """Drop a transfer's stored bundle, map and result; its row stays, as `deleted`, until
+    its TTL."""
     _admin()
     row = await store.get(inp.transfer_id)
     if row is None:
@@ -153,29 +189,33 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
         raise PreconditionFailedError(
             f"transfer {inp.transfer_id} is running: delete it once it ends"
         )
-    if row["kind"] in _BUNDLES:
-        await store.drop_bundle(row["id"])
-    deleted = store.next_row(row, status="deleted")
+    await store.drop_parts(row["id"])
+    deleted = store.next_row(row, status="deleted", map_yaml="", result="", error="")
     await store.write(deleted)
     return transfer(deleted)
 
 
 async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
+    """Store one part of a bundle's tar; part 0 with no `transfer_id` starts an upload, and
+    the last part queues it for the worker's check."""
     actor = _admin()
-    await _require_rollout()
     try:
         data = base64.b64decode(inp.data_b64, validate=True)
-    except binascii.Error as e:
-        raise ValidationError(f"data_b64 is not base64: {e}") from None
+    except binascii.Error:
+        raise ValidationError("data_b64 is not base64") from None
     if not data or len(data) > BUNDLE_PART_BYTES:
         raise ValidationError(f"a part holds 1 to {BUNDLE_PART_BYTES} bytes, not {len(data)}")
     if not inp.transfer_id:
         if inp.seq != 0:
             raise ValidationError("a new upload starts at part 0")
-        row = store.new_row("upload", "receiving", actor, settings.instance_bundle_retention_hours)
+        await require_rollout()
+        row = _new_row("upload", "receiving", actor)
         await store.write(row)  # first: the parts of an upload are found through its row
     else:
         row = await _get(inp.transfer_id)
+        ended = row["kind"] == "upload" and row["status"] != "receiving"
+        if ended and inp.last and inp.seq == row["parts"] - 1:
+            return transfer(row)  # the last part again, its answer lost
         if row["kind"] != "upload" or row["status"] != "receiving":
             raise PreconditionFailedError(
                 f"transfer {inp.transfer_id} is a {row['status']} {row['kind']}, "
@@ -188,16 +228,21 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
     last = {"status": "queued", "sha256": inp.sha256} if inp.last else {}
     row = store.next_row(row, parts=max(int(row["parts"]), inp.seq + 1), **last)
     await store.write(row)
+    if (now := await store.get(row["id"])) is None or now["status"] == "deleted":
+        await store.drop_parts(row["id"])  # deleted while this part was stored
+        raise NotFoundError(f"no transfer {row['id']!r}")
     return transfer(row)
 
 
 async def handle_get_part(inp: BundleGetPartInput) -> BundlePart:
+    """One part of a stored bundle's tar, base64."""
     _admin()
     row = await _stored(inp.transfer_id)
     if inp.seq >= row["parts"]:
         raise NotFoundError(f"transfer {inp.transfer_id} has parts 0 to {row['parts'] - 1}")
     await refuse_erased(row)
-    data = await store.part(row["id"], inp.seq)
+    if not (data := await store.part(row["id"], inp.seq)):
+        raise NotFoundError(f"part {inp.seq} of transfer {inp.transfer_id} is gone")
     return BundlePart(
         transfer_id=row["id"],
         seq=inp.seq,

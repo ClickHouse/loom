@@ -5,8 +5,9 @@
  */
 import { post } from "../api";
 import type { RequestOpts } from "../api";
+import { ApiError } from "../lib/errors";
 
-export type TransferStatus = "receiving" | "queued" | "running" | "ready" | "done" | "failed" | "deleted";
+export type TransferStatus = "receiving" | "queued" | "running" | "ready" | "expired" | "done" | "failed" | "deleted";
 
 /** One transfer (`server/identity/api/models_instance.py`). */
 export interface Transfer {
@@ -23,7 +24,8 @@ export interface Transfer {
   parts: number;
   size: number;
   sha256: string;
-  /** An export's or upload's manifest summary; an import's `plan` lines, `digest` and `receipt`. */
+  /** An export's or upload's manifest summary; an import's `plan` lines, `digest` and
+   *  `receipt`. Empty, as `map_yaml` is, in a list: `getTransfer` has them. */
   result: { plan?: string[]; digest?: string; receipt?: unknown; [k: string]: unknown };
   error: string;
   attempts: number;
@@ -78,6 +80,29 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
+/** The wait between sends of a part: a seam for the tests. */
+export const partClock = { sleep: (ms: number) => new Promise<void>((done) => setTimeout(done, ms)) };
+
+const SENDS = 5;
+
+/** `send`, made up to five times while the connection is cut or times out, or the server
+ *  says the same request may succeed later, after the wait it names: a resent part
+ *  replaces its copy, and the last part of an upload that ended answers with it. */
+async function resent<T>(send: () => Promise<T>): Promise<T> {
+  for (let n = 1; ; n++) {
+    try {
+      return await send();
+    } catch (e) {
+      const named = typeof e === "object" && e !== null && "name" in e ? e.name : "";
+      const again =
+        e instanceof ApiError ? e.detail["retryable"] === true : named === "TypeError" || named === "TimeoutError";
+      if (!again || n === SENDS) throw e;
+      const asked = e instanceof ApiError ? Number(e.detail["retry_after_s"]) || e.retryAfter : 0;
+      await partClock.sleep(Math.max(asked * 1000, 1000 * 2 ** (n - 1)));
+    }
+  }
+}
+
 /** Send a bundle's tar in parts; the upload, queued for the server's check (a bundle checks
  *  its files against its manifest, so the tar's own hash is left to the server). */
 export async function uploadBundle(
@@ -89,25 +114,30 @@ export async function uploadBundle(
   let transfer: Transfer | undefined;
   for (let seq = 0, at = 0; at < file.size; seq++, at += partBytes) {
     const bytes = new Uint8Array(await file.slice(at, at + partBytes).arrayBuffer());
-    const sent: Transfer = await post<Transfer>("/v1/instance.bundle.put_part", {
+    const body = {
       transfer_id: transfer ? transfer.id : "",
       seq,
       data_b64: toBase64(bytes),
       last: at + partBytes >= file.size,
-    });
+    };
+    const sent: Transfer = await resent(() => post<Transfer>("/v1/instance.bundle.put_part", body));
     transfer = sent;
     onPart?.(Math.min(at + partBytes, file.size));
   }
   return transfer as Transfer;
 }
 
-/** A stored bundle's tar, joined from its parts. */
+/** A stored bundle's tar, joined from its parts; refused when it is not the size stored. */
 export async function downloadBundle(t: Transfer, onPart?: (got: number) => void): Promise<Blob> {
-  const parts: BlobPart[] = [];
+  // Each part a Blob of its own: the browser may keep it out of the page's memory.
+  const parts: Blob[] = [];
   for (let seq = 0; seq < t.parts; seq++) {
-    const part = await post<{ data_b64: string }>("/v1/instance.bundle.get_part", { transfer_id: t.id, seq });
-    parts.push(fromBase64(part.data_b64) as BlobPart);
+    const body = { transfer_id: t.id, seq };
+    const part = await resent(() => post<{ data_b64: string }>("/v1/instance.bundle.get_part", body));
+    parts.push(new Blob([fromBase64(part.data_b64) as BlobPart]));
     onPart?.(seq + 1);
   }
-  return new Blob(parts, { type: "application/x-tar" });
+  const tar = new Blob(parts, { type: "application/x-tar" });
+  if (tar.size !== t.size) throw new Error("The bundle arrived incomplete: download it again");
+  return tar;
 }

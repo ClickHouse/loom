@@ -68,13 +68,24 @@ OPERATIONS: list[Operation] = [
         audit=True,
         audit_subject=_import_subject,
     ),
-    _op("instance.transfer.get", TransferGetInput, Transfer, h.handle_get, idempotent=True),
+    # The rest change nothing a replay must reproduce, and their answers name other orgs'
+    # rows (a map, a plan, a bundle's bytes): the replay cache, filed under the admin's
+    # org, keeps none of them (`replays`), so an erasure of those orgs leaves no copy.
+    _op(
+        "instance.transfer.get",
+        TransferGetInput,
+        Transfer,
+        h.handle_get,
+        idempotent=True,
+        replays=False,
+    ),
     _op(
         "instance.transfer.list",
         TransferListInput,
         TransferListOutput,
         h.handle_list,
         idempotent=True,
+        replays=False,
     ),
     _op(
         "instance.transfer.delete",
@@ -82,16 +93,19 @@ OPERATIONS: list[Operation] = [
         Transfer,
         h.handle_delete,
         idempotent=True,
+        replays=False,
         audit=True,
     ),
-    # A bundle's bytes stay out of every diagnostic and the replay cache: neither part op
-    # is idempotent, so no answer is kept for a retry.
+    # A resent part replaces its copy, and a resent last part of an upload that ended
+    # answers with the transfer: a client resends either after a 5xx. A resent first part
+    # of a new upload starts another, and the one it left stops taking parts and is dropped.
     _op(
         "instance.bundle.put_part",
         BundlePutPartInput,
         Transfer,
         h.handle_put_part,
-        idempotent=False,
+        idempotent=True,
+        replays=False,
         retains_no_payload=True,
     ),
     _op(
@@ -99,7 +113,8 @@ OPERATIONS: list[Operation] = [
         BundleGetPartInput,
         BundlePart,
         h.handle_get_part,
-        idempotent=False,
+        idempotent=True,
+        replays=False,
         retains_no_payload=True,
     ),
 ]

@@ -104,11 +104,13 @@ it:
 
 1. **Export** (`instance.export` with `orgs` and, optionally, `namespaces`): the worker
    writes the bundle and stores its tar in the deployment's ClickHouse, in 4 MiB parts,
-   for `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` (72 by default). The transfer is `ready`
-   once it is stored; download it with `instance.bundle.get_part`, part by part.
+   for `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` (72 by default) from when it is stored. The
+   transfer is `ready` once it is stored, and `expired` once the retention runs out;
+   download it with `instance.bundle.get_part`, part by part.
 2. **Upload** the tar on the target (`instance.bundle.put_part`, from part 0; the last
    part may name the tar's SHA-256). The worker unpacks it, checks every file against the
-   manifest, and the upload is `ready`.
+   manifest, and the upload is `ready`, kept for the retention from its first part. An
+   upload that takes no part for an hour is failed and its parts dropped.
 3. **Plan** (`instance.import` with the stored bundle's id and the map file's YAML): the
    transfer ends `done` with the plan's lines and digest in its `result`, and writes
    nothing; a plan with problems ends `failed` with them.
@@ -123,16 +125,25 @@ await admin.instance.download(t["id"], "acme.tar")
 ```
 
 The tar holds the bundle directory's files: `tar -cf acme.tar -C ./acme-bundle .` makes
-one from a bundle the CLI wrote, and `mkdir acme-bundle && tar -xf acme.tar -C
-acme-bundle` gives the CLI a bundle downloaded from a server. A run needs room for the
-bundle twice, as files and as its tar, in the worker host's temporary directory
-(`TMPDIR`). A refusal (an erasure not yet finished, a plan that changed) fails the
-transfer with what settles it; any other error runs it again, at most three times, and a
-run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as one. Any erasure in an
-org drops every stored bundle that carries it, and a bundle an erasure of its orgs was
-requested for since its transfer began is dropped before any part of it is served or
-imported. `instance.export`, `instance.import` and `instance.transfer.delete` each write an
-audit row; the map file stays out of it.
+one from a bundle the CLI wrote (the AppleDouble `._*` members macOS `tar` adds are
+skipped), and `mkdir acme-bundle && tar -xf acme.tar -C acme-bundle` gives the CLI a
+bundle downloaded from a server. A part may be sent again after a server error or a cut
+connection: it replaces its copy, and the last part of an upload that already ended
+answers with the upload. The SDK and the dashboard resend a part on their own. A run
+needs room for the bundle twice, as files and as its tar, in the worker host's temporary
+directory (`TMPDIR`). A refusal (an erasure not yet finished, a plan that changed) fails
+the transfer with what settles it; any other error runs it again, at most three times,
+and a run cut off by `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` counts as one.
+
+`instance.transfer.list` leaves out each transfer's map and result, which
+`instance.transfer.get` has; `instance.transfer.delete` drops the stored bundle, the map
+and the result, and the transfer stays listed as `deleted`. No answer of these ops is
+kept in the replay cache. An erasure of any scope in an org drops every transfer whose
+bundle, map or plan names the org, ledger row and all. A bundle an erasure of its orgs
+was requested for since its transfer began is dropped before any part of it is served or
+imported, and an export waits a few minutes after an erasure of its orgs (503,
+`retry_after_s` 300). `instance.export`, `instance.import` and `instance.transfer.delete`
+each write an audit row; the map file stays out of it.
 
 ## The map
 

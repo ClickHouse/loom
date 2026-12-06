@@ -1337,8 +1337,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("instance.transfer.get", true, false, &[], &[]),
     ("instance.transfer.list", true, false, &[], &[]),
     ("instance.transfer.delete", true, false, &[], &[]),
-    ("instance.bundle.put_part", false, false, &[], &[]),
-    ("instance.bundle.get_part", false, false, &[], &[]),
+    ("instance.bundle.put_part", true, false, &[], &[]),
+    ("instance.bundle.get_part", true, false, &[], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
@@ -24635,6 +24635,8 @@ pub enum TransferStatus {
     Running,
     #[serde(rename = "ready")]
     Ready,
+    #[serde(rename = "expired")]
+    Expired,
     #[serde(rename = "done")]
     Done,
     #[serde(rename = "failed")]
@@ -24876,6 +24878,8 @@ pub enum TransferListOutputTransferStatus {
     Running,
     #[serde(rename = "ready")]
     Ready,
+    #[serde(rename = "expired")]
+    Expired,
     #[serde(rename = "done")]
     Done,
     #[serde(rename = "failed")]

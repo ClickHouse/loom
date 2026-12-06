@@ -397,9 +397,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "idempotency.delete",
         ns_pred="1",
     ),
-    # A stored bundle of an instance transfer holds the org's rows of every scope, so
-    # both scopes count the rows naming the org's bundles, org-wide, and the step drops
-    # each such bundle whole.
+    # A stored bundle of an instance transfer holds the org's rows of every scope, and an
+    # import's map and plan name its subjects, so both scopes count the rows naming the
+    # org's transfers, org-wide, and the step drops each such transfer whole.
     Substrate(
         "loom.instance_transfer_orgs",
         "1",
@@ -657,8 +657,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
     "idempotency.delete": ("loom.embedding_cache",),
-    # A stored bundle's bytes and its transfer's ledger row, found through the counted
-    # rows that name its orgs and deleted before them.
+    # A stored bundle's bytes and the ledger rows of the transfers naming the org, found
+    # through the counted rows that name its orgs and deleted before them.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
 }
 

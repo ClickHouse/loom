@@ -18,7 +18,7 @@ import yaml
 from server.auth import machines
 from server.cli import instance_jobs
 from server.core.ch import get_client
-from server.core.errors import NotFoundError, PreconditionFailedError
+from server.core.errors import PreconditionFailedError
 from server.erasure.store.steps_ledgers import drop_instance_transfers
 from server.identity.api.models_instance import (
     BundleGetPartInput,
@@ -119,6 +119,13 @@ async def _upload(data: bytes, part: int) -> str:
     return tid
 
 
+async def _named(ch: Any, transfer_id: str) -> list[dict[str, Any]]:
+    return await ch.query_all(
+        "SELECT org FROM loom.instance_transfer_orgs WHERE transfer_id = {id:String}",
+        params={"id": transfer_id},
+    )
+
+
 async def _erase(ch: Any, org: str) -> None:
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = {"id": str(uuid.uuid4()), "org": org, "scope_type": "org", "scope_value": org}
@@ -187,13 +194,21 @@ async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(c
     }
 
 
-async def test_an_erasure_of_the_org_drops_every_bundle_that_carries_it(ch: Any) -> None:
-    src = unique_org("xera")
+async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any) -> None:
+    """The bundles that carry the org, and the import whose map and plan name its subjects
+    and the target's."""
+    src, dst = unique_org("xera"), unique_org("xert")
     await _account(ch, src, "alice")
     exported = await _settled((await h.handle_export(InstanceExportInput(orgs=[src]))).id)
     assert exported.status == "ready", exported.error
     uploaded = await _settled(await _upload(await _download(exported.id), 1 << 20))
     assert uploaded.status == "ready", uploaded.error
+    mapping = yaml.safe_dump({"orgs": {src: dst}})
+    planned = await _settled(
+        (await h.handle_import(InstanceImportInput(bundle_id=uploaded.id, map_yaml=mapping))).id
+    )
+    assert planned.result["plan"]  # refused or not, it names the source's account
+    assert {r["org"] for r in await _named(ch, planned.id)} == {src, dst}
 
     # A request served after the erasure is queued finds the export's bytes gone.
     await _erase(ch, src)
@@ -202,11 +217,11 @@ async def test_an_erasure_of_the_org_drops_every_bundle_that_carries_it(ch: Any)
     assert await store.held_parts(exported.id) == []
     assert (await h.handle_get(TransferGetInput(transfer_id=exported.id))).status == "failed"
 
-    # The saga's step drops the upload too, with its ledger row.
+    # The saga's step drops the upload too, and every ledger row naming the org.
     await drop_instance_transfers(src, src, ch=ch)
     assert await store.held_parts(uploaded.id) == []
-    with pytest.raises(NotFoundError):
-        await h.handle_get(TransferGetInput(transfer_id=uploaded.id))
+    for t in (exported, uploaded, planned):
+        assert await store.get(t.id) is None
     assert (
         await ch.query_all(
             "SELECT transfer_id FROM loom.instance_transfer_orgs WHERE org = {org:String}",

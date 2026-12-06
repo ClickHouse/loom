@@ -147,6 +147,11 @@ class Operation:
     # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
     # notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
+    # False: the replay cache keeps no answer of this idempotent op for a retry, which runs
+    # it again (`gates.idempotency_check`). For an answer that must not outlive what it
+    # names in `loom.idempotency`, which is filed under the caller's org: a bundle's part,
+    # a transfer of another org's rows.
+    replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript SDK gives this op while its caller
     # set none; 0 leaves the SDK's own default (60 s). Set for an op whose handler can
     # outlast that default (`PUBLISHER_WAIT_TIMEOUT_S`).

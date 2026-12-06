@@ -143,8 +143,8 @@ module ClickHouse
         "inbox.register" => OpSpec.new("inbox.register", "inbox", "register", true, false, "admin", "experimental", %w[org namespace agent inbox owner_agent description posters accept_disclosure default_lease_seconds max_attempts max_defers triage_escalate_after_seconds webhook_url webhook_secret_ref if_match_version].freeze, %w[org namespace inbox owner_agent].freeze),
         "insights.catalog" => OpSpec.new("insights.catalog", "insights", "catalog", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "insights.query" => OpSpec.new("insights.query", "insights", "query", true, true, "viewer", "experimental", %w[org namespace sql limit].freeze, %w[org namespace sql].freeze),
-        "instance.bundle.get_part" => OpSpec.new("instance.bundle.get_part", "instance", "bundle_get_part", false, false, "platform_admin", "experimental", %w[transfer_id seq].freeze, %w[transfer_id seq].freeze),
-        "instance.bundle.put_part" => OpSpec.new("instance.bundle.put_part", "instance", "bundle_put_part", false, false, "platform_admin", "experimental", %w[transfer_id seq data_b64 last sha256].freeze, %w[seq data_b64].freeze),
+        "instance.bundle.get_part" => OpSpec.new("instance.bundle.get_part", "instance", "bundle_get_part", true, false, "platform_admin", "experimental", %w[transfer_id seq].freeze, %w[transfer_id seq].freeze),
+        "instance.bundle.put_part" => OpSpec.new("instance.bundle.put_part", "instance", "bundle_put_part", true, false, "platform_admin", "experimental", %w[transfer_id seq data_b64 last sha256].freeze, %w[seq data_b64].freeze),
         "instance.export" => OpSpec.new("instance.export", "instance", "export", false, false, "platform_admin", "experimental", %w[orgs namespaces].freeze, %w[orgs].freeze),
         "instance.import" => OpSpec.new("instance.import", "instance", "import", false, false, "platform_admin", "experimental", %w[bundle_id map_yaml apply expect_plan].freeze, %w[bundle_id].freeze),
         "instance.transfer.delete" => OpSpec.new("instance.transfer.delete", "instance", "transfer_delete", true, false, "platform_admin", "experimental", %w[transfer_id].freeze, %w[transfer_id].freeze),
@@ -1341,43 +1341,50 @@ module ClickHouse
 
       # The `instance.*` operations.
       class InstanceOps < OpGroup
-        # `instance.bundle.get_part` (platform_admin, writes, experimental).
+        # `instance.bundle.get_part` (platform_admin, writes, Idempotency-Key, experimental).
+        # One part of a stored bundle's tar, base64 (platform admin).
         # Required: transfer_id, seq.
         def bundle_get_part(body = nil, request_options: nil, **fields)
           call_op("instance.bundle.get_part", body, fields, request_options)
         end
 
-        # `instance.bundle.put_part` (platform_admin, writes, experimental).
+        # `instance.bundle.put_part` (platform_admin, writes, Idempotency-Key, experimental).
+        # Store one part of an uploaded bundle's tar; the last queues its check (platform admin).
         # Required: seq, data_b64.
         def bundle_put_part(body = nil, request_options: nil, **fields)
           call_op("instance.bundle.put_part", body, fields, request_options)
         end
 
         # `instance.export` (platform_admin, writes, experimental).
+        # Queue an export of whole orgs into a bundle the server stores (platform admin).
         # Required: orgs.
         def export(body = nil, request_options: nil, **fields)
           call_op("instance.export", body, fields, request_options)
         end
 
         # `instance.import` (platform_admin, writes, experimental).
+        # Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin).
         # Required: bundle_id.
         def import(body = nil, request_options: nil, **fields)
           call_op("instance.import", body, fields, request_options)
         end
 
         # `instance.transfer.delete` (platform_admin, writes, Idempotency-Key, experimental).
+        # Drop an instance transfer's stored bundle, map and result (platform admin).
         # Required: transfer_id.
         def transfer_delete(body = nil, request_options: nil, **fields)
           call_op("instance.transfer.delete", body, fields, request_options)
         end
 
         # `instance.transfer.get` (platform_admin, writes, Idempotency-Key, experimental).
+        # One instance transfer, with its map and result (platform admin).
         # Required: transfer_id.
         def transfer_get(body = nil, request_options: nil, **fields)
           call_op("instance.transfer.get", body, fields, request_options)
         end
 
         # `instance.transfer.list` (platform_admin, writes, Idempotency-Key, experimental).
+        # The newest instance transfers first, without maps or results (platform admin).
         def transfer_list(body = nil, request_options: nil, **fields)
           call_op("instance.transfer.list", body, fields, request_options)
         end

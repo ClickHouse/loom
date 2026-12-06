@@ -7,9 +7,9 @@
 -- bundle, a tar of the bundle directory, in `loom.instance_transfer_parts` until
 -- `expires_at`; an import names that transfer in `bundle_id` and keeps its map, its
 -- plan's lines and digest, and its receipt in `result`. A bundle holds password hashes
--- and memory content: `loom.instance_transfer_orgs` names each org a stored bundle
--- carries, and an erasure of the org drops every transfer it names. Older builds do not
--- read these tables.
+-- and memory content, and a plan names subjects and keys: `loom.instance_transfer_orgs`
+-- names each org a transfer's bundle or plan carries, and an erasure of the org drops
+-- every transfer it names. Older builds do not read these tables.
 CREATE TABLE IF NOT EXISTS loom.instance_transfers
 (
     `id` String,
@@ -52,8 +52,9 @@ ORDER BY (transfer_id, seq)
 TTL toDateTime(expires_at)
 SETTINGS non_replicated_deduplication_window = 1000;
 
--- One row for each org a stored bundle carries: the erasure saga's census and its
--- `instance_transfers.drop` step find a bundle by its orgs here.
+-- One row for each org a transfer's bundle or plan names, for as long as its ledger row
+-- lives: the erasure saga's census and its `instance_transfers.drop` step find the
+-- transfer by its orgs here.
 CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
 (
     `org` LowCardinality(String),
@@ -62,5 +63,5 @@ CREATE TABLE IF NOT EXISTS loom.instance_transfer_orgs
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, transfer_id)
-TTL toDateTime(expires_at)
+TTL toDateTime(expires_at) + INTERVAL 30 DAY
 SETTINGS non_replicated_deduplication_window = 1000;
